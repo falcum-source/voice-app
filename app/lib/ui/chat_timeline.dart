@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 
 import '../api.dart';
+import '../message_history.dart';
 
 const chatTimeGap = Duration(minutes: 30);
 
@@ -135,7 +136,7 @@ class _HistoryIndex {
   }
 
   _HistoryIndex replaceTail(List<ChatMessage> old, List<ChatMessage> messages, ChatMessage? firstUnread) {
-    var keep = 0;
+    var keep = sharedMessagePrefix(old, messages);
     while (keep < length && keep < messages.length && identical(old[keep], messages[keep])) {
       keep++;
     }
@@ -154,9 +155,24 @@ class _HistoryIndex {
     return this;
   }
 
+  // Accessing day/month/year makes the VM retain all calendar parts on
+  // each DateTime. Use the offset at each instant so a DST change or a UTC
+  // timestamp still gets the same local date as the displayed time.
+  static int _day(DateTime at) {
+    final local = at.millisecondsSinceEpoch + at.timeZoneOffset.inMilliseconds;
+    return local - local % Duration.millisecondsPerDay;
+  }
+
   void _append(List<ChatMessage> messages, ChatMessage? firstUnread) {
+    var before = length == 0 ? null : messages[length - 1].at;
+    var previousDay = before == null ? null : _day(before);
     for (var i = length; i < messages.length; i++) {
       final m = messages[i];
+      final at = m.at;
+      final day = _day(at);
+      final showTime = before == null || day != previousDay || at.difference(before) > chatTimeGap;
+      before = at;
+      previousDay = day;
       if (m.kind != null) {
         _notices.add((m, m.deleted, i));
         if (m.deleted) continue;
@@ -165,13 +181,7 @@ class _HistoryIndex {
         _divider = rows.length;
         rows.add(_Entry(_Row.unread, i));
       }
-      final before = i == 0 ? null : messages[i - 1].at;
-      final at = m.at;
-      if (before == null ||
-          at.difference(before) > chatTimeGap ||
-          before.day != at.day ||
-          before.month != at.month ||
-          before.year != at.year) {
+      if (showTime) {
         rows.add(_Entry(_Row.time, i));
       }
       _positions[m.rowId] = rows.length;

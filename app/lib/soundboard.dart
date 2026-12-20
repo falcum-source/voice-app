@@ -12,8 +12,11 @@ import 'package:flutter/foundation.dart';
 import 'api.dart';
 
 class Soundboard extends ChangeNotifier {
-  Soundboard(this.api);
+  Soundboard(this.api) : _newPlayer = AudioPlayer.new;
+  @visibleForTesting
+  Soundboard.withPlayers(this.api, this._newPlayer);
   final Api api;
+  final AudioPlayer Function() _newPlayer;
 
   /// How loud sounds play for you (0–1), kept on this device.
   double volume = defaultVolume;
@@ -30,8 +33,10 @@ class Soundboard extends ChangeNotifier {
   /// Sounds stop after this long, whatever the file (the server refuses longer ones when it can tell their length).
   static const maxLength = Duration(milliseconds: 5500);
 
-  // A few players, so sounds played close together overlap instead of cutting each other off. They're all made at
-  // start: on Android, setting how a player plays resets the phone's audio mode, which mid-call breaks the call.
+  // Three slots let effects overlap. Android must set the audio context
+  // before a call. On Windows each slot starts its own native media engine.
+  static const _slots = 3;
+  bool _onDemand = false;
   final _players = <AudioPlayer>[];
   final _stopAfter = <AudioPlayer, Timer>{};
   int _next = 0;
@@ -43,9 +48,13 @@ class Soundboard extends ChangeNotifier {
   /// Gets the players ready. Called once at start, before any call (see the note on [_players]).
   Future<void> init() async {
     try {
-      for (var i = 0; i < 3; i++) {
+      if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows) {
+        _onDemand = true;
+        return;
+      }
+      for (var i = 0; i < _slots; i++) {
         // No progress bar for effects. The default updater requests a frame for every position read.
-        final player = AudioPlayer()..positionUpdater = null;
+        final player = _newPlayer()..positionUpdater = null;
         player.setReleaseMode(ReleaseMode.stop);
         if (defaultTargetPlatform == TargetPlatform.android && !kIsWeb) {
           await player.setAudioContext(
@@ -100,8 +109,21 @@ class Soundboard extends ChangeNotifier {
   }
 
   void _play(String url) {
-    if (_players.isEmpty || volume == 0) return;
-    final player = _players[_next++ % _players.length];
+    if (volume == 0) return;
+    if (_onDemand && _players.length < _slots && _stopAfter.length == _players.length) {
+      try {
+        final next = _newPlayer()..positionUpdater = null;
+        unawaited(next.setReleaseMode(ReleaseMode.stop).catchError((Object _) {}));
+        _players.add(next);
+      } catch (e) {
+        debugPrint('Soundboard unavailable: $e');
+      }
+    }
+    if (_players.isEmpty) return;
+    final free = _onDemand ? _players.indexWhere((p) => !_stopAfter.containsKey(p)) : -1;
+    final index = free < 0 ? _next % _players.length : free;
+    _next = index + 1;
+    final player = _players[index];
     _stopAfter.remove(player)?.cancel();
     unawaited(
       player.play(UrlSource(url), volume: volume).catchError((Object e) {

@@ -25,18 +25,45 @@ enum MicSounds {
 }
 
 class Sounds {
-  Sounds._();
+  Sounds._() : _newPlayer = AudioPlayer.new;
   static final instance = Sounds._();
 
+  @visibleForTesting
+  Sounds.withPlayers(this._newPlayer);
+  final AudioPlayer Function() _newPlayer;
   AudioPlayer? _player;
+  bool _onDemand = false;
+
+  // Each Windows player initializes a native Media Foundation engine. Create
+  // a slot on first use and keep it for subsequent cues. Setters and playback
+  // are queued in order by the player while its native instance starts.
+  AudioPlayer? _firstUse({bool alert = false, bool ring = false}) {
+    if (!_onDemand) return null;
+    try {
+      final player = _newPlayer()..positionUpdater = null;
+      if (!ring) unawaited(player.setReleaseMode(ReleaseMode.stop).catchError((Object _) {}));
+      final volume = alert || ring ? _alertLoudness * alertVolume : .6;
+      unawaited(player.setVolume(volume).catchError((Object _) {}));
+      return player;
+    } catch (e) {
+      debugPrint('Sound unavailable: $e');
+      return null;
+    }
+  }
+
+  AudioPlayer? get _chimes => _player ??= _firstUse();
 
   /// Gets the player ready. Call once at start, before any call: on Android, setting how it plays also resets the
   /// phone's audio mode, which mid-call would break the call's sound. It takes no audio focus, so your game's music
   /// keeps playing under it.
   Future<void> init() async {
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows) {
+      _onDemand = true;
+      return;
+    }
     try {
       // No progress bar for effects. The default updater requests a frame for every position read.
-      final player = AudioPlayer()..positionUpdater = null;
+      final player = _newPlayer()..positionUpdater = null;
       player.setReleaseMode(ReleaseMode.stop);
       if (defaultTargetPlatform == TargetPlatform.android && !kIsWeb) {
         await player.setAudioContext(
@@ -51,7 +78,7 @@ class Sounds {
       }
       await player.setVolume(.6);
       _player = player;
-      final alerts = AudioPlayer()..positionUpdater = null;
+      final alerts = _newPlayer()..positionUpdater = null;
       alerts.setReleaseMode(ReleaseMode.stop);
       if (defaultTargetPlatform == TargetPlatform.android && !kIsWeb) {
         await alerts.setAudioContext(
@@ -66,7 +93,7 @@ class Sounds {
       }
       await alerts.setVolume(_alertLoudness * alertVolume);
       _alerts = alerts;
-      final ring = AudioPlayer()..positionUpdater = null;
+      final ring = _newPlayer()..positionUpdater = null;
       if (defaultTargetPlatform == TargetPlatform.android && !kIsWeb) {
         await ring.setAudioContext(
           AudioContext(
@@ -100,7 +127,7 @@ class Sounds {
   Future<bool> opening(MicCue cue, MicSounds mode, {required bool headphones}) async {
     final asset = mode.asset(cue, headphones: headphones, theme: soundSet);
     if (asset == null) return true;
-    final player = _player;
+    final player = _chimes;
     if (player == null) return true; // no sound was started
     return playOpening(player.onPlayerComplete, () => player.play(AssetSource(asset)));
   }
@@ -213,7 +240,7 @@ class Sounds {
   }
 
   void _startRing({required bool loop}) {
-    final player = _ring;
+    final player = _ring ??= _firstUse(ring: true);
     if (player == null) return;
     // iPhone sound fixes (audio_mode.dart), as for pings and messages.
     if (inCall()) {
@@ -245,7 +272,7 @@ class Sounds {
       if (last != null && now.difference(last) < const Duration(milliseconds: 1500)) return;
       _lastAlert[asset] = now;
     }
-    final player = alert ? (_alerts ?? _player) : _player;
+    final player = alert ? ((_alerts ??= _firstUse(alert: true)) ?? _player) : _chimes;
     if (player == null) return;
     // iPhone sound fixes (audio_mode.dart): in voice, friends heard these through your mic.
     if (alert && inCall()) {

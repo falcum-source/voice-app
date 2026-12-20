@@ -1789,6 +1789,23 @@ class MessageTranslation {
   final bool same;
 }
 
+// Most rows are plain text. Allocate the less common payload only when
+// the message needs it, including an edit or a send failure after loading.
+class _MessageDetails {
+  DateTime? editedAt;
+  ChatPicture? picture;
+  OutgoingPicture? outgoing;
+  ChatFile? file;
+  ChatVoice? voice;
+  OutgoingFile? outgoingFile;
+  String? kind;
+  Poll? poll;
+  String? aboutId;
+  String? failReason;
+  String? appealId;
+  List<ChatMessage> more = const [];
+}
+
 class ChatMessage {
   ChatMessage({
     required this.id,
@@ -1796,55 +1813,94 @@ class ChatMessage {
     required this.seq,
     required this.userId,
     required this.username,
-    required this.mine,
+    required bool mine,
     required this.text,
     required this.at,
-    this.editedAt,
-    this.deleted = false,
+    DateTime? editedAt,
+    bool deleted = false,
     this.replyTo,
     this.reactions = const [],
-    this.pending = false,
-    this.failed = false,
-    this.picture,
-    this.outgoing,
-    this.file,
-    this.voice,
-    this.outgoingFile,
-    this.kind,
-    this.forwarded = false,
-    this.noEmbeds = false,
-    this.pinned = false,
-    this.poll,
-    this.pingedMe = false,
-    this.replyPing = true,
-    this.aboutId,
-  });
+    bool pending = false,
+    bool failed = false,
+    ChatPicture? picture,
+    OutgoingPicture? outgoing,
+    ChatFile? file,
+    ChatVoice? voice,
+    OutgoingFile? outgoingFile,
+    String? kind,
+    bool forwarded = false,
+    bool noEmbeds = false,
+    bool pinned = false,
+    Poll? poll,
+    bool pingedMe = false,
+    bool replyPing = true,
+    String? aboutId,
+  }) : _flags = (mine ? _mineFlag : 0) |
+           (deleted ? _deletedFlag : 0) |
+           (pending ? _pendingFlag : 0) |
+           (failed ? _failedFlag : 0) |
+           (forwarded ? _forwardedFlag : 0) |
+           (noEmbeds ? _noEmbedsFlag : 0) |
+           (pinned ? _pinnedFlag : 0) |
+           (pingedMe ? _pingedMeFlag : 0) |
+           (replyPing ? _replyPingFlag : 0) {
+    if (editedAt != null) _ensureDetails.editedAt = editedAt;
+    if (picture != null) _ensureDetails.picture = picture;
+    if (outgoing != null) _ensureDetails.outgoing = outgoing;
+    if (file != null) _ensureDetails.file = file;
+    if (voice != null) _ensureDetails.voice = voice;
+    if (outgoingFile != null) _ensureDetails.outgoingFile = outgoingFile;
+    if (kind != null) _ensureDetails.kind = kind;
+    if (poll != null) _ensureDetails.poll = poll;
+    if (aboutId != null) _ensureDetails.aboutId = aboutId;
+  }
+
+  _MessageDetails? _details;
+  _MessageDetails get _ensureDetails => _details ??= _MessageDetails();
+
+  // These booleans occupy one integer even on long histories.
+  static const _mineFlag = 1 << 0;
+  static const _deletedFlag = 1 << 1;
+  static const _pendingFlag = 1 << 2;
+  static const _failedFlag = 1 << 3;
+  static const _forwardedFlag = 1 << 4;
+  static const _noEmbedsFlag = 1 << 5;
+  static const _pinnedFlag = 1 << 6;
+  static const _pingedMeFlag = 1 << 7;
+  static const _replyPingFlag = 1 << 8;
+  int _flags;
+  void _set(int flag, bool value) {
+    _flags = value ? _flags | flag : _flags & ~flag;
+  }
 
   /// For a notice about a message (someone pinned or unpinned it): that message's id, to go to it. Null on lines from
   /// before the server kept it.
-  final String? aboutId;
+  String? get aboutId => _details?.aboutId;
 
   /// A reply that pings the person it answers (off: sent with the reply bar's @ off).
-  bool replyPing;
+  bool get replyPing => (_flags & _replyPingFlag) != 0;
+  set replyPing(bool value) => _set(_replyPingFlag, value);
 
   /// It pinged you through a role it @mentions, or @everyone / @here (shown like an @you).
-  final bool pingedMe;
+  bool get pingedMe => (_flags & _pingedMeFlag) != 0;
 
   /// A poll (server channels only): shown instead of [text], which is a readable stand-in for apps from before polls.
-  Poll? poll;
+  Poll? get poll => _details?.poll;
+  set poll(Poll? value) => _ensureDetails.poll = value;
 
   /// Pinned in its channel (listed under the pin at the top of the chat).
-  bool pinned;
+  bool get pinned => (_flags & _pinnedFlag) != 0;
+  set pinned(bool value) => _set(_pinnedFlag, value);
 
   /// Sent on with "Forward" from another chat: shown as forwarded, so it isn't taken for the sender's own words.
-  final bool forwarded;
+  bool get forwarded => (_flags & _forwardedFlag) != 0;
 
   /// Sent by someone whose role has "No link previews": its links show without cards.
-  final bool noEmbeds;
+  bool get noEmbeds => (_flags & _noEmbedsFlag) != 0;
 
   /// 'join' or 'leave' for a server's notice that someone joined or left, 'pin' when someone pinned or unpinned a
   /// message; null for a normal message.
-  final String? kind;
+  String? get kind => _details?.kind;
   final String id;
 
   final String? sendTag;
@@ -1857,33 +1913,41 @@ class ChatMessage {
   final int seq;
   final String userId;
   final String username;
-  final bool mine;
+  bool get mine => (_flags & _mineFlag) != 0;
   String text;
   final DateTime at;
-  DateTime? editedAt;
-  bool deleted;
+  DateTime? get editedAt => _details?.editedAt;
+  set editedAt(DateTime? value) => _ensureDetails.editedAt = value;
+  bool get deleted => (_flags & _deletedFlag) != 0;
+  set deleted(bool value) => _set(_deletedFlag, value);
   final ReplyPreview? replyTo;
   List<Reaction> reactions;
-  bool pending;
-  bool failed;
+  bool get pending => (_flags & _pendingFlag) != 0;
+  set pending(bool value) => _set(_pendingFlag, value);
+  bool get failed => (_flags & _failedFlag) != 0;
+  set failed(bool value) => _set(_failedFlag, value);
 
   /// Why the server refused it (slow mode, the word filter...), shown under it; null when it just didn't get there.
-  String? failReason;
+  String? get failReason => _details?.failReason;
+  set failReason(String? value) => _ensureDetails.failReason = value;
 
   /// Its picture or video was removed by the picture check: the id to appeal with.
-  String? appealId;
+  String? get appealId => _details?.appealId;
+  set appealId(String? value) => _ensureDetails.appealId = value;
 
   /// The picture (or video, [ChatPicture.video]) sent with it, if any.
-  ChatPicture? picture;
+  ChatPicture? get picture => _details?.picture;
+  set picture(ChatPicture? value) => _ensureDetails.picture = value;
 
   /// While your picture is still sending: its bytes, shown straight away.
-  final OutgoingPicture? outgoing;
+  OutgoingPicture? get outgoing => _details?.outgoing;
 
   bool get hasPicture => picture != null || outgoing != null;
 
   /// The rest of an album (several pictures or videos sent together): each its own message-like part with one
   /// picture, shown in a grid after this one's own. Empty for a single picture.
-  List<ChatMessage> more = const [];
+  List<ChatMessage> get more => _details?.more ?? const [];
+  set more(List<ChatMessage> value) => _ensureDetails.more = value;
 
   /// One more picture of this message's album, as a part of it (see [more]).
   ChatMessage part({ChatPicture? picture, OutgoingPicture? outgoing}) => ChatMessage(
@@ -1902,11 +1966,13 @@ class ChatMessage {
   bool get hasVideo => picture?.video ?? outgoing?.video ?? false;
 
   /// A file or a voice message sent with it, if any (both are sent like pictures, as `file` and `voice`).
-  ChatFile? file;
-  ChatVoice? voice;
+  ChatFile? get file => _details?.file;
+  set file(ChatFile? value) => _ensureDetails.file = value;
+  ChatVoice? get voice => _details?.voice;
+  set voice(ChatVoice? value) => _ensureDetails.voice = value;
 
   /// While your file or voice message is still sending: its bytes, shown straight away.
-  final OutgoingFile? outgoingFile;
+  OutgoingFile? get outgoingFile => _details?.outgoingFile;
 
   bool get hasFile => file != null || (outgoingFile != null && !outgoingFile!.voice);
   bool get hasVoice => voice != null || (outgoingFile?.voice ?? false);
@@ -1924,8 +1990,22 @@ class ChatMessage {
   /// The emojis you reacted with (you can put several on a message).
   Set<String> get myReactions => {for (final r in reactions) if (r.mine) r.emoji};
 
-  factory ChatMessage.fromJson(Map<String, dynamic> json) {
-    final message = ChatMessage._fromJson(json);
+  factory ChatMessage.fromJson(Map<String, dynamic> json) => ChatMessage._read(json, null);
+
+  // A page repeats sender IDs and names. Share equal strings within that
+  // response only. No global pool, and a renamed user keeps both spellings.
+  static List<ChatMessage> _page(List<dynamic> rows) {
+    final senders = <String, String>{};
+    return [for (final row in rows) ChatMessage._read(row as Map<String, dynamic>, senders)];
+  }
+
+  static String _share(String value, Map<String, String>? senders) {
+    if (senders == null) return value;
+    return senders[value] ??= value;
+  }
+
+  factory ChatMessage._read(Map<String, dynamic> json, Map<String, String>? senders) {
+    final message = ChatMessage._fromJson(json, senders);
     final more = json['more'];
     if (more is List) {
       message.more = [
@@ -1941,12 +2021,12 @@ class ChatMessage {
     return message;
   }
 
-  factory ChatMessage._fromJson(Map<String, dynamic> json) => ChatMessage(
+  factory ChatMessage._fromJson(Map<String, dynamic> json, Map<String, String>? senders) => ChatMessage(
     sendTag: json['sendTag'] as String?,
     id: json['id'] as String,
     seq: (json['seq'] as num).toInt(),
-    userId: json['userId'] as String,
-    username: json['username'] as String,
+    userId: _share(json['userId'] as String, senders),
+    username: _share(json['username'] as String, senders),
     mine: json['mine'] == true,
     // A file or voice message without words comes with words for apps from before them; they're left out here.
     text: json['textIsFallback'] == true ? '' : json['text'] as String? ?? '',
@@ -2355,7 +2435,7 @@ class ChannelPage {
   factory ChannelPage.fromJson(Map<String, dynamic> json) => ChannelPage(
     name: (json['channel'] as Map<String, dynamic>)['name'] as String,
     kind: (json['channel'] as Map<String, dynamic>)['kind'] as String? ?? 'server',
-    messages: [for (final m in json['messages'] as List) ChatMessage.fromJson(m as Map<String, dynamic>)],
+    messages: ChatMessage._page(json['messages'] as List),
     more: json['more'] == true,
     mark: json['mark'] as String? ?? '',
     typing: [for (final t in json['typing'] as List? ?? []) t as String],

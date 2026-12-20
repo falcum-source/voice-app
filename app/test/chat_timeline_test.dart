@@ -1,6 +1,7 @@
 import 'dart:collection';
 
 import 'package:destinova/api.dart';
+import 'package:destinova/message_history.dart';
 import 'package:destinova/ui/chat_timeline.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -172,6 +173,53 @@ void main() {
       expect(find.byKey(const ValueKey('row:m2002')), findsOneWidget);
     },
   );
+
+  testWidgets('multiple tail updates between frames only reuse the unchanged prefix', (tester) async {
+    final first = List.generate(2050, (i) => message(i + 1));
+    final a = replaceMessageTail(first, 2048, [message(2049), message(2050)]);
+    await tester.pumpWidget(timeline(a));
+    final kept = find.byKey(const ValueKey('row:m2047'));
+    final state = tester.state(kept);
+    final b = replaceMessageTail(a, 2047, [message(2051, minute: 2100)]);
+    final c = replaceMessageTail(b, b.length, [message(2052, minute: 2102)]);
+    await tester.pumpWidget(timeline(c));
+    expect(tester.state(kept), same(state));
+    expect(find.byKey(const ValueKey('row:m2048')), findsNothing);
+    expect(find.byKey(const ValueKey('time:m2051')), findsOneWidget);
+    expect(find.byKey(const ValueKey('row:m2052')), findsOneWidget);
+    expect(tester.state<ChatTimelineState>(find.byType(ChatTimeline)).messageIndex(c, 'm2048'), isNull);
+  });
+
+  testWidgets('UTC midnight, exact time gaps and hidden notices keep calendar boundaries', (tester) async {
+    ChatMessage row(int id, DateTime at, {bool hidden = false}) => ChatMessage(
+      id: 'm$id',
+      seq: id,
+      userId: 'u',
+      username: 'name',
+      mine: false,
+      text: 'message',
+      at: at,
+      kind: hidden ? 'level' : null,
+      deleted: hidden,
+    );
+    final midnight = DateTime.utc(1970);
+    final rows = [
+      row(1, midnight.subtract(const Duration(milliseconds: 1))),
+      row(2, midnight),
+      row(3, midnight.add(chatTimeGap)),
+      row(4, midnight.add(const Duration(hours: 1, milliseconds: 1))),
+      row(5, DateTime.utc(2024, 2, 29, 23, 58), hidden: true),
+      row(6, DateTime.utc(2024, 2, 29, 23, 59)),
+      row(7, DateTime.utc(2024, 3)),
+    ];
+    await tester.pumpWidget(timeline(rows));
+    for (final id in [1, 2, 4, 7]) {
+      expect(find.byKey(ValueKey('time:m$id')), findsOneWidget);
+    }
+    for (final id in [3, 5, 6]) {
+      expect(find.byKey(ValueKey('time:m$id')), findsNothing);
+    }
+  });
 
   testWidgets(
     'timestamps and unread divider follow the right message across pagination',

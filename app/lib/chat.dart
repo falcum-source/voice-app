@@ -12,6 +12,7 @@ import 'chat_places.dart';
 import 'core/core.dart';
 import 'api.dart';
 import 'live.dart';
+import 'message_history.dart';
 import 'message_outbox.dart';
 import 'pictures.dart';
 import 'ui/window_active.dart' show windowActive;
@@ -208,13 +209,10 @@ class ChannelChat extends ChangeNotifier {
       pending--;
     }
     if (keep == 0 && pending == messages.length) return fresh;
-    // Keep a new list for the timeline, copying references in bulk without
-    // packing every old sequence into the native bridge on each refresh.
-    final length = keep + fresh.length + (messages.length - pending);
-    return List<ChatMessage>.filled(length, messages.first, growable: true)
-      ..setRange(0, keep, messages)
-      ..setRange(keep, keep + fresh.length, fresh)
-      ..setRange(keep + fresh.length, length, messages, pending);
+    for (var i = pending; i < messages.length; i++) {
+      fresh.add(messages[i]);
+    }
+    return keep == 0 ? fresh : replaceMessageTail(messages, keep, fresh);
   }
 
   Uint32List? _deliveryOrder(ChatMessage temp, ChatMessage saved) {
@@ -703,7 +701,7 @@ class ChannelChat extends ChangeNotifier {
           outgoingFile: next,
         ),
     ];
-    messages = [...messages, ...batch];
+    messages = replaceMessageTail(messages, messages.length, batch);
     notifyListeners();
     final first = _deliver(temp, replyTo?.id);
     if (batch.length == 1) return first;
@@ -805,7 +803,7 @@ class ChannelChat extends ChangeNotifier {
       if (last >= 0 && identical(messages[last], temp) &&
           (last == 0 || (messages[last - 1].seq > 0 && messages[last - 1].seq < saved.seq))) {
         // Common case: already in order. Avoid packing and sorting all history.
-        messages = List.of(messages)..[last] = saved;
+        messages = replaceMessageTail(messages, last, [saved]);
       } else {
         _replacePending(temp, saved);
       }
