@@ -10,7 +10,7 @@ import 'package:destinova/ui/chat_timeline.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-typedef _Sample = ({int heap, int messages, int bytes});
+typedef _Sample = ({int heap, int messages, int bytes, int users});
 
 Future<_Sample> _sample(HttpClient client) async {
   final uri = (await Service.getInfo()).serverUri;
@@ -29,6 +29,9 @@ Future<_Sample> _sample(HttpClient client) async {
     heap: profile['memoryUsage']['heapUsage'] as int,
     messages: messages['instancesCurrent'] as int,
     bytes: messages['bytesCurrent'] as int,
+    users: classes
+        .where((c) => c['class']['name'] == 'User')
+        .fold<int>(0, (total, c) => total + (c['instancesCurrent'] as int)),
   );
 }
 
@@ -51,6 +54,28 @@ List<ChatMessage> _page(int start) {
     ],
   });
   return ChannelPage.fromJson(jsonDecode(text) as Map<String, dynamic>).messages;
+}
+
+List<User> _members(bool grouped) {
+  final text = jsonEncode({
+    'id': 'g',
+    'name': 'Room',
+    'inviteCode': 'code',
+    'rooms': [],
+    'members': [
+      for (var i = 0; i < 3000; i++)
+        {
+          'id': 'member-$i',
+          'username': 'person$i#0001',
+          'status': i.isEven ? 'offline' : 'online',
+          'roleIds': ['11111111-2222-3333-4444-555555555555', '11111111-2222-3333-4444-55555555555${i % 5}'],
+        },
+    ],
+  });
+  final json = jsonDecode(text) as Map<String, dynamic>;
+  if (grouped) return Group.fromJson(json).members;
+  final rows = json['members'] as List;
+  return List.generate(rows.length, (i) => User.fromJson(rows[i] as Map<String, dynamic>));
 }
 
 void main() {
@@ -98,6 +123,20 @@ void main() {
     }
     await mount(0);
     final closed = await sample();
-    debugPrint('Empty history after unmount. ChatMessage objects ${closed.messages}.');
+    expect(closed.messages, empty.messages, reason: 'the cleared timeline should release the loaded rows');
+    debugPrint('Empty history after clearing. ChatMessage objects ${closed.messages}.');
+
+    // Keep all 3000 users live during sampling. Compare the same decoded
+    // models with independent strings and with the normal group parser.
+    for (final grouped in [false, true]) {
+      final users = _members(grouped);
+      final reading = await sample();
+      expect(users.last.username, 'person2999#0001');
+      expect(users.first.roleIds, hasLength(2));
+      debugPrint(
+        'Member list, grouped $grouped. User objects ${reading.users}, '
+        'live Dart heap delta ${reading.heap - closed.heap} bytes.',
+      );
+    }
   });
 }

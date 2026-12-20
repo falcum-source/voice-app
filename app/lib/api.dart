@@ -53,6 +53,13 @@ class ApiException implements Exception {
   String toString() => message;
 }
 
+// One pool per decoded page. Share repeated values without retaining
+// the response, interning user data globally or sharing mutable lists.
+String _sharedText(String value, Map<String, String>? pool) {
+  if (pool == null) return value;
+  return pool[value] ??= value;
+}
+
 class User {
   User(
     this.id,
@@ -146,16 +153,18 @@ class User {
 
   /// In a server's member list: the roles they have there.
   final List<String> roleIds;
-  factory User.fromJson(Map<String, dynamic> json) => User(
+  factory User.fromJson(Map<String, dynamic> json) => User._read(json, null);
+
+  factory User._read(Map<String, dynamic> json, Map<String, String>? pool) => User(
     json['id'] as String,
     json['username'] as String,
     displayName: _learnName(json),
     email: json['email'] as String?,
     roleIds: switch (json['roleIds'] as List?) {
       null || [] => const [],
-      final List ids => [for (final r in ids) r as String],
+      final List ids => [for (final r in ids) _sharedText(r as String, pool)],
     },
-    status: json['status'] as String?,
+    status: json['status'] == null ? null : _sharedText(json['status'] as String, pool),
     mutedUntil: json['mutedUntil'] is num
         ? DateTime.fromMillisecondsSinceEpoch((json['mutedUntil'] as num).toInt())
         : null,
@@ -484,7 +493,10 @@ class CustomStatus {
 
 /// The name people see: the display name they chose (the server sends it with everyone it names), else their username
 /// without the # and 4 numbers people add them by ("ana" for "ana#4821").
-String shownName(String username) => _displayNames[username] ?? handleName(username);
+String shownName(String username) => displayNameOf(username) ?? handleName(username);
+
+/// The latest display name, without applying the fallback to the handle.
+String? displayNameOf(String username) => _displayNames[username];
 
 /// A username without its # and 4 numbers ("ana" for "ana#4821"): what @mentions use.
 String handleName(String username) => username.replaceAll(_tag, '');
@@ -1713,8 +1725,11 @@ class Group {
 
   /// Who created the server: its owner, the only one who can manage it.
   final String ownerId;
-  static List<User> _members(Map<String, dynamic> json) =>
-      [for (final m in json['members'] as List) User.fromJson(m as Map<String, dynamic>)];
+  static List<User> _members(Map<String, dynamic> json) {
+    final rows = json['members'] as List;
+    final pool = <String, String>{};
+    return List.generate(rows.length, (i) => User._read(rows[i] as Map<String, dynamic>, pool));
+  }
 
   factory Group.fromJson(Map<String, dynamic> json) => Group._fromJson(json, _members(json));
 
@@ -1996,12 +2011,7 @@ class ChatMessage {
   // response only. No global pool, and a renamed user keeps both spellings.
   static List<ChatMessage> _page(List<dynamic> rows) {
     final senders = <String, String>{};
-    return [for (final row in rows) ChatMessage._read(row as Map<String, dynamic>, senders)];
-  }
-
-  static String _share(String value, Map<String, String>? senders) {
-    if (senders == null) return value;
-    return senders[value] ??= value;
+    return List.generate(rows.length, (i) => ChatMessage._read(rows[i] as Map<String, dynamic>, senders));
   }
 
   factory ChatMessage._read(Map<String, dynamic> json, Map<String, String>? senders) {
@@ -2025,8 +2035,8 @@ class ChatMessage {
     sendTag: json['sendTag'] as String?,
     id: json['id'] as String,
     seq: (json['seq'] as num).toInt(),
-    userId: _share(json['userId'] as String, senders),
-    username: _share(json['username'] as String, senders),
+    userId: _sharedText(json['userId'] as String, senders),
+    username: _sharedText(json['username'] as String, senders),
     mine: json['mine'] == true,
     // A file or voice message without words comes with words for apps from before them; they're left out here.
     text: json['textIsFallback'] == true ? '' : json['text'] as String? ?? '',

@@ -23,19 +23,26 @@ typedef _Names = ({User user, String username, String handle, String name, Strin
 final _members = Expando<({int turn, List<_Names> names})>();
 
 Iterable<_Names> _names(Iterable<User> people, Group? group) {
+  final directory = group != null && identical(people, group.members);
   _Names prepare(User user) {
-    final nickname = group?.nicknameOf(user.username)?.toLowerCase();
+    final nickname = (directory ? user.nickname : group?.nicknameOf(user.username))?.toLowerCase();
+    // In the usual case the handle, display name and sort key are the
+    // same text. Strip the tag and normalize it just once per person.
+    final handle = user.handle.toLowerCase();
+    final display = displayNameOf(user.username);
+    final shown = display?.toLowerCase() ?? handle;
+    final own = user.displayName;
     return (
       user: user,
       username: user.username.toLowerCase(),
-      handle: user.handle.toLowerCase(),
-      name: user.name.toLowerCase(),
+      handle: handle,
+      name: own == null || own == display ? shown : own.toLowerCase(),
       nickname: nickname,
-      order: nickname ?? shownName(user.username).toLowerCase(),
+      order: nickname ?? shown,
     );
   }
 
-  if (group == null || !identical(people, group.members)) return people.map(prepare);
+  if (!directory) return people.map(prepare);
   final cached = _members[group];
   if (cached != null && cached.turn == namesTurn) return cached.names;
   final names = people.map(prepare).toList(growable: false);
@@ -45,11 +52,11 @@ Iterable<_Names> _names(Iterable<User> people, Group? group) {
 
 typedef _Match = ({User user, bool prefix, int? rank, String name});
 
-int _compare(_Match a, _Match b) {
-  if ((a.rank == null) != (b.rank == null)) return a.rank == null ? 1 : -1;
-  if (a.prefix != b.prefix) return a.prefix ? -1 : 1;
-  if (a.rank != b.rank) return a.rank!.compareTo(b.rank!);
-  return a.name.compareTo(b.name);
+int _compare(bool prefix, int? rank, String name, _Match b) {
+  if ((rank == null) != (b.rank == null)) return rank == null ? 1 : -1;
+  if (prefix != b.prefix) return prefix ? -1 : 1;
+  if (rank != b.rank) return rank!.compareTo(b.rank!);
+  return name.compareTo(b.name);
 }
 
 /// Keep just the six visible people. Roles and group pings go after active
@@ -82,19 +89,13 @@ List<Object> mentionSuggestions({
         continue;
       }
     }
-    final candidate = (
-      user: person.user,
-      prefix: prefix,
-      rank: rank,
-      name: person.order,
-    );
     var at = best.length;
-    while (at > 0 && _compare(candidate, best[at - 1]) < 0) {
+    while (at > 0 && _compare(prefix, rank, person.order, best[at - 1]) < 0) {
       at--;
     }
     if (at == limit) continue;
     if (best.length == limit) best.removeLast();
-    best.insert(at, candidate);
+    best.insert(at, (user: person.user, prefix: prefix, rank: rank, name: person.order));
   }
   final result = <Object>[
     for (final match in best)

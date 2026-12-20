@@ -100,6 +100,31 @@ void main() {
     },
   );
 
+  testWidgets('moving and clearing unread on the first keystroke keep both sides of the divider', (tester) async {
+    final history = _History(List.generate(20000, (i) => message(i + 1)));
+    final first = history[19998];
+    final moved = history.last;
+    await tester.pumpWidget(timeline(history, first: first));
+    final above = find.byKey(const ValueKey('row:m19998'));
+    final below = find.byKey(const ValueKey('row:m20000'));
+    final a = tester.state(above), b = tester.state(below);
+    expect(find.byKey(divider), findsOneWidget);
+    history.reads = 0;
+    await tester.pumpWidget(timeline(history, first: moved));
+    expect(history.reads, lessThan(100));
+    expect(tester.state(above), same(a));
+    expect(tester.state(below), same(b));
+    expect(tester.getTopLeft(find.byKey(divider)).dy, lessThan(tester.getTopLeft(below).dy));
+    history.reads = 0;
+    await tester.pumpWidget(timeline(history));
+    expect(history.reads, lessThan(100));
+    expect(find.byKey(divider), findsNothing);
+    expect(tester.state(above), same(a));
+    expect(tester.state(below), same(b));
+    await tester.pumpWidget(timeline(history, first: message(20000)));
+    expect(find.byKey(divider), findsNothing, reason: 'an old object with the same ID is not in this history');
+  });
+
   testWidgets('selection reuses row positions and rejects stale or local IDs', (tester) async {
     final history = _History(List.generate(20000, (i) => message(i + 1)));
     history.last.localId = 'outgoing';

@@ -5,6 +5,7 @@ import 'package:destinova/api.dart';
 import 'package:destinova/chat.dart';
 import 'package:destinova/live.dart';
 import 'package:destinova/main.dart';
+import 'package:destinova/message_history.dart';
 import 'package:destinova/message_matches.dart';
 import 'package:destinova/pictures.dart';
 import 'package:destinova/ui/video_view.dart';
@@ -624,6 +625,31 @@ void main() {
       await tester.pump(const Duration(seconds: 1));
     },
   );
+
+  test('a long chat shares old rows across a burst, live acknowledgments and an out-of-order POST', () async {
+    api.messagePage = _page([for (var i = 1; i <= 5000; i++) _message(i)]);
+    await watch.refresh();
+    final pending = [for (var i = 0; i < 5; i++) chat.send('same')];
+    final before = chat.messages;
+    final keys = before.skip(5000).map((m) => m.rowId).toList();
+    ChatMessage result(int i) => saved(5001 + i, 'same', tag: api.posts[i].tag);
+    api.posts[0].result.complete(result(0));
+    await pending[0];
+    expect(sharedMessagePrefix(before, chat.messages), greaterThan(4800));
+    expect(chat.messages.skip(5000).map((m) => m.rowId), keys);
+    api.messagePage = _page([_message(5000), result(0), result(1), result(2)], more: true);
+    await watch.refresh();
+    expect(sharedMessagePrefix(before, chat.messages), greaterThan(4800));
+    expect(chat.messages.skip(5000).map((m) => m.pending), [false, false, false, true, true]);
+    for (final i in [2, 1, 4, 3]) {
+      api.posts[i].result.complete(result(i));
+      await pending[i];
+    }
+    expect(chat.messages.length, 5005);
+    expect(chat.messages.skip(5000).map((m) => m.rowId), keys);
+    expect(chat.messages.skip(5000).map((m) => m.seq), [5001, 5002, 5003, 5004, 5005]);
+    expect(before.skip(5000).every((m) => m.pending), isTrue);
+  });
 
   test('live confirmation matches identical sends independently, even if the POST fails later', () async {
     api.messagePage = _page([], read: 0);
