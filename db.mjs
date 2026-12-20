@@ -642,6 +642,10 @@ export function openDatabase(dataDir) {
     db.exec('ALTER TABLE messages ADD COLUMN pinned_at INTEGER');
     db.exec('ALTER TABLE messages ADD COLUMN pinned_by TEXT');
   }
+  // Ordinary messages need no entry. Both opening pins and checking the
+  // channel limit should be proportional to the number of active pins.
+  db.exec(`CREATE INDEX IF NOT EXISTS messages_by_pin ON messages(channel_id, pinned_at DESC)
+    WHERE pinned_at IS NOT NULL AND deleted = 0`);
   // A nickname someone goes by in one server (shown there instead of their display name); NULL: none.
   if (!db.prepare('PRAGMA table_info(members)').all().some(c => c.name === 'nickname')) {
     db.exec('ALTER TABLE members ADD COLUMN nickname TEXT');

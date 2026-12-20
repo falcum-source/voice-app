@@ -2153,7 +2153,11 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
   app.post('/api/logout', auth, route(req => { q.deleteSession.run(req.tokenHash); pieces.discard(req); }));
   // `settings`: the app's settings that follow you to every device (see PUT /api/me/settings).
   const settingsOf = userId => {
-    try { return JSON.parse(q.settingsOf.get(userId)?.settings ?? '{}') ?? {}; } catch { return {}; }
+    try {
+      const settings = JSON.parse(q.settingsOf.get(userId)?.settings ?? '{}') ?? {};
+      delete settings.appearance; // Older accounts may still have a saved look.
+      return settings;
+    } catch { return {}; }
   };
   app.get('/api/me', auth, route(req => ({ user: publicUser(req.user), admin: moderation.isAdmin(req.user),
     owner: moderation.isOwner(req.user), features: features.on(req.user),
@@ -2169,6 +2173,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
       }
       settings = { ...settingsOf(req.user.id), ...Object.fromEntries(changed.map(k => [k, settings[k]])) };
     }
+    delete settings.appearance; // Older clients still send device preferences.
     const json = JSON.stringify(settings);
     if (json.length > 32768) fail(413, 'Those settings are too big.');
     const before = q.settingsOf.get(req.user.id)?.settings;
@@ -3603,9 +3608,9 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     const plain = String(words ?? '').replace(/<:([A-Za-z0-9_]{2,32}):[A-Za-z0-9-]{8,64}>/g, ':$1:')
       .replace(/(\*\*|__|~~|\|\||`)/g, '').replace(/^>>>\s*/gm, '').replace(/\s+/g, ' ').trim();
     const body = (media && (enc || !plain || isLoneGifLink(plain)) ? media : enc ? '' : notificationPreview(plain)) || 'New message';
-    // iOS can hide the subtitle of a communication notification.
+    // iOS can hide the subtitle of a communication notification: a server's message names the server in its title.
     const name = seenName(sender.username);
-    const title = group.kind === 'dm' ? name : group.kind === 'server' ? 'Server · ' + name : 'Group chat · ' + name;
+    const title = group.kind === 'dm' ? name : group.kind === 'server' ? group.name + ' · ' + name : 'Group chat · ' + name;
     // Who sent it, for the iPhone to show their picture (`p`) with the app's logo in its corner.
     const from = { u: sender.username, p: pushPicture(sender.username) };
     if (group.kind !== 'server') {
@@ -3626,7 +3631,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     push.tell((pinged ?? []).map(id => ({
       userId: id, channelId: channel.id, messageId, kind: tagged.has(id) ? 'mention' : 'reply',
       title: tagged.has(id) ? name + ' tagged you in ' + group.name : title, body, target: `group:${group.id}`, groupId: group.id,
-      subtitle: tagged.has(id) ? undefined : group.name + ' · #' + channel.name, from,
+      subtitle: tagged.has(id) ? undefined : '#' + channel.name, from,
     })));
   }
   // Chats someone read (or wrote in) on the device signed in as [session]: their pushes leave Notification Centre on
