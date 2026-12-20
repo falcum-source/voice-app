@@ -6,8 +6,7 @@
 // trial is over). Nobody else is held to it: everyone keeps every style as before.
 //
 // Launching it for everyone: an admin's switch (Settings → Admins → Shop; stored on the server, see createShopLaunch)
-// or SHOP_EVERYONE=1, either one. The launch time is recorded. The testers (every account from before Destinova went
-// public on the App Store, PUBLIC_LAUNCH in app.mjs, or before the launch if that's earlier; see isTester in
+// or SHOP_EVERYONE=1, either one. The launch time is recorded. Testers (see isTester in
 // moderation.mjs) keep every style the shop had at the launch, and 1440p; everyone else gets the 7-day trial (from when
 // their account was made, or from the launch if they joined before it) and then buys. Styles added after the launch are
 // for sale to testers too.
@@ -15,11 +14,11 @@
 //
 // Paying: on the iPhone through Apple's in-app purchases (see apple-store.mjs; each item has an App Store product id,
 // appleProductId). Where the shop is in test mode (the test site), other apps can make pretend purchases (the item is
-// given, no money changes hands). Stripe (Windows, Android, website) comes next and records its purchases the same
+// given, no money changes hands). Stripe Checkout (Windows and website) records purchases the same
 // way, with its own `source`.
 //
 // Beta testers' thank-you (the 'beta-claims' feature switch, features.mjs; betaOn): each of the app's testers (isTester:
-// accounts from before Destinova went public; never the app review accounts) gets BETA_CLAIMS free cards to claim whenever
+// never the app review accounts) gets BETA_CLAIMS free cards to claim whenever
 // they like, one card of their choice each, kept for good: any card they can't use yet, out or paid or not out yet
 // (hidden, from batches not released, added later too). They see every card for it, unreleased ones included; nobody
 // else does. Cards the owner marks 'beta' (card-catalog.mjs) are for them only, free to claim without a claim. A claimed
@@ -29,6 +28,9 @@
 // The membership also takes "Powered by Destinova" off what the iPhone streams and records (noWatermark). Admins can
 // give someone a membership without payment (Settings → Admins → Memberships; source 'gift'), which works everywhere,
 // shop or not: it's the same as a paid one.
+import { playBilling } from './google-play.mjs';
+import { paypalRoutes } from './paypal.mjs';
+import { stripeRoutes } from './stripe.mjs';
 import { verifyAppleJws, APPLE_ROOT } from './apple-store.mjs';
 import { createCatalog, catalogRoutes, SEED_VIEW, UNLOCKED_BY, PRICES, inWindow } from './card-catalog.mjs';
 
@@ -76,7 +78,7 @@ export function styleAllowed(style, allowed, view = SEED_VIEW) {
 
 /**
  * Whether the shop is launched for everyone: the admins' switch (kept in server_keys as 'shop_launch') or
- * SHOP_EVERYONE=1 ([envEveryone]). Each launch records when (`at`; accounts from before it are testers) and which styles
+ * SHOP_EVERYONE=1 ([envEveryone]). Each launch records when (`at`) and which styles
  * the shop had then (`styles`: what testers keep). Started with SHOP_EVERYONE=1 and no launch recorded, it records one.
  * Read from the database each time, so every server process on the same data agrees.
  */
@@ -124,7 +126,7 @@ export function createShopLaunch({ db, now, envEveryone = false, catalog = creat
   };
 }
 
-export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester, enabled = false, everyone = false, testMode = false,
+export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester, enabled = false, everyone = false, testMode = false, stripe = null, paypal = null, play = null,
   isReviewer = () => false, review = false, betaOn = () => false, appleBundleId = 'com.destinovacall.app', appleRoot = APPLE_ROOT,
   launch = createShopLaunch({ db, now, envEveryone: everyone }), countTesters = () => null, catalog = launch.catalog ?? createCatalog({ db, now }) }) {
   db.exec(`CREATE TABLE IF NOT EXISTS shop_items (
@@ -244,7 +246,7 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
     if (!shown(user)) return null;
     const p = q.preview.get(user.id) ?? {};
     const preview = isAdmin(user) && (p.shop_preview === 'trial' || p.shop_preview === 'expired') ? p.shop_preview : null;
-    // Testers (everyone from before Destinova went public, or before the shop's launch) keep everything (once launched:
+    // Testers keep everything (once launched:
     // every style the shop had then), unless an admin looks as someone new.
     const tester = !preview && isTester(user);
     const everyone = launch.on();
@@ -355,6 +357,9 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
     return {
       shown: true,
       test: testMode,
+      ...(google && !isReviewer(user) && !user.email.endsWith('@guest.test') && { playAccount: google.register(user.id) }),
+      ...(paypal && !isReviewer(user) && { paypal: true, paypalTest: paypal.test }),
+      ...(stripe && !isReviewer(user) && { stripe: true, stripeTest: stripe.test }),
       admin: isAdmin(user),
       owner: isOwnerNow(user),
       preview: s?.preview ?? null,
@@ -363,7 +368,7 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
       status: !s || s.tester ? 'open' : inTrial(s) ? 'trial' : s.memberUntil ? 'member' : 'basic',
       tester: !s || s.tester,
       trialUntil: s && !s.tester ? s.trialUntil : null,
-      memberUntil: s?.memberUntil ?? null,
+      memberUntil: s?.memberUntil ?? (isMember(user) ? q.member.get(user.id).until : null),
       stream1440: allOpen(s) || Boolean(s.memberUntil),
       noWatermark: noWatermark(user),
       prices: { style: v.prices.style, bundle: v.prices.bundle, membership: PRICES.membership },
@@ -434,7 +439,7 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
 
   // ---------- Apple ----------
   // Every style and bundle the catalog has (in the shop now or not: a purchase Apple took money for is honoured).
-  const appleItem = productId => {
+  const storeItem = productId => {
     if (productId === appleProductId('membership')) return { kind: 'membership', item: 'member' };
     const v = catalog.view();
     const style = v.ids.find(id => !v.free(id) && appleProductId('style', id) === productId);
@@ -442,6 +447,14 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
     const bundle = v.bundles.find(b => appleProductId('bundle', b.id) === productId);
     return bundle ? { kind: 'bundle', item: bundle.id } : null;
   };
+
+  const google = play && playBilling({ db, play, now, fail, q, itemFor: storeItem, isAdmin, testMode });
+  // An old renewal or refund can arrive after a newer transaction for the same subscription.
+  db.exec(`CREATE TABLE IF NOT EXISTS apple_renewals (
+    source TEXT, ref TEXT, payment TEXT NOT NULL, until INTEGER NOT NULL,
+    PRIMARY KEY (source, ref)) WITHOUT ROWID`);
+  const latest = db.prepare('SELECT payment, until FROM apple_renewals WHERE source=? AND ref=?');
+  const remember = db.prepare('INSERT OR REPLACE INTO apple_renewals VALUES (?,?,?,?)');
 
   /**
    * Records one App Store transaction (the payload of its JWS) for [userId] (null: whoever it was recorded for
@@ -451,7 +464,7 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
   function applyApple(tx, userId = null) {
     if (tx.bundleId !== appleBundleId) fail(400, 'That purchase is for another app.');
     if (tx.environment !== 'Production' && tx.environment !== 'Sandbox') fail(400, 'That purchase can\'t be used.');
-    const what = appleItem(tx.productId);
+    const what = storeItem(tx.productId);
     if (!what) return false;
     const source = tx.environment === 'Sandbox' ? 'apple-sandbox' : 'apple';
     const ref = String(tx.originalTransactionId ?? tx.transactionId ?? '');
@@ -460,13 +473,16 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
     const before = q.byRef.get(source, ref);
     // Bought for another account (the purchase names the account it was for): not yours to use.
     if (userId && token && token !== userId) return false;
-    const owner = before?.user_id ?? userId ?? (token && q.userExists.get(token) ? token : null);
+    if (before && ((userId && userId !== before.user_id) || (token && token !== before.user_id))) return false;
+    const owner = before?.user_id ?? (token && q.userExists.get(token) ? token : null);
     if (!owner) return false;
     // A refunded purchase stays refunded: its receipt from before the refund (which says nothing of it) doesn't bring
     // it back. A membership is noted by the payment refunded, as later payments share its original id.
     const refundKey = what.kind === 'membership' ? `${ref}:${tx.transactionId ?? ''}` : ref;
+    const renewal = what.kind === 'membership' && latest.get(source, ref);
     if (tx.revocationDate) {
       q.noteRefund.run(source, refundKey, now());
+      if (renewal && renewal.payment !== String(tx.transactionId)) return false;
       if (before) q.remove.run(before.id);
       return Boolean(before);
     }
@@ -478,11 +494,15 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
       if (!buyer || !(isAdmin(buyer) || isReviewer(buyer))) return false;
     }
     const until = what.kind === 'membership' ? Number(tx.expiresDate) || null : null;
-    if (what.kind === 'membership' && !until) return false;
+    if (what.kind === 'membership') {
+      if (!Number.isSafeInteger(until) || !tx.transactionId) return false;
+      if (until < Math.max(before?.until ?? 0, renewal?.until ?? 0)) return true;
+      remember.run(source, ref, String(tx.transactionId), until);
+    }
     if (before) {
       if (until && until !== before.until) q.setUntil.run(until, before.id);
     } else {
-      q.addRef.run(owner, what.kind, what.item, source, now(), until, ref);
+      q.addRef.run(owner, what.kind, what.item, source, Number(tx.purchaseDate) || now(), until, ref);
     }
     return true;
   }
@@ -495,7 +515,7 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
     }
   };
 
-  function routes(app, { auth, route, limiter }) {
+  function routes(app, { auth, route, limiter, transaction }) {
     const shopUser = req => {
       if (!shown(req.user)) fail(404, 'Not found.');
       return req.user;
@@ -528,6 +548,42 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
       if (!standing(user)?.claimed.has(id)) q.add.run(user.id, 'claim', id, 'free', now(), null);
       return shape(user);
     }));
+    const checkout = (source, config) => ({
+      config, db, now, fail, auth, limit, route, limiter,
+      quote(req) {
+        const user = shopUser(req);
+        if (isReviewer(user) || user.email.endsWith('@guest.test')) fail(403, 'Use a personal account to buy.');
+        const { kind, item, price, styles } = req.body;
+        const shop = shape(user);
+        if (kind === 'membership' && !isMember(user) && price === shop.membership.price)
+          return { kind, item: 'member', price, name: '30 days of membership' };
+        if (kind === 'style' && shop.styles.some(s => s.id === item && s.state === 'for-sale' && s.price === price))
+          return { kind, item, price, name: 'Card style · ' + item };
+        if (kind === 'bundle') {
+          const b = shop.bundles.find(b => b.id === item && !b.owned && b.price === price);
+          const matches = list => JSON.stringify(list) === JSON.stringify(styles);
+          if (b && matches(b.styles)) return { kind, item, price, name: b.name,
+            styles: at => matches(catalog.view().bundleStyles(item, at)) };
+        }
+        fail(409, 'This offer has changed or is already yours. Reopen the shop.');
+      },
+      grant(order, ref) {
+        transaction(() => {
+          if (q.refunded.get(source, ref) || q.byRef.get(source, ref)) return;
+          const until = order.kind === 'membership' ? Math.max(now(), q.member.get(order.user_id)?.until ?? 0) + MEMBERSHIP_MS : null;
+          q.addRef.run(order.user_id, order.kind, order.item, source, order.started, until, ref);
+        });
+      },
+      refund(ref) {
+        transaction(() => {
+          q.noteRefund.run(source, ref, now());
+          const row = q.byRef.get(source, ref);
+          if (row) q.remove.run(row.id);
+        });
+      },
+    });
+    if (stripe) stripeRoutes(app, checkout('stripe', stripe));
+    if (paypal) paypalRoutes(app, checkout('paypal', paypal));
     // A pretend purchase (test mode only): the style, bundle or a month of membership is given; no money is taken.
     app.post('/api/shop/test-buy', auth, limit, route(req => {
       const user = shopUser(req);
@@ -559,13 +615,19 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
       db.prepare("DELETE FROM shop_items WHERE user_id = ? AND source IN ('beta-claim', 'beta-free')").run(user.id);
       return shape(user);
     }));
+    app.post('/api/shop/play', auth, limit, route(async req => {
+      const user = shopUser(req);
+      if (!google || isReviewer(user) || user.email.endsWith('@guest.test')) fail(403, 'Google Play is unavailable.');
+      await google.sync(req.body.token, req.body.subscription === true, user.id);
+      return shape(user);
+    }));
     // Purchases (and restored ones) from the iPhone app: the JWS StoreKit gave for each.
     app.post('/api/shop/apple', auth, limit, route(req => {
       const user = shopUser(req);
       const list = req.body?.transactions;
       if (!Array.isArray(list) || list.length === 0 || list.length > 100) fail(400, 'Bad request.');
-      for (const jws of list) applyApple(verifyApple(jws), user.id);
-      return shape(user);
+      const recorded = list.map(jws => applyApple(verifyApple(jws), user.id));
+      return { ...shape(user), recorded: recorded.every(Boolean) };
     }));
     // Apple's own notices (App Store Server Notifications V2): renewals, refunds, expiries. Set as the server URL
     // for this app in App Store Connect (App Information), for production and sandbox.

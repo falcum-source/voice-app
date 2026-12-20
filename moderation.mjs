@@ -182,10 +182,10 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
       WHEN badges IS NULL OR badges = '' THEN 'developer' ELSE badges || ',developer' END WHERE id = ?`),
     removeDeveloper: db.prepare('UPDATE users SET developer = 0 WHERE id = ?'),
   };
-  // The app's testers: everyone whose account is from before Destinova went public (testersBefore; not guests or the
+  // The app's testers: everyone who joined before enrollment closed (testersBefore; not guests or the
   // app review accounts), and whoever an admin adds. users.app_tester: 1 added by an admin, -1 taken off by one, 0 as
   // their account's age says.
-  // testersBefore is a time, or a function giving it (it moves to the shop's launch once it's launched; see app.mjs).
+  // testersBefore is a time, or a function giving the current enrollment cutoff (see features.mjs).
   const testersCutoff = () => (typeof testersBefore === 'function' ? testersBefore() : testersBefore);
   const isTester = user => user?.app_tester === 1 || (user?.app_tester === 0 && user.created_at < testersCutoff()
     && !/(\.invalid|@guest\.test)$/i.test(String(user.email ?? '')));

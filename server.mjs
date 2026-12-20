@@ -4,6 +4,9 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { googlePlay } from './google-play.mjs';
+import { paypalConfig } from './paypal.mjs';
+import { stripeConfig } from './stripe.mjs';
 import { fileURLToPath } from 'node:url';
 import { createGifs } from './gifs.mjs';
 import { createCops } from './cops.mjs';
@@ -89,9 +92,6 @@ const app = createApp({
   legal: { name: env.LEGAL_NAME?.trim(), address: env.LEGAL_ADDRESS?.trim(), number: env.LEGAL_NUMBER?.trim(), email: env.LEGAL_EMAIL?.trim() },
   adminEmails: (env.ADMIN_EMAILS ?? '').split(',').map(e => e.trim().toLowerCase()).filter(Boolean),
   trustProxy: env.TRUST_PROXY === '1',
-  // Everyone with an account from before Destinova went public is one of the app's testers (see moderation.mjs and
-  // PUBLIC_LAUNCH in app.mjs); TESTERS_BEFORE (a date, like 2027-02-01T00:00+01:00) sets another moment.
-  ...(env.TESTERS_BEFORE?.trim() && { testersBefore: Date.parse(env.TESTERS_BEFORE.trim()) }),
   // On the test site: the live site's address, so people can sign in there with their live account (see app.mjs).
   accountsFrom: env.ACCOUNTS_FROM?.trim() || null,
   // Join as a guest: on for the test site (it has ACCOUNTS_FROM) unless GUESTS=0; GUESTS=1 turns it on anywhere.
@@ -148,6 +148,9 @@ const app = createApp({
     enabled: env.SHOP?.trim() !== '0',
     everyone: env.SHOP_EVERYONE?.trim() === '1',
     review: false,
+    stripe: stripeConfig(env),
+    paypal: paypalConfig(env),
+    play: googlePlay(env),
     testMode: env.SHOP_TEST?.trim() ? env.SHOP_TEST.trim() === '1' : Boolean(env.ACCOUNTS_FROM?.trim()),
   },
 });
