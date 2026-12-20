@@ -238,8 +238,7 @@ class DmList extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final dms = state.dms;
-    final pinned = state.pinnedDmChats;
-    final rest = pinned.isEmpty ? dms : dms.where((d) => !state.isDmPinned(d)).toList();
+    final (pinned, rest) = state.dmSections;
     return RefreshIndicator(
       onRefresh: state.loadDms,
       child: ListView(

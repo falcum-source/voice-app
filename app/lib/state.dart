@@ -914,6 +914,13 @@ class AppState extends ChangeNotifier {
   /// The pinned conversations you're still in, newest pin first.
   List<DmChat> get pinnedDmChats => [for (final id in pinnedDms) ?dms.where((d) => d.id == id).firstOrNull];
 
+  /// Shared display order for the DM list and unread bubbles.
+  (List<DmChat>, List<DmChat>) get dmSections {
+    final pinned = pinnedDmChats;
+    final rest = pinned.isEmpty ? dms : dms.where((d) => !isDmPinned(d)).toList();
+    return (pinned, rest);
+  }
+
   Set<String> _hiddenStreaks = {};
 
   bool isStreakHidden(DmChat dm) => _hiddenStreaks.contains(dm.id);
