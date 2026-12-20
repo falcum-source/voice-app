@@ -99,6 +99,9 @@ test('purchases from the iPhone, a renewal, a refund, and a purchase made for an
   assert.equal((await notice(member({ transactionId: '3002', expiresDate: month + 30 * 864e5 }))).status, 200);
   shop = (await call('GET', '/api/shop', t)).body;
   assert.equal(shop.memberUntil, month + 30 * 864e5);
+  await notice(member());
+  await notice(member({ revocationDate: Date.now() }));
+  assert.equal((await call('GET', '/api/shop', t)).body.memberUntil, month + 30 * 864e5);
   await notice(member({ transactionId: '3002', revocationDate: Date.now() }));
   shop = (await call('GET', '/api/shop', t)).body;
   assert.equal(shop.status, 'basic');

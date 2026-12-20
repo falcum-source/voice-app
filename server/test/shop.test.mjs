@@ -233,3 +233,50 @@ test('Stripe Checkout binds paid sessions to the server quote, applies once and 
   assert.equal(await send(session), 200);
   assert.equal((await shop()).memberUntil, until);
 });
+
+test('Play checks account, product, payment and test status before acknowledging and restoring', async () => {
+  const calls = [];
+  let data;
+  const play = {
+    get: async () => data,
+    acknowledge: async (...args) => calls.push(args),
+  };
+  const { call, signUp } = await start({ enabled: true, everyone: true, play });
+  const a = await signUp('buyer@example.com', 'buyer');
+  const b = await signUp('second@example.com', 'second');
+  const read = async () => (await call('GET', '/api/shop', a.token)).body;
+  const submit = (subscription = false, token = a.token) =>
+    call('POST', '/api/shop/play', token, { subscription, token: subscription ? 'subscription' : 'product' });
+  const account = (await read()).playAccount;
+  assert.match(account, /^[a-f0-9]{64}$/);
+  data = { obfuscatedExternalAccountId: account, productLineItem: [{ productId: 'style_holo' }],
+    purchaseStateContext: { purchaseState: 'PENDING' }, acknowledgementState: 'ACKNOWLEDGEMENT_STATE_PENDING' };
+  assert.equal((await submit()).status, 409);
+  data.purchaseStateContext.purchaseState = 'PURCHASED';
+  assert.equal((await submit(false, b.token)).status, 403);
+  data.testPurchaseContext = {};
+  assert.equal((await submit()).status, 403);
+  delete data.testPurchaseContext;
+  assert.equal(calls.length, 0);
+  assert.equal((await submit()).status, 200);
+  assert.deepEqual(calls, [['product', false, 'style_holo']]);
+  data.acknowledgementState = 'ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED';
+  assert.equal((await submit()).status, 200);
+  assert.equal(calls.length, 1);
+  const own = async () => (await read()).styles.find(s => s.id === 'holo').state;
+  assert.equal(await own(), 'owned');
+  data.purchaseStateContext.purchaseState = 'CANCELLED';
+  await submit();
+  assert.equal(await own(), 'for-sale');
+  const until = Date.now() + 30 * 864e5;
+  data = { externalAccountIdentifiers: { obfuscatedExternalAccountId: account },
+    subscriptionState: 'SUBSCRIPTION_STATE_ACTIVE', acknowledgementState: 'ACKNOWLEDGEMENT_STATE_PENDING',
+    lineItems: [{ productId: 'member_monthly', expiryTime: new Date(until).toISOString() }] };
+  assert.equal((await submit(true)).body.memberUntil, until);
+  assert.deepEqual(calls.at(-1), ['subscription', true, 'member_monthly']);
+  data.subscriptionState = 'SUBSCRIPTION_STATE_CANCELED';
+  assert.equal((await submit(true)).body.memberUntil, until);
+  data.subscriptionState = 'SUBSCRIPTION_STATE_ON_HOLD';
+  await submit(true);
+  assert.equal((await read()).memberUntil, null);
+});

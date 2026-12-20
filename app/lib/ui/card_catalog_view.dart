@@ -10,7 +10,7 @@ import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
-import '../apple_store.dart';
+import '../mobile_store.dart';
 import '../main.dart' show AppScope;
 import 'beta_cards_view.dart' show CardOnMyProfile;
 import 'card_styles.dart';
@@ -72,8 +72,8 @@ class _CardCatalogScreenState extends State<CardCatalogScreen> {
   String filter = 'all';
   String search = '';
 
-  /// The App Store products found (on the iPhone); null when not asked.
-  Set<String>? appleFound;
+  /// The products found in the phone store; null when not asked.
+  Set<String>? storeFound;
 
   Api get _api => AppScope.of(context).api;
 
@@ -111,18 +111,18 @@ class _CardCatalogScreenState extends State<CardCatalogScreen> {
         data = json;
         error = null;
       });
-      unawaited(_askApple());
+      unawaited(_askStore());
     } catch (e) {
       if (mounted) setState(() => error = e);
     }
   }
 
-  Future<void> _askApple() async {
-    if (!AppleStore.available) return;
+  Future<void> _askStore() async {
+    if (!MobileStore.available) return;
     final ids = {for (final s in _styles) ?s['apple'] as String?, for (final b in _bundles) ?b['apple'] as String?};
     try {
-      final found = await AppleStore.prices(ids);
-      if (mounted) setState(() => appleFound = found.keys.toSet());
+      final found = await MobileStore.prices(ids);
+      if (mounted) setState(() => storeFound = found.keys.toSet());
     } catch (_) {}
   }
 
@@ -461,9 +461,9 @@ class _CardCatalogScreenState extends State<CardCatalogScreen> {
     );
   }
 
-  /// The App Store product the owner makes for a paid item, and whether the iPhone can sell it yet.
-  Widget _appleProduct(String product, {required bool bundle}) {
-    final found = appleFound;
+  /// The product ID shared by both phone stores and its availability on this device.
+  Widget _storeProduct(String product, {required bool bundle}) {
+    final found = storeFound;
     return Container(
       margin: const EdgeInsets.only(top: 12),
       padding: const EdgeInsets.all(10),
@@ -473,7 +473,7 @@ class _CardCatalogScreenState extends State<CardCatalogScreen> {
         children: [
           Row(
             children: [
-              const Icon(Icons.apple, size: 18),
+              const Icon(Icons.shopping_bag_outlined, size: 18),
               const SizedBox(width: 6),
               Expanded(
                 child: SelectableText(product, style: const TextStyle(fontFamily: 'monospace')),
@@ -491,13 +491,10 @@ class _CardCatalogScreenState extends State<CardCatalogScreen> {
           ),
           Text(
             found == null
-                ? 'To sell it on the iPhone, make a non-consumable in-app purchase with this product ID in App Store '
-                      'Connect. Until then it can be bought everywhere else, not on the iPhone. Open this screen on '
-                      'an iPhone to check.'
+                ? 'Use this ID for a non-consumable in App Store Connect and a one-time product in Google Play Console.'
                 : found.contains(product)
-                ? 'On the App Store: it can be bought on the iPhone.'
-                : 'Not on the App Store yet: make a non-consumable in-app purchase with this product ID in App Store '
-                      'Connect (${bundle ? 'a bundle' : 'one card'}). Until then it can\'t be bought on the iPhone.',
+                ? 'Available on ${MobileStore.name}.'
+                : 'Set up this ${bundle ? 'bundle' : 'card'} on ${MobileStore.name} with the ID above.',
             style: TextStyle(
               color: found != null && !found.contains(product) ? const Color(0xFFFFB14A) : mutedText,
               fontSize: 12,
@@ -621,7 +618,7 @@ class _CardCatalogScreenState extends State<CardCatalogScreen> {
                         style: const TextStyle(color: mutedText, fontSize: 12),
                       ),
                     ],
-                    if (status == 'paid') _appleProduct(apple, bundle: false),
+                    if (status == 'paid') _storeProduct(apple, bundle: false),
                     if (status != 'free' && _bundles.any((b) => b['removed'] != true)) ...[
                       const SizedBox(height: 12),
                       const Text('Bundles', style: TextStyle(fontWeight: FontWeight.w600)),
@@ -758,7 +755,7 @@ class _CardCatalogScreenState extends State<CardCatalogScreen> {
             ),
             const SizedBox(height: 4),
             Text(
-              '${_bundleState(b)} · ${b['owners'] ?? 0} bought · App Store: ${b['apple']}',
+              '${_bundleState(b)} · ${b['owners'] ?? 0} bought · Store ID: ${b['apple']}',
               style: const TextStyle(color: mutedText, fontSize: 12),
             ),
             const SizedBox(height: 10),
@@ -855,12 +852,12 @@ class _CardCatalogScreenState extends State<CardCatalogScreen> {
                     const SizedBox(height: 6),
                     _dateRow('Until', until, (v) => set(() => until = v), end: true),
                     if (b != null)
-                      _appleProduct(b['apple'] as String, bundle: true)
+                      _storeProduct(b['apple'] as String, bundle: true)
                     else
                       const Padding(
                         padding: EdgeInsets.only(top: 8),
                         child: Text(
-                          'Its App Store product ID is shown once it\'s made (bundle_ and its name).',
+                          'Its store product ID is shown once it\'s made (bundle_ and its name).',
                           style: TextStyle(color: mutedText, fontSize: 12),
                         ),
                       ),
@@ -936,10 +933,10 @@ class _CardCatalogScreenState extends State<CardCatalogScreen> {
         if (b['removed'] != true && later(b)) b,
     ];
     final hidden = _styles.where((s) => s['status'] == 'hidden').toList();
-    final noApple = [
+    final missingProducts = [
       for (final s in selling) s['apple'] as String,
       for (final b in bundles) b['apple'] as String,
-    ].where((p) => appleFound != null && !appleFound!.contains(p)).toList();
+    ].where((p) => storeFound != null && !storeFound!.contains(p)).toList();
 
     String ends(Object? until) {
       final at = _at(until);
@@ -1027,12 +1024,12 @@ class _CardCatalogScreenState extends State<CardCatalogScreen> {
               style: const TextStyle(color: mutedText),
             ),
           ),
-          if (noApple.isNotEmpty) ...[
-            heading('Not on the App Store yet'),
+          if (missingProducts.isNotEmpty) ...[
+            heading('Missing from ${MobileStore.name}'),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
               child: Text(
-                'These can\'t be bought on the iPhone until they\'re made in App Store Connect: ${noApple.join(', ')}',
+                'Check these product IDs in ${MobileStore.name}: ${missingProducts.join(', ')}',
                 style: const TextStyle(color: Color(0xFFFFB14A)),
               ),
             ),

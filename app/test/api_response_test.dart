@@ -8,6 +8,28 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 void main() {
+  test('store proofs use separate routes and Apple must confirm this account', () async {
+    final api = Api('https://shop.example.test', token: 'buyer');
+    await http.runWithClient(
+      () async {
+        final response = await api.storePurchase('google-token', play: true, subscription: true);
+        expect(response['shown'], true);
+        await expectLater(api.storePurchase('apple-proof', play: false, subscription: false), throwsA(isA<ApiException>()));
+      },
+      () => MockClient((req) async {
+        if (req.url.path == '/api/shop/play') {
+          expect(jsonDecode(req.body), {'token': 'google-token', 'subscription': true});
+          return http.Response('{"shown":true}', 200);
+        }
+        expect(req.url.path, '/api/shop/apple');
+        expect(jsonDecode(req.body), {
+          'transactions': ['apple-proof'],
+        });
+        return http.Response('{"recorded":false}', 200);
+      }),
+    );
+  });
+
   test('checkout sends the displayed bundle and opens only hosted Stripe URLs', () async {
     final api = Api('https://shop.example.test', token: 'buyer');
     var address = 'https://checkout.stripe.com/c/pay/cs_test_example';

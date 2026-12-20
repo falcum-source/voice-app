@@ -4,6 +4,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { googlePlay } from './google-play.mjs';
 import { stripeConfig } from './stripe.mjs';
 import { fileURLToPath } from 'node:url';
 import { createGifs } from './gifs.mjs';
@@ -150,6 +151,7 @@ const app = createApp({
     everyone: env.SHOP_EVERYONE?.trim() === '1',
     review: false,
     stripe: stripeConfig(env),
+    play: googlePlay(env),
     testMode: env.SHOP_TEST?.trim() ? env.SHOP_TEST.trim() === '1' : Boolean(env.ACCOUNTS_FROM?.trim()),
   },
 });

@@ -29,6 +29,7 @@
 // The membership also takes "Powered by Destinova" off what the iPhone streams and records (noWatermark). Admins can
 // give someone a membership without payment (Settings → Admins → Memberships; source 'gift'), which works everywhere,
 // shop or not: it's the same as a paid one.
+import { playBilling } from './google-play.mjs';
 import { stripeRoutes } from './stripe.mjs';
 import { verifyAppleJws, APPLE_ROOT } from './apple-store.mjs';
 import { createCatalog, catalogRoutes, SEED_VIEW, UNLOCKED_BY, PRICES, inWindow } from './card-catalog.mjs';
@@ -125,7 +126,7 @@ export function createShopLaunch({ db, now, envEveryone = false, catalog = creat
   };
 }
 
-export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester, enabled = false, everyone = false, testMode = false, stripe = null,
+export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester, enabled = false, everyone = false, testMode = false, stripe = null, play = null,
   isReviewer = () => false, review = false, betaOn = () => false, appleBundleId = 'com.destinovacall.app', appleRoot = APPLE_ROOT,
   launch = createShopLaunch({ db, now, envEveryone: everyone }), countTesters = () => null, catalog = launch.catalog ?? createCatalog({ db, now }) }) {
   db.exec(`CREATE TABLE IF NOT EXISTS shop_items (
@@ -356,6 +357,7 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
     return {
       shown: true,
       test: testMode,
+      ...(google && !isReviewer(user) && !user.email.endsWith('@guest.test') && { playAccount: google.register(user.id) }),
       ...(stripe && !isReviewer(user) && { stripe: true, stripeTest: stripe.test }),
       admin: isAdmin(user),
       owner: isOwnerNow(user),
@@ -436,7 +438,7 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
 
   // ---------- Apple ----------
   // Every style and bundle the catalog has (in the shop now or not: a purchase Apple took money for is honoured).
-  const appleItem = productId => {
+  const storeItem = productId => {
     if (productId === appleProductId('membership')) return { kind: 'membership', item: 'member' };
     const v = catalog.view();
     const style = v.ids.find(id => !v.free(id) && appleProductId('style', id) === productId);
@@ -444,6 +446,14 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
     const bundle = v.bundles.find(b => appleProductId('bundle', b.id) === productId);
     return bundle ? { kind: 'bundle', item: bundle.id } : null;
   };
+
+  const google = play && playBilling({ db, play, now, fail, q, itemFor: storeItem, isAdmin, testMode });
+  // An old renewal or refund can arrive after a newer transaction for the same subscription.
+  db.exec(`CREATE TABLE IF NOT EXISTS apple_renewals (
+    source TEXT, ref TEXT, payment TEXT NOT NULL, until INTEGER NOT NULL,
+    PRIMARY KEY (source, ref)) WITHOUT ROWID`);
+  const latest = db.prepare('SELECT payment, until FROM apple_renewals WHERE source=? AND ref=?');
+  const remember = db.prepare('INSERT OR REPLACE INTO apple_renewals VALUES (?,?,?,?)');
 
   /**
    * Records one App Store transaction (the payload of its JWS) for [userId] (null: whoever it was recorded for
@@ -453,7 +463,7 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
   function applyApple(tx, userId = null) {
     if (tx.bundleId !== appleBundleId) fail(400, 'That purchase is for another app.');
     if (tx.environment !== 'Production' && tx.environment !== 'Sandbox') fail(400, 'That purchase can\'t be used.');
-    const what = appleItem(tx.productId);
+    const what = storeItem(tx.productId);
     if (!what) return false;
     const source = tx.environment === 'Sandbox' ? 'apple-sandbox' : 'apple';
     const ref = String(tx.originalTransactionId ?? tx.transactionId ?? '');
@@ -462,13 +472,16 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
     const before = q.byRef.get(source, ref);
     // Bought for another account (the purchase names the account it was for): not yours to use.
     if (userId && token && token !== userId) return false;
-    const owner = before?.user_id ?? userId ?? (token && q.userExists.get(token) ? token : null);
+    if (before && ((userId && userId !== before.user_id) || (token && token !== before.user_id))) return false;
+    const owner = before?.user_id ?? (token && q.userExists.get(token) ? token : null);
     if (!owner) return false;
     // A refunded purchase stays refunded: its receipt from before the refund (which says nothing of it) doesn't bring
     // it back. A membership is noted by the payment refunded, as later payments share its original id.
     const refundKey = what.kind === 'membership' ? `${ref}:${tx.transactionId ?? ''}` : ref;
+    const renewal = what.kind === 'membership' && latest.get(source, ref);
     if (tx.revocationDate) {
       q.noteRefund.run(source, refundKey, now());
+      if (renewal && renewal.payment !== String(tx.transactionId)) return false;
       if (before) q.remove.run(before.id);
       return Boolean(before);
     }
@@ -480,11 +493,15 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
       if (!buyer || !(isAdmin(buyer) || isReviewer(buyer))) return false;
     }
     const until = what.kind === 'membership' ? Number(tx.expiresDate) || null : null;
-    if (what.kind === 'membership' && !until) return false;
+    if (what.kind === 'membership') {
+      if (!Number.isSafeInteger(until) || !tx.transactionId) return false;
+      if (until < Math.max(before?.until ?? 0, renewal?.until ?? 0)) return true;
+      remember.run(source, ref, String(tx.transactionId), until);
+    }
     if (before) {
       if (until && until !== before.until) q.setUntil.run(until, before.id);
     } else {
-      q.addRef.run(owner, what.kind, what.item, source, now(), until, ref);
+      q.addRef.run(owner, what.kind, what.item, source, Number(tx.purchaseDate) || now(), until, ref);
     }
     return true;
   }
@@ -595,13 +612,19 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
       db.prepare("DELETE FROM shop_items WHERE user_id = ? AND source IN ('beta-claim', 'beta-free')").run(user.id);
       return shape(user);
     }));
+    app.post('/api/shop/play', auth, limit, route(async req => {
+      const user = shopUser(req);
+      if (!google || isReviewer(user) || user.email.endsWith('@guest.test')) fail(403, 'Google Play is unavailable.');
+      await google.sync(req.body.token, req.body.subscription === true, user.id);
+      return shape(user);
+    }));
     // Purchases (and restored ones) from the iPhone app: the JWS StoreKit gave for each.
     app.post('/api/shop/apple', auth, limit, route(req => {
       const user = shopUser(req);
       const list = req.body?.transactions;
       if (!Array.isArray(list) || list.length === 0 || list.length > 100) fail(400, 'Bad request.');
-      for (const jws of list) applyApple(verifyApple(jws), user.id);
-      return shape(user);
+      const recorded = list.map(jws => applyApple(verifyApple(jws), user.id));
+      return { ...shape(user), recorded: recorded.every(Boolean) };
     }));
     // Apple's own notices (App Store Server Notifications V2): renewals, refunds, expiries. Set as the server URL
     // for this app in App Store Connect (App Information), for production and sandbox.

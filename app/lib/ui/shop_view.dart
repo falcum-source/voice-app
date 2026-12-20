@@ -4,7 +4,7 @@
 //
 // Hidden for now: the server only shows it to Destinova's admins (and the app review accounts). An admin picks whom
 // they see it as (themselves, a new account in its trial, one whose trial is over) to try how it all works. On the
-// iPhone it's bought with Apple. Windows and web use Stripe Checkout when configured.
+// phone the app uses the platform store. Windows and web use Stripe Checkout when configured.
 import 'dart:async';
 
 import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform, kIsWeb;
@@ -12,7 +12,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../api.dart';
-import '../apple_store.dart';
+import '../mobile_store.dart';
 import '../main.dart' show AppScope;
 import 'beta_cards_view.dart' show BetaCardsBanner;
 import 'card_styles.dart';
@@ -52,18 +52,18 @@ class ShopScreen extends StatefulWidget {
 class _ShopScreenState extends State<ShopScreen> {
   bool busy = false;
 
-  /// The App Store's prices (iPhone), by product id.
-  Map<String, String> applePrices = const {};
+  /// Localized store prices. Names in the API are shared product IDs on both phones.
+  Map<String, String> storePrices = const {};
 
-  /// Whether the App Store was asked for them (then a product it doesn't have can't be bought on the iPhone yet: the
-  /// owner made it in the app, but it isn't set up in App Store Connect).
-  bool appleAsked = false;
+  bool _native(ShopInfo shop) => MobileStore.available && (!MobileStore.play || shop.playAccount != null);
+  bool _missing(ShopInfo shop, String? id) => _native(shop) && !storePrices.containsKey(id);
+  bool storeAsked = false;
   StreamSubscription<String>? _problems;
 
   @override
   void initState() {
     super.initState();
-    _problems = AppleStore.problems.listen((p) {
+    _problems = MobileStore.problems.listen((p) {
       if (mounted) showError(context, p);
     });
     WidgetsBinding.instance.addPostFrameCallback((_) async {
@@ -71,21 +71,23 @@ class _ShopScreenState extends State<ShopScreen> {
       final state = AppScope.of(context);
       await state.loadShop();
       final shop = state.shop;
-      if (shop == null || !AppleStore.available) return;
+      if (shop == null || !_native(shop)) return;
       final ids = {
         for (final s in shop.styles) ?s.apple,
         for (final b in shop.bundles) ?b.apple,
         ?shop.membershipApple,
       };
       try {
-        final found = await AppleStore.prices(ids);
+        final found = await MobileStore.prices(ids);
         if (mounted) {
           setState(() {
-            applePrices = found;
-            appleAsked = true;
+            storePrices = found;
+            storeAsked = true;
           });
         }
-      } catch (_) {}
+      } catch (_) {
+        if (mounted) setState(() => storeAsked = true);
+      }
     });
   }
 
@@ -96,9 +98,8 @@ class _ShopScreenState extends State<ShopScreen> {
     super.dispose();
   }
 
-  /// A price as the shop shows it: the App Store's on the iPhone (or that it isn't there yet), else ours.
-  String _price(String? apple, int cents) =>
-      applePrices[apple] ?? (AppleStore.available && appleAsked ? 'Not on iPhone yet' : euros(cents));
+  String _price(ShopInfo shop, String? id, int cents) =>
+      _native(shop) ? storePrices[id] ?? (storeAsked ? 'Unavailable' : '…') : euros(cents);
 
   /// Runs a shop call and puts in what the shop says after it.
   Future<void> _do(Future<ShopInfo?> Function() call, {String? done}) async {
@@ -187,15 +188,11 @@ class _ShopScreenState extends State<ShopScreen> {
   Future<void> _buy(ShopInfo shop, String what, int price, String kind, String? apple,
       {String? item, List<String>? styles}) async {
     final api = AppScope.of(context).api;
-    if (AppleStore.available) {
-      final account = AppScope.of(context).user?.id;
-      if (apple == null || account == null) return;
-      if (appleAsked && !applePrices.containsKey(apple)) {
-        showMessage(context, 'This can\'t be bought on the iPhone yet.');
-        return;
-      }
+    if (_native(shop)) {
+      final account = MobileStore.play ? shop.playAccount : AppScope.of(context).user?.id;
+      if (apple == null || account == null || _missing(shop, apple)) return;
       try {
-        await AppleStore.buy(apple, account);
+        await MobileStore.buy(apple, account);
       } catch (e) {
         if (mounted) showError(context, e);
       }
@@ -234,7 +231,7 @@ class _ShopScreenState extends State<ShopScreen> {
           return [const Padding(padding: EdgeInsets.all(32), child: Center(child: CircularProgressIndicator()))];
         }
         final checkout = _desktopCheckout && shop.stripe;
-        final unavailable = _desktopCheckout && !checkout && !shop.test;
+        final unavailable = !_native(shop) && !checkout && !shop.test;
         final seasonal = shop.styles.where((s) => s.seasonName != null && s.state != 'gone').toList();
         final paid = shop.styles.where((s) => s.price != null).toList();
         return [
@@ -258,16 +255,16 @@ class _ShopScreenState extends State<ShopScreen> {
           SettingsSection('Membership', [
             ListTile(
               leading: const Icon(Icons.workspace_premium_rounded, color: Color(0xFFFFC857)),
-              title: Text(_desktopCheckout ? 'Membership · 30 days' : 'Member · ${euros(shop.membershipPrice)} a month', style: const TextStyle(fontWeight: FontWeight.w600)),
+              title: Text(_native(shop) ? 'Monthly membership' : 'Membership · 30 days', style: const TextStyle(fontWeight: FontWeight.w600)),
               subtitle: Text(shop.membershipPerks.join(' · ')),
               trailing: shop.memberUntil != null
                   ? Text(shop.memberUntil!.year >= 2100 ? 'No end' : 'Until ${_date(shop.memberUntil!)}', style: const TextStyle(color: mutedText))
                   : FilledButton(
-                      onPressed: busy || unavailable
+                      onPressed: busy || unavailable || _missing(shop, shop.membershipApple)
                           ? null
                           : () => _buy(shop, 'a month of membership', shop.membershipPrice, 'membership',
                               shop.membershipApple),
-                      child: Text('Join · ${_price(shop.membershipApple, shop.membershipPrice)}'),
+                      child: Text('Join · ${_price(shop, shop.membershipApple, shop.membershipPrice)}'),
                     ),
             ),
             const Padding(
@@ -285,18 +282,20 @@ class _ShopScreenState extends State<ShopScreen> {
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   Text(
-                    _desktopCheckout
+                    !_native(shop)
                         ? 'One payment for 30 days. Does not renew automatically. '
-                        : '1 month, ${_price(shop.membershipApple, shop.membershipPrice)} a month. Renews by itself until you cancel'
-                          '${AppleStore.available ? ' in your Apple ID settings, at least 24 hours before it renews' : ''}. ',
+                        : 'Renews monthly until you cancel'
+                          '${MobileStore.play ? ' in Google Play' : ' in your Apple ID settings, at least 24 hours before renewal'}. ',
                     style: const TextStyle(color: mutedText, fontSize: 12),
                   ),
                   _link('Terms of use', '/terms'),
                   const Text(' · ', style: TextStyle(color: mutedText, fontSize: 12)),
                   _link('Privacy policy', '/privacy'),
-                  if (AppleStore.available && shop.memberUntil != null) ...[
+                  if (_native(shop) && shop.memberUntil != null) ...[
                     const Text(' · ', style: TextStyle(color: mutedText, fontSize: 12)),
-                    _link('Manage subscription', 'https://apps.apple.com/account/subscriptions'),
+                    _link('Manage subscription', MobileStore.play
+                        ? 'https://play.google.com/store/account/subscriptions'
+                        : 'https://apps.apple.com/account/subscriptions'),
                   ],
                 ],
               ),
@@ -335,10 +334,10 @@ class _ShopScreenState extends State<ShopScreen> {
                           const Text('Yours', style: TextStyle(color: mutedText))
                         else
                           FilledButton(
-                            onPressed: busy || unavailable
+                            onPressed: busy || unavailable || _missing(shop, b.apple)
                                 ? null
                                 : () => _buy(shop, 'the ${b.name}', b.price, 'bundle', b.apple, item: b.id, styles: b.styles),
-                            child: Text(_price(b.apple, b.price)),
+                            child: Text(_price(shop, b.apple, b.price)),
                           ),
                       ],
                     ),
@@ -353,7 +352,7 @@ class _ShopScreenState extends State<ShopScreen> {
                 ),
               ),
           ]),
-          SettingsSection(_stylesTitle(shop, paid), [
+          SettingsSection(_native(shop) ? 'Styles' : _stylesTitle(shop, paid), [
             Padding(
               padding: const EdgeInsets.all(14),
               child: Wrap(
@@ -363,8 +362,8 @@ class _ShopScreenState extends State<ShopScreen> {
                   for (final s in paid)
                     _item(
                       s.id,
-                      s.state == 'owned' ? 'Yours' : s.usable && !checkout ? 'Included' : _price(s.apple, s.price!),
-                      s.state == 'owned' || busy || unavailable
+                      s.state == 'owned' ? 'Yours' : s.usable && !checkout && !_native(shop) ? 'Included' : _price(shop, s.apple, s.price!),
+                      s.state == 'owned' || busy || unavailable || _missing(shop, s.apple)
                           ? null
                           : () => _buy(shop, cardStyleOf(s.id).name, s.price!, 'style', s.apple, item: s.id),
                       note: s.shopUntil != null && s.state != 'owned' ? 'Until ${_date(s.shopUntil!)}' : null,
@@ -400,7 +399,7 @@ class _ShopScreenState extends State<ShopScreen> {
       'basic' => (
         Icons.lock_outline_rounded,
         'Your free trial is over',
-        'Keep your favourite style for ${euros(shop.stylePrice)}, a bundle of 5, or become a member for every style and 1440p.',
+        'Buy a style or bundle, or become a member for every paid style and 1440p.',
       ),
       _ => (
         Icons.verified_rounded,
@@ -415,13 +414,13 @@ class _ShopScreenState extends State<ShopScreen> {
         subtitle: Text(line),
       ),
       // Apple asks for a way to get back what was bought with your Apple ID (a new phone, another account...).
-      if (AppleStore.available)
+      if (_native(shop))
         ListTile(
           leading: const Icon(Icons.restore_rounded),
           title: const Text('Restore purchases'),
           onTap: () async {
             try {
-              await AppleStore.restore();
+              await MobileStore.restore();
               if (mounted) showMessage(context, 'Your purchases are being restored.');
             } catch (e) {
               if (mounted) showError(context, e);

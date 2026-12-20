@@ -11,7 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'activity.dart' show ActivityApp, ActivityWatch;
 import 'alerts.dart';
-import 'apple_store.dart';
+import 'mobile_store.dart';
 import 'audio_mode.dart';
 import 'api.dart';
 import 'call_activity.dart';
@@ -624,8 +624,13 @@ class AppState extends ChangeNotifier {
       _cardsSent = session;
       unawaited(api.registerCards(cardRegistry()).then((_) {}, onError: (Object _) => _cardsSent = null));
     }
-    // iPhone: purchases made with Apple (new, restored, renewed) go to the server as they come in.
-    if (shop != null) AppleStore.start(send: (proofs) async => setShop(await api.applePurchases(proofs)));
+    if (shop != null && (!MobileStore.play || shop?.playAccount != null)) {
+      MobileStore.start(session: session, send: (proof, subscription) async {
+        if (session != api.token) throw ApiException(401, 'Please sign in again.');
+        final json = await api.storePurchase(proof, play: MobileStore.play, subscription: subscription);
+        if (session == api.token) _takeShop(json);
+      });
+    }
   }
 
   /// Puts in GET /api/shop's answer (or one like it).

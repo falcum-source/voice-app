@@ -3107,9 +3107,12 @@ class Api {
   Future<ShopInfo?> testBuy(String kind, [String? item]) async =>
       ShopInfo.maybe(await _send('POST', '/api/shop/test-buy', {'kind': kind, 'item': ?item}));
 
-  /// Purchases made with Apple (see apple_store.dart): the JWS Apple signed for each.
-  Future<ShopInfo?> applePurchases(List<String> proofs) async =>
-      ShopInfo.maybe(await _send('POST', '/api/shop/apple', {'transactions': proofs}));
+  Future<Map<String, dynamic>> storePurchase(String proof, {required bool play, required bool subscription}) async {
+    if (play) return _send('POST', '/api/shop/play', {'token': proof, 'subscription': subscription});
+    final result = await _send('POST', '/api/shop/apple', {'transactions': [proof]});
+    if (result['recorded'] == false) throw ApiException(409, 'This purchase is not valid for this account.');
+    return result;
+  }
 
   /// Test site: ends your test membership now.
   Future<ShopInfo?> testEndMembership() async => ShopInfo.maybe(await _send('POST', '/api/shop/test-end-membership'));
@@ -4922,6 +4925,7 @@ class ShopBundle {
 class ShopInfo {
   const ShopInfo({
     required this.test,
+    this.playAccount,
     this.stripe = false,
     this.stripeTest = false,
     required this.admin,
@@ -4939,6 +4943,7 @@ class ShopInfo {
     this.membershipApple,
   });
   final String? membershipApple; // the membership's App Store product id
+  final String? playAccount;
   final bool stripe;
   final bool stripeTest;
   final bool test; // purchases are pretend (the test site)
@@ -4962,6 +4967,7 @@ class ShopInfo {
     final membership = j['membership'] as Map<String, dynamic>? ?? const {};
     return ShopInfo(
       test: j['test'] == true,
+      playAccount: j['playAccount'] as String?,
       stripe: j['stripe'] == true,
       stripeTest: j['stripeTest'] == true,
       admin: j['admin'] == true,
