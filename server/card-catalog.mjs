@@ -184,7 +184,7 @@ export function createCatalog({ db, now }) {
  * The owners' routes (Settings → Admin → Cards). Only an owner (ADMIN_EMAILS) changes anything; Destinova's admins
  * may look (read-only). Never the app review accounts, even if made an admin.
  */
-export function catalogRoutes(app, { auth, route, limiter, catalog, fail, isOwner, isAdmin = () => false, isReviewer, owners,
+export function catalogRoutes(app, { auth, route, limiter, catalog, drafts, fail, isOwner, isAdmin = () => false, isReviewer, owners,
   appleProductId }) {
   const ownerOnly = req => {
     if (!isOwner(req.user) || isReviewer(req.user)) fail(403, 'Only the owner manages the cards.');
@@ -226,6 +226,7 @@ export function catalogRoutes(app, { auth, route, limiter, catalog, fail, isOwne
       canManage: isOwner(req.user) && !isReviewer(req.user),
       now: t,
       statuses: STATUSES,
+      ...(drafts && isOwner(req.user) && { storeDrafts: drafts.status() }),
       prices: v.prices,
       styles: v.ids.map(id => {
         const e = v.entry(id);

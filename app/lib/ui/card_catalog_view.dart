@@ -173,6 +173,10 @@ class _CardCatalogScreenState extends State<CardCatalogScreen> {
       child: Scaffold(
         appBar: AppBar(
           title: const Text('Cards'),
+          actions: [
+            if (d?['storeDrafts'] != null)
+              IconButton(tooltip: 'Refresh store drafts', onPressed: _load, icon: const Icon(Icons.refresh)),
+          ],
           bottom: const TabBar(
             tabs: [
               Tab(text: 'Cards'),
@@ -464,6 +468,7 @@ class _CardCatalogScreenState extends State<CardCatalogScreen> {
   /// The product ID shared by both phone stores and its availability on this device.
   Widget _storeProduct(String product, {required bool bundle}) {
     final found = storeFound;
+    final drafts = (data?['storeDrafts'] as Map?)?[product] as List?;
     return Container(
       margin: const EdgeInsets.only(top: 12),
       padding: const EdgeInsets.all(10),
@@ -489,17 +494,24 @@ class _CardCatalogScreenState extends State<CardCatalogScreen> {
               ),
             ],
           ),
-          Text(
-            found == null
-                ? 'Use this ID for a non-consumable in App Store Connect and a one-time product in Google Play Console.'
-                : found.contains(product)
-                ? 'Available on ${MobileStore.name}.'
-                : 'Set up this ${bundle ? 'bundle' : 'card'} on ${MobileStore.name} with the ID above.',
-            style: TextStyle(
-              color: found != null && !found.contains(product) ? const Color(0xFFFFB14A) : mutedText,
-              fontSize: 12,
+          if (drafts != null)
+            for (final line in drafts)
+              Text('$line', style: const TextStyle(fontSize: 13)),
+          if (drafts != null)
+            const Text('Refresh for updates. Check prices and availability in each store before publishing.',
+                style: TextStyle(color: mutedText, fontSize: 12)),
+          if (drafts == null || found != null)
+            Text(
+              found == null
+                  ? 'Use this ID for a non-consumable in App Store Connect and a one-time product in Google Play Console.'
+                  : found.contains(product)
+                  ? 'Available on ${MobileStore.name}.'
+                  : 'This ${bundle ? 'bundle' : 'card'} is unavailable on ${MobileStore.name}.',
+              style: TextStyle(
+                color: found != null && !found.contains(product) ? const Color(0xFFFFB14A) : mutedText,
+                fontSize: 12,
+              ),
             ),
-          ),
         ],
       ),
     );

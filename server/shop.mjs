@@ -28,6 +28,7 @@
 // The membership also takes "Powered by Destinova" off what the iPhone streams and records (noWatermark). Admins can
 // give someone a membership without payment (Settings → Admins → Memberships; source 'gift'), which works everywhere,
 // shop or not: it's the same as a paid one.
+import { productSync } from './store-products.mjs';
 import { playBilling } from './google-play.mjs';
 import { paypalRoutes } from './paypal.mjs';
 import { stripeRoutes } from './stripe.mjs';
@@ -126,7 +127,7 @@ export function createShopLaunch({ db, now, envEveryone = false, catalog = creat
   };
 }
 
-export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester, enabled = false, everyone = false, testMode = false, stripe = null, stripeOn = () => false, paypal = null, play = null,
+export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester, enabled = false, everyone = false, testMode = false, stripe = null, stripeOn = () => false, paypal = null, play = null, providers = {},
   isReviewer = () => false, review = false, betaOn = () => false, appleBundleId = 'com.destinovacall.app', appleRoot = APPLE_ROOT,
   launch = createShopLaunch({ db, now, envEveryone: everyone }), countTesters = () => null, catalog = launch.catalog ?? createCatalog({ db, now }) }) {
   db.exec(`CREATE TABLE IF NOT EXISTS shop_items (
@@ -448,6 +449,9 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
     return bundle ? { kind: 'bundle', item: bundle.id } : null;
   };
 
+  const drafts = !testMode && enabled && Object.keys(providers).length
+    ? productSync({ db, catalog, providers, productId: appleProductId, now }) : null;
+  drafts?.start();
   const google = play && playBilling({ db, play, now, fail, q, itemFor: storeItem, isAdmin, testMode });
   // An old renewal or refund can arrive after a newer transaction for the same subscription.
   db.exec(`CREATE TABLE IF NOT EXISTS apple_renewals (
@@ -529,7 +533,7 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
       return shopNow(req.user);
     }));
     // The owner's card catalog (Settings → Admin → Cards; see card-catalog.mjs).
-    catalogRoutes(app, { auth, route, limiter, catalog, fail, isOwner, isAdmin, isReviewer, appleProductId, owners: () => {
+    catalogRoutes(app, { auth, route, limiter, catalog, drafts, fail, isOwner, isAdmin, isReviewer, appleProductId, owners: () => {
       const styles = new Map();
       const bundles = new Map();
       for (const r of q.owners.all()) {

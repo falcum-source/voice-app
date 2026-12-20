@@ -7,10 +7,9 @@ account on each device. The test and live sites have separate databases.
 ## Products
 
 Open **Settings → Admin → Cards**. Copy each paid style and bundle ID exactly
-as shown. Both phone stores use the same IDs. Create a separate product in each
+as shown. Both phone stores use the same IDs. Use automatic drafts below or create a separate product in each
 store for each item you plan to sell. Select territories, prices, localizations,
-artwork and any required review information. Changes to the Destinova catalog
-do not update the phone stores.
+artwork and any required review information. Once a product exists, manage subsequent changes in the phone stores.
 
 | Purchase | Example ID | App Store Connect | Google Play Console | Windows and web |
 | --- | --- | --- | --- | --- |
@@ -24,6 +23,91 @@ need no products. Membership is €3.99 on web and Windows. Select the correspon
 phone price in each store. Buyers see local store prices. Test on a phone to
 confirm product availability in the shop. Set up one monthly base plan without
 introductory offers.
+
+## Automatic drafts for paid cards and packs
+
+The live server can create missing products in either store independently. Both
+integrations are off by default. **Enabling one starts a backfill of all paid
+styles and bundles in the live catalog**, including scheduled releases. Review
+the catalog first. A product ID can be permanently reserved even by a draft.
+Skip manual creation of those products while the sync is running.
+
+### One-time setup
+
+1. **Apple** — In [App Store Connect](https://appstoreconnect.apple.com/) open
+   **Users and Access → Integrations → App Store Connect API → Team Keys**.
+   Already uploading from GitHub? The release workflow uses APPSTORE_KEY_ID,
+   APPSTORE_ISSUER_ID and APPSTORE_PRIVATE_KEY. You can use the same team
+   key if you have the original .p8 and its role permits product management.
+   GitHub cannot show you saved secret values. For independent rotation or if
+   the original file is lost, generate a dedicated App Manager key, download
+   its .p8 once, and record the issuer ID and key ID. Leave the working release
+   key intact. Team keys can access other apps on the team. Protect the file.
+   Under **Apps → Destinova → App Information**, copy the numeric Apple ID.
+   The server checks that this app has bundle ID `com.destinovacall.app`.
+   Use a separate key from push notifications and in-app purchase signing.
+2. **Google** — In [Google Cloud](https://console.cloud.google.com/) enable the
+   Google Play Android Developer API. Use a catalog service account with a
+   JSON key. Android release signing keys only sign the build. Under [Play Console](https://play.google.com/console/)
+   **Users and permissions**, invite that service account email for Destinova
+   only. Give it app information access and **Manage store presence** for
+   in-app product management. Keep the order verification account separate.
+   The production package must already be set up for billing.
+3. **Server** — After the release containing this change, copy the key files
+   privately to the live VPS outside the web root. For example, transfer them
+   with Windows PowerShell `scp` to a private folder in your SSH home directory.
+   From that directory on the VPS, install only the files for the services you use.
+
+   ```sh
+   sudo install -o root -g destinova -m 0640 AuthKey_YOURKEY.p8 /etc/destinova/catalog-apple.p8
+   sudo install -o root -g destinova -m 0640 catalog-google.json /etc/destinova/catalog-google.json
+   sudo nano /etc/destinova/live.env
+   ```
+
+   Add the relevant block below, replacing the placeholders. Leave the other
+   block out to enable just one store. Keep private keys out of Git and chat.
+
+   ```ini
+   APPLE_CATALOG_SYNC=1
+   ASC_APP_ID=YOUR_NUMERIC_APP_ID
+   ASC_ISSUER_ID=YOUR_TEAM_ISSUER_ID
+   ASC_KEY_ID=YOUR_KEY_ID
+   ASC_KEY_FILE=/etc/destinova/catalog-apple.p8
+
+   PLAY_CATALOG_SYNC=1
+   PLAY_CATALOG_ACCOUNT_FILE=/etc/destinova/catalog-google.json
+   ```
+
+   Save with Ctrl+O, Enter and Ctrl+X. Restart the live service during a
+   maintenance window with `sudo systemctl restart destinova@live`. To stop
+   creating drafts, change the relevant switch to 0 and restart. The test
+   server, SHOP_TEST=1 and SHOP=0 disable these writes. This setup does not
+   change which users can see the shop.
+
+### Check the results
+
+In Destinova **Settings → Admin → Cards**, refresh the page, then open a paid
+card or bundle. Owners see the last creation result for each configured store.
+The server checks for one missing product per store every five seconds. Errors
+retry after one minute, doubling up to an hour. For configuration errors,
+correct the keys, file permissions or app ID and restart. For HTTP 401/403
+check API access and permissions. Review HTTP 400/409 errors in the relevant
+store for invalid or reserved IDs and product restrictions.
+
+- Apple gets a non-consumable, an English listing and a Belgian base price when
+  an exact price point exists. Choose a price manually if no match exists.
+- Google gets a one-time product with an English listing, an inactive buy
+  option and pricing for Belgium. Add other territories and prices before activation.
+- Review names, translations, territories, tax category, pricing and screenshots
+  before publishing. Style names are generated from IDs. Apple requires the
+  first purchases to be submitted with an app version. Follow the iPhone and
+  Android sections below for testing, notifications and review.
+- Hidden, beta, off-sale, free, seasonal, removed and expired entries are skipped.
+  A non-removed pack is its own product. Set up the monthly subscription separately.
+- Existing IDs are checked and left alone. Later catalog edits never trigger
+  automatic store price changes or deletions. Review them in the consoles.
+  Status is a record of creation, not current approval or availability. If an
+  upload was interrupted, check for missing metadata in the console.
 
 ## PayPal on Windows and browsers
 
