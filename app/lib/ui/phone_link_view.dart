@@ -301,21 +301,18 @@ class _PhoneView extends StatefulWidget {
 }
 
 class _PhoneViewState extends State<_PhoneView> {
-  bool bar = true;
+  bool bar = false;
   Timer? _hide;
 
-  @override
-  void initState() {
-    super.initState();
-    _shown();
+  void _away() {
+    _hide?.cancel();
+    if (mounted && bar) setState(() => bar = false);
   }
 
   void _shown() {
     _hide?.cancel();
     if (!bar) setState(() => bar = true);
-    _hide = Timer(const Duration(seconds: 3), () {
-      if (mounted) setState(() => bar = false);
-    });
+    _hide = Timer(const Duration(milliseconds: 1500), _away);
   }
 
   @override
@@ -331,86 +328,101 @@ class _PhoneViewState extends State<_PhoneView> {
     return Scaffold(
       backgroundColor: Colors.black,
       body: MouseRegion(
+        onEnter: (_) => _shown(),
         onHover: (_) => _shown(),
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            if (link.phoneScreen && link.texture != null)
-              Center(
-                child: link.videoHeight == 0
-                    ? const CircularProgressIndicator()
-                    : AspectRatio(
-                        aspectRatio: link.videoWidth / link.videoHeight,
-                        child: Texture(textureId: link.texture!, filterQuality: FilterQuality.low),
-                      ),
-              )
-            else if (link.phoneScreen)
-              ValueListenableBuilder(
-                valueListenable: link.frame,
-                builder: (context, image, _) => image == null
-                    ? const Center(child: CircularProgressIndicator())
-                    : RawImage(image: image, fit: BoxFit.contain, filterQuality: FilterQuality.medium),
-              )
-            else
-              const Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.volume_up_rounded, size: 48, color: mutedText),
-                    SizedBox(height: 12),
-                    Text('Audio only · Playing app audio', style: TextStyle(color: mutedText)),
-                  ],
-                ),
-              ),
-            if (link.phoneScreen)
-              ValueListenableBuilder(
-                valueListenable: Features.keys,
-                builder: (_, _, _) => Features.on('mirror-recorder')
-                    ? _MirrorControls(link: link, visible: bar)
-                    : const SizedBox.shrink(),
-              ),
-            AnimatedOpacity(
-              opacity: bar ? 1 : 0,
-              duration: const Duration(milliseconds: 200),
-              child: Align(
-                alignment: Alignment.topCenter,
-                child: Container(
-                  margin: const EdgeInsets.all(12),
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                  decoration: BoxDecoration(color: const Color(0xCC1B1D22), borderRadius: BorderRadius.circular(12)),
-                  child: Row(
+        onExit: (_) => _away(),
+        child: Listener(
+          onPointerMove: (_) => _shown(),
+          onPointerDown: (_) => _shown(),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              if (link.phoneScreen && link.texture != null)
+                Center(
+                  child: link.videoHeight == 0
+                      ? const CircularProgressIndicator()
+                      : AspectRatio(
+                          aspectRatio: link.videoWidth / link.videoHeight,
+                          child: Texture(textureId: link.texture!, filterQuality: FilterQuality.low),
+                        ),
+                )
+              else if (link.phoneScreen)
+                ValueListenableBuilder(
+                  valueListenable: link.frame,
+                  builder: (context, image, _) => image == null
+                      ? const Center(child: CircularProgressIndicator())
+                      : RawImage(image: image, fit: BoxFit.contain, filterQuality: FilterQuality.medium),
+                )
+              else
+                const Center(
+                  child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      IconButton(
-                        tooltip: 'Back',
-                        icon: const Icon(Icons.arrow_back_rounded),
-                        onPressed: () => Navigator.maybePop(context),
-                      ),
-                      Text(
-                        '${link.other?.name ?? 'Your phone'} · ${link.route == 'cable' ? 'cable' : 'Wi-Fi'}',
-                        style: const TextStyle(fontWeight: FontWeight.w600),
-                      ),
-                      if (link.phoneScreen && link.videoHeight > 0)
-                        Padding(
-                          padding: const EdgeInsets.only(left: 12),
-                          child: Text(
-                            '${link.texture == null ? 'JPEG' : 'H.264'} · ${link.videoWidth}×${link.videoHeight} · '
-                            '${link.decodedFps} fps decoded',
-                            style: const TextStyle(color: mutedText),
-                          ),
-                        ),
-                      if (link.phoneSound && outputs.isNotEmpty) ...[
-                        const SizedBox(width: 12),
-                        SizedBox(width: 220, child: _OutputPicker(link: link, outputs: outputs)),
-                      ],
-                      const SizedBox(width: 8),
-                      TextButton(onPressed: () => unawaited(link.disconnect()), child: const Text('Disconnect')),
+                      Icon(Icons.volume_up_rounded, size: 48, color: mutedText),
+                      SizedBox(height: 12),
+                      Text('Audio only · Playing app audio', style: TextStyle(color: mutedText)),
                     ],
                   ),
                 ),
+              if (link.phoneScreen)
+                ValueListenableBuilder(
+                  valueListenable: Features.keys,
+                  builder: (_, _, _) => Features.on('mirror-recorder')
+                      ? _MirrorControls(link: link, visible: bar)
+                      : const SizedBox.shrink(),
+                ),
+              IgnorePointer(
+                ignoring: !bar,
+                child: AnimatedOpacity(
+                  opacity: bar ? 1 : 0,
+                  duration: const Duration(milliseconds: 200),
+                  child: Align(
+                    alignment: Alignment.topCenter,
+                    child: Container(
+                      margin: const EdgeInsets.all(12),
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: const Color(0xCC1B1D22),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            tooltip: 'Back',
+                            icon: const Icon(Icons.arrow_back_rounded),
+                            onPressed: () => Navigator.maybePop(context),
+                          ),
+                          Text(
+                            '${link.other?.name ?? 'Your phone'} · ${link.route == 'cable' ? 'cable' : 'Wi-Fi'}',
+                            style: const TextStyle(fontWeight: FontWeight.w600),
+                          ),
+                          if (link.phoneScreen && link.videoHeight > 0)
+                            Padding(
+                              padding: const EdgeInsets.only(left: 12),
+                              child: Text(
+                                '${link.texture == null ? 'JPEG' : 'H.264'} · ${link.videoWidth}×${link.videoHeight} · '
+                                '${link.decodedFps} fps decoded',
+                                style: const TextStyle(color: mutedText),
+                              ),
+                            ),
+                          if (link.phoneSound && outputs.isNotEmpty) ...[
+                            const SizedBox(width: 12),
+                            SizedBox(
+                              width: 220,
+                              child: _OutputPicker(link: link, outputs: outputs),
+                            ),
+                          ],
+                          const SizedBox(width: 8),
+                          TextButton(onPressed: () => unawaited(link.disconnect()), child: const Text('Disconnect')),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -428,7 +440,7 @@ class _MirrorControls extends StatefulWidget {
 
 class _MirrorControlsState extends State<_MirrorControls> {
   Timer? _timer;
-  bool recording = false, expanded = false, hovering = false;
+  bool recording = false, expanded = false;
   String message = '';
 
   @override
@@ -457,71 +469,132 @@ class _MirrorControlsState extends State<_MirrorControls> {
   }
 
   @override
+  void didUpdateWidget(_MirrorControls oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.visible && !oldWidget.visible) expanded = false;
+  }
+
+  Widget _button(String name, IconData icon, VoidCallback? action, {bool record = false}) {
+    return IconButton(
+      key: ValueKey(name),
+      style: IconButton.styleFrom(
+        fixedSize: const Size.square(58),
+        shape: const CircleBorder(),
+        backgroundColor: record && recording ? const Color(0xFFF14154) : const Color(0xFF211F20),
+        foregroundColor: record && !recording ? const Color(0xFFFF4658) : Colors.white,
+        disabledBackgroundColor: const Color(0xFF211F20),
+        disabledForegroundColor: Colors.white54,
+        hoverColor: Colors.white12,
+      ),
+      icon: Icon(icon, size: 26, semanticLabel: name),
+      onPressed: action,
+    );
+  }
+
+  @override
   Widget build(BuildContext context) {
     final link = widget.link;
-    final visible = widget.visible || hovering || message.isNotEmpty;
+    const duration = Duration(milliseconds: 180);
+    final decoration = BoxDecoration(
+      color: const Color(0xD1111215),
+      borderRadius: BorderRadius.circular(28),
+      border: Border.all(color: Colors.white.withValues(alpha: .08)),
+    );
     return Align(
       alignment: Alignment.bottomCenter,
-      child: Padding(
-        padding: const EdgeInsets.only(bottom: 18),
-        child: MouseRegion(
-          onEnter: (_) => setState(() => hovering = true),
-          onExit: (_) => setState(() {
-            hovering = false;
-            expanded = false;
-          }),
+      child: IgnorePointer(
+        ignoring: !widget.visible,
+        child: AnimatedSlide(
+          offset: widget.visible ? Offset.zero : const Offset(0, .13),
+          duration: duration,
+          curve: Curves.easeInOut,
           child: AnimatedOpacity(
-            opacity: visible ? 1 : 0,
-            duration: const Duration(milliseconds: 180),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-              decoration: BoxDecoration(color: const Color(0xDB1B1D22), borderRadius: BorderRadius.circular(24)),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (message.isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(10, 4, 10, 0),
-                      child: Text(message, style: const TextStyle(color: Colors.white, fontSize: 12)),
-                    ),
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      IconButton(
-                        tooltip: recording ? 'Stop and save recording' : 'Start recording',
-                        icon: Icon(recording ? Icons.stop_rounded : Icons.fiber_manual_record, color: Colors.redAccent),
-                        onPressed: () => _command('record'),
+            key: const ValueKey('mirror-dock'),
+            opacity: widget.visible ? 1 : 0,
+            duration: duration,
+            curve: Curves.easeInOut,
+            child: Padding(
+              padding: const EdgeInsets.only(bottom: 18),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (expanded && link.phoneSound)
+                      Container(
+                        margin: const EdgeInsets.only(bottom: 8),
+                        decoration: decoration,
+                        padding: const EdgeInsets.only(right: 12),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            SizedBox(
+                              width: 180,
+                              child: Slider(
+                                value: link.playbackVolume,
+                                onChanged: (v) => setState(() => link.playbackVolume = v),
+                              ),
+                            ),
+                            SizedBox(
+                              width: 42,
+                              child: Text(
+                                '${(link.playbackVolume * 100).round()}%',
+                                style: const TextStyle(color: Colors.white, fontSize: 12),
+                              ),
+                            ),
+                          ],
+                        ),
+                      )
+                    else if (message.isNotEmpty)
+                      Container(
+                        decoration: decoration,
+                        margin: const EdgeInsets.only(bottom: 8),
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                        child: Text(message, style: const TextStyle(color: Colors.white, fontSize: 12)),
                       ),
-                      IconButton(
-                        tooltip: 'Save replay (last 30 seconds)',
-                        icon: const Icon(Icons.replay_30_rounded, color: Colors.white),
-                        onPressed: () => _command('save'),
-                      ),
-                      IconButton(
-                        tooltip: link.phoneSound ? 'Playback volume' : 'No phone audio',
-                        icon: Icon(!link.phoneSound || link.playbackVolume == 0 ? Icons.volume_off_rounded : Icons.volume_up_rounded),
-                        color: Colors.white,
-                        onPressed: link.phoneSound ? () => setState(() => expanded = !expanded) : null,
-                      ),
-                      if (expanded && link.phoneSound) ...[
-                        Flexible(
-                          child: SizedBox(
-                            width: 140,
-                            child: Slider(
-                              value: link.playbackVolume,
-                              onChanged: (v) => setState(() => link.playbackVolume = v),
+                    Container(
+                      decoration: decoration,
+                      padding: const EdgeInsets.all(13),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          SizedBox(
+                            width: 64,
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(
+                                recording ? 'Recording' : 'Your stream',
+                                style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600, fontSize: 12),
+                              ),
                             ),
                           ),
-                        ),
-                        SizedBox(
-                          width: 42,
-                          child: Text('${(link.playbackVolume * 100).round()}%',
-                              style: const TextStyle(color: Colors.white, fontSize: 12)),
-                        ),
-                      ],
-                    ],
-                  ),
-                ],
+                          Container(
+                            width: 1,
+                            height: 40,
+                            margin: const EdgeInsets.symmetric(horizontal: 14),
+                            color: Colors.white10,
+                          ),
+                          _button(
+                            recording ? 'Stop and save recording' : 'Start recording',
+                            recording ? Icons.stop_rounded : Icons.fiber_manual_record,
+                            () => _command('record'),
+                            record: true,
+                          ),
+                          const SizedBox(width: 16),
+                          _button('Save replay (last 30 seconds)', Icons.replay_30_rounded, () => _command('save')),
+                          const SizedBox(width: 16),
+                          _button(
+                            link.phoneSound ? 'Playback volume' : 'No phone audio',
+                            !link.phoneSound || link.playbackVolume == 0
+                                ? Icons.volume_off_rounded
+                                : Icons.volume_up_rounded,
+                            link.phoneSound ? () => setState(() => expanded = !expanded) : null,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
