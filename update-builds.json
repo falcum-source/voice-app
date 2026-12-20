@@ -1,7 +1,7 @@
 {
   "web": {
     "id": "1.0.2-web-roles",
-    "version": "1.0.3-test.2211",
+    "version": "1.0.3-test.2213",
     "text": "## Added\n- The shop: card styles, card packs and membership, pay by card or PayPal\n- Manage someone's roles from their profile menu\n  Their roles show next to their name; hover a role to remove it\n- Servers with 100 members can ask for a custom invite link in Moderation\n## Fixed\n- Chat suggestions stay on the top match while you type\n- Long card names fit on one line\n## To test\n- Buying from the shop\n- Adding and removing roles from a profile"
   },
   "windows": {
