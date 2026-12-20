@@ -2,6 +2,14 @@
 // UxPlay builds the pipelines before registering the AirPlay service.
 #pragma once
 #include "mirror_recorder.h"
+#include "mirror_motion.h"
+#include <cmath>
+#include <objidl.h>
+namespace Gdiplus {
+using std::max;
+using std::min;
+}  // namespace Gdiplus
+#include <gdiplus.h>
 
 namespace air_controls {
 inline mirror::Recorder& Clips() {
@@ -117,102 +125,171 @@ inline void Install() {
 struct Panel {
   HWND owner;
   POINT last{};
-  ULONGLONG hide = 0;
-  bool slider = false, dragging = false;
+  mirror::DockMotion motion{};
+  bool slider = false, dragging = false, dirty = true;
   std::string status = "0";
   int hover = -1;
-  int Width() const { return slider ? 318 : 156; }
+  double scale = 1, alpha = 0;
+  POINT origin{};
+  ULONGLONG poll = 0;
+  static constexpr int width = 328, height = 146;
+  static constexpr int first = 136, step = 74, center = 103;
 
-  std::string Label() const {
-    if (status.size() > 1) return status.substr(1);
-    if (hover == 0) return status[0] == '1' ? "Stop and save recording" : "Start recording";
-    if (hover == 1) return "Save replay (last 30 seconds)";
-    if (hover == 2) return "Playback volume";
-    return status[0] == '1' ? "Recording" : "";
+  int Hit(int x, int y) const {
+    for (int i = 0; i < 3; ++i) {
+      int dx = x - first - step * i, dy = y - center;
+      if (dx * dx + dy * dy <= 29 * 29) return i;
+    }
+    return -1;
   }
+
   void Update(HWND window) {
     if (!IsWindow(owner)) {
       PostMessageW(window, WM_CLOSE, 0, 0);
       return;
     }
+    const auto now = GetTickCount64();
+    POINT cursor{};
+    GetCursorPos(&cursor);
+    const bool moved = cursor.x != last.x || cursor.y != last.y;
+    last = cursor;
     RECT rect{};
     GetClientRect(owner, &rect);
-    POINT pos{(rect.right - Width()) / 2, rect.bottom - 72}, cursor{};
-    GetCursorPos(&cursor);
-    ClientToScreen(owner, &pos);
-    auto front = GetForegroundWindow();
-    bool visible = IsWindowVisible(owner) && !IsIconic(owner) && (front == owner || front == window);
-    const bool inside = WindowFromPoint(cursor) == window;
-    if (visible && (inside || ((last.x != cursor.x || last.y != cursor.y) && WindowFromPoint(cursor) == owner)))
-      hide = GetTickCount64() + 2600;
-    last = cursor;
-    auto next = Clips().Command(0);
-    if (status != next) {
-      status = next;
-      hide = GetTickCount64() + 3000;
-      InvalidateRect(window, nullptr, TRUE);
+    POINT local = cursor;
+    ScreenToClient(owner, &local);
+    auto target = WindowFromPoint(cursor);
+    const bool inside = IsWindowVisible(owner) && !IsIconic(owner) && PtInRect(&rect, local) &&
+                        (target == owner || target == window || IsChild(owner, target));
+    const auto next = motion.Step(now, inside, moved);
+    if (now >= poll) {
+      poll = now + 200;
+      auto current = Clips().Command(0);
+      if (status != current) {
+        status = current;
+        dirty = true;
+      }
     }
-    if (!visible || (!dragging && GetTickCount64() > hide)) {
-      hover = -1;
+    if (!next || IsIconic(owner) || !IsWindowVisible(owner)) {
+      if (alpha) ShowWindow(window, SW_HIDE);
+      if (dragging) ReleaseCapture();
       slider = false;
-      ShowWindow(window, SW_HIDE);
+      hover = -1;
+      alpha = 0;
       return;
     }
-    if (!inside) hover = -1;
-    const int extra = Label().empty() ? 0 : 28;
-    const int width = extra ? std::max(256, Width()) : Width();
-    RECT oldBounds{};
-    GetClientRect(window, &oldBounds);
-    if (oldBounds.right != width || oldBounds.bottom != 54 + extra) {
-      auto shape = CreateRoundRectRgn(0, 0, width + 1, 55 + extra, 40, 40);
-      if (!SetWindowRgn(window, shape, TRUE)) DeleteObject(shape);
-      InvalidateRect(window, nullptr, TRUE);
-    }
-    SetWindowPos(window, HWND_TOP, pos.x - (width - Width()) / 2, pos.y - extra, width, 54 + extra,
-                 SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    double factor =
+        std::min({GetDpiForWindow(owner) / 96.0, rect.right / double(width), rect.bottom / double(height + 18)});
+    if (factor <= 0) return;
+    POINT pos{LONG((rect.right - width * factor) / 2),
+              LONG(rect.bottom - (height + 18 - 14 * (1 - next)) * factor)};
+    ClientToScreen(owner, &pos);
+    int hot = Hit(int((cursor.x - pos.x) / factor), int((cursor.y - pos.y) / factor));
+    if (!dirty && alpha == next && scale == factor && hover == hot && pos.x == origin.x && pos.y == origin.y)
+      return;
+    alpha = next;
+    scale = factor;
+    origin = pos;
+    hover = hot;
+    dirty = false;
+    Paint(window);
+    if (!IsWindowVisible(window)) ShowWindow(window, SW_SHOWNOACTIVATE);
   }
 
+  // Draw into a premultiplied surface so both the round edges and the
+  // translucent background blend with the video throughout the transition.
   void Paint(HWND window) const {
-    PAINTSTRUCT ps{};
-    auto dc = BeginPaint(window, &ps);
-    RECT bounds{};
-    GetClientRect(window, &bounds);
-    SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, RGB(245, 245, 248));
-    auto font = CreateFontW(-21, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0,
-                            L"Segoe MDL2 Assets");
-    auto old = SelectObject(dc, font);
-    const int x = (bounds.right - Width()) / 2, y = bounds.bottom - 54;
-    const wchar_t* icons[] = {status[0] == '1' ? L"\uE71A" : L"\uE7C8", L"\uE72C", volume ? L"\uE767" : L"\uE74F"};
-    for (int i = 0; i < 3; ++i) {
-      RECT button{x + 6 + i * 48, y + 4, x + 54 + i * 48, y + 50};
-      if (i == hover) {
-        auto brush = CreateSolidBrush(RGB(62, 65, 75));
-        FillRect(dc, &button, brush);
-        DeleteObject(brush);
+    using namespace Gdiplus;
+    SIZE size{LONG(std::ceil(width * scale)), LONG(std::ceil(height * scale))};
+    BITMAPINFO info{};
+    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth = size.cx;
+    info.bmiHeader.biHeight = -size.cy;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    void* bits = nullptr;
+    auto dc = CreateCompatibleDC(nullptr);
+    auto dib = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (!dib) {
+      DeleteDC(dc);
+      return;
+    }
+    auto old = SelectObject(dc, dib);
+    {
+      Bitmap bitmap(size.cx, size.cy, size.cx * 4, PixelFormat32bppPARGB, static_cast<BYTE*>(bits));
+      Graphics g(&bitmap);
+      g.Clear(Color(0, 0, 0, 0));
+      g.ScaleTransform(REAL(scale), REAL(scale));
+      g.SetSmoothingMode(SmoothingModeAntiAlias);
+      g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+      SolidBrush panel(Color(209, 17, 18, 21)), white(Color(255, 255, 255)), red(Color(255, 70, 88));
+      Pen border(Color(22, 255, 255, 255)), divider(Color(32, 255, 255, 255));
+      auto pill = [&](int x, int y, int w, int h, int d) {
+        GraphicsPath path;
+        path.AddArc(x, y, d, d, 180, 90);
+        path.AddArc(x + w - d, y, d, d, 270, 90);
+        path.AddArc(x + w - d, y + h - d, d, d, 0, 90);
+        path.AddArc(x, y + h - d, d, d, 90, 90);
+        path.CloseFigure();
+        g.FillPath(&panel, &path);
+        g.DrawPath(&border, &path);
+      };
+      auto text = [&](const wchar_t* str, int x, int y, int w) {
+        Font font(L"Segoe UI", 12, FontStyleBold, UnitPixel);
+        StringFormat align;
+        align.SetAlignment(StringAlignmentCenter);
+        align.SetLineAlignment(StringAlignmentCenter);
+        g.DrawString(str, -1, &font, RectF(REAL(x), REAL(y - 12), REAL(w), 24), &align, &white);
+      };
+      pill(1, 61, 326, 84, 54);
+      text(status[0] == '1' ? L"Recording" : L"Your stream", 5, center, 87);
+      g.DrawLine(&divider, 92, 83, 92, 123);
+      for (int i = 0; i < 3; i++) {
+        const int x = first + i * step;
+        SolidBrush face(i == 0 && status[0] == '1' ? Color(241, 65, 84)
+                        : hover == i               ? Color(56, 55, 59)
+                                                   : Color(33, 31, 32));
+        g.FillEllipse(&face, x - 29, center - 29, 58, 58);
       }
-      SetTextColor(dc, i ? RGB(244, 244, 249) : RGB(255, 87, 102));
-      DrawTextW(dc, icons[i], -1, &button, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+      if (status[0] == '1')
+        g.FillRectangle(&white, first - 8, center - 8, 16, 16);
+      else
+        g.FillEllipse(&red, first - 10, center - 10, 20, 20);
+      Pen ink(Color(255, 255, 255), 2.5f);
+      ink.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
+      const int r = first + step, v = r + step;
+      g.DrawArc(&ink, r - 10, center - 10, 20, 20, -90, 310);
+      Point arrow[] = {{r + 1, center - 15}, {r - 6, center - 10}, {r + 1, center - 5}};
+      g.FillPolygon(&white, arrow, 3);
+      Point speaker[] = {{v - 11, center - 4}, {v - 7, center - 4}, {v - 1, center - 9},
+                         {v - 1, center + 9},  {v - 7, center + 4}, {v - 11, center + 4}};
+      g.FillPolygon(&white, speaker, 6);
+      if (volume) {
+        g.DrawArc(&ink, v - 6, center - 6, 12, 12, -42, 84);
+        g.DrawArc(&ink, v - 11, center - 11, 22, 22, -42, 84);
+      } else {
+        g.DrawLine(&ink, v + 4, center - 3, v + 10, center + 3);
+        g.DrawLine(&ink, v + 4, center + 3, v + 10, center - 3);
+      }
+      if (slider) {
+        pill(91, 6, 236, 44, 42);
+        const int end = 109 + volume * 150 / 100;
+        g.DrawLine(&divider, 109, 28, 259, 28);
+        g.DrawLine(&ink, 109, 28, end, 28);
+        g.FillEllipse(&white, end - 6, 22, 12, 12);
+        text((std::to_wstring(volume.load()) + L"%").c_str(), 265, 28, 55);
+      } else if (status.size() > 1) {
+        pill(46, 8, 236, 40, 38);
+        text(std::wstring(status.begin() + 1, status.end()).c_str(), 46, 28, 236);
+      }
     }
-    SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
-    if (slider) {
-      RECT track{x + 160, y + 25, x + 270, y + 29};
-      FillRect(dc, &track, static_cast<HBRUSH>(GetStockObject(GRAY_BRUSH)));
-      track.right = track.left + volume * 110 / 100;
-      FillRect(dc, &track, static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH)));
-      auto level = std::to_wstring(volume.load()) + L"%";
-      TextOutW(dc, x + 276, y + 20, level.c_str(), static_cast<int>(level.size()));
-    }
-    if (y) {
-      bounds.bottom = y;
-      DrawTextA(dc, Label().c_str(), -1, &bounds, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-    }
+    POINT src{}, dest = origin;
+    BLENDFUNCTION blend{AC_SRC_OVER, 0, BYTE(alpha * 255), AC_SRC_ALPHA};
+    UpdateLayeredWindow(window, nullptr, &dest, &size, dc, &src, 0, &blend, ULW_ALPHA);
     SelectObject(dc, old);
-    DeleteObject(font);
-    EndPaint(window, &ps);
+    DeleteObject(dib);
+    DeleteDC(dc);
   }
 };
-
 inline LRESULT CALLBACK Proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   auto p = reinterpret_cast<Panel*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
   if (!p) return DefWindowProcW(hwnd, msg, wp, lp);
@@ -223,7 +300,7 @@ inline LRESULT CALLBACK Proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_MOUSEACTIVATE:
       return MA_NOACTIVATE;
     case WM_PAINT:
-      p->Paint(hwnd);
+      ValidateRect(hwnd, nullptr);
       return 0;
     case WM_CAPTURECHANGED:
       p->dragging = false;
@@ -233,24 +310,24 @@ inline LRESULT CALLBACK Proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       return 0;
     case WM_LBUTTONDOWN:
     case WM_MOUSEMOVE: {
-      RECT r{};
-      GetClientRect(hwnd, &r);
-      int x = static_cast<short>(LOWORD(lp)) - (r.right - p->Width()) / 2;
-      int y = static_cast<short>(HIWORD(lp));
-      p->hover = y >= r.bottom - 54 && x >= 6 ? (x - 6) / 48 : -1;
+      const int x = int(static_cast<short>(LOWORD(lp)) / p->scale);
+      const int y = int(static_cast<short>(HIWORD(lp)) / p->scale);
       if (msg == WM_LBUTTONDOWN) {
-        if (p->hover == 0 || p->hover == 1)
-          p->status = Clips().Command(p->hover ? 's' : 'r');
-        else if (p->hover == 2)
+        const int hit = p->Hit(x, y);
+        if (hit == 0 || hit == 1)
+          p->status = Clips().Command(hit ? 's' : 'r');
+        else if (hit == 2)
           p->slider = !p->slider;
-        else if (p->slider && x >= 155) {
+        else if (p->slider && x >= 100 && x <= 268 && y >= 6 && y <= 50) {
           SetCapture(hwnd);
           p->dragging = true;
         }
-        p->Update(hwnd);
+        p->dirty = true;
       }
-      if (p->dragging) volume = std::clamp((x - 160) * 100 / 110, 0, 100);
-      InvalidateRect(hwnd, nullptr, TRUE);
+      if (p->dragging) {
+        volume = std::clamp((x - 109) * 100 / 150, 0, 100);
+        p->dirty = true;
+      }
       return 0;
     }
     case WM_NCDESTROY:
@@ -265,21 +342,22 @@ inline LRESULT CALLBACK Proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
 inline void Attach(HWND owner) {
   if (!enabled) return;
+  static ULONG_PTR token = 0;
+  Gdiplus::GdiplusStartupInput input;
+  if (!token && Gdiplus::GdiplusStartup(&token, &input, nullptr) != Gdiplus::Ok) return;
   if (popup) DestroyWindow(popup);
   WNDCLASSW cls{};
   cls.hInstance = GetModuleHandleW(nullptr);
   cls.lpfnWndProc = Proc;
   cls.lpszClassName = L"DestinovaMirrorControls";
   cls.hCursor = LoadCursorW(nullptr, IDC_HAND);
-  static auto background = CreateSolidBrush(RGB(27, 29, 34));
-  cls.hbrBackground = background;
   RegisterClassW(&cls);
-  popup = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, cls.lpszClassName, L"Phone controls", WS_POPUP, 0,
-                          0, 0, 0, owner, nullptr, cls.hInstance, nullptr);
+  popup = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, cls.lpszClassName,
+                          L"Phone controls", WS_POPUP, 0, 0, 0, 0, owner, nullptr, cls.hInstance, nullptr);
   if (!popup) return;
   auto panel = new Panel{owner};
-  panel->hide = GetTickCount64() + 3000;
+  GetCursorPos(&panel->last);
   SetWindowLongPtrW(popup, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(panel));
-  SetTimer(popup, 1, 80, nullptr);
+  SetTimer(popup, 1, 16, nullptr);
 }
 }  // namespace air_controls

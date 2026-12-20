@@ -7,6 +7,7 @@ import 'package:destinova/ui/phone_link_view.dart';
 import 'package:destinova/voice.dart' show VoiceController;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -43,25 +44,58 @@ void main() {
       link.state = 'off';
       link.playbackVolume = 1;
     });
-    await tester.pumpWidget(AppScope(state: _State(), child: const MaterialApp(home: PhoneLinkScreen())));
+    await tester.pumpWidget(
+      AppScope(
+        state: _State(),
+        child: const MaterialApp(home: PhoneLinkScreen()),
+      ),
+    );
     await tester.pump();
     expect(actions, isEmpty);
     Features.take(['mirror-recorder']);
     await tester.pump();
-    await tester.tap(find.byTooltip('Start recording'));
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    final dock = find.byKey(const ValueKey('mirror-dock'));
+    double opacity() => tester.widget<AnimatedOpacity>(dock).opacity;
+    expect(opacity(), 0);
+    await mouse.addPointer(location: const Offset(120, 100));
+    await mouse.moveTo(const Offset(150, 100));
     await tester.pump();
-    await tester.tap(find.byTooltip('Save replay (last 30 seconds)'));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(opacity(), 1);
+    expect(find.text('Your stream'), findsOneWidget);
+    final record = find.byKey(const ValueKey('Start recording'));
+    expect(tester.getSize(record), const Size.square(58));
+    await mouse.moveTo(tester.getCenter(record));
+    await tester.pump(const Duration(milliseconds: 1600));
+    expect(opacity(), 0);
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(record.hitTestable(), findsNothing);
+    await mouse.moveTo(const Offset(300, 240));
     await tester.pump();
-    expect(find.byTooltip('Stop and save recording'), findsOneWidget);
-    await tester.tap(find.byTooltip('Playback volume'));
+    expect(opacity(), 1);
+    await mouse.moveTo(const Offset(-1, -1));
+    await tester.pump();
+    expect(opacity(), 0);
+    await mouse.moveTo(const Offset(200, 200));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.tap(record);
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('Save replay (last 30 seconds)')));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('Stop and save recording')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('Playback volume')));
     await tester.pump();
     await tester.tap(find.byType(Slider));
     await tester.pump();
     expect(link.playbackVolume, closeTo(.5, .05));
-    await tester.tap(find.byTooltip('Stop and save recording'));
+    await tester.tap(find.byKey(const ValueKey('Stop and save recording')));
     await tester.pump();
     link.state = 'off';
     await tester.pumpWidget(const SizedBox());
+    await mouse.removePointer();
+    actions.removeWhere((action) => action == 'status');
     expect(actions, ['open', 'record', 'save', 'record', 'close']);
     debugDefaultTargetPlatformOverride = null;
   });
