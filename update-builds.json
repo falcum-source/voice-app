@@ -6,9 +6,9 @@
   },
   "windows": {
     "id": "1.0.2-windows-glass",
-    "version": "1.0.3-test.2211",
+    "version": "1.0.3-test.2214",
     "text": "## Added\n- The shop: card styles, card packs and membership, pay by card or PayPal\n- Manage someone's roles from their profile menu\n  Their roles show next to their name; hover a role to remove it\n- Servers with 100 members can ask for a custom invite link in Moderation\n- iPhones on your network show up in Your phone before they start sharing\n## Fixed\n- The see-through window keeps its glass after switching windows, sleep or screen changes\n  Clear is a bit lighter\n- AirPlay keeps working while you share your screen\n- Chat suggestions stay on the top match while you type, and typing on a profile card keeps the first letter\n- Long card names fit on one line\n## To test\n- The see-through window after sleep, alt-tab and plugging in a screen\n- Buying from the shop\n- Adding and removing roles from a profile",
-    "build": 2211
+    "build": 2214
   },
   "android": {
     "id": "2026-12-15-translate-and-speed",
