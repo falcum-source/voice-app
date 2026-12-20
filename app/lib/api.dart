@@ -3938,6 +3938,9 @@ class Api {
 
   /// For admins: how many people signed up, are online, active and in voice (see the server's /api/admin/stats).
   Future<Map<String, dynamic>> adminStats() => _send('GET', '/api/admin/stats');
+
+  /// For the owners only: what the shop earned (see the server's earnings.mjs).
+  Future<Map<String, dynamic>> adminEarnings() => _send('GET', '/api/admin/earnings');
   /// The growth charts for [range] ('24h', '7d', '30d', '90d' or '365d').
   Future<Map<String, dynamic>> adminStatsHistory(String range) =>
       _send('GET', '/api/admin/stats/history?range=${Uri.encodeQueryComponent(range)}');
