@@ -110,9 +110,10 @@ iPhone, and every iPhone build includes HaishinKit (app/ios/Podfile). SampleHand
 `#if canImport(HaishinKit)` fallback only for a build without the pod.
 
 ## The shop and app review (Apple, Google, Microsoft)
-- Today the review accounts (server/review-account.mjs) get the normal app **without the shop**: `review: false` is
-  hard-wired in server/server.mjs (the owner's call, Dec 2026; the App Store 1.0 review is without in-app purchases).
-  Never turn it on by yourself, never set it through an environment variable, and don't ask about it in routine work.
+- Today (since Dec 20, 2026, the owner's yes, for the iPhone 1.0.1 submission with its in-app purchases) the review
+  accounts (server/review-account.mjs) **see the shop**: `review: true` in server/server.mjs. Turn it back off only when
+  the owner says so. Never change it by yourself, never set it through an environment variable, and don't ask about it in
+  routine work.
 - When the owner decides to launch the shop (or to send in-app purchases or a big shop update for review), the review
   accounts, **and only they** (not everyone), must be able to see and test the shop so Apple can check it. **Ask the
   owner every time before you do this**, in plain words: what the reviewer will see, on which site, and for which
@@ -173,7 +174,7 @@ the owner then turns it on for everyone in the app, with no new build or release
   **Switching a feature to Everyone is the owner's call**: never do it yourself or through the API, and don't ask
   after every feature; the owner decides.
 - The app review accounts only ever get switches that are on for Everyone (never `testers`, even if listed or made
-  an admin). This doesn't change the shop's own `review: false`.
+  an admin). This doesn't change the shop's own `review` setting.
 - Once a feature is on for everyone for good, remove its switch and the `Features.on` check in a later release.
 
 ## Held live releases (owner greenlights them for everyone)
