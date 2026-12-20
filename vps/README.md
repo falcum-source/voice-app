@@ -200,3 +200,30 @@ The apps don't need an update: they use the same addresses.
   and `https://test.destinovacall.com/spotify-auth`), then add `SPOTIFY_CLIENT_ID=` and `SPOTIFY_CLIENT_SECRET=` to
   `test.env` and `live.env` and restart that site. While the app is in Spotify's development mode, only the Spotify
   accounts added under its User Management can link (see `server/spotify.mjs`).
+
+## Stripe Checkout for Windows and the browser
+
+1. In a Stripe sandbox, add a **snapshot** webhook endpoint for your account at
+   `https://test.destinovacall.com/api/shop/stripe`. Subscribe to
+   `checkout.session.completed` and `charge.refunded`.
+2. In the protected test service environment (`/etc/destinova/test.env`), set
+   `STRIPE_SECRET_KEY` to a sandbox key with Checkout Sessions write access and
+   `STRIPE_WEBHOOK_SECRET` to that endpoint's signing secret. Keep both out of
+   Git, client builds, chat and logs. Restart the test service after configuration.
+3. With an admin account, open Settings → Shop on test. Check for **Stripe test mode**.
+   Try cancelling first, then pay with Stripe's test card 4242 4242 4242 4242,
+   a future expiry and any three-digit CVC. Check webhook delivery in Stripe and
+   verify the purchase in the other client signed into the same test account.
+   Resend the event to check that membership time is granted only once.
+   Fully refund a test purchase in Stripe to verify removal. The shop's test
+   reset button only clears simulated purchases and claims.
+4. No catalog sync is needed. The checkout uses the current EUR price in cents
+   (minimum 50 cents) and the bundle contents at checkout creation. Membership
+   is a single 30-day purchase. Only card payments are enabled. Partial refunds
+   keep access. Check disputes manually in Stripe.
+
+Without matching keys the existing simulated test purchases remain available.
+Test uses ACCOUNTS_FROM or SHOP_TEST=1 and refuses live keys. For a separately
+approved live rollout use a separate live endpoint on destinovacall.com and
+matching live credentials in live.env. Configuring payments does not launch the
+shop or change account visibility.

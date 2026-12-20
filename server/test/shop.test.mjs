@@ -1,3 +1,5 @@
+import { createHmac } from 'node:crypto';
+import { stripeConfig } from '../stripe.mjs';
 // The shop (shop.mjs): hidden from everyone but admins, who can look at it as a new account; seasonal cards to claim,
 // test purchases, a 7-day trial and a membership.
 import { test, after } from 'node:test';
@@ -26,7 +28,7 @@ async function start(shop) {
   };
   const signUp = async (email, username) =>
     (await call('POST', '/api/signup', null, { email, username, password: 'hunter2hunter2', acceptedTerms: true })).body;
-  return { call, signUp };
+  return { call, signUp, base };
 }
 
 test('a style put together in the Customise menu needs each of its parts', () => {
@@ -170,4 +172,64 @@ test('a member sees the watermark perk, and a test membership takes it away', as
   assert.equal(shop.noWatermark, true);
   shop = (await call('POST', '/api/shop/test-end-membership', boss.token)).body;
   assert.equal(shop.noWatermark, false);
+});
+
+test('Stripe requires matching credentials and never accepts live keys on test', () => {
+  const env = { STRIPE_SECRET_KEY: 'sk_live_fake', STRIPE_WEBHOOK_SECRET: 'whsec_fake' };
+  assert.equal(stripeConfig(env).test, false);
+  assert.equal(stripeConfig({ ...env, ACCOUNTS_FROM: 'live', SHOP_TEST: '0' }), null);
+  assert.equal(stripeConfig({ ...env, STRIPE_WEBHOOK_SECRET: '' }), null);
+  assert.equal(stripeConfig({ ...env, STRIPE_SECRET_KEY: 'sk_test_fake' }), null);
+});
+
+test('Stripe Checkout binds paid sessions to the server quote, applies once and honors refunds', async () => {
+  let n = 0, session;
+  const stripe = { test: true, key: 'fake', secret: 'whsec_fake', origin: 'https://test.destinovacall.com',
+    request: async (_, { body }) => {
+      session = { id: 'cs_' + ++n, client_reference_id: body.get('client_reference_id'), mode: body.get('mode'),
+        amount_total: Number(body.get('line_items[0][price_data][unit_amount]')), currency: 'eur',
+        payment_intent: 'pi_' + n, payment_status: 'paid' };
+      return Response.json({ ...session, livemode: false, expires_at: Number(body.get('expires_at')), url: 'https://checkout.stripe.com/' + n });
+    } };
+  const { call, signUp, base } = await start({ enabled: true, stripe });
+  const { token } = await signUp('boss@example.com', 'boss');
+  const other = await signUp('other@example.com', 'other');
+  const buy = (body, t = token) => call('POST', '/api/shop/checkout', t, body);
+  const shop = async () => (await call('GET', '/api/shop', token)).body;
+  const send = async (object, type = 'checkout.session.completed', key = stripe.secret, age = 0) => {
+    const body = JSON.stringify({ type, livemode: false, data: { object } }, null, 2);
+    const t = Math.floor(Date.now() / 1000) - age;
+    const sig = createHmac('sha256', key).update(t + '.' + body).digest('hex');
+    return (await fetch(base + '/api/shop/stripe', { method: 'POST', body,
+      headers: { 'content-type': 'application/json', 'stripe-signature': 't=' + t + ',v1=' + sig } })).status;
+  };
+  const style = { kind: 'style', item: 'holo', price: 99 };
+  assert.equal((await buy(style, other.token)).status, 404);
+  assert.equal((await buy({ ...style, price: 1 })).status, 409);
+  assert.equal((await buy(style)).status, 200);
+  assert.equal((await buy(style)).body.url, 'https://checkout.stripe.com/1');
+  assert.equal(await send(session, undefined, 'wrong'), 400);
+  assert.equal(await send(session, undefined, undefined, 600), 400);
+  assert.equal(await send({ ...session, amount_total: 1 }), 400);
+  assert.equal(await send({ ...session, payment_status: 'unpaid' }), 200);
+  const owned = async () => (await shop()).styles.find(s => s.id === 'holo').state === 'owned';
+  assert.equal(await owned(), false);
+  assert.equal(await send(session), 200);
+  assert.equal(await owned(), true);
+  assert.equal((await buy(style)).status, 409);
+  assert.equal(await send({ ...session, refunded: true }, 'charge.refunded'), 200);
+  await send(session);
+  assert.equal(await owned(), false);
+  const b = (await shop()).bundles.find(b => b.id === 'casino');
+  const bundle = { kind: 'bundle', item: b.id, price: b.price, styles: b.styles };
+  assert.equal((await buy({ ...bundle, styles: [] })).status, 409);
+  assert.equal((await buy(bundle)).status, 200);
+  assert.equal(await send(session), 200);
+  assert.equal((await shop()).bundles.find(entry => entry.id === b.id).owned, true);
+  assert.equal((await buy({ kind: 'membership', price: 399 })).status, 200);
+  assert.equal(await send(session), 200);
+  const until = (await shop()).memberUntil;
+  assert.ok(until > Date.now() + 29 * 864e5);
+  assert.equal(await send(session), 200);
+  assert.equal((await shop()).memberUntil, until);
 });

@@ -4,6 +4,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { stripeConfig } from './stripe.mjs';
 import { fileURLToPath } from 'node:url';
 import { createGifs } from './gifs.mjs';
 import { createCops } from './cops.mjs';
@@ -148,6 +149,7 @@ const app = createApp({
     enabled: env.SHOP?.trim() !== '0',
     everyone: env.SHOP_EVERYONE?.trim() === '1',
     review: false,
+    stripe: stripeConfig(env),
     testMode: env.SHOP_TEST?.trim() ? env.SHOP_TEST.trim() === '1' : Boolean(env.ACCOUNTS_FROM?.trim()),
   },
 });

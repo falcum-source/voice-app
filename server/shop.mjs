@@ -15,7 +15,7 @@
 //
 // Paying: on the iPhone through Apple's in-app purchases (see apple-store.mjs; each item has an App Store product id,
 // appleProductId). Where the shop is in test mode (the test site), other apps can make pretend purchases (the item is
-// given, no money changes hands). Stripe (Windows, Android, website) comes next and records its purchases the same
+// given, no money changes hands). Stripe Checkout (Windows and website) records purchases the same
 // way, with its own `source`.
 //
 // Beta testers' thank-you (the 'beta-claims' feature switch, features.mjs; betaOn): each of the app's testers (isTester:
@@ -29,6 +29,7 @@
 // The membership also takes "Powered by Destinova" off what the iPhone streams and records (noWatermark). Admins can
 // give someone a membership without payment (Settings → Admins → Memberships; source 'gift'), which works everywhere,
 // shop or not: it's the same as a paid one.
+import { stripeRoutes } from './stripe.mjs';
 import { verifyAppleJws, APPLE_ROOT } from './apple-store.mjs';
 import { createCatalog, catalogRoutes, SEED_VIEW, UNLOCKED_BY, PRICES, inWindow } from './card-catalog.mjs';
 
@@ -124,7 +125,7 @@ export function createShopLaunch({ db, now, envEveryone = false, catalog = creat
   };
 }
 
-export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester, enabled = false, everyone = false, testMode = false,
+export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester, enabled = false, everyone = false, testMode = false, stripe = null,
   isReviewer = () => false, review = false, betaOn = () => false, appleBundleId = 'com.destinovacall.app', appleRoot = APPLE_ROOT,
   launch = createShopLaunch({ db, now, envEveryone: everyone }), countTesters = () => null, catalog = launch.catalog ?? createCatalog({ db, now }) }) {
   db.exec(`CREATE TABLE IF NOT EXISTS shop_items (
@@ -355,6 +356,7 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
     return {
       shown: true,
       test: testMode,
+      ...(stripe && !isReviewer(user) && { stripe: true, stripeTest: stripe.test }),
       admin: isAdmin(user),
       owner: isOwnerNow(user),
       preview: s?.preview ?? null,
@@ -363,7 +365,7 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
       status: !s || s.tester ? 'open' : inTrial(s) ? 'trial' : s.memberUntil ? 'member' : 'basic',
       tester: !s || s.tester,
       trialUntil: s && !s.tester ? s.trialUntil : null,
-      memberUntil: s?.memberUntil ?? null,
+      memberUntil: s?.memberUntil ?? (isMember(user) ? q.member.get(user.id).until : null),
       stream1440: allOpen(s) || Boolean(s.memberUntil),
       noWatermark: noWatermark(user),
       prices: { style: v.prices.style, bundle: v.prices.bundle, membership: PRICES.membership },
@@ -495,7 +497,7 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
     }
   };
 
-  function routes(app, { auth, route, limiter }) {
+  function routes(app, { auth, route, limiter, transaction }) {
     const shopUser = req => {
       if (!shown(req.user)) fail(404, 'Not found.');
       return req.user;
@@ -528,6 +530,40 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
       if (!standing(user)?.claimed.has(id)) q.add.run(user.id, 'claim', id, 'free', now(), null);
       return shape(user);
     }));
+    if (stripe) stripeRoutes(app, {
+      config: stripe, db, now, fail, auth, limit, route,
+      quote(req) {
+        const user = shopUser(req);
+        if (isReviewer(user) || user.email.endsWith('@guest.test')) fail(403, 'Use a personal account to buy.');
+        const { kind, item, price, styles } = req.body;
+        const shop = shape(user);
+        if (kind === 'membership' && !isMember(user) && price === shop.membership.price)
+          return { kind, item: 'member', price, name: '30 days of membership' };
+        if (kind === 'style' && shop.styles.some(s => s.id === item && s.state === 'for-sale' && s.price === price))
+          return { kind, item, price, name: 'Card style · ' + item };
+        if (kind === 'bundle') {
+          const b = shop.bundles.find(b => b.id === item && !b.owned && b.price === price);
+          const matches = list => JSON.stringify(list) === JSON.stringify(styles);
+          if (b && matches(b.styles)) return { kind, item, price, name: b.name,
+            styles: at => matches(catalog.view().bundleStyles(item, at)) };
+        }
+        fail(409, 'This offer has changed or is already yours. Reopen the shop.');
+      },
+      grant(order, ref) {
+        transaction(() => {
+          if (q.refunded.get('stripe', ref) || q.byRef.get('stripe', ref)) return;
+          const until = order.kind === 'membership' ? Math.max(now(), q.member.get(order.user_id)?.until ?? 0) + MEMBERSHIP_MS : null;
+          q.addRef.run(order.user_id, order.kind, order.item, 'stripe', order.started, until, ref);
+        });
+      },
+      refund(ref) {
+        transaction(() => {
+          q.noteRefund.run('stripe', ref, now());
+          const row = q.byRef.get('stripe', ref);
+          if (row) q.remove.run(row.id);
+        });
+      },
+    });
     // A pretend purchase (test mode only): the style, bundle or a month of membership is given; no money is taken.
     app.post('/api/shop/test-buy', auth, limit, route(req => {
       const user = shopUser(req);

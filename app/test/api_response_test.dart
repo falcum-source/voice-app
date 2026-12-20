@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:destinova/api.dart';
@@ -7,6 +8,32 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 void main() {
+  test('checkout sends the displayed bundle and opens only hosted Stripe URLs', () async {
+    final api = Api('https://shop.example.test', token: 'buyer');
+    var address = 'https://checkout.stripe.com/c/pay/cs_test_example';
+    Future<Uri> checkout() => api.shopCheckout('bundle', 299, item: 'casino', styles: ['dice', 'roulette']);
+    await http.runWithClient(
+      () async {
+        expect((await checkout()).toString(), address);
+        address = 'https://checkout.stripe.com.example.test/';
+        await expectLater(checkout(), throwsFormatException);
+        address = 'http://checkout.stripe.com/';
+        await expectLater(checkout(), throwsFormatException);
+      },
+      () => MockClient((req) async {
+        expect(req.method, 'POST');
+        expect(req.url.path, '/api/shop/checkout');
+        expect(jsonDecode(req.body), {
+          'kind': 'bundle',
+          'item': 'casino',
+          'price': 299,
+          'styles': ['dice', 'roulette'],
+        });
+        return http.Response(jsonEncode({'url': address}), 200);
+      }),
+    );
+  });
+
   test('server addresses accept ports and base paths but reject broken or ambiguous URLs', () {
     expect(serverAddress(' Example.com:8443/voice/ '), 'https://example.com:8443/voice');
     expect(serverAddress('HTTP://localhost:8090/'), 'http://localhost:8090');

@@ -3092,6 +3092,17 @@ class Api {
   /// Claims a seasonal card while its season lasts (free).
   Future<ShopInfo?> claimCard(String style) async => ShopInfo.maybe(await _send('POST', '/api/shop/claim', {'style': style}));
 
+  Future<Uri> shopCheckout(String kind, int price, {String? item, List<String>? styles}) async {
+    final result = await _send('POST', '/api/shop/checkout', {
+      'kind': kind, 'price': price, 'item': ?item, 'styles': ?styles,
+    });
+    final url = Uri.parse(result['url'] as String);
+    if (url.scheme != 'https' || url.host != 'checkout.stripe.com' || url.userInfo.isNotEmpty || url.port != 443) {
+      throw const FormatException('Invalid Stripe Checkout address.');
+    }
+    return url;
+  }
+
   /// A pretend purchase (test site only): [kind] 'style', 'bundle' or 'membership'.
   Future<ShopInfo?> testBuy(String kind, [String? item]) async =>
       ShopInfo.maybe(await _send('POST', '/api/shop/test-buy', {'kind': kind, 'item': ?item}));
@@ -4911,6 +4922,8 @@ class ShopBundle {
 class ShopInfo {
   const ShopInfo({
     required this.test,
+    this.stripe = false,
+    this.stripeTest = false,
     required this.admin,
     required this.preview,
     required this.status,
@@ -4926,6 +4939,8 @@ class ShopInfo {
     this.membershipApple,
   });
   final String? membershipApple; // the membership's App Store product id
+  final bool stripe;
+  final bool stripeTest;
   final bool test; // purchases are pretend (the test site)
   final bool admin;
   final String? preview; // whom an admin sees it as: null (themselves), 'trial' or 'expired'
@@ -4947,6 +4962,8 @@ class ShopInfo {
     final membership = j['membership'] as Map<String, dynamic>? ?? const {};
     return ShopInfo(
       test: j['test'] == true,
+      stripe: j['stripe'] == true,
+      stripeTest: j['stripeTest'] == true,
       admin: j['admin'] == true,
       preview: j['preview'] as String?,
       status: j['status'] as String? ?? 'open',

@@ -4,9 +4,10 @@
 //
 // Hidden for now: the server only shows it to Destinova's admins (and the app review accounts). An admin picks whom
 // they see it as (themselves, a new account in its trial, one whose trial is over) to try how it all works. On the
-// iPhone it's bought with Apple (apple_store.dart); on the test site the other apps buy pretend (nothing is paid).
+// iPhone it's bought with Apple. Windows and web use Stripe Checkout when configured.
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -90,6 +91,7 @@ class _ShopScreenState extends State<ShopScreen> {
 
   @override
   void dispose() {
+    _refresh?.cancel();
     unawaited(_problems?.cancel());
     super.dispose();
   }
@@ -113,9 +115,78 @@ class _ShopScreenState extends State<ShopScreen> {
     }
   }
 
-  /// Buying: with Apple on the iPhone ([apple]: the product id); pretend on the test site (after saying so); real
-  /// payments elsewhere aren't in yet.
-  Future<void> _buy(ShopInfo shop, String what, int price, Future<ShopInfo?> Function() call, String? apple) async {
+  bool get _desktopCheckout => kIsWeb || defaultTargetPlatform == TargetPlatform.windows;
+  Timer? _refresh;
+  String? _pending;
+
+  Future<void> _checkout(ShopInfo shop, String what, int price, String kind, String? item, List<String>? styles) async {
+    if (busy) return;
+    final state = AppScope.of(context);
+    final session = state.api.token;
+    setState(() => busy = true);
+    try {
+      final url = await state.api.shopCheckout(kind, price, item: item, styles: styles);
+      if (!mounted || state.api.token != session) return;
+      // Open directly from a click so browsers allow the new tab.
+      final opened = await showAppDialog<bool>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          title: Text('Buy $what?'),
+          content: Text('${euros(price)} · One-time payment. '
+              '${shop.stripeTest ? 'Stripe test mode. No money will be taken. ' : ''}'
+              'Complete checkout in your browser, then return here.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('Cancel')),
+            FilledButton(
+              onPressed: () async {
+                try {
+                  final ok = await launchUrl(url, mode: LaunchMode.externalApplication, webOnlyWindowName: '_blank');
+                  if (dialog.mounted) Navigator.pop(dialog, ok);
+                  if (!ok && mounted) showError(context, 'Could not open Stripe Checkout.');
+                } catch (e) {
+                  if (mounted) showError(context, e);
+                }
+              },
+              child: const Text('Continue to Stripe'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted || opened != true || state.api.token != session) return;
+      _refresh?.cancel();
+      setState(() => _pending = what);
+      var checking = false;
+      _refresh = Timer.periodic(const Duration(seconds: 5), (timer) async {
+        if (checking) return;
+        checking = true;
+        await state.loadShop();
+        checking = false;
+        if (!mounted || !timer.isActive || state.api.token != session) {
+          timer.cancel();
+          return;
+        }
+        final current = state.shop;
+        final received = switch (kind) {
+          'membership' => current?.memberUntil != null,
+          'bundle' => current?.bundles.any((b) => b.id == item && b.owned) == true,
+          _ => current?.styles.any((s) => s.id == item && s.state == 'owned') == true,
+        };
+        if (received || timer.tick >= 60) {
+          timer.cancel();
+          setState(() => _pending = null);
+          if (received) showMessage(context, 'You got $what.');
+        }
+      });
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> _buy(ShopInfo shop, String what, int price, String kind, String? apple,
+      {String? item, List<String>? styles}) async {
+    final api = AppScope.of(context).api;
     if (AppleStore.available) {
       final account = AppScope.of(context).user?.id;
       if (apple == null || account == null) return;
@@ -128,6 +199,10 @@ class _ShopScreenState extends State<ShopScreen> {
       } catch (e) {
         if (mounted) showError(context, e);
       }
+      return;
+    }
+    if (_desktopCheckout && shop.stripe) {
+      await _checkout(shop, what, price, kind, item, styles);
       return;
     }
     if (!shop.test) {
@@ -145,7 +220,7 @@ class _ShopScreenState extends State<ShopScreen> {
         ],
       ),
     );
-    if (ok == true) await _do(call, done: 'You got $what.');
+    if (ok == true) await _do(() => api.testBuy(kind, item), done: 'You got $what.');
   }
 
   @override
@@ -158,25 +233,39 @@ class _ShopScreenState extends State<ShopScreen> {
         if (shop == null) {
           return [const Padding(padding: EdgeInsets.all(32), child: Center(child: CircularProgressIndicator()))];
         }
-        final api = state.api;
+        final checkout = _desktopCheckout && shop.stripe;
+        final unavailable = _desktopCheckout && !checkout && !shop.test;
         final seasonal = shop.styles.where((s) => s.seasonName != null && s.state != 'gone').toList();
         final paid = shop.styles.where((s) => s.price != null).toList();
         return [
           // Beta testers: their free cards (nothing for anyone else).
           const BetaCardsBanner(padding: EdgeInsets.only(bottom: 20)),
           _status(shop),
+          if (unavailable)
+            const ListTile(
+              leading: Icon(Icons.info_outline),
+              title: Text('Checkout is currently unavailable'),
+              subtitle: Text('You can still claim free cards and use your purchases.'),
+            ),
+          if (checkout)
+            ListTile(
+              leading: const Icon(Icons.shopping_bag_outlined),
+              title: Text(shop.stripeTest ? 'Stripe test mode · No real charges' : 'Pay securely with Stripe'),
+              subtitle: Text(_pending == null ? 'Purchases are linked to your Destinova account.' : 'Checking for $_pending…'),
+              trailing: TextButton(onPressed: busy ? null : () => state.loadShop(), child: const Text('Refresh')),
+            ),
           if (shop.admin) _adminTools(shop),
           SettingsSection('Membership', [
             ListTile(
               leading: const Icon(Icons.workspace_premium_rounded, color: Color(0xFFFFC857)),
-              title: Text('Member · ${euros(shop.membershipPrice)} a month', style: const TextStyle(fontWeight: FontWeight.w600)),
+              title: Text(_desktopCheckout ? 'Membership · 30 days' : 'Member · ${euros(shop.membershipPrice)} a month', style: const TextStyle(fontWeight: FontWeight.w600)),
               subtitle: Text(shop.membershipPerks.join(' · ')),
               trailing: shop.memberUntil != null
                   ? Text(shop.memberUntil!.year >= 2100 ? 'No end' : 'Until ${_date(shop.memberUntil!)}', style: const TextStyle(color: mutedText))
                   : FilledButton(
-                      onPressed: busy
+                      onPressed: busy || unavailable
                           ? null
-                          : () => _buy(shop, 'a month of membership', shop.membershipPrice, () => api.testBuy('membership'),
+                          : () => _buy(shop, 'a month of membership', shop.membershipPrice, 'membership',
                               shop.membershipApple),
                       child: Text('Join · ${_price(shop.membershipApple, shop.membershipPrice)}'),
                     ),
@@ -196,8 +285,10 @@ class _ShopScreenState extends State<ShopScreen> {
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   Text(
-                    '1 month, ${_price(shop.membershipApple, shop.membershipPrice)} a month. Renews by itself until you cancel'
-                    '${AppleStore.available ? ' in your Apple ID settings, at least 24 hours before it renews' : ''}. ',
+                    _desktopCheckout
+                        ? 'One payment for 30 days. Does not renew automatically. '
+                        : '1 month, ${_price(shop.membershipApple, shop.membershipPrice)} a month. Renews by itself until you cancel'
+                          '${AppleStore.available ? ' in your Apple ID settings, at least 24 hours before it renews' : ''}. ',
                     style: const TextStyle(color: mutedText, fontSize: 12),
                   ),
                   _link('Terms of use', '/terms'),
@@ -224,7 +315,7 @@ class _ShopScreenState extends State<ShopScreen> {
                       _item(
                         s.id,
                         s.state == 'claimed' ? 'Yours' : 'Claim',
-                        s.state == 'claimed' || busy ? null : () => _do(() => api.claimCard(s.id), done: 'Claimed.'),
+                        s.state == 'claimed' || busy ? null : () => _do(() => state.api.claimCard(s.id), done: 'Claimed.'),
                       ),
                   ],
                 ),
@@ -244,9 +335,9 @@ class _ShopScreenState extends State<ShopScreen> {
                           const Text('Yours', style: TextStyle(color: mutedText))
                         else
                           FilledButton(
-                            onPressed: busy
+                            onPressed: busy || unavailable
                                 ? null
-                                : () => _buy(shop, 'the ${b.name}', b.price, () => api.testBuy('bundle', b.id), b.apple),
+                                : () => _buy(shop, 'the ${b.name}', b.price, 'bundle', b.apple, item: b.id, styles: b.styles),
                             child: Text(_price(b.apple, b.price)),
                           ),
                       ],
@@ -272,10 +363,10 @@ class _ShopScreenState extends State<ShopScreen> {
                   for (final s in paid)
                     _item(
                       s.id,
-                      s.state == 'owned' ? 'Yours' : s.usable ? 'Included' : _price(s.apple, s.price!),
-                      s.state == 'owned' || busy
+                      s.state == 'owned' ? 'Yours' : s.usable && !checkout ? 'Included' : _price(s.apple, s.price!),
+                      s.state == 'owned' || busy || unavailable
                           ? null
-                          : () => _buy(shop, cardStyleOf(s.id).name, s.price!, () => api.testBuy('style', s.id), s.apple),
+                          : () => _buy(shop, cardStyleOf(s.id).name, s.price!, 'style', s.apple, item: s.id),
                       note: s.shopUntil != null && s.state != 'owned' ? 'Until ${_date(s.shopUntil!)}' : null,
                     ),
                 ],

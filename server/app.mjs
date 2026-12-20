@@ -228,6 +228,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     }
   };
   app.use('/api/admin', limiter(240 * loose, 60e3));
+  app.post('/api/shop/stripe', express.json({ limit: '256kb', verify(req, _res, raw) { req.stripeRaw = raw; } }));
   app.use(express.json({ limit: '32kb' }));
   app.use((req, _res, next) => {
     if (Array.isArray(req.body)) return next(new ApiError(400, 'Send a JSON object.'));
@@ -1210,7 +1211,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     isReviewer, ...shopOptions, launch: shopLaunch, countTesters: moderation.countTesters,
     // The beta testers' free cards (see shop.mjs) are behind a feature switch (`features`, made just below).
     betaOn: user => features.on(user).includes(BETA_FEATURE) });
-  shop.routes(app, { auth, route, limiter });
+  shop.routes(app, { auth, route, limiter, transaction });
 
   // Feature switches (see features.mjs): new features for the owners, admins and chosen people until an owner turns
   // them on for everyone. The app review accounts only get the ones on for everyone.
