@@ -117,10 +117,6 @@ class _ShopScreenState extends State<ShopScreen> {
   }
 
   bool get _desktopCheckout => kIsWeb || defaultTargetPlatform == TargetPlatform.windows;
-  bool _preferPaypal = false;
-  bool _paypal(ShopInfo shop) => shop.paypal && (_preferPaypal || !shop.stripe);
-  String _provider(ShopInfo shop) => _paypal(shop) ? 'PayPal' : 'Stripe';
-  bool _sandbox(ShopInfo shop) => _paypal(shop) ? shop.paypalTest : shop.stripeTest;
   Timer? _refresh;
   String? _pending;
 
@@ -130,33 +126,21 @@ class _ShopScreenState extends State<ShopScreen> {
     final session = state.api.token;
     setState(() => busy = true);
     try {
-      final provider = _provider(shop);
-      final url = await state.api.shopCheckout(kind, price,
-          item: item, styles: styles, paypal: _paypal(shop), paypalTest: shop.paypalTest);
-      if (!mounted || state.api.token != session) return;
-      // Open directly from a click so browsers allow the new tab.
       final opened = await showAppDialog<bool>(
         context: context,
-        builder: (dialog) => AlertDialog(
-          title: Text('Buy $what?'),
-          content: Text('${euros(price)} · One-time payment. '
-              '${_sandbox(shop) ? '$provider test mode. No money will be taken. ' : ''}'
-              'Complete checkout in your browser, then return here.'),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('Cancel')),
-            FilledButton(
-              onPressed: () async {
-                try {
-                  final ok = await launchUrl(url, mode: LaunchMode.externalApplication, webOnlyWindowName: '_blank');
-                  if (dialog.mounted) Navigator.pop(dialog, ok);
-                  if (!ok && mounted) showError(context, 'Could not open $provider checkout.');
-                } catch (e) {
-                  if (mounted) showError(context, e);
-                }
-              },
-              child: Text('Continue to $provider'),
-            ),
-          ],
+        builder: (_) => ShopCheckoutDialog(
+          shop: shop,
+          what: what,
+          price: price,
+          prepare: (paypal) async {
+            if (!mounted || state.api.token != session) throw ApiException(401, 'Please sign in again.');
+            return state.api.shopCheckout(kind, price,
+                item: item, styles: styles, paypal: paypal, paypalTest: shop.paypalTest);
+          },
+          open: (url) async {
+            if (!mounted || state.api.token != session) throw ApiException(401, 'Please sign in again.');
+            return launchUrl(url, mode: LaunchMode.externalApplication, webOnlyWindowName: '_blank');
+          },
         ),
       );
       if (!mounted || opened != true || state.api.token != session) return;
@@ -250,25 +234,10 @@ class _ShopScreenState extends State<ShopScreen> {
               title: Text('Checkout is currently unavailable'),
               subtitle: Text('You can still claim free cards and use your purchases.'),
             ),
-          if (checkout && shop.stripe && shop.paypal)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              child: SegmentedButton<bool>(
-                segments: const [
-                  ButtonSegment(value: false, label: Text('Card via Stripe')),
-                  ButtonSegment(value: true, label: Text('PayPal')),
-                ],
-                selected: {_preferPaypal},
-                onSelectionChanged: busy ? null : (s) => setState(() => _preferPaypal = s.first),
-              ),
-            ),
-          if (checkout)
+          if (_pending != null)
             ListTile(
               leading: const Icon(Icons.shopping_bag_outlined),
-              title: Text(_sandbox(shop)
-                  ? '${_provider(shop)} test mode · No real charges'
-                  : 'Pay securely with ${_provider(shop)}'),
-              subtitle: Text(_pending == null ? 'Purchases are linked to your Destinova account.' : 'Checking for $_pending…'),
+              title: Text('Checking for $_pending…'),
               trailing: TextButton(onPressed: busy ? null : () => state.loadShop(), child: const Text('Refresh')),
             ),
           if (shop.admin) _adminTools(shop),
@@ -555,5 +524,124 @@ class _ShopScreenState extends State<ShopScreen> {
     if (left.inDays >= 1) return '${left.inDays} day${left.inDays == 1 ? '' : 's'}';
     if (left.inHours >= 1) return '${left.inHours} hour${left.inHours == 1 ? '' : 's'}';
     return 'less than an hour';
+  }
+}
+
+/// Open the hosted page from a direct click so browsers allow the new tab.
+class ShopCheckoutDialog extends StatefulWidget {
+  const ShopCheckoutDialog({
+    super.key,
+    required this.shop,
+    required this.what,
+    required this.price,
+    required this.prepare,
+    required this.open,
+  });
+
+  final ShopInfo shop;
+  final String what;
+  final int price;
+  final Future<Uri> Function(bool paypal) prepare;
+  final Future<bool> Function(Uri url) open;
+
+  @override
+  State<ShopCheckoutDialog> createState() => _ShopCheckoutDialogState();
+}
+
+class _ShopCheckoutDialogState extends State<ShopCheckoutDialog> {
+  bool? paypal;
+  bool busy = false;
+  Uri? url;
+  String? error;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.shop.paypal != widget.shop.stripe) unawaited(_choose(widget.shop.paypal));
+  }
+
+  Future<void> _choose(bool usePaypal) async {
+    if (busy) return;
+    setState(() {
+      paypal = usePaypal;
+      busy = true;
+      url = null;
+      error = null;
+    });
+    try {
+      final result = await widget.prepare(usePaypal);
+      if (mounted) setState(() => url = result);
+    } catch (e) {
+      if (mounted) setState(() => error = e.toString());
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> _open() async {
+    if (busy || url == null) return;
+    setState(() => busy = true);
+    try {
+      final ok = await widget.open(url!);
+      if (!mounted) return;
+      if (ok) {
+        Navigator.pop(context, true);
+      } else {
+        setState(() => error = 'Allow pop-ups to open checkout, then try again.');
+      }
+    } catch (e) {
+      if (mounted) setState(() => error = e.toString());
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final shop = widget.shop;
+    final provider = paypal == true ? 'PayPal' : 'Stripe';
+    final sandbox = paypal == true ? shop.paypalTest : shop.stripeTest;
+    return AlertDialog(
+      scrollable: true,
+      title: Text('Buy ${widget.what}?'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('${euros(widget.price)} · One-time payment'),
+          const SizedBox(height: 12),
+          if (shop.stripe && shop.paypal)
+            SegmentedButton<bool>(
+              emptySelectionAllowed: true,
+              showSelectedIcon: false,
+              segments: const [
+                ButtonSegment(value: false, label: Text('Card via Stripe')),
+                ButtonSegment(value: true, label: Text('PayPal')),
+              ],
+              selected: <bool>{?paypal},
+              onSelectionChanged: busy ? null : (s) {
+                if (s.isNotEmpty) unawaited(_choose(s.first));
+              },
+            ),
+          const SizedBox(height: 8),
+          if (paypal == null)
+            const Text('Choose a payment method.')
+          else if (sandbox)
+            Text('$provider test mode. No money will be taken.')
+          else
+            Text('Complete checkout with $provider in your browser, then return here.'),
+          if (busy) const LinearProgressIndicator(),
+          if (error != null) Text(error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+        ],
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+        if (paypal != null && !busy)
+          FilledButton(
+            onPressed: url == null ? () => _choose(paypal!) : _open,
+            child: Text(url == null ? 'Try again' : 'Continue to $provider'),
+          ),
+      ],
+    );
   }
 }

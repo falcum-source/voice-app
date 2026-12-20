@@ -210,7 +210,7 @@ The apps don't need an update: they use the same addresses.
    `STRIPE_SECRET_KEY` to a sandbox key with Checkout Sessions write access and
    `STRIPE_WEBHOOK_SECRET` to that endpoint's signing secret. Keep both out of
    Git, client builds, chat and logs. Restart the test service after configuration.
-3. With an admin account, open Settings → Shop on test. Check for **Stripe test mode**.
+3. On test, as the owner set Settings → Admin → Feature switches → Card payments via Stripe to **Owner, admins and chosen people**. Open Settings → Shop, choose a paid item and select Stripe if prompted. Confirm **Stripe test mode** before proceeding.
    Try cancelling first, then pay with Stripe's test card 4242 4242 4242 4242,
    a future expiry and any three-digit CVC. Check webhook delivery in Stripe and
    verify the purchase in the other client signed into the same test account.

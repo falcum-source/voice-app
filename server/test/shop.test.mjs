@@ -194,6 +194,7 @@ test('Stripe Checkout binds paid sessions to the server quote, applies once and 
     } };
   const { call, signUp, base } = await start({ enabled: true, stripe });
   const { token } = await signUp('boss@example.com', 'boss');
+  const switchStripe = state => call('PUT', '/api/admin/features/stripe-checkout', token, { state });
   const other = await signUp('other@example.com', 'other');
   const buy = (body, t = token) => call('POST', '/api/shop/checkout', t, body);
   const shop = async () => (await call('GET', '/api/shop', token)).body;
@@ -205,10 +206,17 @@ test('Stripe Checkout binds paid sessions to the server quote, applies once and 
       headers: { 'content-type': 'application/json', 'stripe-signature': 't=' + t + ',v1=' + sig } })).status;
   };
   const style = { kind: 'style', item: 'holo', price: 99 };
+  assert.equal((await shop()).stripe, undefined);
+  assert.equal((await buy(style)).status, 403);
+  assert.equal(n, 0);
+  assert.equal((await switchStripe('testers')).status, 200);
+  assert.equal((await shop()).stripe, true);
   assert.equal((await buy(style, other.token)).status, 404);
   assert.equal((await buy({ ...style, price: 1 })).status, 409);
   assert.equal((await buy(style)).status, 200);
   assert.equal((await buy(style)).body.url, 'https://checkout.stripe.com/1');
+  await switchStripe('off');
+  assert.equal((await buy(style)).status, 403);
   assert.equal(await send(session, undefined, 'wrong'), 400);
   assert.equal(await send(session, undefined, undefined, 600), 400);
   assert.equal(await send({ ...session, amount_total: 1 }), 400);
@@ -216,7 +224,8 @@ test('Stripe Checkout binds paid sessions to the server quote, applies once and 
   const owned = async () => (await shop()).styles.find(s => s.id === 'holo').state === 'owned';
   assert.equal(await owned(), false);
   assert.equal(await send(session), 200);
-  assert.equal(await owned(), true);
+  assert.equal(await owned(), true); // A payment already in flight still counts.
+  await switchStripe('testers');
   assert.equal((await buy(style)).status, 409);
   assert.equal(await send({ ...session, refunded: true }, 'charge.refunded'), 200);
   await send(session);
@@ -311,7 +320,7 @@ test('PayPal uses only matching modes, verifies approval, captures once and hand
     if (url.endsWith('/captures/CAP1')) return Response.json({ id: 'CAP1', status: refunded ? 'REFUNDED' : 'PARTIALLY_REFUNDED' });
     throw Error('Unexpected request');
   } };
-  const { base, call, signUp } = await start({ enabled: true, paypal });
+  const { base, call, signUp } = await start({ enabled: true, paypal, stripe: { test: true } });
   const { token } = await signUp('boss@example.com', 'boss');
   const buy = price => call('POST', '/api/shop/paypal/checkout', token, { kind: 'style', item: 'holo', price });
   const read = async () => (await call('GET', '/api/shop', token)).body;
@@ -321,6 +330,7 @@ test('PayPal uses only matching modes, verifies approval, captures once and hand
       'paypal-transmission-id': 'id', 'paypal-transmission-time': 'time', 'paypal-cert-url': 'url', 'paypal-auth-algo': 'algo' },
     body: JSON.stringify({ event_type: type, resource }),
   })).status;
+  assert.equal((await read()).stripe, undefined);
   assert.equal((await read()).paypalTest, true);
   assert.equal((await buy(1)).status, 409);
   assert.match((await buy(99)).body.url, /^https:\/\/www\.sandbox\.paypal\.com\//);
@@ -350,4 +360,20 @@ test('PayPal uses only matching modes, verifies approval, captures once and hand
   await refund();
   await approve();
   assert.equal(await owned(), false);
+});
+
+test('Stripe live charge restriction gives a safe message and does not block the next checkout', async () => {
+  let restricted = true;
+  const stripe = { test: false, key: 'fake', secret: 'fake', origin: 'https://destinovacall.com',
+    request: async () => restricted
+      ? Response.json({ error: { message: 'Your account cannot currently make live charges.', request_log_url: 'private' } }, { status: 400 })
+      : Response.json({ id: 'cs_example', livemode: true, expires_at: 2000000000, url: 'https://checkout.stripe.com/example' }) };
+  const { call, signUp } = await start({ enabled: true, stripe });
+  const { token } = await signUp('boss@example.com', 'boss');
+  await call('PUT', '/api/admin/features/stripe-checkout', token, { state: 'testers' });
+  const checkout = () => call('POST', '/api/shop/checkout', token, { kind: 'style', item: 'holo', price: 99 });
+  assert.deepEqual(await checkout(), { status: 503,
+    body: { error: 'Card payments are currently unavailable. You have not been charged.' } });
+  restricted = false;
+  assert.equal((await checkout()).status, 200);
 });

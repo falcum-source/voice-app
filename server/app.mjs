@@ -45,7 +45,7 @@ import { createSizeAlerts } from './size-alerts.mjs';
 import { aloneWatch } from './alone.mjs';
 import { togetherWatch } from './together.mjs';
 import { createShop, createShopLaunch, BETA_FEATURE } from './shop.mjs';
-import { createFeatures, FEATURES } from './features.mjs';
+import { createFeatures, FEATURES, STRIPE_CHECKOUT } from './features.mjs';
 import { createReleases } from './releases.mjs';
 import { createGrowth } from './growth.mjs';
 import { createGameActivity } from './game-activity.mjs';
@@ -1204,6 +1204,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
   const shop = createShop({ db, now, fail, isAdmin: moderation.isAdmin, isOwner: moderation.isOwner, isTester: moderation.isTester,
     isReviewer, ...shopOptions, launch: shopLaunch, countTesters: moderation.countTesters,
     // The beta testers' free cards (see shop.mjs) are behind a feature switch (`features`, made just below).
+    stripeOn: user => features.on(user).includes(STRIPE_CHECKOUT),
     betaOn: user => features.on(user).includes(BETA_FEATURE) });
   shop.routes(app, { auth, route, limiter, transaction });
 

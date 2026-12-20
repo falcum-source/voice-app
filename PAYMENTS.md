@@ -27,8 +27,8 @@ introductory offers.
 
 ## PayPal on Windows and browsers
 
-PayPal works independently of Stripe. If both are configured, buyers can choose
-a provider in the shop. The phone apps use their respective stores.
+PayPal works independently of Stripe. Buyers choose a payment method after
+selecting a paid item, and only if both providers are enabled. The phone apps use their respective stores.
 
 1. Open [PayPal Developer](https://developer.paypal.com/dashboard/applications/sandbox).
    Under **Apps & Credentials → Sandbox**, create a merchant REST app named
@@ -57,6 +57,12 @@ a provider in the shop. The phone apps use their respective stores.
 
 ## Stripe on Windows and browsers
 
+**Card payments start off**, including for admins. After Stripe confirms live charges
+are enabled, open **Settings → Admin → Feature switches → Card payments via Stripe**.
+Choose **Owner, admins and chosen people** to check checkout first. Choose **Everyone**
+when ready. The switch is separate on each site. Turning it off blocks new Stripe
+sessions and leaves existing confirmations and refunds working.
+
 1. In the [Stripe Dashboard](https://dashboard.stripe.com/), complete business verification,
    add a payout account and enable card payments. Start in a sandbox.
 2. In **Workbench → Webhooks**, create an account event destination using snapshot
@@ -66,7 +72,7 @@ a provider in the shop. The phone apps use their respective stores.
 3. Put the matching API secret key (or restricted key with Checkout Sessions write access)
    and endpoint signing secret into the server environment below. Stripe creates
    checkout items from the catalog. No fixed Stripe Price IDs are needed.
-4. Follow [the sandbox test](vps/README.md#stripe-checkout-for-windows-and-the-browser).
+4. Enable the switch for testers on test and follow [the sandbox test](vps/README.md#stripe-checkout-for-windows-and-the-browser).
    Verify full refunds, duplicate webhook delivery, and cancellation. The minimum
    is €0.50 per checkout. Stripe partial refunds keep access. Handle disputes manually.
    Review applicable taxes and receipt settings before going live.
