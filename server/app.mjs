@@ -149,18 +149,11 @@ function limiter(limit, windowMs, keyOf = req => addressKey(req.ip)) {
   };
 }
 
-// When Destinova went public on the App Store (accepted Dec 18, 2026; the owner's call that evening): everyone with an
-// account from before then is one of the app's testers (the Tester badge, every style kept when the shop opens, the beta
-// testers' free cards). Accounts made after it, on any platform, are not, unless an admin adds them (Settings → Admins).
-// TESTERS_BEFORE in the server's env sets another moment (see server.mjs).
-export const PUBLIC_LAUNCH = Date.parse('2026-12-18T21:30:00+01:00');
-export const EARLY_TESTERS_BEFORE = PUBLIC_LAUNCH ?? Number.MAX_SAFE_INTEGER;
-
 // Destinova's Streamlabs app (its Client ID isn't secret; its secret is the server's STREAMLABS_CLIENT_SECRET).
 const STREAMLABS_CLIENT_ID = '01a26ee6-5f48-73a1-a4f0-f5e54538bcba';
 
 export function createApp({ db, liveKit, securityKey = randomBytes(32), securityAlert = () => {}, requireAdminFactor = false,
-  mail = { ready: false }, links = createLinks(), gifs = createGifs(), translator = createTranslate(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, discordRoleIcon = fetchRoleIcon, attemptsPerMinute = 10, messagesPer10s, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, reportEncryptionKey = null, previousReportKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, fcm = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = EARLY_TESTERS_BEFORE, aloneMs = 5 * 60e3, aloneCheckMs = 60e3, togetherCheckMs = 60e3, streamMs = 5 * 60e3, liveChannels = createLiveChannels(), liveCheckMs = 2 * 60e3, liveTickMs = 20e3, lookCycleTickMs = 60e3, growthTickMs = 60e3, shop: shopOptions = {}, streamlabs = null, spotify = createSpotify(), spotifyCheckMs = 15e3, spotifyTickMs = 5e3, sizeAlerts = false, accountGraceMs = 7 * 24 * 3600e3, deletionCheckMs = 3600e3, features: featureList = FEATURES, heldApps = () => null }) {
+  mail = { ready: false }, links = createLinks(), gifs = createGifs(), translator = createTranslate(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, discordRoleIcon = fetchRoleIcon, attemptsPerMinute = 10, messagesPer10s, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, reportEncryptionKey = null, previousReportKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, fcm = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = null, aloneMs = 5 * 60e3, aloneCheckMs = 60e3, togetherCheckMs = 60e3, streamMs = 5 * 60e3, liveChannels = createLiveChannels(), liveCheckMs = 2 * 60e3, liveTickMs = 20e3, lookCycleTickMs = 60e3, growthTickMs = 60e3, shop: shopOptions = {}, streamlabs = null, spotify = createSpotify(), spotifyCheckMs = 15e3, spotifyTickMs = 5e3, sizeAlerts = false, accountGraceMs = 7 * 24 * 3600e3, deletionCheckMs = 3600e3, features: featureList = FEATURES, heldApps = () => null }) {
   // The app review accounts (see review-account.mjs): one, or a list (Apple's, Microsoft's and Google's).
   const stores = [reviewAccount].flat().filter(Boolean);
   const reviewAccounts = stores.filter(a => a.password);
@@ -1182,12 +1175,12 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
 
   // Reports, the admins' moderation queue, suspensions and the picture check (see moderation.mjs).
   // A child-safety report's videos are kept beside the media folder (DATA_DIR/media-evidence), out of its clean-up.
-  // Once the shop is launched for everyone (see createShopLaunch in shop.mjs), the testers are the accounts from before
-  // the launch (or before testersBefore, if that's earlier): they keep the styles they had.
   const shopLaunch = createShopLaunch({ db, now: shopOptions.now ?? now,
     envEveryone: shopOptions.everyone === true && shopOptions.enabled === true });
   const moderation = createModeration({ db, now, fail, text, mail, adminEmails, contactEmail: legal.email ?? '', scanner,
-    testersBefore: () => Math.min(testersBefore, shopLaunch.at() ?? Number.MAX_SAFE_INTEGER),
+    // Normal enrollment is independent of the shop. Retain the legacy cutoff for explicitly configured servers.
+    testersBefore: () => testersBefore == null ? features.testersBefore()
+      : Math.min(testersBefore, shopLaunch.at() ?? Number.MAX_SAFE_INTEGER),
     mediaDir: media.dir, evidenceDir: `${media.dir}-evidence`, canSee: (...a) => chat.canView(...a) });
 
   // The owners hear when the disk or this month's traffic is getting full (see size-alerts.mjs): on the live site.
@@ -1216,7 +1209,14 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
   // Feature switches (see features.mjs): new features for the owners, admins and chosen people until an owner turns
   // them on for everyone. The app review accounts only get the ones on for everyone.
   const features = createFeatures({ db, now, fail, isAdmin: moderation.isAdmin, isOwner: moderation.isOwner,
-    isReviewer, userByName: input => userByName(db, fail, input), features: featureList });
+    isReviewer, userByName: input => userByName(db, fail, input), features: featureList, transaction,
+    releaseReady: user => {
+      // Require a public release record, never a test build. The owner confirms external store availability.
+      const platforms = releases.state(user).platforms;
+      const published = version => Number(/^0\.1\.(\d+)$/.exec(version)?.[1]) >= 41;
+      return !platforms.some(p => p.build?.name === '0.1.41' || (p.notes?.held && p.notes.version === '0.1.41'))
+        && platforms.some(p => published(p.released?.name) || (!p.notes?.held && published(p.notes?.version)));
+    } });
   features.routes(app, { auth, route, limiter });
 
   // Held releases (see releases.mjs): a live release's app updates and update posts reach only the owners, admins and
@@ -2704,7 +2704,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
       ...(badges.length && { badges }) };
   }
   // Badges on the profile card: 'admin' for Destinova's admins (the owners and those they made admins; not a server's
-  // admins) and 'tester' for the app's testers (everyone from before it went public, and whoever an admin adds in
+  // admins) and 'tester' for the app's testers (everyone who joined during enrollment, and whoever an admin adds in
   // Settings → Admins), 'supporter' for those an admin gave it and 'developer' for those an owner gave it (Settings →
   // Admins; each is turned on when given). Each
   // shows only once they turn it on (PUT /api/me/badges), and only while they still are one.

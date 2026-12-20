@@ -13,6 +13,8 @@
 // list. The app review accounts (Apple, Google, Microsoft; *@review.invalid) are treated like everyone else: they only
 // get 'everyone' switches, never 'testers' ones, even when made an admin or listed.
 
+export const STOP_TESTERS = 'stop-new-testers';
+
 /**
  * The feature switches, newest last. `key`: what the app checks (lowercase letters, digits and dashes; never reuse
  * one); `name`, `description`: what the owner sees in Settings → Feature switches. Remove a switch (and its check in
@@ -21,17 +23,19 @@
  */
 export const FEATURES = [
   { key: 'beta-claims', name: 'Beta tester free cards',
-    description: 'Testers (accounts from before Destinova went public) get 5 free cards of their choice, can look through every '
+    description: 'Testers get 5 free cards of their choice, can look through every '
       + 'card including unreleased ones, and can claim the cards marked "Beta testers only" in Admin → Cards.' },
   { key: 'mirror-recorder', name: 'Phone mirror recorder',
     description: 'Record, save replays and adjust phone volume in Windows mirror windows.' },
+  { key: STOP_TESTERS, name: 'Stop adding new testers',
+    description: 'Leave off until 0.1.41 is fully released. Existing testers keep their badge and remaining free banners.' },
 ];
 
 export const FEATURE_STATES = ['off', 'testers', 'everyone'];
 const DEFAULT_STATE = 'testers';
 const KEY = /^[a-z0-9][a-z0-9-]{0,47}$/;
 
-export function createFeatures({ db, now, fail, isAdmin, isOwner, isReviewer, userByName, features = FEATURES }) {
+export function createFeatures({ db, now, fail, isAdmin, isOwner, isReviewer, userByName, transaction, releaseReady, features = FEATURES }) {
   const declared = new Map();
   for (const f of features) {
     if (!KEY.test(f.key ?? '') || declared.has(f.key)) throw new Error(`Bad or repeated feature key: ${f.key}`);
@@ -59,6 +63,23 @@ export function createFeatures({ db, now, fail, isAdmin, isOwner, isReviewer, us
     add: db.prepare('INSERT OR IGNORE INTO feature_flag_people (key, user_id) VALUES (?, ?)'),
     remove: db.prepare('DELETE FROM feature_flag_people WHERE key = ? AND user_id = ?'),
   };
+
+  // The saved transition time is the enrollment cutoff. Seed once so later admin removals survive restarts.
+  const enrollment = db.prepare('SELECT state, updated_at FROM feature_flags WHERE key = ?');
+  if (declared.has(STOP_TESTERS) && !enrollment.get(STOP_TESTERS)) {
+    transaction(() => {
+      const seed = db.prepare('INSERT OR IGNORE INTO feature_flags (key, state, updated_at) VALUES (?, ?, ?)');
+      if (!seed.run(STOP_TESTERS, 'off', now()).changes) return;
+      db.exec(`UPDATE users SET app_tester = 0 WHERE app_tester = -1 AND id != 'deleted'
+        AND email NOT LIKE '%.invalid' AND email NOT LIKE '%@guest.test'`);
+      // Grant the five picks to all testers once. Later owner changes and previous claims are preserved.
+      q.setState.run('beta-claims', 'everyone', now(), null);
+    });
+  }
+  function testersBefore() {
+    const row = enrollment.get(STOP_TESTERS);
+    return row?.state === 'everyone' ? row.updated_at : Number.MAX_SAFE_INTEGER;
+  }
 
   const statesNow = () => {
     const saved = new Map(q.states.all().map(r => [r.key, r.state]));
@@ -105,12 +126,20 @@ export function createFeatures({ db, now, fail, isAdmin, isOwner, isReviewer, us
       const key = known(req.params.key);
       const state = req.body?.state;
       if (!FEATURE_STATES.includes(state)) fail(400, 'The state is off, testers or everyone.');
+      if (key === STOP_TESTERS) {
+        if (state === 'testers') fail(400, 'Tester enrollment applies to everyone.');
+        if (enrollment.get(key).state === state) return list(req.user);
+        if (state === 'everyone' && (req.body?.released !== '0.1.41' || !releaseReady(req.user))) {
+          fail(409, 'Fully release 0.1.41 before closing tester enrollment.');
+        }
+      }
       q.setState.run(key, state, now(), req.user.id);
       return list(req.user);
     }));
     app.post('/api/admin/features/:key/people', auth, limit, route(req => {
       ownerOnly(req);
       const key = known(req.params.key);
+      if (key === STOP_TESTERS) fail(400, 'Manage individual testers in Admins.');
       const person = userByName(req.body?.name);
       if (isReviewer(person)) fail(400, 'App review accounts only get features that are on for everyone.');
       q.add.run(key, person.id);
@@ -123,5 +152,5 @@ export function createFeatures({ db, now, fail, isAdmin, isOwner, isReviewer, us
     }));
   }
 
-  return { on, list, routes };
+  return { on, list, routes, testersBefore };
 }

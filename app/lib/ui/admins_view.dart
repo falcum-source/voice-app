@@ -1,6 +1,6 @@
 // For Destinova's admins: who the admins are. The owners (set on the server) add people as admins and remove them;
 // an admin sees the statistics, moderation and crash reports like an owner, but can't make or remove admins.
-// Below them, the app's testers (everyone from before it went public, and whoever an admin adds): any admin adds or
+// Below them, the app's testers (everyone who joined during enrollment, and whoever an admin adds): any admin adds or
 // removes them. Then the supporters, whom any admin gives the Supporter badge, and the developers, whom only an owner
 // gives the Developer badge. Admins, testers and supporters can
 // show a badge on their profile card (Settings → Profile → Badges). Last, memberships given without payment (while
@@ -56,16 +56,14 @@ class _AdminsScreenState extends State<AdminsScreen> {
     final l = launch;
     if (l == null || launching) return;
     final testers = (l['testers'] as num?)?.toInt();
-    final keep = testers == null
-        ? 'Everyone who has an account now'
-        : '${testers == 1 ? '1 account' : '$testers accounts'} from before today';
+    final keep = testers == null ? 'Testers' : '$testers tester accounts';
     final sure = on
         ? await confirm(
             context,
             title: 'Launch the shop for everyone?',
             message:
                 'Everyone sees the shop straight away. $keep keep every style they can use now and 1440p streaming. '
-                'Accounts made from now on get the 7-day free trial, then buy styles or the membership. '
+                'Non-testers get the 7-day free trial, then buy styles or the membership. '
                 'The app review accounts still don’t see the shop.\n\nOnly do this once the stores have approved the '
                 'in-app purchases.',
             action: 'Launch',
@@ -75,7 +73,7 @@ class _AdminsScreenState extends State<AdminsScreen> {
             title: 'Hide the shop again?',
             message:
                 'Only admins see the shop again, and everyone can use every style as before. What people bought stays '
-                'theirs. Launching it again later counts accounts made until then as testers.',
+                'theirs. Tester enrollment stays the same.',
             action: 'Hide',
           );
     if (!sure || !mounted) return;
@@ -101,7 +99,7 @@ class _AdminsScreenState extends State<AdminsScreen> {
       status = [
         'Launched${at == null ? '' : ' on ${_date(at)}'}${by == null ? '' : ' by $by'}',
         if (env) ' (SHOP_EVERYONE=1 on the server)',
-        '. Accounts from before then keep their styles; newer ones get the trial, then buy.',
+        '. Testers keep their styles. Other accounts get the trial, then buy.',
       ].join();
     } else if (!enabled) {
       status = 'The shop is turned off on this server (SHOP=0).';
@@ -364,7 +362,7 @@ class _AdminsScreenState extends State<AdminsScreen> {
                   const Padding(
                     padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
                     child: Text(
-                      'Testers: everyone who joined before Destinova went public, and anyone an admin adds. They (and '
+                      'Testers: everyone who joined during tester enrollment, and anyone an admin adds. They (and '
                       'admins) can show a badge on their profile card in Settings → Profile. Any admin can add or '
                       'remove them.',
                       style: TextStyle(color: mutedText),

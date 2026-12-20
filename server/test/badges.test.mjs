@@ -1,7 +1,7 @@
 // Badges on the profile card: Destinova's admins and the app's testers (marked by an admin) can turn one on.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { createApp, PUBLIC_LAUNCH } from '../app.mjs';
+import { createApp } from '../app.mjs';
 import { openDatabase } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
 
@@ -145,22 +145,48 @@ test('an owner gives the Developer badge; admins and others can\'t', async () =>
   assert.deepEqual((await call('GET', '/api/me', dev.token)).body.badges, { available: [], shown: [] });
 });
 
-test('Destinova is public (PUBLIC_LAUNCH): an account made now is not a tester unless an admin adds it', async () => {
-  assert.ok(PUBLIC_LAUNCH < Date.now());
-  const live = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000,
+test('tester enrollment stays open through shop launch and held releases, then preserves existing perks', async () => {
+  const db = openDatabase(':memory:');
+  db.prepare("INSERT INTO users (id, email, username, password, created_at, app_tester) VALUES (?, ?, ?, '', ?, -1)")
+    .run('returning', 'returning@example.com', 'returning', Date.now() - 86400e3);
+  let held = false, version = '0.1.41-test.123';
+  const live = createApp({ db, liveKit: liveKit({}), attemptsPerMinute: 1000,
+    shop: { enabled: true, everyone: true },
+    updateNotes: () => [{ platform: 'web', version, id: 'release', text: 'Update', held }],
     mail: { ready: false, trustTestOwners: true }, adminEmails: ['boss@example.com'] }).listen(0);
   await new Promise(resolve => live.once('listening', resolve));
   const at = base;
   base = `http://127.0.0.1:${live.address().port}`;
   try {
-    const signUp = async (email, username) =>
-      (await call('POST', '/api/signup', null, { email, username, password: 'hunter2hunter2', acceptedTerms: true })).body;
-    const boss = await signUp('boss@example.com', 'boss');
-    const nia = await signUp('nia@example.com', 'nia');
-    assert.deepEqual((await call('GET', '/api/me', nia.token)).body.badges.available, []);
-    assert.equal((await call('GET', '/api/admin/admins', boss.token)).body.testers.length, 0);
-    await call('POST', '/api/admin/testers', boss.token, { name: 'nia' });
-    assert.deepEqual((await call('GET', '/api/me', nia.token)).body.badges.available, ['tester']);
+    const join = async username => (await call('POST', '/api/signup', null,
+      { email: username + '@example.com', username, password: 'hunter2hunter2', acceptedTerms: true })).body;
+    const boss = await join('boss');
+    const nia = await join('nia');
+    const badges = async who => (await call('GET', '/api/me', who.token)).body.badges.available;
+    const beta = async who => (await call('GET', '/api/shop', who.token)).body.beta;
+    const change = async (state, released, who = boss) =>
+      (await call('PUT', '/api/admin/features/stop-new-testers', who.token, { state, released })).status;
+    assert.deepEqual(await badges(nia), ['tester']);
+    assert.equal((await beta(nia)).left, 5);
+    assert.equal(await change('everyone', '0.1.41', nia), 403);
+    assert.equal(await change('testers'), 400);
+    assert.equal(await change('everyone', '0.1.41'), 409);
+    version = '0.1.41';
+    held = true;
+    assert.equal(await change('everyone', '0.1.41'), 409);
+    held = false;
+    assert.equal(await change('everyone'), 409);
+    assert.equal(await change('everyone', '0.1.41'), 200);
+    const late = await join('late');
+    assert.equal(await change('everyone', '0.1.41'), 200);
+    assert.deepEqual(await badges(late), []);
+    assert.equal(await beta(late), undefined);
+    assert.deepEqual(await badges(nia), ['tester']);
+    assert.equal((await beta(nia)).left, 5);
+    const testers = (await call('GET', '/api/admin/admins', boss.token)).body.testers;
+    assert.deepEqual(testers.map(t => t.id).sort(), [boss.user.id, nia.user.id, 'returning'].sort());
+    assert.equal(await change('off'), 200);
+    assert.deepEqual(await badges(late), ['tester']);
   } finally {
     base = at;
     live.closeAllConnections();

@@ -6,8 +6,7 @@
 // trial is over). Nobody else is held to it: everyone keeps every style as before.
 //
 // Launching it for everyone: an admin's switch (Settings → Admins → Shop; stored on the server, see createShopLaunch)
-// or SHOP_EVERYONE=1, either one. The launch time is recorded. The testers (every account from before Destinova went
-// public on the App Store, PUBLIC_LAUNCH in app.mjs, or before the launch if that's earlier; see isTester in
+// or SHOP_EVERYONE=1, either one. The launch time is recorded. Testers (see isTester in
 // moderation.mjs) keep every style the shop had at the launch, and 1440p; everyone else gets the 7-day trial (from when
 // their account was made, or from the launch if they joined before it) and then buys. Styles added after the launch are
 // for sale to testers too.
@@ -19,7 +18,7 @@
 // way, with its own `source`.
 //
 // Beta testers' thank-you (the 'beta-claims' feature switch, features.mjs; betaOn): each of the app's testers (isTester:
-// accounts from before Destinova went public; never the app review accounts) gets BETA_CLAIMS free cards to claim whenever
+// never the app review accounts) gets BETA_CLAIMS free cards to claim whenever
 // they like, one card of their choice each, kept for good: any card they can't use yet, out or paid or not out yet
 // (hidden, from batches not released, added later too). They see every card for it, unreleased ones included; nobody
 // else does. Cards the owner marks 'beta' (card-catalog.mjs) are for them only, free to claim without a claim. A claimed
@@ -78,7 +77,7 @@ export function styleAllowed(style, allowed, view = SEED_VIEW) {
 
 /**
  * Whether the shop is launched for everyone: the admins' switch (kept in server_keys as 'shop_launch') or
- * SHOP_EVERYONE=1 ([envEveryone]). Each launch records when (`at`; accounts from before it are testers) and which styles
+ * SHOP_EVERYONE=1 ([envEveryone]). Each launch records when (`at`) and which styles
  * the shop had then (`styles`: what testers keep). Started with SHOP_EVERYONE=1 and no launch recorded, it records one.
  * Read from the database each time, so every server process on the same data agrees.
  */
@@ -246,7 +245,7 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
     if (!shown(user)) return null;
     const p = q.preview.get(user.id) ?? {};
     const preview = isAdmin(user) && (p.shop_preview === 'trial' || p.shop_preview === 'expired') ? p.shop_preview : null;
-    // Testers (everyone from before Destinova went public, or before the shop's launch) keep everything (once launched:
+    // Testers keep everything (once launched:
     // every style the shop had then), unless an admin looks as someone new.
     const tester = !preview && isTester(user);
     const everyone = launch.on();

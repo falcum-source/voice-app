@@ -78,7 +78,7 @@ Future<void> showBetaThanks(BuildContext context) async {
       content: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 380),
         child: Text(
-          'You were here before Destinova went public, and you helped make it what it is.\n\n'
+          'You helped shape Destinova.\n\n'
           'As a thank-you, ${beta.claims} free cards are yours: pick any ${beta.claims} profile cards you like, even ones '
           'that aren\'t out yet, and keep them for good. There\'s no rush, they don\'t run out.',
         ),

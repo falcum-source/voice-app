@@ -12,6 +12,7 @@ class _SwitchApi extends Api {
   _SwitchApi({required this.canManage}) : super('https://test.invalid');
   final bool canManage;
   String state = 'testers';
+  bool stopped = false;
   final people = <Map<String, dynamic>>[];
   final changes = <String>[];
 
@@ -19,12 +20,24 @@ class _SwitchApi extends Api {
     'canManage': canManage,
     'states': ['off', 'testers', 'everyone'],
     'features': [
+      {
+        'key': 'stop-new-testers',
+        'name': 'Stop adding new testers',
+        'description': 'Leave off until 0.1.41 is fully released.',
+        'state': stopped ? 'everyone' : 'off',
+      },
       {'key': 'new-thing', 'name': 'New thing', 'description': 'A test feature.', 'state': state, 'people': people},
     ],
   };
 
   @override
   Future<Map<String, dynamic>> featureSwitches() async => _list;
+  @override
+  Future<Map<String, dynamic>> stopNewTesters(bool stop) async {
+    stopped = stop;
+    return _list;
+  }
+
   @override
   Future<Map<String, dynamic>> setFeatureState(String key, String state) async {
     changes.add('$key=$state');
@@ -63,6 +76,17 @@ Future<_SwitchApi> _open(WidgetTester tester, {required bool canManage}) async {
 
 void main() {
   tearDown(Features.clear);
+
+  testWidgets('closing enrollment requires confirmation of the full release', (tester) async {
+    final api = await _open(tester, canManage: true);
+    await tester.tap(find.text('Stop adding new testers'));
+    await tester.pumpAndSettle();
+    expect(find.text('Is 0.1.41 fully released?'), findsOneWidget);
+    expect(api.stopped, isFalse);
+    await tester.tap(find.text('Confirm and stop'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value, isTrue);
+  });
 
   test('a switch is on only when the server sends its key', () {
     expect(Features.on('new-thing'), isFalse);
@@ -128,6 +152,7 @@ void main() {
   testWidgets('an admin who is not an owner only looks', (tester) async {
     final api = await _open(tester, canManage: false);
     expect(find.text('Add people'), findsNothing);
+    expect(tester.widget<SwitchListTile>(find.byType(SwitchListTile)).onChanged, isNull);
     expect(tester.widget<ListTile>(find.widgetWithText(ListTile, 'Owner, admins and chosen people')).onTap, isNull);
     expect(api.changes, isEmpty);
     await tester.pump(const Duration(seconds: 1)); // the app's own start-up timer

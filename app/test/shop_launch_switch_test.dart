@@ -61,7 +61,7 @@ void main() {
     await tester.tap(find.byType(SwitchListTile));
     await tester.pumpAndSettle();
     expect(find.text('Launch the shop for everyone?'), findsOneWidget);
-    expect(find.textContaining('42 accounts from before today keep every style'), findsOneWidget);
+    expect(find.textContaining('42 tester accounts keep every style'), findsOneWidget);
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
     expect(api.sent, isEmpty);

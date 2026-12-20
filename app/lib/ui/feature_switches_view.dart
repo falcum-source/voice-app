@@ -61,6 +61,19 @@ class _FeatureSwitchesScreenState extends State<FeatureSwitchesScreen> {
     }
   }
 
+  Future<void> _stopNewTesters(bool stop) async {
+    final sure = await confirm(
+      context,
+      title: stop ? 'Is 0.1.41 fully released?' : 'Reopen tester enrollment?',
+      message: stop
+          ? 'Confirm that 0.1.41 is available to everyone on all platforms. Accounts created after this will no '
+              'longer get the Tester badge or five free banners automatically.'
+          : 'Everyone who joined while enrollment was closed will also become a tester.',
+      action: stop ? 'Confirm and stop' : 'Reopen',
+    );
+    if (sure && mounted) await _change(() => _api.stopNewTesters(stop));
+  }
+
   Future<void> _pickState(Map<String, dynamic> feature) async {
     final key = feature['key'] as String;
     final name = feature['name'] as String;
@@ -137,22 +150,31 @@ class _FeatureSwitchesScreenState extends State<FeatureSwitchesScreen> {
                     ),
                   for (final f in features) ...[
                     const Divider(height: 24),
-                    ListTile(
-                      title: Text(f['name'] as String, style: const TextStyle(fontWeight: FontWeight.w600)),
-                      subtitle: (f['description'] as String?)?.isNotEmpty == true
-                          ? Text(f['description'] as String, style: const TextStyle(color: mutedText))
-                          : null,
-                    ),
-                    ListTile(
-                      leading: Icon(switch (f['state']) {
-                        'everyone' => Icons.public_rounded,
-                        'off' => Icons.toggle_off_outlined,
-                        _ => Icons.group_outlined,
-                      }),
-                      title: Text(_stateNames[f['state']] ?? '${f['state']}'),
-                      trailing: canManage ? const Icon(Icons.expand_more_rounded) : null,
-                      onTap: canManage ? () => _pickState(f) : null,
-                    ),
+                    if (f['key'] == 'stop-new-testers')
+                      SwitchListTile(
+                        title: Text(f['name'] as String),
+                        subtitle: Text(f['description'] as String, style: const TextStyle(color: mutedText)),
+                        value: f['state'] == 'everyone',
+                        onChanged: canManage ? _stopNewTesters : null,
+                      )
+                    else ...[
+                      ListTile(
+                        title: Text(f['name'] as String, style: const TextStyle(fontWeight: FontWeight.w600)),
+                        subtitle: (f['description'] as String?)?.isNotEmpty == true
+                            ? Text(f['description'] as String, style: const TextStyle(color: mutedText))
+                            : null,
+                      ),
+                      ListTile(
+                        leading: Icon(switch (f['state']) {
+                          'everyone' => Icons.public_rounded,
+                          'off' => Icons.toggle_off_outlined,
+                          _ => Icons.group_outlined,
+                        }),
+                        title: Text(_stateNames[f['state']] ?? '${f['state']}'),
+                        trailing: canManage ? const Icon(Icons.expand_more_rounded) : null,
+                        onTap: canManage ? () => _pickState(f) : null,
+                      ),
+                    ],
                     if (f['state'] == 'testers') ...[
                       for (final p in (f['people'] as List).cast<Map<String, dynamic>>())
                         ListTile(

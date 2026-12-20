@@ -51,7 +51,7 @@ async function start(options = { enabled: true, testMode: true }) {
 
 test('switch off for them: nothing changes (no claims, nothing unreleased shown)', async () => {
   const { tess, newbie, rev, boss, shop, claim, switchTo, call } = await start();
-  // A new switch starts on for the owners and admins (and chosen people) only.
+  await switchTo('testers');
   for (const who of [tess, newbie, rev]) {
     const body = await shop(who);
     assert.equal(body.beta, undefined);

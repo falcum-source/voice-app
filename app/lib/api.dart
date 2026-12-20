@@ -3989,6 +3989,10 @@ class Api {
   Future<Map<String, dynamic>> featureSwitches() => _send('GET', '/api/admin/features');
   Future<Map<String, dynamic>> setFeatureState(String key, String state) =>
       _send('PUT', '/api/admin/features/${Uri.encodeComponent(key)}', {'state': state});
+  Future<Map<String, dynamic>> stopNewTesters(bool stop) => _send('PUT', '/api/admin/features/stop-new-testers', {
+    'state': stop ? 'everyone' : 'off',
+    if (stop) 'released': '0.1.41',
+  });
   Future<Map<String, dynamic>> addFeaturePerson(String key, String name) =>
       _send('POST', '/api/admin/features/${Uri.encodeComponent(key)}/people', {'name': name});
   Future<Map<String, dynamic>> removeFeaturePerson(String key, String userId) =>
