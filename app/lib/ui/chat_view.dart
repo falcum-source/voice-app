@@ -498,7 +498,7 @@ class _PinsDialogState extends State<_PinsDialog> {
 
   Future<void> _unpin(ChatMessage m) async {
     try {
-      final shown = widget.chat.messages.where((x) => x.id == m.id).firstOrNull;
+      final shown = widget.chat.messageById(m.id, m.seq);
       if (shown != null) {
         await widget.chat.setPinned(shown, false);
       } else {
@@ -856,7 +856,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
 
   /// The message being replied to, as the chat has it now (say after an edit), or null once it's been deleted.
   ChatMessage? _currentReply(ChatMessage m) {
-    final now = chat.messages.where((x) => x.id == m.id).firstOrNull;
+    final now = chat.messageById(m.id, m.seq);
     if (now != null) return now.deleted ? null : now;
     // Not in the chat: deleted if it falls among the messages loaded (they skip deleted ones), else just older.
     final oldest = chat.messages.where((x) => x.seq > 0).firstOrNull?.seq;

@@ -173,6 +173,21 @@ class ChannelChat extends ChangeNotifier {
     return lo;
   }
 
+  /// Look up an already loaded message. Confirmed rows have unique, increasing
+  /// sequence numbers, possibly with gaps. An old draft can lack the sequence
+  /// or have a stale hint, so the ID always decides which row we return.
+  ChatMessage? messageById(String id, int? seq) {
+    final rows = messages;
+    if (seq != null && seq > 0) {
+      final index = _after(seq - 1);
+      if (index < rows.length && rows[index].id == id) return rows[index];
+    }
+    for (final m in rows) {
+      if (m.id == id) return m;
+    }
+    return null;
+  }
+
   List<ChatMessage> _mergePage(ChannelPage page) {
     final incoming = page.messages;
     final fresh = [for (final m in incoming) if (!m.deleted) m];
@@ -564,8 +579,9 @@ class ChannelChat extends ChangeNotifier {
   /// Older saved drafts have only an id. Try a few recent pages for them, leaving the choice to the sender
   /// if the message can't be located.
   Future<ChatMessage?> replyMessage(String id, int? seq) async {
-    final current = messages.where((m) => m.id == id && !m.deleted).firstOrNull;
-    if (current != null || _closed || !more) return current;
+    final current = messageById(id, seq);
+    if (current != null && !current.deleted) return current;
+    if (_closed || !more) return null;
     final oldest = messages.where((m) => m.seq > 0).firstOrNull?.seq;
     if (oldest == null || (seq != null && seq >= oldest)) return null;
     var before = seq == null ? oldest : seq + 1;
@@ -599,7 +615,7 @@ class ChannelChat extends ChangeNotifier {
     }
     var pages = 0;
     while (!_closed && request == _focusRequest) {
-      if (messages.any((m) => m.id == id)) {
+      if (messageById(id, seq) != null) {
         focusId = id;
         focusTurn++;
         notifyListeners();
@@ -978,16 +994,13 @@ class ChannelChat extends ChangeNotifier {
     );
   }
 
-  /// The message with this id as the chat shows it now (a refresh replaces the message objects).
-  ChatMessage? _shown(String id) => messages.where((m) => m.id == id).firstOrNull;
-
   /// Votes [option] on [message]'s poll: picks it (instead of your earlier pick, unless several answers are
   /// allowed) or, picked already, takes it back. Shown at once, put back if it fails. Votes on one poll go one at a
   /// time, the newest picks last, so the server ends up with what you see.
   Future<void> votePoll(ChatMessage message, int option) async {
     _lastPage = null; // the server's next answer is applied even if it looks the same as before
     final id = message.id;
-    final shown = _shown(id) ?? message;
+    final shown = messageById(id, message.seq) ?? message;
     final poll = shown.poll;
     if (poll == null || poll.isOver) return;
     final mine = [for (final (i, o) in poll.options.indexed) if (o.mine) i];
@@ -1006,10 +1019,10 @@ class ChannelChat extends ChangeNotifier {
         if (identical(_wantedVotes[id], sent)) break;
       }
       final server = _serverPolls[id];
-      final current = _shown(id);
+      final current = messageById(id, message.seq);
       if (server != null && current != null) current.poll = server;
     } catch (e) {
-      final current = _shown(id);
+      final current = messageById(id, message.seq);
       if (current != null) current.poll = _serverPolls[id];
       rethrow;
     } finally {

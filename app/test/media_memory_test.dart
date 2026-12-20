@@ -53,9 +53,11 @@ void main() {
   test('voice downloads respect byte and count limits after replacement', () {
     final player = VoicePlayer.instance;
     addTearDown(player.forgetDownloads);
-    player.keep('a', Uint8List(20 << 20));
-    player.keep('b', Uint8List(13 << 20));
-    expect(player.keptBytes, 13 << 20);
+    player.keep('a', Uint8List(4 << 20));
+    player.keep('b', Uint8List(3 << 20));
+    expect(player.keptBytes, 3 << 20);
+    player.keep('oversized', Uint8List(20 << 20));
+    expect(player.keptBytes, 3 << 20);
     player.keep('b', Uint8List(10));
     expect(player.keptBytes, 10);
     for (var i = 0; i < 20; i++) {

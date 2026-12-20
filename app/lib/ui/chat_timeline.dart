@@ -6,6 +6,14 @@ const chatTimeGap = Duration(minutes: 30);
 
 enum _Row { message, time, unread }
 
+// Store an integer instead of allocating a record for every loaded row.
+// Decode only the rows being displayed or removed from the tail.
+extension type _Entry._(int _value) {
+  _Entry(_Row kind, int index) : this._(index * _Row.values.length + kind.index);
+  int get index => _value ~/ _Row.values.length;
+  _Row get kind => _Row.values[_value % _Row.values.length];
+}
+
 /// Index the reversed history once, then construct bubbles only near the viewport.
 class ChatTimeline extends StatefulWidget {
   const ChatTimeline({
@@ -67,9 +75,10 @@ class _ChatTimelineState extends State<ChatTimeline> {
       itemBuilder: (context, index) {
         if (index == 0) return widget.typing;
         if (index == rows.length + 1) return widget.oldest;
-        final (kind, i) = rows[rows.length - index];
+        final row = rows[rows.length - index];
+        final i = row.index;
         final m = messages[i];
-        return switch (kind) {
+        return switch (row.kind) {
           _Row.message => widget.messageBuilder(i, ValueKey('row:${m.rowId}')),
           _Row.time => widget.timeBuilder(m.at, ValueKey('time:${m.rowId}')),
           _Row.unread => divider,
@@ -91,7 +100,7 @@ class _ChatTimelineState extends State<ChatTimeline> {
 class _HistoryIndex {
   // Store rows oldest first. A new message shifts every reversed list index,
   // but leaves the positions and timestamps of older messages intact.
-  final rows = <(_Row, int)>[];
+  final rows = <_Entry>[];
   final _positions = <String, int>{};
   int length = 0;
   int? _divider;
@@ -102,7 +111,7 @@ class _HistoryIndex {
     if (position == null) return null;
     // Index zero in the reversed list belongs to the typing indicator.
     if (!time) return rows.length - position;
-    if (position == 0 || rows[position - 1].$1 != _Row.time) return null;
+    if (position == 0 || rows[position - 1].kind != _Row.time) return null;
     return rows.length - position + 1;
   }
 
@@ -122,10 +131,10 @@ class _HistoryIndex {
     }
     // Pagination, a jump or a replacement of most of the history.
     if (keep == 0 || keep < length ~/ 2) return _HistoryIndex(messages, firstUnread);
-    while (rows.isNotEmpty && rows.last.$2 >= keep) {
-      final (kind, i) = rows.removeLast();
-      if (kind == _Row.message) _positions.remove(old[i].rowId);
-      if (kind == _Row.unread) _divider = null;
+    while (rows.isNotEmpty && rows.last.index >= keep) {
+      final row = rows.removeLast();
+      if (row.kind == _Row.message) _positions.remove(old[row.index].rowId);
+      if (row.kind == _Row.unread) _divider = null;
     }
     while (_notices.isNotEmpty && _notices.last.$3 >= keep) {
       _notices.removeLast();
@@ -144,7 +153,7 @@ class _HistoryIndex {
       }
       if (identical(m, firstUnread)) {
         _divider = rows.length;
-        rows.add((_Row.unread, i));
+        rows.add(_Entry(_Row.unread, i));
       }
       final before = i == 0 ? null : messages[i - 1].at;
       final at = m.at;
@@ -153,10 +162,10 @@ class _HistoryIndex {
           before.day != at.day ||
           before.month != at.month ||
           before.year != at.year) {
-        rows.add((_Row.time, i));
+        rows.add(_Entry(_Row.time, i));
       }
       _positions[m.rowId] = rows.length;
-      rows.add((_Row.message, i));
+      rows.add(_Entry(_Row.message, i));
     }
     length = messages.length;
   }

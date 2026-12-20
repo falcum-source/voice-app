@@ -151,7 +151,10 @@ class User {
     json['username'] as String,
     displayName: _learnName(json),
     email: json['email'] as String?,
-    roleIds: [for (final r in json['roleIds'] as List? ?? []) r as String],
+    roleIds: switch (json['roleIds'] as List?) {
+      null || [] => const [],
+      final List ids => [for (final r in ids) r as String],
+    },
     status: json['status'] as String?,
     mutedUntil: json['mutedUntil'] is num
         ? DateTime.fromMillisecondsSinceEpoch((json['mutedUntil'] as num).toInt())
@@ -161,7 +164,7 @@ class User {
     customStatus: CustomStatus.fromJson(json['customStatus']),
     activity: Activity.fromJson(json['activity']),
     streaming: Streaming.fromJson(json['streaming']),
-    live: LiveStream.listFrom(json['live']),
+    live: json['live'] == null ? const [] : LiveStream.listFrom(json['live']),
     listening: Listening.fromJson(json['listening']),
   );
   Map<String, dynamic> toJson() => {
@@ -1951,7 +1954,11 @@ class ChatMessage {
     editedAt: json['editedAt'] == null ? null : DateTime.fromMillisecondsSinceEpoch((json['editedAt'] as num).toInt()),
     deleted: json['deleted'] == true,
     replyTo: json['replyTo'] == null ? null : ReplyPreview.fromJson(json['replyTo'] as Map<String, dynamic>),
-    reactions: [for (final r in json['reactions'] as List? ?? []) Reaction.fromJson(r as Map<String, dynamic>)],
+    // A reaction change replaces the list. Plain rows can share the empty one.
+    reactions: switch (json['reactions'] as List?) {
+      null || [] => const [],
+      final List rows => [for (final r in rows) Reaction.fromJson(r as Map<String, dynamic>)],
+    },
     picture: json['picture'] != null
         ? ChatPicture.fromJson(json['picture'] as Map<String, dynamic>)
         : json['video'] != null

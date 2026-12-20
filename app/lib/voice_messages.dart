@@ -8,6 +8,7 @@ import 'package:record/record.dart';
 
 import 'core/core.dart';
 import 'api.dart';
+import 'media_budget.dart';
 import 'sounds.dart';
 import 'ui/window_active.dart' show windowShown;
 import 'voice_files.dart';
@@ -104,7 +105,14 @@ class VoicePlayer extends ChangeNotifier {
   @visibleForTesting
   int get keptBytes => _keptBytes;
 
+  @override
+  void dispose() {
+    forgetDownloads();
+    super.dispose();
+  }
+
   void forgetDownloads() {
+    retainedMedia.clear(this);
     _kept.clear();
     _keptBytes = 0;
   }
@@ -120,12 +128,20 @@ class VoicePlayer extends ChangeNotifier {
 
   /// Keeps a voice message's bytes (one you just sent, say), so it plays without downloading it.
   void keep(String id, Uint8List bytes) {
-    _keptBytes -= _kept.remove(id)?.length ?? 0;
+    _remove(id);
     _kept[id] = bytes;
     _keptBytes += bytes.length;
-    for (final oldest in evictionKeys(_kept, _keptBytes, 20, 32 << 20, (_, data) => data.length)) {
-      _keptBytes -= _kept.remove(oldest)!.length;
+    // The active player owns its source independently of the replay cache.
+    retainedMedia.keep(this, id, bytes, () => _remove(id));
+    while (_kept.length > 20) {
+      final oldest = _kept.keys.first;
+      retainedMedia.remove(this, oldest);
+      _remove(oldest);
     }
+  }
+
+  void _remove(String id) {
+    _keptBytes -= _kept.remove(id)?.length ?? 0;
   }
 
   /// Made the first time a voice message plays. It's left with its default sound settings: on Android, changing

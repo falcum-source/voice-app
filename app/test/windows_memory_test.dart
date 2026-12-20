@@ -5,6 +5,7 @@ import 'package:destinova/avatars.dart';
 import 'package:destinova/banners.dart';
 import 'package:destinova/desktop.dart';
 import 'package:destinova/graphics_cache.dart';
+import 'package:destinova/media_budget.dart';
 import 'package:destinova/memory_trim.dart';
 import 'package:destinova/pictures.dart';
 import 'package:destinova/ui/chat_preview.dart';
@@ -24,7 +25,7 @@ class _MediaApi extends Api {
   final avatars = <Completer<(Uint8List?, String?)?>>[];
   final started = [Completer<void>(), Completer<void>()];
   @override
-  Future<Uint8List?> linkImage(String path) async => path == 'pending' ? pending.future : Uint8List(1 << 20);
+  Future<Uint8List?> linkImage(String path) async => path == 'pending' ? pending.future : Uint8List(250000);
   @override
   Future<(Uint8List?, String?)?> avatar(String username, {String? version}) {
     final request = Completer<(Uint8List?, String?)?>();
@@ -195,20 +196,22 @@ void main() {
         cache.maximumSize = oldCount;
         cache.maximumSizeBytes = old;
       });
-      expect(cache.maximumSizeBytes, 24 << 20);
+      expect(cache.maximumSizeBytes, 4000000);
       expect(cache.maximumSize, 256);
-      final file = Uint8List(1 << 20);
-      for (var i = 0; i < 7; i++) {
-        banners.put('user$i', 'v', file);
+      // Four kinds of download compete for the same space. At 250 kB each,
+      // six rounds fit while active and only the last two survive hiding.
+      final file = Uint8List(250000);
+      for (var i = 0; i < 30; i++) {
+        pictures.put('photo$i', Uint8List(250000));
+        await iconPictures.load('emoji:$i', () async => i == 29 ? file : Uint8List(250000));
+        banners.put('user$i', 'v', Uint8List(250000));
         await links.picture(api, 'link$i');
       }
       final pendingLink = links.picture(api, 'pending');
-      for (var i = 0; i < 30; i++) {
-        pictures.put('photo$i', file);
-        await iconPictures.load('emoji:$i', () async => file);
-      }
-      expect(pictures.keptBytes, 20 << 20);
-      expect(iconPictures.keptBytes, 12 << 20);
+      expect(pictures.keptBytes, 1500000);
+      expect(iconPictures.keptBytes, 1500000);
+      expect(retainedMedia.bytes, 6000000);
+      expect(retainedMedia.bytes + cache.maximumSizeBytes, 10000000);
       final pending = Completer<Uint8List?>();
       final last = iconPictures.load('role:1', () => pending.future);
       final lifecycle = tester.binding.handleAppLifecycleStateChanged;
@@ -225,26 +228,29 @@ void main() {
       await tester.pump(const Duration(seconds: 20));
       expect(renderer.currentContext, isNull);
       expect(MemoryTrim.trimRequests.value, before + 1);
-      expect(cache.maximumSizeBytes, 8 << 20);
+      expect(cache.maximumSizeBytes, 2000000);
       expect(cache.maximumSize, 80);
-      expect(banners.ready('user2', 'v'), isNull);
-      expect(banners.ready('user3', 'v'), same(file));
-      expect(Pictures.linkPictureBytes, 4 << 20);
-      final huge = Uint8List(5 << 20);
+      expect(banners.ready('user27', 'v'), isNull);
+      expect(retainedMedia.bytes, 2000000);
+      expect(banners.ready('user28', 'v'), hasLength(250000));
+      expect(Pictures.linkPictureBytes, 500000);
+      final huge = Uint8List(3000000);
       api.pending.complete(huge);
       expect(await pendingLink, same(huge));
-      expect(Pictures.linkPictureBytes, 4 << 20);
+      expect(Pictures.linkPictureBytes, 500000);
       banners.put('large', 'v', huge);
       expect(banners.ready('large', 'v'), isNull);
-      expect(banners.ready('user3', 'v'), same(file));
+      expect(banners.ready('user28', 'v'), hasLength(250000));
       expect(await iconPictures.load('large', () async => huge), same(huge));
-      expect(iconPictures.keptBytes, 4 << 20);
-      pending.complete(file);
+      expect(iconPictures.keptBytes, 500000);
+      pending.complete(Uint8List(250000));
       await last;
-      expect(iconPictures.keptBytes, 4 << 20);
+      expect(iconPictures.keptBytes, 750000);
+      expect(retainedMedia.bytes, 2000000);
       expect(await iconPictures.load('emoji:29', () async => null), same(file));
       expect(await iconPictures.load('emoji:0', () async => null), isNull);
-      expect(pictures.keptBytes, 4 << 20);
+      expect(pictures.keptBytes, 250000);
+      expect(pictures.has('photo28'), isFalse);
       expect(pictures.has('photo29'), isTrue);
       lifecycle(AppLifecycleState.hidden);
       Desktop.covered.value = false;
@@ -256,24 +262,25 @@ void main() {
       await tester.pump();
       expect(renderer.currentContext, isNotNull);
       expect(renderer.currentContext, isNot(same(original)));
-      expect(cache.maximumSizeBytes, 24 << 20);
+      expect(cache.maximumSizeBytes, 4000000);
       expect(cache.maximumSize, 256);
       expect(MemoryTrim.constrained, isFalse);
       banners.put('large', 'v', huge);
       expect(banners.ready('large', 'v'), same(huge));
       await links.picture(api, 'new');
-      expect(Pictures.linkPictureBytes, 5 << 20);
+      expect(Pictures.linkPictureBytes, 750000);
       await iconPictures.load('server:x', () async => file);
-      expect(iconPictures.keptBytes, 5 << 20);
+      expect(iconPictures.keptBytes, 1000000);
       pictures.put('new', file);
-      expect(pictures.keptBytes, 5 << 20);
+      expect(pictures.keptBytes, 500000);
+      expect(retainedMedia.bytes, 5750000);
       lifecycle(AppLifecycleState.inactive);
       lifecycle(AppLifecycleState.hidden);
       await tester.pump(const Duration(seconds: 20));
       expect(MemoryTrim.trimRequests.value, before + 2);
       lifecycle(AppLifecycleState.inactive);
       lifecycle(AppLifecycleState.resumed);
-      expect(cache.maximumSizeBytes, 24 << 20);
+      expect(cache.maximumSizeBytes, 4000000);
     },
     variant: windows,
   );

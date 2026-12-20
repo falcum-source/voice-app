@@ -8,18 +8,14 @@ import 'package:flutter/foundation.dart';
 
 import 'core/core.dart';
 import 'api.dart';
+import 'media_budget.dart';
 import 'ui/settled.dart';
 
-/// The pictures loaded lately, by id (the newest [_keep] of them, and no more than [_keepBytes] in all).
+/// The pictures loaded lately, by id. Mounted previews hold their own futures.
 class Pictures {
   Pictures._();
   static final instance = Pictures._();
   static const _keep = 80;
-  // Encoded files have a separate budget from Flutter’s decoded image cache.
-  static final _keepBytes =
-      !kIsWeb && (defaultTargetPlatform == TargetPlatform.iOS || defaultTargetPlatform == TargetPlatform.android)
-      ? 16 << 20
-      : !kIsWeb && defaultTargetPlatform == TargetPlatform.windows ? 20 << 20 : 30 << 20;
 
   // Keep the smaller cap in force for downloads completing after a trim.
   bool _constrained = false;
@@ -30,11 +26,12 @@ class Pictures {
 
   final _loaded = <String, Future<Uint8List?>>{};
   final _sizes = <String, int>{};
-  final _gifs = <String>{}; // ids of the loaded ones that are GIFs
+  final _gifs = <String>{}; // format of recent GIFs, independent of file retention
 
   /// Lets go of every picture kept (iOS or Android said memory is low): ones on screen are held by their own widget,
   /// the rest download again when they're next shown.
   void forget() {
+    retainedMedia.clear(this);
     _loaded.clear();
     _sizes.clear();
     _bytes = 0;
@@ -60,14 +57,15 @@ class Pictures {
     final picture = had ?? keepSettled(api.picture(sent).catchError((Object _) => null));
     _loaded[id] = picture;
     // A failed download is tried again next time.
-    if (had == null) {
+    if (had != null) {
+      retainedMedia.touch(this, id);
+    } else {
       unawaited(
         picture.then((bytes) {
           if (bytes == null) {
             if (identical(_loaded[id], picture)) _loaded.remove(id);
           } else if (identical(_loaded[id], picture)) {
-            if (pictureType(bytes) == 'image/gif') _gifs.add(id);
-            _recordSize(id, bytes.length);
+            _recordSize(id, bytes);
           }
         }),
       );
@@ -80,28 +78,34 @@ class Pictures {
   void put(String id, Uint8List bytes) {
     _loaded.remove(id);
     _loaded[id] = keepSettled(Future.value(bytes));
-    if (pictureType(bytes) == 'image/gif') {
-      _gifs.add(id);
-    } else {
-      _gifs.remove(id);
-    }
-    _recordSize(id, bytes.length);
+    _recordSize(id, bytes);
   }
 
-  void _recordSize(String id, int size) {
-    _bytes += size - (_sizes[id] ?? 0);
-    _sizes[id] = size;
+  void _recordSize(String id, Uint8List bytes) {
+    // Removing the cached file should not remove the Save GIF action on a
+    // picture that is still displayed, even for an oversized animation.
+    _gifs.remove(id);
+    if (pictureType(bytes) == 'image/gif') {
+      _gifs.add(id);
+      if (_gifs.length > _keep) _gifs.remove(_gifs.first);
+    }
+    _bytes += bytes.length - (_sizes[id] ?? 0);
+    _sizes[id] = bytes.length;
+    retainedMedia.keep(this, id, bytes, () => _remove(id));
     _trim();
   }
 
-  /// Forgets the oldest until there are at most [_keep], of at most [_keepBytes] (the newest always stays).
+  void _remove(String id) {
+    _loaded.remove(id);
+    _bytes -= _sizes.remove(id) ?? 0;
+  }
+
   void _trim() {
     if (_constrained) {
       trimBackground();
-      return;
+    } else if (_loaded.length > _keep) {
+      _evict(_keep, retainedMedia.limit, _loaded.keys.last);
     }
-    if (_loaded.length <= 1 || (_loaded.length <= _keep && _bytes <= _keepBytes)) return;
-    _evict(_keep, _keepBytes, _loaded.keys.last);
   }
 
   /// Retain a small warm cache after a long background stay.
@@ -114,9 +118,8 @@ class Pictures {
       return _sizes[id] ?? (newest == null ? -1 : 0);
     });
     for (final oldest in remove) {
-      _loaded.remove(oldest);
-      _gifs.remove(oldest);
-      _bytes -= _sizes.remove(oldest) ?? 0;
+      retainedMedia.remove(this, oldest);
+      _remove(oldest);
     }
   }
 }
