@@ -28,6 +28,7 @@
 // The membership also takes "Powered by Destinova" off what the iPhone streams and records (noWatermark). Admins can
 // give someone a membership without payment (Settings → Admins → Memberships; source 'gift'), which works everywhere,
 // shop or not: it's the same as a paid one.
+import { productSync } from './store-products.mjs';
 import { playBilling } from './google-play.mjs';
 import { paypalRoutes } from './paypal.mjs';
 import { stripeRoutes } from './stripe.mjs';
@@ -40,6 +41,8 @@ export const appleProductId = (kind, item) =>
 
 export const TRIAL_MS = 7 * 864e5;
 export const MEMBERSHIP_MS = 30 * 864e5;
+export const MEMBERSHIP = { price: PRICES.membership, days: MEMBERSHIP_MS / 864e5, perks: ['Every paid style', '1440p, 60 fps streaming at 16 Mbit/s',
+  'No "Powered by Destinova" on your streams and replays'] };
 /** A given membership with no end runs until then. */
 export const GIFT_FOREVER = Date.parse('2100-01-01T00:00:00Z');
 /** How long an admin can give a membership for, in days (0: no end). */
@@ -126,7 +129,7 @@ export function createShopLaunch({ db, now, envEveryone = false, catalog = creat
   };
 }
 
-export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester, enabled = false, everyone = false, testMode = false, stripe = null, paypal = null, play = null,
+export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester, enabled = false, everyone = false, testMode = false, stripe = null, stripeOn = () => false, paypal = null, play = null, providers = {},
   isReviewer = () => false, review = false, betaOn = () => false, appleBundleId = 'com.destinovacall.app', appleRoot = APPLE_ROOT,
   launch = createShopLaunch({ db, now, envEveryone: everyone }), countTesters = () => null, catalog = launch.catalog ?? createCatalog({ db, now }) }) {
   db.exec(`CREATE TABLE IF NOT EXISTS shop_items (
@@ -359,7 +362,7 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
       test: testMode,
       ...(google && !isReviewer(user) && !user.email.endsWith('@guest.test') && { playAccount: google.register(user.id) }),
       ...(paypal && !isReviewer(user) && { paypal: true, paypalTest: paypal.test }),
-      ...(stripe && !isReviewer(user) && { stripe: true, stripeTest: stripe.test }),
+      ...(stripe && !isReviewer(user) && stripeOn(user) && { stripe: true, stripeTest: stripe.test }),
       admin: isAdmin(user),
       owner: isOwnerNow(user),
       preview: s?.preview ?? null,
@@ -375,9 +378,7 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
       currency: 'EUR',
       styles,
       bundles,
-      membership: { price: PRICES.membership, days: MEMBERSHIP_MS / 864e5, perks: ['Every paid style', '1440p, 60 fps streaming at 16 Mbit/s',
-        'No "Powered by Destinova" on your streams and replays'],
-        apple: appleProductId('membership') },
+      membership: { ...MEMBERSHIP, apple: appleProductId('membership') },
       cards: cards(user),
       ...beta(user),
     };
@@ -448,6 +449,9 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
     return bundle ? { kind: 'bundle', item: bundle.id } : null;
   };
 
+  const drafts = !testMode && enabled && Object.keys(providers).length
+    ? productSync({ db, catalog, providers, productId: appleProductId, now }) : null;
+  drafts?.start();
   const google = play && playBilling({ db, play, now, fail, q, itemFor: storeItem, isAdmin, testMode });
   // An old renewal or refund can arrive after a newer transaction for the same subscription.
   db.exec(`CREATE TABLE IF NOT EXISTS apple_renewals (
@@ -529,7 +533,7 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
       return shopNow(req.user);
     }));
     // The owner's card catalog (Settings → Admin → Cards; see card-catalog.mjs).
-    catalogRoutes(app, { auth, route, limiter, catalog, fail, isOwner, isAdmin, isReviewer, appleProductId, owners: () => {
+    catalogRoutes(app, { auth, route, limiter, catalog, drafts, fail, isOwner, isAdmin, isReviewer, appleProductId, owners: () => {
       const styles = new Map();
       const bundles = new Map();
       for (const r of q.owners.all()) {
@@ -553,6 +557,8 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
       quote(req) {
         const user = shopUser(req);
         if (isReviewer(user) || user.email.endsWith('@guest.test')) fail(403, 'Use a personal account to buy.');
+        // Also protect against older apps and shops left open when card payments were paused.
+        if (source === 'stripe' && !stripeOn(user)) fail(403, 'Card payments are paused. Reopen the shop for available payment methods.');
         const { kind, item, price, styles } = req.body;
         const shop = shape(user);
         if (kind === 'membership' && !isMember(user) && price === shop.membership.price)

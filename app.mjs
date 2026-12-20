@@ -28,6 +28,7 @@ import { createCops } from './cops.mjs';
 import { channelUrl, createLiveChannels, twitchChannel, youtubeChannel } from './live-channels.mjs';
 import { createSpotify } from './spotify.mjs';
 import { fetchRoleIcon, fetchTemplate, planImport, templateCode } from './discord-import.mjs';
+import { shopPage } from './shop-page.mjs';
 import { legalRoutes } from './legal.mjs';
 import { appLinkRoutes } from './app-links.mjs';
 import { canDrawCards, inviteCard } from './invite-card.mjs';
@@ -45,7 +46,7 @@ import { createSizeAlerts } from './size-alerts.mjs';
 import { aloneWatch } from './alone.mjs';
 import { togetherWatch } from './together.mjs';
 import { createShop, createShopLaunch, BETA_FEATURE } from './shop.mjs';
-import { createFeatures, FEATURES } from './features.mjs';
+import { createFeatures, FEATURES, STRIPE_CHECKOUT } from './features.mjs';
 import { createReleases } from './releases.mjs';
 import { createGrowth } from './growth.mjs';
 import { createGameActivity } from './game-activity.mjs';
@@ -1204,6 +1205,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
   const shop = createShop({ db, now, fail, isAdmin: moderation.isAdmin, isOwner: moderation.isOwner, isTester: moderation.isTester,
     isReviewer, ...shopOptions, launch: shopLaunch, countTesters: moderation.countTesters,
     // The beta testers' free cards (see shop.mjs) are behind a feature switch (`features`, made just below).
+    stripeOn: user => features.on(user).includes(STRIPE_CHECKOUT),
     betaOn: user => features.on(user).includes(BETA_FEATURE) });
   shop.routes(app, { auth, route, limiter, transaction });
 
@@ -6233,6 +6235,9 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
 
   // ---------- Privacy policy and terms of use (see legal.mjs) ----------
   legalRoutes(app, legal);
+  // Public product information only. The account shop and payments keep their own access checks.
+  app.get('/shop', (_req, res) => res.set('Cache-Control', 'no-store')
+    .send(shopPage(shop.catalog.view(), shop.catalog.now(), legal.email)));
 
   // ---------- Invite and friend links open the apps (Android App Links, iPhone Universal Links; see app-links.mjs) ----------
   // The Android build leaves its signing key's fingerprint next to the APK it publishes (downloads/, see build.yml).

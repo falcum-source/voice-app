@@ -8,26 +8,21 @@ const digest = value => createHash('sha256').update(value).digest('hex');
 const oauth = 'https://oauth2.googleapis.com/token';
 const publisher = 'https://androidpublisher.googleapis.com/androidpublisher/v3/applications/';
 
-export function googlePlay(env, request = fetch) {
-  const file = env.PLAY_SERVICE_ACCOUNT_FILE?.trim();
-  const subscription = env.PLAY_PUBSUB_SUBSCRIPTION?.trim();
-  if (!file || !/^projects\/[\w.-]+\/subscriptions\/[\w.-]+$/.test(subscription)) return null;
-  const test = Boolean(env.ACCOUNTS_FROM?.trim()) || env.SHOP_TEST?.trim() === '1';
-  const packageName = test ? 'com.destinovacall.app.test' : 'com.destinovacall.app';
+export function publisherClient(file, request, pubsub = false) {
   let account, key;
   try {
     account = JSON.parse(readFileSync(file, 'utf8'));
     if (!account.client_email) throw Error();
     key = createPrivateKey(account.private_key);
   } catch {
-    console.warn('Google Play disabled. Check PLAY_SERVICE_ACCOUNT_FILE.');
+    console.warn('Google Play credentials unavailable.');
     return null;
   }
   let access, expires = 0, pending;
   async function authorize() {
     const iat = Math.floor(Date.now() / 1000);
     const claims = { iss: account.client_email, aud: oauth, iat, exp: iat + 3600,
-      scope: 'https://www.googleapis.com/auth/androidpublisher https://www.googleapis.com/auth/pubsub' };
+      scope: 'https://www.googleapis.com/auth/androidpublisher' + (pubsub ? ' https://www.googleapis.com/auth/pubsub' : '') };
     const input = encode({ alg: 'RS256', typ: 'JWT' }) + '.' + encode(claims);
     const assertion = input + '.' + sign('sha256', Buffer.from(input), key).toString('base64url');
     const res = await request(oauth, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(8000),
@@ -38,11 +33,26 @@ export function googlePlay(env, request = fetch) {
     access = result.access_token;
     expires = (iat + result.expires_in - 60) * 1000;
   }
-  async function call(url, body) {
+  return async (url, method, body) => {
     if (!access || Date.now() >= expires) await (pending ??= authorize().finally(() => { pending = null; }));
-    const response = await request(url, { method: body ? 'POST' : 'GET', redirect: 'error', signal: AbortSignal.timeout(12000),
-      headers: { authorization: 'Bearer ' + access, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    const response = await request(url, { method, redirect: 'error', signal: AbortSignal.timeout(12000),
+      headers: { authorization: 'Bearer ' + access, 'content-type': 'application/json',
+        ...(method === 'PATCH' && { 'if-none-match': '*' }) }, body: JSON.stringify(body) });
     if (response.status === 401) access = null;
+    return response;
+  };
+}
+
+export function googlePlay(env, request = fetch) {
+  const file = env.PLAY_SERVICE_ACCOUNT_FILE?.trim();
+  const subscription = env.PLAY_PUBSUB_SUBSCRIPTION?.trim();
+  if (!file || !/^projects\/[\w.-]+\/subscriptions\/[\w.-]+$/.test(subscription)) return null;
+  const test = Boolean(env.ACCOUNTS_FROM?.trim()) || env.SHOP_TEST?.trim() === '1';
+  const packageName = test ? 'com.destinovacall.app.test' : 'com.destinovacall.app';
+  const send = publisherClient(file, request, true);
+  if (!send) return null;
+  async function call(url, body) {
+    const response = await send(url, body ? 'POST' : 'GET', body);
     if (!response.ok) throw Error('Google Play request failed (' + response.status + ')');
     return body && !url.endsWith(':pull') ? null : response.json();
   }

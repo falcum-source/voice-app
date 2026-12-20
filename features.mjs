@@ -13,6 +13,7 @@
 // list. The app review accounts (Apple, Google, Microsoft; *@review.invalid) are treated like everyone else: they only
 // get 'everyone' switches, never 'testers' ones, even when made an admin or listed.
 
+export const STRIPE_CHECKOUT = 'stripe-checkout';
 export const STOP_TESTERS = 'stop-new-testers';
 
 /**
@@ -27,6 +28,9 @@ export const FEATURES = [
       + 'card including unreleased ones, and can claim the cards marked "Beta testers only" in Admin → Cards.' },
   { key: 'mirror-recorder', name: 'Phone mirror recorder',
     description: 'Record, save replays and adjust phone volume in Windows mirror windows.' },
+  { key: STRIPE_CHECKOUT, name: 'Card payments via Stripe',
+    description: 'Allow new card payments on Windows and the website once Stripe approves live charges. '
+      + 'PayPal and existing payment confirmations stay available when this is off.' },
   { key: STOP_TESTERS, name: 'Stop adding new testers',
     description: 'Leave off until 0.1.41 is fully released. Existing testers keep their badge and remaining free banners.' },
 ];
@@ -83,7 +87,7 @@ export function createFeatures({ db, now, fail, isAdmin, isOwner, isReviewer, us
 
   const statesNow = () => {
     const saved = new Map(q.states.all().map(r => [r.key, r.state]));
-    return new Map([...declared.keys()].map(key => [key, saved.get(key) ?? DEFAULT_STATE]));
+    return new Map([...declared.keys()].map(key => [key, saved.get(key) ?? (key === STRIPE_CHECKOUT ? 'off' : DEFAULT_STATE)]));
   };
 
   /** The keys of the switches that are on for this person. */
