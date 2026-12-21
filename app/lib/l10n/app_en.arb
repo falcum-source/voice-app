@@ -239,7 +239,7 @@
   "micSounds": "Mic opening sounds",
   "auto": "Auto",
   "full": "Full",
-  "soundsAuto": "Full join sound on all devices. On speakers, unmute and undeafen use shorter sounds.",
+  "soundsAuto": "Full sounds when you join or unmute. On speakers, undeafen uses a shorter sound.",
   "soundsFull": "Always play the full sound. On speakers your mic waits for it to finish.",
   "soundsOff": "Start listening for speech without playing a sound when you join, unmute or undeafen.",
   "usingRecommended": "Recommended settings in use",

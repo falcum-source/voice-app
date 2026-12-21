@@ -211,7 +211,7 @@
   "micSounds": "Sons d’activation du micro",
   "auto": "Auto",
   "full": "Complet",
-  "soundsAuto": "Son complet à l’entrée. Sur haut-parleur, sons courts pour réactiver le micro ou le son.",
+  "soundsAuto": "Son complet à l’entrée et à la réactivation du micro. Sur haut-parleur, le son de réactivation de l’audio est plus court.",
   "soundsFull": "Son toujours complet. Sur haut-parleur, le micro attend la fin.",
   "soundsOff": "Le micro écoute sans signal sonore à l’entrée ou à la réactivation du micro ou du son.",
   "usingRecommended": "Réglages recommandés actifs",

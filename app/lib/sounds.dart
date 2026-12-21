@@ -17,8 +17,8 @@ enum MicSounds {
 
   String? asset(MicCue cue, {required bool headphones, String? theme}) {
     if (this == off) return null;
-    // Joining uses the same full chime as the preview and other people joining.
-    final short = cue != MicCue.join && this == automatic && !headphones;
+    // Only undeafen uses a shorter chime on speakers.
+    final short = cue == MicCue.undeafen && this == automatic && !headphones;
     final seasonal = cue == MicCue.join && Sounds._soundSets.contains(theme);
     return 'sounds/${short ? 'short_' : ''}${seasonal ? '${theme}_' : ''}${cue.name}.wav';
   }

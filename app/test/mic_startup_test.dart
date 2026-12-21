@@ -87,18 +87,22 @@ void main() {
     }
   });
 
-  test('Auto still shortens unmute and undeafen only on speakers', () async {
+  test('Auto plays full unmute everywhere and shortens undeafen on speakers', () async {
     for (final theme in [null, 'winter', 'christmas', 'unknown']) {
       for (final cue in [MicCue.unmute, MicCue.undeafen]) {
-        final short = MicSounds.automatic.asset(cue, headphones: false, theme: theme)!;
+        final speaker = MicSounds.automatic.asset(cue, headphones: false, theme: theme)!;
         final full = MicSounds.automatic.asset(cue, headphones: true, theme: theme)!;
-        expect(short, 'sounds/short_${cue.name}.wav');
+        expect(speaker, cue == MicCue.unmute ? full : 'sounds/short_undeafen.wav');
         expect(full, 'sounds/${cue.name}.wav');
         expect(MicSounds.full.asset(cue, headphones: false, theme: theme), full);
         expect(MicSounds.off.asset(cue, headphones: false, theme: theme), isNull);
         expect(MicSounds.off.asset(cue, headphones: true, theme: theme), isNull);
-        final data = await rootBundle.load('assets/$short');
-        expect(data.lengthInBytes, inInclusiveRange(44 + 9600, 44 + 19200));
+        final data = await rootBundle.load('assets/$speaker');
+        if (cue == MicCue.unmute) {
+          expect(data.lengthInBytes, greaterThan(44 + 48000));
+        } else {
+          expect(data.lengthInBytes, inInclusiveRange(44 + 9600, 44 + 19200));
+        }
         expect(data.getInt16(44), 0);
         expect(data.getInt16(data.lengthInBytes - 2), 0);
       }

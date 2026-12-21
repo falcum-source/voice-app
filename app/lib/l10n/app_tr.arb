@@ -211,7 +211,7 @@
   "micSounds": "Mikrofon açılış sesleri",
   "auto": "Oto",
   "full": "Tam",
-  "soundsAuto": "Katılma sesi tam çalar. Hoparlörde mikrofon ve sesi açma uyarıları kısadır.",
+  "soundsAuto": "Katılma ve mikrofonu açma sesleri tam çalar. Hoparlörde sesi yeniden açma uyarısı daha kısadır.",
   "soundsFull": "Ses her zaman tam çalar. Hoparlörde mikrofon bitmesini bekler.",
   "soundsOff": "Katılırken veya mikrofon ya da sesi açarken uyarı çalmadan dinlemeye başlar.",
   "usingRecommended": "Önerilen ayarlar etkin",

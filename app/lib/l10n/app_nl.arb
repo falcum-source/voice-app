@@ -211,7 +211,7 @@
   "micSounds": "Geluiden bij microfoon inschakelen",
   "auto": "Auto",
   "full": "Volledig",
-  "soundsAuto": "Volledig geluid bij deelname. Kortere tonen op luidsprekers als je microfoon of geluid weer aanzet.",
+  "soundsAuto": "Volledig geluid als je deelneemt of je microfoon weer aanzet. Op luidsprekers is de toon korter als je het geluid weer aanzet.",
   "soundsFull": "Altijd het hele geluid. Op luidsprekers wacht je microfoon tot het klaar is.",
   "soundsOff": "De microfoon start zonder toon bij deelname of opnieuw inschakelen van microfoon of geluid.",
   "usingRecommended": "Aanbevolen instellingen actief",

@@ -211,7 +211,7 @@
   "micSounds": "Suoni di attivazione del microfono",
   "auto": "Auto",
   "full": "Completo",
-  "soundsAuto": "Suono completo all’ingresso. In vivavoce, suoni brevi per riattivare microfono e audio.",
+  "soundsAuto": "Suono completo all’ingresso e alla riattivazione del microfono. In vivavoce, il suono di riattivazione dell’audio è più breve.",
   "soundsFull": "Suono sempre completo. In vivavoce il microfono attende la fine.",
   "soundsOff": "Inizia ad ascoltare senza avviso all’ingresso o alla riattivazione di microfono o audio.",
   "usingRecommended": "Impostazioni consigliate attive",

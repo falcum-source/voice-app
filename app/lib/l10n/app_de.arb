@@ -211,7 +211,7 @@
   "micSounds": "Töne beim Einschalten des Mikrofons",
   "auto": "Auto",
   "full": "Voll",
-  "soundsAuto": "Voller Beitrittston. Über Lautsprecher kürzere Töne beim Einschalten von Mikrofon und Ton.",
+  "soundsAuto": "Voller Ton beim Beitreten und Einschalten des Mikrofons. Über Lautsprecher ist der Ton beim Wiedereinschalten der Audioausgabe kürzer.",
   "soundsFull": "Immer der volle Ton. Bei Lautsprechern wartet das Mikrofon bis zum Ende.",
   "soundsOff": "Bei Beitritt oder Aktivierung von Mikrofon oder Ton ohne Signalton starten.",
   "usingRecommended": "Empfohlene Einstellungen aktiv",

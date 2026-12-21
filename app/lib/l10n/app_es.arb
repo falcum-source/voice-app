@@ -211,7 +211,7 @@
   "micSounds": "Sonidos al activar el micrófono",
   "auto": "Auto",
   "full": "Completo",
-  "soundsAuto": "Sonido completo al entrar. Con altavoz, avisos cortos al reactivar el micro o el sonido.",
+  "soundsAuto": "Sonido completo al entrar o reactivar el micro. Con altavoz, el aviso al reactivar el audio es más corto.",
   "soundsFull": "Siempre el sonido completo. Con altavoz, el micro espera a que termine.",
   "soundsOff": "Empieza a escuchar sin aviso al entrar o reactivar el micrófono o el sonido.",
   "usingRecommended": "Ajustes recomendados activos",
