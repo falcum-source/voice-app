@@ -2507,6 +2507,18 @@ class VoicePass {
   final bool muted;
 }
 
+class RankedVoicePass {
+  RankedVoicePass(this.id, this.room, this.pass);
+  final String id, room;
+  final VoicePass pass;
+
+  factory RankedVoicePass.fromJson(Map<String, dynamic> json) => RankedVoicePass(
+    json['id'] as String,
+    json['room'] as String,
+    VoicePass(json['url'] as String, json['token'] as String, json['name'] as String),
+  );
+}
+
 class Story {
   Story(Map<String, dynamic> json)
       : id = json['id'] as String,
@@ -4678,6 +4690,22 @@ class Api {
     (await _send('GET', '/api/cops/player?name=${Uri.encodeQueryComponent(name.trim())}'))['player']
         as Map<String, dynamic>,
   );
+
+  Future<String> rankedCheck(String name) async =>
+      (await _send('GET', '/api/cops/voice/check?name=${Uri.encodeQueryComponent(name)}'))['status'] as String;
+
+  Future<RankedVoicePass> startRankedTest() async =>
+      RankedVoicePass.fromJson(await _send('POST', '/api/cops/voice/test', {'device': device}));
+
+  Future<RankedVoicePass?> pollRankedTest(String id, String? room) async {
+    final json = await _send('POST', '/api/cops/voice/poll', {
+      'device': device, 'id': id, 'room': ?room,
+    }, const Duration(seconds: 8));
+    if (json['id'] != id) throw ApiException.unexpectedResponse();
+    return json['room'] == room ? null : RankedVoicePass.fromJson(json);
+  }
+
+  Future<void> leaveRankedTest(String id) => _send('POST', '/api/cops/voice/leave', {'device': device, 'id': id});
 
   /// Tells the server what was done with GIFs from the picker ([event]: seen, clicked or sent; [ids]: their ids, or for
   /// sent the link), for GIPHY's usage pings. Never fails: a lost ping doesn't matter.

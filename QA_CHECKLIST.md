@@ -21,9 +21,16 @@
 - [ ] B10. Compare [mobile voice calls](optimizations/15-mobile-calls.md#device-verification) with the old and new defaults on iPhone 17, iPad Pro 2020 and Android. Check 30 minutes of conversation with the screen on and locked, quiet speech, speaker and Bluetooth, and muting while sharing sound. Confirm the saved noise engine returns after cooling. Record thermal state and battery use under the same conditions.
 - [ ] F9. Server settings → Onboarding. Managers set the welcome (title, text, colour, last button), rules, questions whose answers give roles (no roles with permissions), and up to three public "Start here" channels, preview and save. Someone joining goes through it and can't write until they finish; members can change their answers from the server menu. Servers that had the old welcome screen get onboarding with its greeting and rules.
 
+## Critical Ops ranked voice experiment
+
+- On the test site, owners, admins and people selected for **Critical Ops ranked voice test** can use `/search player name` → **Ranked voice test**. Check a player during a ranked match. The check uses the existing server API key and shows whether v2 returned completed results, no ranked results, or an unknown result. It never uses history or a public name to admit anyone to voice.
+- On two test accounts select **Join simulated match**. Real microphone audio can reach other testers. Each account should start alone. Once both have waited at least ten seconds the simulated team should join one call. Check mute and deafen, then verify both return to private rooms after 90 seconds. Hang up while waiting and confirm no later move.
+- Real matchmaking still requires a trusted way to link accounts and a live ranked feed with match ID, team and expiry. Live custom game events don't establish ranked membership.
+
 ## Running the checks
 
 - From the repository root, start a local LiveKit development instance with `livekit-server --dev --bind 127.0.0.1`, then run `bash tests/voice-reconnect.sh` with Chrome available.
+- With the same local LiveKit instance, run `node tests/ranked-voice.mjs` to exercise two voice clients in Chrome. It uses a temporary in-memory site and requires working local WebRTC.
 - From `app/`, run `flutter test test/game_audio_test.dart test/iphone_voice_route_test.dart test/phone_screen_sound_test.dart test/voice_listening_test.dart test/welcome_screen_test.dart`.
 - From `server/`, run `npm test`. The image checks require optional npm packages and the release build of `picture-check`. The video checks require FFmpeg.
 

@@ -342,14 +342,14 @@ class _VoiceViewState extends State<VoiceView> {
                   ],
                 ),
         ),
-        if (voice.connected && !filled && voice.roomId != null)
+        if (voice.connected && !voice.rankedTest && !filled && voice.roomId != null)
           TextButton.icon(
             icon: const Icon(Icons.smart_display_rounded),
             label: const Text('Watch together · YouTube'),
             onPressed: () => _watchTogether(context, state),
           ),
         // A server's room: its soundboard (see room_sounds.dart).
-        if (voice.connected && !voice.dmCall && !filled) SoundboardBar(state.roomSounds),
+        if (voice.connected && !voice.dmCall && !voice.rankedTest && !filled) SoundboardBar(state.roomSounds),
         if (!filled)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
@@ -544,11 +544,11 @@ class CallControls extends StatelessWidget {
         gap,
         const _AudioRouteButton(),
       ],
-      if (voice.connected) ...[
+      if (voice.connected && !voice.rankedTest) ...[
         gap,
         _CameraButton(voice),
       ],
-      if (VoiceController.canShareScreen && voice.connected) ...[
+      if (VoiceController.canShareScreen && voice.connected && !voice.rankedTest) ...[
         gap,
         _ShareButton(voice),
       ],
@@ -718,6 +718,11 @@ class VoiceScreen extends StatelessWidget {
 /// call at the top) and a server's room opens as its own page.
 void openCurrentCall(BuildContext context, AppState state) {
   final voice = state.voice;
+  if (voice.rankedTest) {
+    // Test calls have no server or chat to open on wide screens.
+    Navigator.push(context, MaterialPageRoute<void>(builder: (_) => VoiceScreen(state)));
+    return;
+  }
   if (MediaQuery.sizeOf(context).width >= 820) {
     unawaited(state.openCall());
     return;
@@ -924,7 +929,7 @@ class VoiceStatusCard extends StatelessWidget {
                     icon: const Icon(Icons.stop_screen_share_outlined, color: danger),
                   ),
                 )
-              else if (VoiceController.canShareScreen && voice.connected)
+              else if (VoiceController.canShareScreen && voice.connected && !voice.rankedTest)
                 IconButton(
                   tooltip: 'Start streaming',
                   onPressed: () => toggleScreenShare(context, voice),

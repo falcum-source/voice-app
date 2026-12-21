@@ -1781,7 +1781,7 @@ class VoiceController extends ChangeNotifier {
   // the time alone ran on while people were talking and they were taken out (ticket #10).
   bool get _alone {
     final room = _room;
-    return room != null && !dmCall && !reconnecting && room.remoteParticipants.isEmpty;
+    return room != null && !dmCall && !rankedTest && !reconnecting && room.remoteParticipants.isEmpty;
   }
 
   void _checkAlone() {
@@ -2159,7 +2159,7 @@ class VoiceController extends ChangeNotifier {
           .catchError((Object e) => debugPrint('Voice state: $e')),
     );
     final id = roomId;
-    if (id != null && !again && micChanged) onAnnounce?.call(id, micOff: micOff, deafened: deafened);
+    if (id != null && !rankedTest && !again && micChanged) onAnnounce?.call(id, micOff: micOff, deafened: deafened);
   }
 
   /// Tells the room whose screens you watch now (see [_announce]).
@@ -2659,6 +2659,7 @@ class VoiceController extends ChangeNotifier {
   /// Turns your camera on or off. Gives the reason when it couldn't be turned on (not allowed, no camera, muted by
   /// a moderator), to show to you.
   Future<String?> setCamera(bool on) async {
+    if (on && rankedTest) return 'This test call is voice only.';
     final local = _room?.localParticipant;
     if (local == null || _cameraBusy) return null;
     // A moderator's mute takes away publishing altogether (LiveKit's canPublish), so the camera is blocked too:
@@ -3804,6 +3805,7 @@ class VoiceController extends ChangeNotifier {
     bool? withSound,
     bool fresh = false,
   }) async {
+    if (on && rankedTest) return;
     final local = _room?.localParticipant;
     if (local == null) return;
     if (_iPhone) {
@@ -4349,6 +4351,77 @@ class VoiceController extends ChangeNotifier {
   /// True while the call is a DM's or group chat's (then [roomId] and [groupId] are the conversation's id).
   bool dmCall = false;
 
+  // Test rooms have their own namespace and don't participate in server voice
+  // presence, DM ringing, soundboards or the five-minute idle timeout.
+  bool get rankedTest => roomId?.startsWith('cops_') == true;
+  Timer? _rankedPoll;
+  void Function()? _endRanked;
+
+  Future<void> joinRankedTest(Api api, {required bool gameAudio}) async {
+    if (connected || connecting) throw ApiException(409, 'Leave your current call first.');
+    final before = _joins;
+    final session = (api.baseUrl, api.token);
+    final first = await api.startRankedTest();
+    void finish() {
+      if (session == (api.baseUrl, api.token)) unawaited(api.leaveRankedTest(first.id).catchError((Object _) {}));
+    }
+    if (_joins != before || session != (api.baseUrl, api.token)) {
+      finish();
+      return;
+    }
+    Future<void> move(RankedVoicePass next) async {
+      // Only this automatic transition keeps the opt-in. A manual room switch
+      // or hangup invalidates even a poll already in flight.
+      _endRanked = null;
+      var firstPass = true;
+      final joining = join(
+        api,
+        groupId: 'cops_test',
+        roomId: next.room,
+        roomName: next.pass.roomName,
+        gameAudio: gameAudio,
+        loadPass: () async {
+          if (firstPass) {
+            firstPass = false;
+            return next.pass;
+          }
+          final fresh = await api.pollRankedTest(first.id, null);
+          if (fresh == null || fresh.room != next.room) throw ApiException(410, 'The voice test changed rooms.');
+          return fresh.pass;
+        },
+      );
+      final attempt = _joins;
+      _endRanked = finish;
+      await joining;
+      bool current() => attempt == _joins && connected && roomId == next.room && session == (api.baseUrl, api.token);
+      if (!current()) return;
+      var failures = 0;
+      void schedule() {
+        _rankedPoll = Timer(const Duration(seconds: 3), () async {
+          if (!current()) return;
+          try {
+            final changed = await api.pollRankedTest(first.id, next.room);
+            if (!current()) return;
+            failures = 0;
+            if (changed != null) {
+              await move(changed);
+              return;
+            }
+          } catch (e) {
+            if (!current()) return;
+            if (++failures >= 2 || (e is ApiException && e.status >= 400 && e.status < 500)) {
+              await leave();
+              return;
+            }
+          }
+          schedule();
+        });
+      }
+      schedule();
+    }
+    await move(first);
+  }
+
   /// Joins a server's voice room, or with [loadPass] and [dmCall] a DM's or group chat's call.
   /// Done once the server has taken this device out of a call a closed app left it in (AppState.clearLeftoverVoice,
   /// which the app no longer waits for while it opens). Joining waits for it, so it can't take you out of the new one.
@@ -4716,7 +4789,7 @@ class VoiceController extends ChangeNotifier {
       final initial = pass.joinState && !dmCall ? (micOff: !micOn || serverMuted, deafened: deafened) : null;
       final participant = room.localParticipant;
       if (participant != null && initial != null && onJoined != null) _initialState[participant] = initial;
-      onJoined?.call(roomId, initial);
+      if (!rankedTest) onJoined?.call(roomId, initial);
       if (denied) onMicError?.call('You joined muted. Allow microphone access in your phone’s settings to talk.');
       if (kIsWeb) {
         silenceVideoPlayers();
@@ -4805,7 +4878,7 @@ class VoiceController extends ChangeNotifier {
       debugPrint('Closing a room that was never joined: $e');
     }
     unawaited(room.dispose().catchError((Object _) => false));
-    if (this.roomId != roomId) onJoinDropped?.call(roomId, dmCall: dmCall);
+    if (this.roomId != roomId && !roomId.startsWith('cops_')) onJoinDropped?.call(roomId, dmCall: dmCall);
   }
 
   /// Hangs up. Your name goes from the room at once; the connection closes just after.
@@ -4843,11 +4916,15 @@ class VoiceController extends ChangeNotifier {
     // may never have reached the server. Never evict a same-room rejoin.
     if (room != null && previous != null) {
       record?.call('Voice leave +${clock!.elapsedMilliseconds} ms: room disconnected');
-      if (roomId != previous) onLeft?.call(previous, switching: switching, dmCall: wasCall);
+      if (roomId != previous && !previous.startsWith('cops_')) onLeft?.call(previous, switching: switching, dmCall: wasCall);
     }
   }
 
   void _cleanUp({bool switching = false}) {
+    _rankedPoll?.cancel();
+    _rankedPoll = null;
+    _endRanked?.call();
+    _endRanked = null;
     _phoneLevels?.dispose();
     _phoneLevels = null;
     windowActive.removeListener(_refreshSpeakers);

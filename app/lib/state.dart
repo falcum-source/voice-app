@@ -133,7 +133,7 @@ class AppState extends ChangeNotifier {
     // The soundboard of the server voice room you're in plays while you're connected (not in DM calls), not when deafened.
     Sounds.instance.inCall = () => voice.connected || voice.connecting;
     voice.addListener(() {
-      roomSounds.follow(voice.connected && !voice.dmCall ? voice.roomId : null);
+      roomSounds.follow(voice.connected && !voice.dmCall && !voice.rankedTest ? voice.roomId : null);
       roomSounds.deafened = voice.deafened;
       // Each call starts with its panel at the standard size: a height dragged in one call isn't kept for the next.
       final call = voice.dmCall && (voice.connected || voice.connecting) ? voice.roomId : null;

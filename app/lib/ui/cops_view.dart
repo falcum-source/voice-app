@@ -3,6 +3,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
+import '../features.dart';
 import '../state.dart';
 import 'theme.dart';
 
@@ -23,6 +24,26 @@ class _CopsDialog extends StatefulWidget {
 
 class _CopsDialogState extends State<_CopsDialog> {
   late final Future<CopsPlayer> player = widget.state.api.copsPlayer(widget.name);
+  Future<String>? check;
+  bool joining = false;
+
+  Future<void> join() async {
+    setState(() => joining = true);
+    final state = widget.state;
+    try {
+      await state.voice.joinRankedTest(state.api, gameAudio: state.gameAudio);
+      if (!mounted) return;
+      if (state.voice.error != null) {
+        showError(context, state.voice.error!);
+      } else {
+        Navigator.pop(context);
+      }
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => joining = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) => AlertDialog(
@@ -38,18 +59,75 @@ class _CopsDialogState extends State<_CopsDialog> {
       child: FutureBuilder<CopsPlayer>(
         future: player,
         builder: (context, snapshot) {
-          if (snapshot.hasError) {
-            return Text(snapshot.error.toString(), style: const TextStyle(color: mutedText));
-          }
           final p = snapshot.data;
-          if (p == null) {
+          if (p == null && !snapshot.hasError) {
             return const SizedBox(height: 120, child: Center(child: CircularProgressIndicator()));
           }
-          return _Profile(p);
+          if (check != null) {
+            return SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('Ranked match check', style: TextStyle(fontWeight: FontWeight.w700)),
+                  const SizedBox(height: 8),
+                  FutureBuilder<String>(
+                    future: check,
+                    builder: (context, result) => Text(
+                      result.connectionState != ConnectionState.done
+                          ? 'Checking Critical Ops…'
+                          : switch (result.data) {
+                              'finished' => 'The API returned only completed ranked matches for this player.',
+                              'none' => 'The API returned no ranked matches for this player.',
+                              'unknown' => 'The API returned an unrecognised match result. A live team couldn’t be confirmed.',
+                              _ => 'Couldn’t check match history. Try again in a minute.',
+                            },
+                      style: const TextStyle(color: mutedText),
+                    ),
+                  ),
+                  const Divider(height: 32),
+                  const Text('Simulated match · real voice', style: TextStyle(fontWeight: FontWeight.w700)),
+                  const SizedBox(height: 8),
+                  const Text('This test can’t detect a live ranked game. You’ll wait alone for at least 10 seconds, '
+                      'then automatically talk with up to four other testers who joined. They may be strangers. '
+                      'After 90 seconds you’ll return to your own call. Leave at any time to stop.'),
+                ],
+              ),
+            );
+          }
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (p != null)
+                Flexible(child: _Profile(p))
+              else
+                Text(snapshot.error.toString(), style: const TextStyle(color: mutedText)),
+              ValueListenableBuilder(
+                valueListenable: Features.keys,
+                builder: (context, _, _) => Features.on('cops-ranked-voice-test')
+                    ? TextButton.icon(
+                        onPressed: () {
+                          final result = p == null ? Future.value('unavailable') : widget.state.api.rankedCheck(p.name);
+                          setState(() {
+                            check = result;
+                          });
+                        },
+                        icon: const Icon(Icons.headset_mic_outlined),
+                        label: const Text('Ranked voice test'),
+                      )
+                    : const SizedBox.shrink(),
+              ),
+            ],
+          );
         },
       ),
     ),
-    actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Close'))],
+    actions: [
+      TextButton(onPressed: () => Navigator.pop(context), child: const Text('Close')),
+      if (check != null)
+        FilledButton(onPressed: joining ? null : join, child: Text(joining ? 'Joining…' : 'Join simulated match')),
+    ],
   );
 }
 
@@ -135,7 +213,7 @@ class _Line extends StatelessWidget {
         Expanded(
           child: Text(label, style: const TextStyle(color: mutedText)),
         ),
-        Text(value),
+        Expanded(flex: 2, child: Text(value, textAlign: TextAlign.end)),
       ],
     ),
   );

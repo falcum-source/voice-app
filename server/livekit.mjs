@@ -170,11 +170,12 @@ export function liveKit(config) {
     // old pass stops working within minutes.
     // The device id goes in the participant's metadata, so a copy of you left behind by a closed app can be found.
     // With canPublish false (someone muted) they can listen but not talk or share their screen.
-    // There's deliberately no canPublishSources list: microphone, camera and screen share are all allowed, and a
-    // moderator's mute (canPublish false) blocks all three, the camera included.
-    joinToken: (room, identity, name, device, { canPublish = true } = {}) => signToken(config, {
-      identity, name, ttlSeconds: 15 * 60, ...(device && { metadata: JSON.stringify({ device }) }),
-      grants: { room, roomJoin: true, canPublish, canSubscribe: true, canPublishData: true },
+    // Normal calls allow all three sources. The ranked voice experiment issues
+    // short microphone-only passes because membership can change automatically.
+    joinToken: (room, identity, name, device, { canPublish = true, audioOnly = false } = {}) => signToken(config, {
+      identity, name, ttlSeconds: audioOnly ? 30 : 15 * 60, ...(device && { metadata: JSON.stringify({ device }) }),
+      grants: { room, roomJoin: true, canPublish, canSubscribe: true, canPublishData: true,
+        ...(audioOnly && { canPublishSources: ['microphone'] }) },
     }),
     // Lets someone already in a room talk, or stops them (LiveKit takes their microphone and screen off at once).
     // Nothing happens if they aren't in it.

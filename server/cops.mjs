@@ -85,6 +85,26 @@ export function createCops({ apiKey = null, fetchImpl = fetch, now = Date.now, l
     return answer;
   }
 
+  // The v2 match index describes results (1 win, 2 loss, 3 draw). Check what is actually
+  // visible during play without exposing history or treating a missing result as proof of a live match.
+  async function rankedCheck(username) {
+    if (!apiKey) return 'unavailable';
+    const player = await lookUp(username);
+    if (!Number.isSafeInteger(player?.id) || player.id <= 0) return 'unavailable';
+    const res = await fetchImpl(`${API}/matches/player?user_id=${player.id}`,
+      { headers: { authorization: `Bearer ${apiKey}` }, signal: AbortSignal.timeout(8000) });
+    if (!res.ok) {
+      await res.body?.cancel();
+      return 'unavailable';
+    }
+    const body = await res.json();
+    const matches = Array.isArray(body) ? body : body?.matches;
+    if (!Array.isArray(matches)) return 'unavailable';
+    const ranked = matches.filter(m => m?.game_type === 1);
+    if (!ranked.length) return 'none';
+    return ranked.every(m => [1, 2, 3].includes(m.result)) ? 'finished' : 'unknown';
+  }
+
   function routes(app, { auth, route, fail, limit }) {
     // A Critical Ops player by username (?name=): { player }.
     app.get('/api/cops/player', auth, limit, route(async req => {
@@ -102,5 +122,5 @@ export function createCops({ apiKey = null, fetchImpl = fetch, now = Date.now, l
     }));
   }
 
-  return { routes, ready: true, lookUp };
+  return { routes, ready: true, lookUp, rankedCheck };
 }
