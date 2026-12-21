@@ -152,65 +152,81 @@ class ComLineup extends StatelessWidget {
     final rank = _rank(user.id);
     final leader = i == 0;
     final size = leader ? extent : diameter;
-    final card = desktop
-        ? SizedBox(
-            height: extent,
-            child: _Slot(
-              empty: false,
-              leader: leader,
-              child: _PlayerCard(state, group, user, rank, leader, key: ValueKey(user.id)),
-            ),
-          )
-        : Column(
-            mainAxisSize: MainAxisSize.min,
+    void open() => showProfile(context, state, user, server: group);
+    if (desktop) {
+      // Keep the ink and pointer region inside the same angled clip as the
+      // banner. Ink on the page Material would bleed into the cutouts.
+      return SizedBox(
+        height: extent,
+        child: _Slot(
+          empty: false,
+          leader: leader,
+          child: Stack(
+            fit: StackFit.expand,
             children: [
-              // All five slots reserve the same circle row. Text never moves a circle.
-              SizedBox(
-                height: extent,
-                child: Center(
-                  child: Stack(
-                    clipBehavior: Clip.none,
-                    children: [
-                      Container(
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: panelColor,
-                          border: Border.all(color: leader ? accent : Colors.white24, width: 2),
-                        ),
-                        padding: const EdgeInsets.all(3),
-                        child: Avatar(user.username, size: size - 10),
-                      ),
-                      if (leader) const Positioned(bottom: 0, right: 0, child: _Leader()),
-                    ],
+              _PlayerCard(state, group, user, rank, leader, key: ValueKey(user.id)),
+              Material(
+                type: MaterialType.transparency,
+                child: Tooltip(
+                  message: user.username,
+                  child: InkWell(
+                    onTap: open,
+                    hoverColor: accent.withValues(alpha: .08),
+                    child: const SizedBox.expand(),
                   ),
                 ),
               ),
-              const SizedBox(height: 8),
-              Text(
-                user.name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
-              ),
-              if (rank != null) ...[
-                const SizedBox(height: 4),
-                FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Text(
-                    context.l10n.comEloValue('${rank.rating}'),
-                    style: TextStyle(fontSize: 11, color: leader ? accent : mutedText, fontWeight: FontWeight.w700),
-                  ),
-                ),
-              ],
             ],
-          );
+          ),
+        ),
+      );
+    }
+    final card = Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        // All five slots reserve the same circle row. Text never moves a circle.
+        SizedBox(
+          height: extent,
+          child: Center(
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                Container(
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: panelColor,
+                    border: Border.all(color: leader ? accent : Colors.white24, width: 2),
+                  ),
+                  padding: const EdgeInsets.all(3),
+                  child: Avatar(user.username, size: size - 10),
+                ),
+                if (leader) const Positioned(bottom: 0, right: 0, child: _Leader()),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Text(
+          user.name,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+        ),
+        if (rank != null) ...[
+          const SizedBox(height: 4),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              context.l10n.comEloValue('${rank.rating}'),
+              style: TextStyle(fontSize: 11, color: leader ? accent : mutedText, fontWeight: FontWeight.w700),
+            ),
+          ),
+        ],
+      ],
+    );
     return Tooltip(
       message: user.username,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(14),
-        onTap: () => showProfile(context, state, user, server: group),
-        child: card,
-      ),
+      child: InkWell(borderRadius: BorderRadius.circular(14), onTap: open, child: card),
     );
   }
 }

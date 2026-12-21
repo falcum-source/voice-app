@@ -67,6 +67,12 @@ class _Leaderboard extends StatefulWidget {
 class _LeaderboardState extends State<_Leaderboard> {
   int mode = 5;
   late Future<List<ComStanding>> rows = widget.api.comLeaderboard(widget.groupId, mode);
+  @override
+  void didUpdateWidget(_Leaderboard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_ratingsChanged(oldWidget.modes, widget.modes)) rows = widget.api.comLeaderboard(widget.groupId, mode);
+  }
+
   void _load(int size) => setState(() {
     mode = size;
     rows = widget.api.comLeaderboard(widget.groupId, mode);

@@ -3467,6 +3467,9 @@ class Api {
   Future<ComState> comPlayer(String groupId, String name) async =>
       ComState.fromJson(await _send('POST', '/api/groups/$groupId/com/player', {'name': name}));
 
+  Future<Map<String, dynamic>> comAdmin(String groupId, Map<String, dynamic> action) =>
+      _send('POST', '/api/groups/$groupId/com/admin', action);
+
   Future<List<ComResult>> comHistory(String groupId) async {
     final json = await _send('GET', '/api/groups/$groupId/com/history');
     return [for (final row in json['history'] as List) ComResult.fromJson(row as Map<String, dynamic>)];

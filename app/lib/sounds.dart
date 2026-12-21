@@ -7,6 +7,7 @@ import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/foundation.dart';
 
 import 'audio_mode.dart';
+import 'com.dart' show ComCue;
 
 enum MicCue { join, unmute, undeafen }
 
@@ -183,6 +184,8 @@ class Sounds {
   /// Falling notes when closing the microphone. The rising notes use [opening].
   void muted() => _play('sounds/mute.wav');
   void deafened() => _play('sounds/deafen.wav');
+
+  void matchmaking(ComCue cue) => _play('sounds/com_${cue.name}.wav', alert: true);
 
   /// Someone mentioned you or replied to you in a server.
   void pinged() => _play(_sound('ping'), alert: true);

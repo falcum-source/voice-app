@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show listEquals, defaultTargetPlatform, TargetPlatform;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -8,29 +9,61 @@ import '../chat.dart';
 import '../com.dart';
 import '../l10n/language.dart';
 import '../state.dart';
+import '../sounds.dart';
 import '../visible_timer.dart';
 import 'chat_view.dart' show ChatView;
+import 'card_styles.dart';
 import 'com_lineup.dart';
+import 'cops_view.dart' show CopsPlayerDetails;
 import 'custom_emoji.dart' show ServerAvatar;
 import 'dialogs.dart';
+import 'font_choices.dart';
 import 'home_screen.dart' show showInvite;
+import 'profile_banner.dart';
+import 'profile_card.dart' show showProfile;
 import 'theme.dart';
 import 'window_active.dart' show windowShown;
 
+part 'com_admin.dart';
 part 'com_channels.dart';
+part 'com_profile.dart';
+part 'com_ready.dart';
 part 'com_sidebar.dart';
 
+// Only actual rating or record changes invalidate history. Waiting counts
+// update on every poll and must not keep reloading the graph.
+bool _ratingsChanged(List<ComRank>? before, List<ComRank>? after) {
+  if (before == null || after == null) return false;
+  return !listEquals(
+    [for (final q in before) (q.size, q.rating, q.wins, q.losses)],
+    [for (final q in after) (q.size, q.rating, q.wins, q.losses)],
+  );
+}
+
 class ComView extends StatefulWidget {
-  const ComView(this.state, this.groupId, {this.kind = 'com', super.key});
+  const ComView(this.state, this.groupId, {this.kind = 'com', this.showBack = false, super.key});
   final AppState state;
   final String groupId, kind;
+  final bool showBack;
 
   @override
   State<ComView> createState() => _ComViewState();
 }
 
 class _ComViewState extends State<ComView> {
+  static final _cues = Expando<ComCues>();
+  final _watch = ValueNotifier(windowShown.value);
+  // A game covering the Windows app should not stop an active ready check or
+  // silence the match-found alert. Idle panels still pause when covered.
+  void _syncVisibility() {
+    _watch.value =
+        windowShown.value ||
+        (defaultTargetPlatform == TargetPlatform.windows &&
+            (data?.queued != null || data?.offer != null || data?.party.isNotEmpty == true));
+  }
+
   late final VisibleTimer timer;
+  late final VisibleTimer offerTimer;
   ComState? data;
   Object? error;
   String Function(AppLocalizations)? summary;
@@ -44,12 +77,23 @@ class _ComViewState extends State<ComView> {
   void initState() {
     super.initState();
     _refresh();
-    timer = VisibleTimer(windowShown, const Duration(seconds: 4), _refresh, refreshOnResume: true);
+    windowShown.addListener(_syncVisibility);
+    timer = VisibleTimer(_watch, const Duration(seconds: 4), _refresh, refreshOnResume: true);
+    offerTimer = VisibleTimer(
+      _watch,
+      const Duration(seconds: 1),
+      _refresh,
+      initialVisibility: false,
+      refreshOnResume: true,
+    );
   }
 
   @override
   void dispose() {
     timer.dispose();
+    offerTimer.dispose();
+    windowShown.removeListener(_syncVisibility);
+    _watch.dispose();
     super.dispose();
   }
 
@@ -71,7 +115,17 @@ class _ComViewState extends State<ComView> {
 
   void _apply(ComState next) {
     final old = data;
+    final cue = (_cues[state] ??= ComCues()).change(old?.offer, next);
+    if (cue != null) Sounds.instance.matchmaking(cue);
+    if (cue == ComCue.cancelled) showMessage(context, context.l10n.comReadyCancelled);
+    timer.shown = next.offer == null;
+    offerTimer.shown = next.offer != null;
     final ended = old?.match;
+    if (ended == null && _ratingsChanged(old?.queues, next.queues)) {
+      history = null;
+      summary = null;
+      state.profileCards.invalidate();
+    }
     if (old != null && ended != null && next.match == null) {
       final before = old.queues.firstWhere((q) => q.size == ended.size);
       final after = next.queues.firstWhere((q) => q.size == ended.size);
@@ -83,7 +137,7 @@ class _ComViewState extends State<ComView> {
       };
       history = null;
       state.profileCards.invalidate();
-    } else if (next.queued != null || next.match != null) {
+    } else if (next.queued != null || next.match != null || next.offer != null) {
       summary = null;
     } else if (old?.queued != null && !busy) {
       summary = (strings) => strings.comEnded;
@@ -103,6 +157,7 @@ class _ComViewState extends State<ComView> {
       data = next;
       error = null;
     });
+    _syncVisibility();
   }
 
   // Match known API messages without altering protocol values or custom text.
@@ -111,6 +166,7 @@ class _ComViewState extends State<ComView> {
     final strings = context.l10n;
     if (error.connectionFailed) return strings.connectionError;
     return switch (error.message) {
+      'Choose a valid COM action.' => strings.comInvalid,
       'COM is unavailable here.' => strings.comUnavailable,
       'You’re muted in this server.' => strings.comMuted,
       'Choose 5v5, 2v2 or 1v1.' => strings.comMode,
@@ -144,7 +200,8 @@ class _ComViewState extends State<ComView> {
     String action, {
     int? size,
     ComMatch? game,
-    String? vote,
+    String? offerId,
+    Object? vote,
     String? lobby,
     String? password,
     String? other,
@@ -157,7 +214,7 @@ class _ComViewState extends State<ComView> {
         'action': action,
         'other': ?other,
         'size': ?size,
-        'matchId': ?game?.id,
+        'matchId': ?(offerId ?? game?.id),
         'vote': ?vote,
         'lobby': ?lobby,
         'password': ?password,
@@ -272,8 +329,19 @@ class _ComViewState extends State<ComView> {
   }
 
   @override
-  Widget build(BuildContext context) =>
-      _ComFrame(state, widget.groupId, data, busy, (action, id) => _act(action, other: id), _body);
+  Widget build(BuildContext context) {
+    final offer = data?.offer;
+    if (offer != null) {
+      return _ReadyScreen(
+        offer,
+        busy,
+        error == null ? null : _errorText(error!),
+        (action, vote) => _act(action, offerId: offer.id, vote: vote),
+        key: ValueKey((offer.id, offer.voting)),
+      );
+    }
+    return _ComFrame(state, widget.groupId, data, mode, busy, (action, id) => _act(action, other: id), _body);
+  }
 
   Widget _body(Widget? controls, VoidCallback matchChat, bool wide) {
     final current = data;
@@ -287,10 +355,19 @@ class _ComViewState extends State<ComView> {
     return LayoutBuilder(
       builder: (context, space) {
         final tall = wide && space.maxHeight >= 930;
+        final split =
+            controls != null && space.maxWidth < (widget.showBack ? 390 : 316) + (current?.isAdmin == true ? 50 : 0);
         final inset = wide ? (space.maxWidth * .046).clamp(24.0, 98.0) : 16.0;
         final maxWidth = past || ranks || match != null ? 1120.0 : (space.maxHeight * 1.4).clamp(900.0, 1660.0);
         return SingleChildScrollView(
-          padding: EdgeInsets.symmetric(horizontal: inset, vertical: tall ? 38 : 18),
+          padding: EdgeInsets.symmetric(
+            horizontal: inset,
+            vertical: tall
+                ? 38
+                : split
+                ? 6
+                : 18,
+          ),
           child: Center(
             child: ConstrainedBox(
               constraints: BoxConstraints(maxWidth: maxWidth),
@@ -299,6 +376,7 @@ class _ComViewState extends State<ComView> {
                 children: [
                   Row(
                     children: [
+                      if (widget.showBack) const BackButton(),
                       ServerAvatar(
                         widget.groupId,
                         'COM',
@@ -338,7 +416,7 @@ class _ComViewState extends State<ComView> {
                           ],
                         ),
                       ),
-                      ?controls,
+                      if (!split && controls != null) controls,
                       if (group != null)
                         IconButton.filledTonal(
                           style: wide ? IconButton.styleFrom(minimumSize: Size.square(tall ? 50 : 42)) : null,
@@ -348,6 +426,7 @@ class _ComViewState extends State<ComView> {
                         ),
                     ],
                   ),
+                  if (split) Align(alignment: Alignment.centerRight, child: controls),
                   SizedBox(height: tall ? 34 : 18),
                   if (error != null)
                     Row(
@@ -468,6 +547,9 @@ class _ComViewState extends State<ComView> {
   Widget _result(ComResult r, {bool past = false}) {
     final strings = context.l10n;
     final title = switch (r.outcome) {
+      'reverted' => strings.comReverted,
+      'refund' => strings.comRefund,
+      'adjusted' => strings.comAdjusted,
       'win' => strings.comVictory,
       'loss' => strings.comDefeat,
       'failed' => strings.comAutoFail,
@@ -724,7 +806,12 @@ class _ComViewState extends State<ComView> {
               alignment: WrapAlignment.center,
               spacing: 10,
               children: [
-                Text(strings.comTimeout, style: const TextStyle(color: danger)),
+                Text(
+                  current.timeoutReason == null
+                      ? strings.comTimeout
+                      : '${strings.comRestrict} · ${_reason(strings, current.timeoutReason!)}',
+                  style: const TextStyle(color: danger),
+                ),
                 _Countdown(timeout!),
               ],
             ),
@@ -951,6 +1038,13 @@ class _ComViewState extends State<ComView> {
     return [
       Text(context.l10n.comOnTeam('${m.size}v${m.size}', m.team), style: _heading),
       const SizedBox(height: 12),
+      if (m.map != null) ...[
+        Text(
+          [?m.mode, ?m.map].join('  ·  '),
+          style: TextStyle(color: accent, fontSize: 18, fontWeight: FontWeight.w700),
+        ),
+        const SizedBox(height: 12),
+      ],
       if (m.chatId != null)
         Align(
           alignment: Alignment.centerLeft,
@@ -1036,23 +1130,32 @@ class _ComViewState extends State<ComView> {
               )
             : Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [_team(m, 'A'), _team(m, 'B')]),
       ),
-      if (m.lobby == null)
-        TextButton(
-          onPressed: busy
-              ? null
-              : () async {
-                  if (await confirm(
-                    context,
-                    title: context.l10n.comCancelTitle,
-                    message: context.l10n.comCancelHint,
-                    action: context.l10n.comCancel,
-                  )) {
-                    await _act('cancel', game: m);
-                  }
-                },
-          child: Text(context.l10n.comCancel),
-        )
-      else if (!m.autoHost)
+      if (m.closeVote case final ballot?)
+        _panel([
+          Wrap(
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 16,
+            runSpacing: 6,
+            children: [
+              OutlinedButton.icon(
+                onPressed: busy || ballot.passed ? null : () => _act('closeMap', game: m, vote: !ballot.voted),
+                icon: Icon(ballot.voted ? Icons.undo_rounded : Icons.how_to_vote_outlined, size: 18),
+                label: Text(ballot.voted ? context.l10n.comWithdraw : context.l10n.comVoteClose),
+              ),
+              for (final (team, count) in [('A', ballot.a), ('B', ballot.b)])
+                Text(
+                  '${context.l10n.comTeam(team)}  $count/${ballot.needed}',
+                  style: TextStyle(color: count >= ballot.needed ? accent : mutedText, fontWeight: FontWeight.w700),
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            ballot.passed ? context.l10n.comCheckingRound : context.l10n.comCloseRule('${ballot.needed}', '${m.size}'),
+            style: _hint,
+          ),
+        ]),
+      if (m.lobby != null && !m.autoHost)
         _panel([
           Text(context.l10n.comResult, style: const TextStyle(fontWeight: FontWeight.w700)),
           const SizedBox(height: 6),
@@ -1065,7 +1168,7 @@ class _ComViewState extends State<ComView> {
               spacing: 8,
               runSpacing: 4,
               children: [
-                for (final vote in ['A', 'B', 'void'])
+                for (final vote in ['A', 'B'])
                   ChoiceChip(
                     label: Text(result(vote)),
                     selected: mine == vote,

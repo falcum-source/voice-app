@@ -2939,6 +2939,14 @@ export function createApp({ db, liveKit, comOwnerTagHash = null, securityKey = r
   const com = accountsFrom && comOwnerTagHash ? createCom({
     db, cops, ownerTagHash: comOwnerTagHash, now, transaction, fail, text, q, chat, dashboard, inviteCode,
     groupChanged, mutedUntil, maxRooms: MAX_ROOMS,
+    protectedMember: (group, id) => powers(group, id).perms.has('admin'),
+    async onComBan(group, target, req, reason) {
+      const user = q.userById.get(target);
+      memberLeft(group, user, { kind:'ban', actorId:req.user.id, detail:reason });
+      audit(group, req, `banned ${seenName(user.username)} from COM (${reason})`);
+      groupChanged(group.id);
+      await Promise.allSettled(q.rooms.all(group.id).map(room => liveKit.removeParticipant(voiceRoom(room.id), target)));
+    },
     closeRoom: id => {
       roomSounds.clear(id);
       void liveKit.removeAll(voiceRoom(id));

@@ -1,0 +1,440 @@
+part of 'com_view.dart';
+
+String _reason(AppLocalizations s, String reason) => switch (reason) {
+  'toxicity' => s.comToxicity,
+  'griefing' => s.comGriefing,
+  'cheating' => s.comCheating,
+  'abuse' => s.comAbuse,
+  'correction' => s.comCorrection,
+  _ => s.comOtherReason,
+};
+
+class _ComAdmin extends StatefulWidget {
+  const _ComAdmin(this.state, this.groupId, this.close);
+  final AppState state;
+  final String groupId;
+  final VoidCallback close;
+  @override
+  State<_ComAdmin> createState() => _ComAdminState();
+}
+
+class _ComAdminState extends State<_ComAdmin> {
+  User? target;
+  String search = '', action = 'timeout', reason = 'toxicity';
+  int mode = 5;
+  final minutes = TextEditingController(text: '15'), elo = TextEditingController();
+  bool busy = false, reverse = false;
+  String? matchId;
+  Map<String, dynamic>? data, preview;
+  final games = <Map<String, dynamic>>[];
+  final removed = <String>{};
+  bool get owner => widget.state.group?.isOwner == true;
+  bool get roleChange => action == 'grant' || action == 'revoke';
+  int? get duration => int.tryParse(minutes.text);
+  int? get rating => int.tryParse(elo.text);
+  bool get valid => switch (action) {
+    'timeout' => duration != null && duration! >= 1 && duration! <= 43200,
+    'elo' => rating != null && rating! >= 0 && rating! <= 10000,
+    'revert' => matchId != null,
+    _ => true,
+  };
+  @override
+  void dispose() {
+    minutes.dispose();
+    elo.dispose();
+    super.dispose();
+  }
+
+  String _label(AppLocalizations s, String key) => switch (key) {
+    'timeout' => s.comRestrict,
+    'lift' => s.comLift,
+    'ban' => s.comBan,
+    'elo' => s.comSetElo,
+    'revert' => s.comUndoGame,
+    'grant' => s.comGrant,
+    'revoke' => s.comRevoke,
+    _ => s.comInvalid,
+  };
+
+  Future<void> _send(Map<String, dynamic> request, void Function(Map<String, dynamic>) done) async {
+    if (busy) return;
+    setState(() => busy = true);
+    try {
+      final result = await widget.state.api.comAdmin(widget.groupId, request);
+      if (mounted) setState(() => done(result));
+    } catch (error) {
+      if (!mounted) return;
+      final s = context.l10n;
+      final status = error is ApiException ? error.status : 0;
+      if (status == 403 || status == 404) {
+        target = null;
+        data = null;
+      }
+      preview = null;
+      showError(context, switch (status) {
+        400 => s.comInvalid,
+        403 => s.comForbidden,
+        404 => s.comNoMember,
+        409 => s.comStale,
+        _ => s.connectionError,
+      });
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  void _choose(String key) {
+    action = key;
+    reverse = false;
+    matchId = null;
+    reason = key == 'timeout' || key == 'ban' ? 'toxicity' : 'correction';
+  }
+
+  void _inspect(User user, {bool more = false}) {
+    if (!more) {
+      games.clear();
+      data = null;
+      preview = null;
+      mode = 5;
+      minutes.text = '15';
+      elo.clear();
+      _choose(user.id == widget.state.user?.id ? 'elo' : 'timeout');
+    }
+    _send({'action': 'inspect', 'target': user.id, 'offset': games.length}, (result) {
+      target = user;
+      data = result;
+      games.addAll((result['games'] as List).cast<Map<String, dynamic>>());
+    });
+  }
+
+  void _submit() {
+    final user = target!;
+    final version = preview?['version'];
+    _send(
+      {
+        'action': action,
+        'target': user.id,
+        if (!roleChange) 'reason': reason,
+        if (action == 'timeout') 'minutes': duration,
+        if (action == 'elo') ...{'size': mode, 'rating': rating},
+        if (action == 'ban') 'reverse': reverse,
+        if (action == 'revert') 'matchId': matchId,
+        'confirm': ?version,
+      },
+      (result) {
+        if (result['applied'] != true) {
+          preview = result;
+          return;
+        }
+        if (action == 'ban') removed.add(user.id);
+        widget.state.profileCards.invalidate();
+        target = null;
+        preview = null;
+        search = '';
+        data = null;
+        showMessage(context, context.l10n.comApplied);
+      },
+    );
+  }
+
+  String _date(int time) {
+    final local = MaterialLocalizations.of(context);
+    final d = DateTime.fromMillisecondsSinceEpoch(time);
+    return '${local.formatShortDate(d)} · ${local.formatTimeOfDay(TimeOfDay.fromDateTime(d))}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = context.l10n;
+    final user = target;
+    final review = preview;
+    return Material(
+      color: panelColor,
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 810),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    if (user == null)
+                      Icon(Icons.admin_panel_settings_outlined, color: accent)
+                    else
+                      IconButton(
+                        tooltip: s.back,
+                        onPressed: busy
+                            ? null
+                            : () => setState(() {
+                                if (preview != null) {
+                                  preview = null;
+                                } else {
+                                  target = null;
+                                  search = '';
+                                }
+                              }),
+                        icon: const Icon(Icons.arrow_back_rounded),
+                      ),
+                    const SizedBox(width: 8),
+                    Expanded(child: Text(review != null ? s.comReview : s.comAdmin, style: _ComViewState._heading)),
+                    IconButton(tooltip: s.close, onPressed: widget.close, icon: const Icon(Icons.close_rounded)),
+                  ],
+                ),
+                if (busy) const LinearProgressIndicator() else const SizedBox(height: 4),
+                const SizedBox(height: 10),
+                if (user == null)
+                  ..._members(s)
+                else ...[
+                  Row(
+                    children: [
+                      Avatar(user.username, size: 40),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Text(user.username, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 17)),
+                      ),
+                      if (data?['admin'] == true) Icon(Icons.shield_outlined, color: accent, semanticLabel: s.comAdmin),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                  Expanded(
+                    child: IgnorePointer(ignoring: busy, child: review == null ? _form(s, user) : _review(s, review)),
+                  ),
+                  const Divider(height: 18),
+                  FilledButton.icon(
+                    style: review != null && action == 'ban'
+                        ? FilledButton.styleFrom(backgroundColor: danger, foregroundColor: Colors.white)
+                        : null,
+                    onPressed: busy || !valid ? null : _submit,
+                    icon: Icon(review == null ? Icons.arrow_forward_rounded : Icons.check_rounded),
+                    label: Text(review == null ? s.comReview : s.comConfirm),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  List<Widget> _members(AppLocalizations s) {
+    final group = widget.state.group!;
+    final people = group.members
+        .where(
+          (u) =>
+              !removed.contains(u.id) &&
+              (owner || u.id != group.ownerId && u.id != widget.state.user?.id) &&
+              (u.username.toLowerCase().contains(search) || u.name.toLowerCase().contains(search)),
+        )
+        .toList();
+    return [
+      if (owner) ...[Text(s.comAdminInfo, style: _ComViewState._hint), const SizedBox(height: 16)],
+      TextField(
+        decoration: InputDecoration(hintText: s.comSearch, prefixIcon: const Icon(Icons.search)),
+        onChanged: (v) => setState(() => search = v.toLowerCase().trim()),
+      ),
+      const SizedBox(height: 12),
+      if (people.isEmpty) Text(s.comNone, style: _ComViewState._hint),
+      Expanded(
+        child: ListView.builder(
+          primary: false,
+          itemCount: people.length,
+          itemBuilder: (_, i) {
+            final p = people[i];
+            return ListTile(
+              contentPadding: const EdgeInsets.symmetric(horizontal: 6),
+              leading: Avatar(p.username, size: 34),
+              title: Text(p.username, overflow: TextOverflow.ellipsis),
+              trailing: const Icon(Icons.chevron_right_rounded),
+              onTap: busy ? null : () => _inspect(p),
+            );
+          },
+        ),
+      ),
+    ];
+  }
+
+  Widget _number(TextEditingController controller, String label) => TextField(
+    controller: controller,
+    keyboardType: TextInputType.number,
+    inputFormatters: [FilteringTextInputFormatter.digitsOnly, LengthLimitingTextInputFormatter(5)],
+    decoration: InputDecoration(labelText: label),
+    onChanged: (_) => setState(() {}),
+  );
+
+  Widget _form(AppLocalizations s, User user) {
+    final info = data!;
+    final queues = ComRank.list(info['queues']);
+    final self = user.id == widget.state.user?.id;
+    final until = info['until'] as int?;
+    return ListView(
+      key: const ValueKey('form'),
+      primary: false,
+      children: [
+        Wrap(
+          spacing: 16,
+          runSpacing: 8,
+          children: [
+            for (final q in queues)
+              Text(
+                '${q.mode}  ·  ${s.comEloValue('${q.rating}')}',
+                style: TextStyle(color: accent, fontWeight: FontWeight.w700),
+              ),
+          ],
+        ),
+        if (until != null) ...[
+          const SizedBox(height: 10),
+          Text('${s.comUntil(_date(until))} · ${_reason(s, info['reason'])}', style: const TextStyle(color: danger)),
+        ],
+        const Divider(height: 32),
+        Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          children: [
+            for (final key in [
+              if (!self) ...['timeout', if (until != null) 'lift', 'ban'],
+              'elo',
+              'revert',
+              if (!self && owner) info['admin'] == true ? 'revoke' : 'grant',
+            ])
+              ChoiceChip(
+                label: Text(_label(s, key)),
+                selected: key == action,
+                onSelected: (_) => setState(() => _choose(key)),
+              ),
+          ],
+        ),
+        const SizedBox(height: 22),
+        if (action == 'timeout') _number(minutes, s.comMinutes),
+        if (action == 'elo') ...[
+          Wrap(
+            spacing: 8,
+            children: [
+              for (final q in queues)
+                ChoiceChip(
+                  label: Text(q.mode),
+                  selected: q.size == mode,
+                  onSelected: (_) => setState(() {
+                    mode = q.size;
+                    elo.clear();
+                  }),
+                ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          _number(elo, s.comNewElo),
+        ],
+        if (roleChange)
+          Text(s.comAdminInfo, style: _ComViewState._hint)
+        else ...[
+          if (action == 'ban') Text(s.comBanHint, style: _ComViewState._hint),
+          const SizedBox(height: 14),
+          Text(s.comReason, style: const TextStyle(fontWeight: FontWeight.bold)),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              for (final r in ['cheating', 'toxicity', 'griefing', 'abuse', 'correction', 'other'])
+                ChoiceChip(
+                  label: Text(_reason(s, r)),
+                  selected: reason == r,
+                  onSelected: (_) => setState(() {
+                    if (reason == r) return;
+                    reason = r;
+                    reverse = r == 'cheating';
+                  }),
+                ),
+            ],
+          ),
+        ],
+        if (action == 'ban')
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: Text(s.comReverseAll),
+            subtitle: Text(s.comReverseHint, style: _ComViewState._hint),
+            value: reverse,
+            onChanged: (value) => setState(() => reverse = value),
+          ),
+        if (action == 'revert') ...[
+          const SizedBox(height: 20),
+          Text(s.comReverseHint, style: _ComViewState._hint),
+          if (games.isEmpty) Padding(padding: const EdgeInsets.only(top: 12), child: Text(s.comNoRated)),
+          for (final g in games)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              selected: matchId == g['id'],
+              title: Text(
+                [
+                  '${g['size']}v${g['size']}',
+                  if (g['map'] != null) g['map'],
+                  g['outcome'] == 'win' ? s.comVictory : s.comDefeat,
+                  if ((g['scores'] as List?)?.isNotEmpty == true) g['scores'].join(' – '),
+                ].join(' · '),
+              ),
+              subtitle: Text('${_date(g['ended'])} · ${(g['id'] as String).split('-').first}'),
+              trailing: Icon(matchId == g['id'] ? Icons.check_circle : Icons.circle_outlined),
+              onTap: () => setState(() => matchId = g['id']),
+            ),
+          if (info['more'] == true) TextButton(onPressed: () => _inspect(user, more: true), child: Text(s.more)),
+        ],
+        const SizedBox(height: 18),
+      ],
+    );
+  }
+
+  Widget _review(AppLocalizations s, Map<String, dynamic> review) {
+    final changes = review['changes'] as List;
+    return ListView.builder(
+      key: const ValueKey('review'),
+      primary: false,
+      itemCount: changes.length + 1,
+      itemBuilder: (_, i) {
+        if (i == 0) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                [
+                  _label(s, action),
+                  if (action == 'timeout') s.comForMinutes('$duration'),
+                  if (!roleChange) _reason(s, reason),
+                ].join(' · '),
+                style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 17),
+              ),
+              const SizedBox(height: 10),
+              if (roleChange) Text(s.comAdminInfo, style: _ComViewState._hint),
+              if (action == 'ban') Text(s.comBanHint, style: _ComViewState._hint),
+              if (action == 'ban' || action == 'revert') ...[
+                const SizedBox(height: 14),
+                Text(
+                  s.comReviewCount('${review['games']}'),
+                  style: TextStyle(color: accent, fontWeight: FontWeight.bold),
+                ),
+                if (action == 'revert') Text(matchId!, style: _ComViewState._hint),
+              ],
+              const Divider(height: 28),
+            ],
+          );
+        }
+        final c = changes[i - 1];
+        final mode = "${c['size']}v${c['size']}";
+        return Padding(
+          padding: const EdgeInsets.symmetric(vertical: 9),
+          child: Row(
+            children: [
+              Expanded(child: Text('${c['username']} · $mode')),
+              const SizedBox(width: 8),
+              Text(
+                "${c['before']} → ${s.comEloValue('${c['after']}')}",
+                style: const TextStyle(fontWeight: FontWeight.bold),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}

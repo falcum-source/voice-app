@@ -157,22 +157,24 @@ class _ChatScreenState extends State<ChatScreen> {
   @override
   Widget build(BuildContext context) {
     final (state, chat) = (widget.state, this.chat);
+    final com = chat.isServer && state.group?.channels.any((c) => c.id == chat.channelId && c.isCom) == true;
+    final body = Column(
+      children: [
+        ReturnToCallBar(state, channelId: chat.channelId),
+        Expanded(child: ChatView(state, chat, showHeader: false, key: ObjectKey(chat))),
+      ],
+    );
     return PopScope(
       onPopInvokedWithResult: (popped, _) {
         if (popped && state.chat == chat) state.closeChannel();
       },
       child: Scaffold(
-        appBar: AppBar(
+        appBar: com ? null : AppBar(
           titleSpacing: 0,
           title: ListenableBuilder(listenable: chat, builder: (context, _) => _ChannelTitle(chat)),
           actions: [_ChatActions(state, chat)],
         ),
-        body: Column(
-          children: [
-            ReturnToCallBar(state, channelId: chat.channelId),
-            Expanded(child: ChatView(state, chat, showHeader: false, key: ObjectKey(chat))),
-          ],
-        ),
+        body: com ? SafeArea(child: body) : body,
       ),
     );
   }
@@ -3228,7 +3230,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
 
   Widget _chatBody(({int count, ChatMessage? first}) unread) => Column(
         children: [
-          if (widget.showHeader)
+          if (widget.showHeader && _comChannel == null)
             Container(
               height: 56,
               padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -3260,7 +3262,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           if (_updatesChannel?.follow == null && _updatesChannel != null)
             _FollowUpdatesBar(widget.state, _updatesChannel!),
           if (_comChannel != null && !chat.unavailable)
-            Expanded(child: ComView(widget.state, widget.state.group!.id, kind: _comChannel!.kind, key: ValueKey(chat.channelId)))
+            Expanded(child: ComView(widget.state, widget.state.group!.id, kind: _comChannel!.kind,
+                showBack: !widget.showHeader, key: ValueKey(chat.channelId)))
           // A guess-the-rank channel shows its clips as a game (guess_view.dart).
           else if (_isGuess && !chat.unavailable)
             Expanded(child: GuessView(widget.state, chat, key: ValueKey('guess:${chat.channelId}')))

@@ -13,17 +13,10 @@ Future<void> showCopsPlayer(BuildContext context, AppState state, String name) =
   builder: (context) => _CopsDialog(state: state, name: name),
 );
 
-class _CopsDialog extends StatefulWidget {
+class _CopsDialog extends StatelessWidget {
   const _CopsDialog({required this.state, required this.name});
   final AppState state;
   final String name;
-
-  @override
-  State<_CopsDialog> createState() => _CopsDialogState();
-}
-
-class _CopsDialogState extends State<_CopsDialog> {
-  late final Future<CopsPlayer> player = widget.state.api.copsPlayer(widget.name);
 
   @override
   Widget build(BuildContext context) => AlertDialog(
@@ -31,34 +24,54 @@ class _CopsDialogState extends State<_CopsDialog> {
       children: [
         Icon(Icons.person_search, color: accent),
         const SizedBox(width: 10),
-        Expanded(child: Text(widget.name, overflow: TextOverflow.ellipsis)),
+        Expanded(child: Text(name, overflow: TextOverflow.ellipsis)),
       ],
     ),
-    content: SizedBox(
-      width: 380,
-      child: FutureBuilder<CopsPlayer>(
-        future: player,
-        builder: (context, snapshot) {
-          if (snapshot.error case final error?) {
-            final message = switch (error) {
-              ApiException(status: 400) => context.l10n.searchPlayerHint,
-              ApiException(status: 404) => context.l10n.comGameMissing,
-              ApiException(status: 429 || 503) => context.l10n.copsTooMany,
-              ApiException(status: 502) => context.l10n.comGameBusy,
-              ApiException(connectionFailed: true) => context.l10n.connectionError,
-              _ => error.toString(),
-            };
-            return Text(message, style: const TextStyle(color: mutedText));
-          }
-          final p = snapshot.data;
-          if (p == null) {
-            return const SizedBox(height: 120, child: Center(child: CircularProgressIndicator()));
-          }
-          return _Profile(p);
-        },
-      ),
-    ),
+    content: SizedBox(width: 380, child: CopsPlayerDetails(state, name)),
     actions: [TextButton(onPressed: () => Navigator.pop(context), child: Text(context.l10n.close))],
+  );
+}
+
+/// Shared by the private player lookup and the signed-in player's COM profile.
+class CopsPlayerDetails extends StatefulWidget {
+  const CopsPlayerDetails(this.state, this.name, {super.key});
+  final AppState state;
+  final String name;
+  @override
+  State<CopsPlayerDetails> createState() => _CopsPlayerDetailsState();
+}
+
+class _CopsPlayerDetailsState extends State<CopsPlayerDetails> {
+  late Future<CopsPlayer> player = widget.state.api.copsPlayer(widget.name);
+  @override
+  void didUpdateWidget(CopsPlayerDetails oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.name != oldWidget.name || widget.state != oldWidget.state) {
+      player = widget.state.api.copsPlayer(widget.name);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<CopsPlayer>(
+    future: player,
+    builder: (context, snapshot) {
+      if (snapshot.error case final error?) {
+        final message = switch (error) {
+          ApiException(status: 400) => context.l10n.searchPlayerHint,
+          ApiException(status: 404) => context.l10n.comGameMissing,
+          ApiException(status: 429 || 503) => context.l10n.copsTooMany,
+          ApiException(status: 502) => context.l10n.comGameBusy,
+          ApiException(connectionFailed: true) => context.l10n.connectionError,
+          _ => error.toString(),
+        };
+        return Text(message, style: const TextStyle(color: mutedText));
+      }
+      final p = snapshot.data;
+      if (p == null) {
+        return const SizedBox(height: 120, child: Center(child: CircularProgressIndicator()));
+      }
+      return _Profile(p);
+    },
   );
 }
 

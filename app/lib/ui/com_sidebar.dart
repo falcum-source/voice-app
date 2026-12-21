@@ -1,13 +1,14 @@
 part of 'com_view.dart';
 
-enum _Panel { notifications, chat }
+enum _Panel { profile, notifications, chat, admin }
 
 /// Keep the queue and its heartbeat mounted while reading messages or invites.
 class _ComFrame extends StatefulWidget {
-  const _ComFrame(this.state, this.groupId, this.data, this.busy, this.reply, this.body);
+  const _ComFrame(this.state, this.groupId, this.data, this.mode, this.busy, this.reply, this.body);
   final AppState state;
   final String groupId;
   final ComState? data;
+  final int mode;
   final bool busy;
   final void Function(String action, String id) reply;
   final Widget Function(Widget? controls, VoidCallback matchChat, bool wide) body;
@@ -20,6 +21,7 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
   late final _slide = AnimationController(vsync: this);
   late final _progress = _slide.drive(CurveTween(curve: Motion.resize));
   _Panel? panel;
+  bool _full(_Panel? p) => p == _Panel.profile || p == _Panel.admin;
   bool closing = false;
   String? selected;
   String? _read, _reading;
@@ -78,6 +80,11 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
     if (fresh != null && panel != _Panel.notifications) toast = fresh;
     seen.addAll(keys);
     final previous = oldWidget.data?.match?.chatId;
+    if (panel == _Panel.admin && !current.isAdmin) _open(null);
+    if (_full(panel) && current.match != null && oldWidget.data?.match?.id != current.match!.id) {
+      // Bring the room and its join deadline into view immediately.
+      _open(null);
+    }
     if (previous != current.match?.chatId) {
       // Don't move an active conversation (or a draft) to a different audience.
       if (previous != null && previous == selected && panel == _Panel.chat) {
@@ -106,6 +113,9 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
     }
     closing = false;
     if (!_slide.isCompleted) _slide.forward();
+    if (_slide.isCompleted && panel != next && (_full(next) || _full(panel))) {
+      _slide.forward(from: 0);
+    }
     panel = next;
     if (next == _Panel.notifications) {
       toast = null;
@@ -129,7 +139,9 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
         backgroundColor: active ? accent.withValues(alpha: .13) : null,
         foregroundColor: active ? accent : mutedText,
       ),
-      icon: Badge.count(count: count, isLabelVisible: count > 0, backgroundColor: danger, child: Icon(icon, size: 22)),
+      icon: target == _Panel.profile && widget.state.user != null && MediaQuery.sizeOf(context).width >= 820
+          ? Avatar(widget.state.user!.username, size: 29)
+          : Badge.count(count: count, isLabelVisible: count > 0, backgroundColor: danger, child: Icon(icon, size: 22)),
     );
   }
 
@@ -211,7 +223,7 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
     );
   }
 
-  Widget _sidebar(List<TextChannel> chats, {required bool docked}) {
+  Widget _sidebar(List<TextChannel> chats, {required bool floating}) {
     final strings = context.l10n;
     final inbox = panel == _Panel.notifications;
     final invites = widget.data?.invites ?? const [];
@@ -228,12 +240,18 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
     };
     return Material(
       // Overlaid panels need a readable backing even on the clearest glass setting.
-      color: !docked && Appearance.instance.glassy ? dialogColor : panelColor,
+      color: Appearance.instance.glassy ? dialogColor : panelColor,
+      elevation: floating ? 7 : 0,
+      shadowColor: Colors.black38,
+      clipBehavior: Clip.antiAlias,
+      borderRadius: BorderRadius.circular(floating ? 18 : 0),
       child: DecoratedBox(
-        decoration: const BoxDecoration(
-          border: Border(left: BorderSide(color: lineColor)),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(floating ? 18 : 0),
+          border: Border.all(color: lineColor),
         ),
         child: Column(
+          mainAxisSize: floating && inbox ? MainAxisSize.min : MainAxisSize.max,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Padding(
@@ -257,12 +275,17 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
             if (inbox) ...[
               const Divider(height: 1),
               if (invites.isEmpty && notice == null)
-                Expanded(
-                  child: Center(child: Text(strings.comNoNotifications, style: _ComViewState._hint)),
+                Flexible(
+                  child: Center(
+                    heightFactor: floating ? 5 : null,
+                    child: Text(strings.comNoNotifications, style: _ComViewState._hint),
+                  ),
                 )
               else
-                Expanded(
+                Flexible(
                   child: ListView.separated(
+                    primary: false,
+                    shrinkWrap: floating,
                     itemCount: invites.length + (notice == null ? 0 : 1),
                     itemBuilder: (_, i) => i < invites.length ? _invite(invites[i]) : _roomNotice(notice!),
                     separatorBuilder: (_, _) => const Divider(height: 1),
@@ -348,6 +371,10 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
       for (final c in channels)
         if (c.isComChat && c.kind != 'com-chat-match') c,
     ];
+    final admin = widget.data?.isAdmin == true
+        ? _button(_Panel.admin, Icons.admin_panel_settings_outlined, strings.comAdmin, 0)
+        : null;
+    final profile = _button(_Panel.profile, Icons.person_outline, strings.profile, 0);
     final notifications = _button(
       _Panel.notifications,
       Icons.notifications_none_rounded,
@@ -367,15 +394,17 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
     return LayoutBuilder(
       builder: (context, space) {
         final rail = desktop && space.maxWidth >= 545;
-        final dock = rail && space.maxWidth >= 1000;
-        final sidebarWidth = math.min(space.maxWidth - (rail ? 58 : 0), desktop ? 366.0 : space.maxWidth);
+        final full = _full(panel);
+        final floating = !full && rail;
+        final bodyWidth = space.maxWidth - (rail ? 58 : 0);
+        final sidebarWidth = math.min(bodyWidth, desktop && !full ? (floating ? 390.0 : 366.0) : bodyWidth);
         // Clip the moving edge while keeping the message composer at its final width.
         // On tab changes only the incoming panel stays mounted, with one live chat listener.
         final side = panel == null
             ? null
             : SizeTransition(
                 axis: Axis.horizontal,
-                alignment: Alignment.centerLeft,
+                alignment: Alignment.topLeft,
                 sizeFactor: _progress,
                 child: IgnorePointer(
                   ignoring: closing,
@@ -389,13 +418,19 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
                         curve: Motion.resize,
                         tween: Tween(begin: 0, end: 1),
                         builder: (_, value, child) => Opacity(opacity: value, child: child),
-                        child: _sidebar(chats, docked: dock),
+                        child: panel == _Panel.admin
+                            ? _ComAdmin(widget.state, widget.groupId, () => _open(null))
+                            : full
+                            ? _ComProfile(widget.state, widget.groupId, widget.data, widget.mode, () => _open(null))
+                            : Padding(
+                                padding: EdgeInsets.all(floating ? 12 : 0),
+                                child: _sidebar(chats, floating: floating),
+                              ),
                       ),
                     ),
                   ),
                 ),
               );
-        final bodyWidth = space.maxWidth - (rail ? 58 : 0) - (dock && side != null ? sidebarWidth : 0);
         return PopScope(
           canPop: panel == null,
           onPopInvokedWithResult: (popped, _) {
@@ -411,25 +446,35 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
                     child: Stack(
                       fit: StackFit.expand,
                       children: [
-                        widget.body(
-                          rail ? null : Row(mainAxisSize: MainAxisSize.min, children: [notifications, chat]),
-                          () => _open(_Panel.chat, channel: matchId),
-                          desktop && bodyWidth >= 720,
+                        FadeTransition(
+                          opacity: full ? ReverseAnimation(_progress) : kAlwaysCompleteAnimation,
+                          child: ExcludeFocus(
+                            excluding: side != null,
+                            child: widget.body(
+                              rail
+                                  ? null
+                                  : Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [profile, notifications, chat, ?admin],
+                                    ),
+                              () => _open(_Panel.chat, channel: matchId),
+                              desktop && bodyWidth >= 720,
+                            ),
+                          ),
                         ),
-                        if (!dock && side != null) ...[
+                        if (side != null) ...[
                           GestureDetector(
                             onTap: () => _open(null),
                             child: FadeTransition(
                               opacity: _progress,
-                              child: const ColoredBox(color: Colors.black45),
+                              child: ColoredBox(color: floating ? Colors.black12 : Colors.black45),
                             ),
                           ),
-                          Align(alignment: Alignment.centerRight, child: side),
+                          Align(alignment: Alignment.topRight, child: side),
                         ],
                       ],
                     ),
                   ),
-                  if (dock && side != null) side,
                   if (rail)
                     Container(
                       width: 58,
@@ -438,7 +483,15 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
                         border: const Border(left: BorderSide(color: lineColor)),
                       ),
                       child: Column(
-                        children: [const SizedBox(height: 15), notifications, const SizedBox(height: 9), chat],
+                        children: [
+                          const SizedBox(height: 12),
+                          profile,
+                          const SizedBox(height: 12),
+                          notifications,
+                          const SizedBox(height: 9),
+                          chat,
+                          if (admin != null) ...[const SizedBox(height: 9), admin],
+                        ],
                       ),
                     ),
                 ],

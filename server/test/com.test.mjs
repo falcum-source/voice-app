@@ -59,6 +59,126 @@ async function fixture(t, testSite = true, cops) {
   return { db, path, owner, group, api, signup, invite, com, start, fill, removed };
 }
 
+async function acceptAndVote(com, people) {
+  const { offer } = await com(people[0]);
+  assert.ok(offer);
+  const matchId = offer.id;
+  let state;
+  for (const p of people) state = await com(p, { action: 'acceptMatch', matchId });
+  const choices = state.offer.maps.map(m => m.name);
+  assert.equal(new Set(choices).size, 3);
+  const vote = offer.size === 1 ? 'Warehouse' : choices[0];
+  for (const p of people) state = await com(p, { action: 'pickMap', matchId, vote });
+  assert.equal(state.match.map, vote);
+  return state.match;
+}
+
+test('COM waits for all players, ignores repeated accepts, and cancels without penalties on decline or timeout', async t => {
+  const { com, fill, db, start, api, path } = await fixture(t);
+  const [a, b, outsider] = await fill(3);
+  const join = { action:'join', size:1 };
+  await com(a, join);
+  const { offer, match } = await com(b, join);
+  assert.equal(match, undefined);
+  assert.equal(offer.seconds, 20);
+  assert.deepEqual(offer.maps, []);
+  const accept = { action:'acceptMatch', matchId:offer.id };
+  await com(outsider, accept, 409);
+  await com(a, { ...accept, action:'pickMap', vote:'Warehouse' }, 409);
+  await com(a, { ...accept, action:'lobby', lobby:'bypass' }, 409);
+  await com(a, accept);
+  assert.equal((await com(a, accept)).offer.accepted, 1);
+  await start();
+  assert.equal((await com(a)).offer.ready, true);
+  assert.equal((await com(b)).offer.ready, false);
+  assert.equal((await api(a, path)).group.channels.some(c=>c.id === offer.id), false);
+  t.mock.timers.tick(20_000);
+  assert.equal((await com(a)).offer, undefined);
+  await com(b, accept, 409);
+  await com(a, join);
+  const second = (await com(b, join)).offer;
+  await com(a, accept, 409);
+  await com(b, { action:'declineMatch', matchId:second.id });
+  assert.equal((await com(a)).offer, undefined);
+  for (const table of ['com_matches','com_players','com_hosts','com_ready','com_ballots','com_history','com_penalties','com_ratings']) {
+    assert.equal(db.prepare('SELECT count(*) n FROM '+table).get().n, 0, table);
+  }
+});
+
+for (const [size, mode, gameId, pool] of [
+  [1,'Elimination',15775,['Impasse','Overhaul','Warehouse']],
+  [2,'Wingman',18850,['Bureau','Canals','Castello','Legacy','Plaza','Raid','Village']],
+  [5,'Tournament',15847,['Bureau','Canals','Castello','Grounded','Legacy','Plaza','Port','Raid','Soar','Village']],
+]) test(`COM ${mode} saves three allowed maps, counts one vote per player and hosts the winner once`, async t => {
+  const calls = [];
+  const cops = { routes() {}, lookUp: async name => ({ name, id:Number(name) }), hosting:{
+    createRoom: async body => { calls.push(body); return {id:123,status:'pending'}; },
+    poll: async () => [], close: async () => {},
+  } };
+  const { api, path, com, fill, start, db } = await fixture(t,true,cops);
+  const people = await fill(2*size);
+  for (const [i,p] of people.entries()) {
+    await api(p,path+'/com/player',{name:String(i+1)});
+    await com(p,{action:'join',size});
+  }
+  const matchId = (await com(people[0])).offer.id;
+  for (const p of people) await com(p,{action:'acceptMatch',matchId});
+  const vote = (p,name,status) => com(p,{action:'pickMap',matchId,vote:name},status);
+  const ballot = (await com(people[0])).offer;
+  assert.equal(ballot.mode, mode);
+  assert.equal(ballot.seconds, 15);
+  assert.equal(ballot.accepted, 2*size);
+  const names = ballot.maps.map(m=>m.name);
+  assert.equal(new Set(names).size,3);
+  assert.ok(names.every(n=>pool.includes(n)));
+  await vote(people[0], 'Unknown', 409);
+  await vote(people[0], names[0]);
+  await vote(people[0], names[1]);
+  await start();
+  const after = (await com(people[0])).offer;
+  assert.deepEqual(after.maps.map(m=>m.votes), [0,1,0]);
+  assert.deepEqual(after.maps.map(m=>m.name),names);
+  assert.equal(after.picked,names[1]);
+  assert.equal((await com(people[1])).offer.picked,null);
+  assert.equal(calls.length,0);
+  assert.equal(db.prepare("SELECT count(*) n FROM rooms WHERE id LIKE 'com-%'").get().n,0);
+  t.mock.timers.tick(15_000);
+  await new Promise(resolve=>setImmediate(resolve));
+  const game = (await com(people[0])).match;
+  assert.equal(game.map,names[1]);
+  assert.equal(game.mode,mode);
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].game_mode_id,gameId);
+  const ids = { Bureau:619, Canals:613, Castello:15391, Grounded:618, Legacy:617, Plaza:615,
+    Port:6677, Raid:1360, Soar:8427, Village:13410, Impasse:14066, Overhaul:15028, Warehouse:6655 };
+  assert.equal(calls[0].map_id,ids[names[1]]);
+  await vote(people[1],names[0],409);
+  assert.equal(calls.length,1);
+});
+
+test('COM breaks a tie only among leading maps and closes a ballot when a player leaves', async t => {
+  const { com, fill, api, path } = await fixture(t);
+  const [a,b] = await fill(2);
+  const voteScreen = async () => {
+    await com(a,{ action:'join', size:1 });
+    const matchId = (await com(b,{ action:'join', size:1 })).offer.id;
+    await com(a,{ action:'acceptMatch', matchId });
+    return (await com(b,{ action:'acceptMatch', matchId })).offer;
+  };
+  const { id:matchId, maps } = await voteScreen();
+  await com(a,{ action:'pickMap', matchId, vote:maps[1].name });
+  const result = await com(b,{ action:'pickMap', matchId, vote:maps[2].name });
+  assert.ok([maps[1].name, maps[2].name].includes(result.match.map));
+  await com(a,{ action:'cancel', matchId });
+  await com(b,{ action:'cancel', matchId });
+  await voteScreen();
+  await api(b, path + '/leave', {});
+  const state = await com(a);
+  assert.equal(state.offer,undefined);
+  assert.equal(state.match,undefined);
+  assert.equal(state.cooldown,0);
+});
+
 test('COM is test-only, provisioned once for the exact tag and available only by membership', async t => {
   const live = await fixture(t, false);
   assert.deepEqual(live.groups, []);
@@ -101,6 +221,7 @@ for (const size of [1, 2, 5]) test(`${size}v${size} has match chat, team-only vo
   const people = await fill(size * 2 + 1);
   const outsider = people.at(-1);
   for (const u of people.slice(0, -1)) await com(u, { action: 'join', size });
+  await acceptAndVote(com, people.slice(0, -1));
   if (size === 2) await start();
   const games = await Promise.all(people.slice(0, -1).map(async u => ({ u, ...((await com(u)).match) })));
   const a = games.find(g => g.team === 'A' && g.captain), b = games.find(g => g.team === 'B' && g.captain);
@@ -183,10 +304,12 @@ test('cancellation, stale actions, leavers and timeouts cannot score or leave ro
   const [a, b] = await fill(2);
   const join = async () => {
     await com(a, { action: 'join', size: 1 });
-    return (await com(b, { action: 'join', size: 1 })).match.id;
+    await com(b, { action: 'join', size: 1 });
+    return (await acceptAndVote(com, [a,b])).id;
   };
   const cancel = { action: 'cancel', matchId: await join() };
   await com(a, cancel);
+  await com(b, cancel);
   await join();
   await com(a, cancel, 409);
   db.exec('UPDATE com_matches SET created=0');
@@ -208,13 +331,16 @@ test('Elo selects nearby opponents first, widens on pulse and always stops by fi
   assert.equal(two.queued, 1);
   assert.equal(two.queues[2].waiting, 2);
   assert.ok(two.secondsLeft <= 300 && two.secondsLeft > 290);
-  const game = (await com(c, join)).match;
+  await com(c, join);
+  const game = await acceptAndVote(com,[b,c]);
   assert.ok(game.players.some(p => p.id === b.user.id));
   assert.equal((await com(a)).queues[2].waiting, 1);
-  await com(c, { action: 'cancel', matchId: game.id });
+  for (const p of [b,c]) await com(p, { action: 'cancel', matchId: game.id });
   await com(b, join);
   db.exec('UPDATE com_players SET started=started-95000');
-  const wider = (await com(a, { action: 'pulse' })).match;
+  await com(a, { action: 'pulse' });
+  await acceptAndVote(com,[a,b]);
+  const wider = (await com(a)).match;
   assert.ok(wider);
   const host = wider.team === 'A' ? a : b;
   await com(host, { action: 'lobby', matchId: wider.id, lobby: 'Duel' });
@@ -251,10 +377,12 @@ test('accepting party invites, party size, shared search, team placement, declin
   assert.equal((await com(a)).queued, null);
   await com(a, join);
   await com(c, join);
-  const game = (await com(d, join)).match;
+  await com(d, join);
+  await acceptAndVote(com,[a,b,c,d]);
+  const game = (await com(d)).match;
   assert.equal((await com(a)).match.room.id, (await com(b)).match.room.id);
   assert.notEqual(game.room.id, (await com(a)).match.room.id);
-  await com(b, { action: 'cancel', matchId: game.id });
+  for (const p of [a,b,c,d]) await com(p, { action: 'cancel', matchId: game.id });
   assert.equal((await com(a)).party.length, 2);
   await com(b, { action: 'depart' });
   assert.deepEqual((await com(a)).party, []);
@@ -334,7 +462,8 @@ test('auto-host creates one private room, checks IDs, scores once without votes 
     if (path === 'autohost/create') {
       const body = JSON.parse(opts.body);
       assert.equal(body.server_id, 8);
-      assert.equal(body.game_mode_id, 18850);
+      assert.equal(body.game_mode_id, 15775);
+      assert.equal(body.map_id, 6655);
       assert.match(body.password, /^\d{6}$/);
       return Response.json({ autohost: { id: 42, status: 'pending', room: { has_password: false } } });
     }
@@ -357,7 +486,8 @@ test('auto-host creates one private room, checks IDs, scores once without votes 
   await identify(a, 'Second', 409);
   await com(b, join, 409);
   await identify(b, 'Second');
-  const { match } = await com(b, join);
+  await com(b, join);
+  const match = await acceptAndVote(com, [a,b]);
   assert.equal(match.autoHost, true);
   const active = (await com(a)).match;
   assert.equal(active.lobby, 'ABCD');
@@ -383,7 +513,7 @@ test('auto-host creates one private room, checks IDs, scores once without votes 
   assert.equal(calls.filter(p => p === 'autohost/control').length, 1);
   assert.equal((await com(a, join)).result, null);
   const history = (await api(a, path + '/com/history')).history;
-  assert.deepEqual(history, [{...result.result, ended: history[0].ended, rating: 1016, delta: 16}]);
+  assert.deepEqual(history, [{...result.result, map:"Warehouse", ended: history[0].ended, rating: 1016, delta: 16}]);
   assert.ok(history[0].ended > 0);
   assert.deepEqual((await api(spectator, path + '/com/history')).history, []);
 });
@@ -413,6 +543,7 @@ test('a refused auto-host releases both teams without rating them or invoking a 
     await api(user, path + '/com/player', { name });
     await com(user, { action: 'join', size: 1 });
   }
+  await acceptAndVote(com,[a,b]);
   for (const u of [a, b]) {
     const status = await com(u);
     assert.equal(status.match, undefined);
@@ -430,6 +561,7 @@ test('a refused auto-host releases both teams without rating them or invoking a 
   assert.equal((await com(a)).roomNotice.seen, 1);
   assert.equal((await com(a, { action: 'join', size: 1 })).roomNotice.seen, 1);
   await com(b, { action: 'join', size: 1 });
+  await acceptAndVote(com,[a,b]);
   const second = (await com(a, read)).roomNotice;
   assert.notEqual(second.id, first.id);
   assert.equal(second.seen, 0);
@@ -500,7 +632,7 @@ async function hostedGame(t) {
     lookUp: async name => ({ name, id: name === 'First' ? 1 : 2 }),
     hosting: {
       createRoom: async details => {
-        assert.equal(details.game_mode_id, 18850);
+        assert.equal(details.game_mode_id, 15775);
         host.id = ++seq;
         return host;
       },
@@ -515,6 +647,7 @@ async function hostedGame(t) {
   const join = async () => {
     await f.com(a, { action: 'join', size: 1 });
     await f.com(b, { action: 'join', size: 1 });
+    await acceptAndVote(f.com,[a,b]);
   };
   await join();
   const advance = async seconds => {
@@ -595,7 +728,7 @@ test('2v2 releases both teams and penalises only the absent player, even after a
     lookUp: async name => ({ name, id: Number(name.slice(-1)) }),
     hosting: {
       createRoom: async details => {
-        assert.notEqual(details.game_mode_id, 18850);
+        assert.equal(details.game_mode_id, 18850);
         return host;
       },
       poll: async () => [host],
@@ -608,6 +741,7 @@ test('2v2 releases both teams and penalises only the absent player, even after a
     await api(p, path + '/com/player', { name: 'player' + (i + 1) });
     await com(p, { action: 'join', size: 2 });
   }
+  await acceptAndVote(com,squad);
   const game = (await com(squad[0])).match;
   const chat = 'channels/' + game.chatId + '/messages';
   await api(owner, chat, null, 404);
@@ -630,4 +764,173 @@ test('2v2 releases both teams and penalises only the absent player, even after a
     assert.equal(status.queues[1].rating, i === 3 ? 900 : 1000);
     assert.equal((await api(p, path)).group.rooms.length, 0);
   }
+});
+
+for (const size of [1,2,5]) test(`COM ${size}v${size} needs independent team majorities to close a map`, async t => {
+  const { com, fill, db, start } = await fixture(t);
+  const people = await fill(size*2 + 1), observer = people.pop();
+  for (const p of people) await com(p, {action:'join', size});
+  const match = await acceptAndVote(com,people);
+  const side = team => match.players.filter(p => p.team===team).map(p=> people.find(u=>u.user.id===p.id));
+  const a = side('A'), b = side('B'), needed = Math.floor(size/2)+1;
+  const yes = {action:'closeMap',matchId:match.id,vote:true};
+  await com(observer,yes,409);
+  await com(a[0],yes);
+  assert.equal((await com(a[0],yes)).match.closeVote.a,1);
+  assert.equal((await com(a[0],{...yes,vote:false})).match.closeVote.a,0);
+  for (const p of a) await com(p,yes);
+  await start();
+  for (const p of b.slice(0,needed-1)) await com(p,yes);
+  assert.deepEqual((await com(a[0])).match.closeVote,{a:size,b:needed-1,voted:true,passed:false,needed});
+  await com(b[needed-1],yes);
+  assert.equal((await com(a[0])).match, undefined);
+  for (const table of ['com_ratings','com_penalties','com_matches','com_close_votes']) {
+    assert.equal(db.prepare('SELECT count(*) n FROM '+table).get().n,0);
+  }
+});
+
+test('host checks the first round before honoring a vote and closes agreed rooms exactly once', async t => {
+  const { a,b,com,join,closed,advance,host } = await hostedGame(t);
+  const close = async () => {
+    const matchId = (await com(a)).match.id;
+    await com(a,{action:'closeMap',matchId,vote:true});
+    await com(b,{action:'closeMap',matchId,vote:true});
+    await advance(5);
+    return matchId;
+  };
+  await close();
+  assert.deepEqual(closed,[1]);
+  assert.equal((await com(b)).result.outcome,'void');
+  await join();
+  host.round = 1;
+  const matchId = await close();
+  assert.deepEqual(closed,[1]);
+  assert.equal((await com(a)).match.closeVote,null);
+  await com(b,{action:'cancel',matchId},409);
+  await com(a,{action:'closeMap',matchId,vote:true},409);
+});
+
+async function moderation(t) {
+  const f = await fixture(t);
+  const people = await f.fill(5);
+  const [owner,mod,other] = people;
+  const endpoint = f.path + '/com/admin';
+  const review = (actor, target, body, status) => f.api(actor,endpoint,{target:target.user.id,...body},status);
+  async function apply(actor,target,body) {
+    const preview = await review(actor,target,body);
+    assert.ok(preview.version);
+    assert.equal((await review(actor,target,{...body,confirm:preview.version})).applied,true);
+    return preview;
+  }
+  async function play(players) {
+    for (const p of players) await f.com(p,{action:'join',size:players.length/2});
+    const game = await acceptAndVote(f.com,players);
+    for (const side of ['A','B']) {
+      const captain = game.players.find(p=>p.team===side && p.captain);
+      const u = players.find(p=>p.user.id===captain.id);
+      if (side==='A') await f.com(u,{action:'lobby',matchId:game.id,lobby:'Game'});
+      await f.com(u,{action:'vote',matchId:game.id,vote:'A'});
+    }
+    return game;
+  }
+  return {...f,people,owner,mod,other,review,apply,play};
+}
+
+test('COM owner delegates admin, protects other admins and stops a timed-out party from requeueing', async t => {
+  const {owner,mod,other,com,review,apply,api,path,start} = await moderation(t);
+  const grant = {action:'grant'};
+  const timeout = {action:'timeout',minutes:15,reason:'toxicity'};
+  await review(mod,other,timeout,403);
+  await apply(owner,mod,grant);
+  await start();
+  assert.equal((await com(mod)).isAdmin,true);
+  await review(mod,other,grant,403);
+  await review(mod,owner,timeout,403);
+  await review(mod,mod,timeout,403);
+  await review(mod,other,{...timeout,minutes:-1},400);
+  await review(mod,other,{...timeout,reason:'junk'},400);
+  await com(owner,{action:'invite',other:other.user.id});
+  await com(other,{action:'accept',other:owner.user.id});
+  await com(owner,{action:'join',size:2});
+  await apply(mod,other,timeout);
+  assert.equal((await com(owner)).queued,null);
+  assert.equal((await com(other)).cooldown,900);
+  await com(owner,{action:'join',size:2},409);
+  await apply(mod,other,{action:'lift',reason:'correction'});
+  assert.equal((await com(other)).cooldown,0);
+  await apply(owner,mod,{action:'revoke'});
+  await review(mod,other,timeout,403);
+  await apply(owner,mod,grant);
+  await api(mod,path+'/leave',{});
+  assert.equal((await api(owner,path)).group.members.some(m=>m.id===mod.user.id),false);
+  await review(mod,other,timeout,404);
+});
+
+test('COM admins review changes, reverse a single game once, ban with all remaining games across modes and keep unrelated Elo', async t => {
+  const {owner,mod,other,people,com,review,apply,api,path,db,play,group} = await moderation(t);
+  const [, , ,d,e] = people;
+  await apply(owner,mod,{action:'grant'});
+  const first = await play([other,d]);
+  await play([other,d,e,owner]);
+  const changes = {action:'ban',reverse:true,reason:'cheating'};
+  const preview = await review(mod,other,changes);
+  assert.equal(preview.games,2);
+  assert.equal(preview.changes.length,6);
+  assert.equal((await review(mod,other,{action:'inspect'})).games.length,2);
+  const undo = {action:'revert',matchId:first.id,reason:'griefing'};
+  await review(mod,e,undo,409);
+  await apply(mod,other,undo);
+  await review(mod,other,undo,409);
+  await review(mod,other,{...changes,confirm:preview.version},409);
+  assert.equal((await com(d)).queues[2].rating,1000);
+  assert.equal((await com(d)).queues[2].wins+(await com(d)).queues[2].losses,0);
+  await play([other,e]);
+  const elo = {action:'elo',size:5,rating:1210,reason:'correction'};
+  await review(mod,d,{...elo,rating:-1},400);
+  await apply(mod,d,elo);
+  const final = await apply(mod,other,changes);
+  assert.equal(final.games,2);
+  assert.equal(final.changes.length,6);
+  for (const p of [owner,d,e]) {
+    const queues = (await com(p)).queues;
+    for (const rank of queues) assert.equal(rank.rating, p===d && rank.size===5 ? 1210 : 1000);
+    assert.ok(queues.every(r=>r.wins+r.losses===0));
+  }
+  assert.equal(db.prepare('SELECT sum(wins+losses) n FROM com_ratings').get().n,0);
+  assert.equal(db.prepare("SELECT reason FROM com_actions WHERE action='ban'").get().reason,'cheating');
+  await com(other,null,404);
+  await api(other,'groups/join',{code:group.inviteCode},403);
+  assert.equal((await api(d,path+'/com/history')).history.filter(g=>g.outcome==='reverted').length,2);
+  assert.deepEqual((await api(d,path+'/com/ranks/2')).leaders,[]);
+});
+
+test('COM bans can preserve ratings and revoke access even during a ready check', async t => {
+  const {owner,mod,other,com,review,apply,play} = await moderation(t);
+  await play([mod,other]);
+  const original = (await com(mod)).queues[2];
+  const ban = {action:'ban',reason:'cheating',reverse:false};
+  await review(owner,other,{...ban,reverse:undefined},400);
+  for (const p of [mod,other]) await com(p,{action:'join',size:1});
+  assert.ok((await com(mod)).offer);
+  assert.equal((await apply(owner,other,ban)).games,0);
+  const after = await com(mod);
+  assert.equal(after.offer,undefined);
+  assert.deepEqual(after.queues[2],original);
+});
+
+test('COM bulk reversal covers older games beyond the profile limit and preserves no-shows and independent changes', async t => {
+  const { db, other, mod, owner, com, apply, review } = await moderation(t);
+  const put = db.prepare('INSERT INTO com_history VALUES (?,?,?,?)');
+  for (const [user,delta] of [[other,5],[mod,-5]]) {
+    for (let i=0;i<60;i++) put.run(user.user.id,'match-'+i,i,JSON.stringify({size:1,outcome:delta>0?'win':'loss',delta}));
+    put.run(user.user.id,'miss',61,JSON.stringify({size:1,outcome:'missed',delta:-100}));
+    db.prepare('INSERT INTO com_ratings VALUES (?,1,?,?,?)').run(user.user.id,900+delta*60,delta>0?60:0,delta<0?60:0);
+  }
+  const last = await review(owner,other,{action:'inspect',offset:40});
+  assert.equal(last.games.length,20);
+  assert.equal(last.more,false);
+  const result = await apply(owner,other,{action:'ban',reason:'cheating',reverse:true});
+  assert.equal(result.games,60);
+  assert.equal((await com(mod)).queues[2].rating,900);
+  assert.equal(db.prepare("SELECT count(*) n FROM com_history WHERE json_extract(summary,'$.outcome')='missed'").get().n,2);
 });

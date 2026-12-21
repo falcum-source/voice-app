@@ -33,11 +33,65 @@ class ComPlayer {
   final bool captain;
 }
 
+class ComOffer {
+  ComOffer.fromJson(Map<String, dynamic> json)
+    : id = json['id'] as String,
+      size = json['size'] as int,
+      mode = json['mode'] as String,
+      ready = json['ready'] == true,
+      accepted = json['accepted'] as int,
+      seconds = json['seconds'] as int,
+      picked = json['picked'] as String?,
+      maps = [for (final m in json['maps'] as List) (name: m['name'] as String, votes: m['votes'] as int)];
+  final String id, mode;
+  final int size, accepted, seconds;
+  final bool ready;
+  final String? picked;
+  final List<({String name, int votes})> maps;
+  bool get voting => maps.isNotEmpty;
+  String get label => '${size}v$size  ·  $mode';
+  int get total => size * 2;
+  int get count => voting ? maps.fold(0, (n, m) => n + m.votes) : accepted;
+}
+
+enum ComCue { found, accepted, cancelled }
+
+/// Keep repeated polls and navigation between COM channels from replaying a cue.
+class ComCues {
+  String? _announced;
+  ComCue? change(ComOffer? before, ComState next) {
+    final current = next.offer;
+    if (current == null) {
+      if (before != null && !before.voting && next.match == null && next.result == null) return ComCue.cancelled;
+      return null;
+    }
+    if (!current.ready && _announced != current.id) {
+      _announced = current.id;
+      return ComCue.found;
+    }
+    if (before?.id == current.id && !before!.ready && current.ready) return ComCue.accepted;
+    return null;
+  }
+}
+
+class ComCloseVote {
+  ComCloseVote.fromJson(Map<String, dynamic> json)
+    : a = json['a'] as int,
+      b = json['b'] as int,
+      needed = json['needed'] as int,
+      voted = json['voted'] == true,
+      passed = json['passed'] == true;
+  final int a, b, needed;
+  final bool voted, passed;
+}
+
 class ComMatch {
   ComMatch.fromJson(Map<String, dynamic> json)
     : id = json['id'] as String,
       size = json['size'] as int,
       team = json['team'] as String,
+      map = json['map'] as String?,
+      mode = json['mode'] as String?,
       captain = json['captain'] == true,
       autoHost = json['autoHost'] == true,
       scores = List<int>.from(json['scores'] ?? const []),
@@ -48,17 +102,19 @@ class ComMatch {
       joinSeconds = json['joinSeconds'] as int?,
       lobby = json['lobby'] as String?,
       password = json['password'] as String?,
+      closeVote = json['closeVote'] == null ? null : ComCloseVote.fromJson(json['closeVote']),
       voteA = json['voteA'] as String?,
       voteB = json['voteB'] as String?;
 
   final String id, team;
   final int? joinSeconds;
-  final String? roomId, roomName, chatId;
+  final String? roomId, roomName, chatId, map, mode;
   final int size;
   final bool captain;
   final bool autoHost;
   final List<int> scores;
   final List<ComPlayer> players;
+  final ComCloseVote? closeVote;
   final String? lobby, password, voteA, voteB;
   bool get host => captain && team == 'A';
 }
@@ -124,7 +180,9 @@ class ComRoomNotice {
 
 class ComState {
   ComState.fromJson(Map<String, dynamic> json)
-    : queues = ComRank.list(json['queues']),
+    : isAdmin = json['isAdmin'] == true,
+      timeoutReason = json['timeoutReason'] as String?,
+      queues = ComRank.list(json['queues']),
       queued = json['queued'] as int?,
       secondsLeft = json['secondsLeft'] as int?,
       range = json['range'] as int?,
@@ -139,17 +197,20 @@ class ComState {
       cooldown = json['cooldown'] as int? ?? 0,
       invites = [for (final row in json['invites'] as List? ?? const []) ComInvite.fromJson(row)],
       pending = _people(json['pending']),
+      offer = json['offer'] == null ? null : ComOffer.fromJson(json['offer']),
       match = json['match'] == null ? null : ComMatch.fromJson(json['match']);
   final List<ComRank> queues;
   final int? queued, secondsLeft, range;
   final int liveMatches;
   final String? gameName;
-  final bool autoHost, needsNames;
+  final bool autoHost, needsNames, isAdmin;
+  final String? timeoutReason;
   final ComResult? result;
   final ComRoomNotice? roomNotice;
   final Map<String, List<ComRank>> partyRanks;
   final int cooldown;
   final List<PartyMember> party, pending;
   final List<ComInvite> invites;
+  final ComOffer? offer;
   final ComMatch? match;
 }
