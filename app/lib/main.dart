@@ -589,7 +589,7 @@ class DestinovaApp extends StatelessWidget {
                         const AppLogo(size: 48),
                         const SizedBox(height: 20),
                         if (state.reconnecting) ...[
-                          const Text('Can’t reach the server. We’ll keep trying.', textAlign: TextAlign.center),
+                          Text(state.connectionHint ?? 'Can’t reach the server. We’ll keep trying.', textAlign: TextAlign.center),
                           const SizedBox(height: 12),
                           FilledButton.icon(
                             onPressed: state.retryConnection,

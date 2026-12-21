@@ -182,7 +182,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   minimum: const EdgeInsets.symmetric(horizontal: 12),
                   child: Row(
                     children: [
-                      const Expanded(child: Text('Connection lost. Trying again…')),
+                      Expanded(child: Text(state.connectionHint ?? 'Connection lost. Trying again…')),
                       TextButton(onPressed: state.retryConnection, child: const Text('Retry')),
                     ],
                   ),

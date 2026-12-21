@@ -9,15 +9,70 @@ import 'package:http/http.dart' as http;
 class _Api extends Api {
   _Api() : super('https://example.com');
   final waits = <Map<String, String>>[];
+  int dropped = 0;
+  ApiException failure = ApiException.unreachable();
 
   @override
   Future<Map<String, String?>> live(Map<String, String> marks, http.Client client) {
     waits.add(marks);
+    if (waits.length <= dropped) return Future.error(failure);
     return Completer<Map<String, String?>>().future;
   }
 }
 
 void main() {
+  test('when a proxy drops long polls, ordinary requests keep chat and calls moving', () {
+    fakeAsync((clock) {
+      final api = _Api()..dropped = 2;
+      final live = LiveWatch(api);
+      var calls = 0, pages = 0;
+      live.follow('calls', () async => 'c${++calls}');
+      live.follow('channel:a', () async => 'p${++pages}');
+      clock.flushMicrotasks();
+      expect(api.waits.single, {'calls': 'c1', 'channel:a': 'p1'});
+      clock.elapse(const Duration(seconds: 2));
+      expect(api.waits.last, {'calls': 'c2', 'channel:a': 'p2'});
+      clock.elapse(const Duration(seconds: 4));
+      expect(api.waits.last, {'calls': 'c3', 'channel:a': 'p3'});
+      live.stop();
+      expect(clock.nonPeriodicTimerCount, 0);
+    });
+  });
+
+  test('a dropped wait does not wake background chats or revive a closed one', () {
+    fakeAsync((clock) {
+      final api = _Api()..dropped = 2;
+      final live = LiveWatch(api);
+      var calls = 0, pages = 0;
+      LiveWatch.away = () => true;
+      addTearDown(() => LiveWatch.away = () => false);
+      live.follow('calls', () async => 'c${++calls}');
+      live.follow('channel:a', () async => 'p${++pages}');
+      clock.flushMicrotasks();
+      clock.elapse(const Duration(seconds: 2));
+      expect(api.waits.last, {'calls': 'c2', 'channel:a': 'p1'});
+      live.unfollow('channel:a');
+      clock.elapse(const Duration(seconds: 10));
+      expect(pages, 1);
+      expect(api.waits.last, {'calls': 'c2'});
+      live.stop();
+    });
+  });
+
+  test('a rate limit does not cause extra reads while waiting to reconnect', () {
+    fakeAsync((clock) {
+      final api = _Api()
+        ..dropped = 1
+        ..failure = ApiException(429, 'Too many requests');
+      final live = LiveWatch(api);
+      var pages = 0;
+      live.follow('channel:a', () async => 'p${++pages}');
+      clock.elapse(const Duration(seconds: 2));
+      expect(api.waits, [{'channel:a': 'p1'}, {'channel:a': 'p1'}]);
+      live.stop();
+    });
+  });
+
   test('resume during a pending chat refresh retries immediately and only once', () {
     fakeAsync((clock) {
       final api = _Api();
