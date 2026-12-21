@@ -96,7 +96,9 @@ const fileType = value => {
 // one platform's build is only shown there, and in an app only once it has that build (see viewerHasBuild).
 export const viewer = new AsyncLocalStorage();
 export function viewerBuild(req) {
-  const build = Number.parseInt(String(req.get('x-app-build') ?? ''), 10);
+  const value = req.get('x-app-build') ?? '';
+  if (!/^\d+$/.test(value)) return null;
+  const build = Number(value);
   return Number.isSafeInteger(build) && build > 0 ? build : null;
 }
 // Whether the person asking may see an update post made for app build [build] (null: any). The website always
@@ -123,7 +125,7 @@ export function viewerPlatform(req) {
 
 export function createChat({ db, fail, text, now, transaction, memberGroup, allowedGroup, can, listGrants, titleOf = null, onDmActivity = () => {}, onRead = () => {}, onPing = () => {}, onMessage = () => {},
   keyVersion = () => false, checkPicture = async () => {}, checkVideo = async () => {}, customEmoji = () => false, groupChanged = () => {}, mutedUntil = () => null, onBlockedWord = () => '',
-  canJoinTeam = () => false, copsPlayer = null, rolePings = () => [], linkLimits = () => ({ noLinks: false, noEmbeds: false }), updateNotes = null, appTitle = 'Destinova', isAdmin = () => false, onServerMessage = () => {}, onTalk = () => {}, media,
+  comLimited = () => false, canJoinTeam = () => false, copsPlayer = null, rolePings = () => [], linkLimits = () => ({ noLinks: false, noEmbeds: false }), updateNotes = null, appTitle = 'Destinova', isAdmin = () => false, onServerMessage = () => {}, onTalk = () => {}, media,
   outbound, messagesPer10s, hiddenFrom = () => false, activeUser = () => true, updateHeld = () => false }) {
   db.function('viewer_sees_held', { deterministic: false }, viewerSeesHeld);
   db.function('viewer_platform', { deterministic: false }, () => viewer.getStore()?.platform ?? null);
@@ -724,6 +726,9 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   // A channel in a private category is only for that category's roles as well (both have to let you in).
   function seesChannel(channel, group, userId, snapshot) {
     if (group.kind !== 'server') return true;
+    const limited = comLimited(group.id, userId);
+    if (channel.kind === 'com-update') return limited || group.owner_id === userId;
+    if (limited) return false;
     if (channel.kind === 'com-chat-match') return canJoinTeam(channel, userId);
     if (channel.kind !== 'audit' && channel.view_roles == null && !channel.category_id) return true;
     const viewRoles = roleList(channel.view_roles);
@@ -741,6 +746,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   function access(channel, group, userId, snapshot = {}) {
     if (group.kind !== 'server') return { view: true, send: true };
     const view = seesChannel(channel, group, userId, snapshot);
+    if (channel.kind === 'com-update') return { view, send: view && group.owner_id === userId };
     if (!view || channel.kind === 'audit') return { view, send: false };
     const manager = snapshot.manager ??= can(group, userId, 'manage_channels');
     const sendRoles = roleList(channel.send_roles);
@@ -754,6 +760,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   /// category_id): everyone unless it's private (view_roles) or in a private category; then only those roles. The owner,
   /// admins and whoever can manage channels always can.
   function seesPlace(place, group, userId, snapshot = {}) {
+    if (comLimited(group.id, userId)) return false;
     // Match rosters take precedence even over channel management permissions.
     if (comRoom(place)) return canJoinTeam(place, userId);
     if (!place || group.kind !== 'server' || (snapshot.manager ??= can(group, userId, 'manage_channels'))) return true;
@@ -1244,6 +1251,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     app.patch('/api/channels/:channelId', auth, route(req => {
       const { channel, group } = channelFor(req);
       allowedGroup(req, 'manage_channels', group.id);
+      if (channel.kind === 'com-update') fail(403, 'COM manages the update channel.');
       if (channel.kind === 'com-chat-match') fail(403, 'COM manages match chat.');
       if (req.body.name != null) {
         const name = channelName(req.body.name);
@@ -1291,7 +1299,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     app.delete('/api/channels/:channelId', auth, route(req => {
       const { channel, group } = channelFor(req);
       allowedGroup(req, 'manage_channels', group.id);
-      if (comKinds.includes(channel.kind)) fail(403, 'COM needs its matchmaking channel.');
+      if (channel.kind === 'com-update' || comKinds.includes(channel.kind)) fail(403, 'COM needs its matchmaking channel.');
       if (q.channelCount.get(group.id).n <= 1) fail(400, 'A server needs at least one text channel.');
       q.deleteChannel.run(channel.id);
       audit(group.id, req.user.id, `deleted the channel #${channel.name}`);

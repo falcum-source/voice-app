@@ -50,7 +50,7 @@ class _Api extends Api {
   _Api() : super('http://test', token: 'test');
   final calls = <Map<String, dynamic>?>[];
   bool admin = false, readyCheck = true, seenInvite = false, shownInvite = false;
-  bool pending = false;
+  bool pending = false, paused = false;
   final claims = <String>{};
   String? equipped, viewed;
 
@@ -284,6 +284,9 @@ class _Api extends Api {
   Future<ComState> matchmaking(String groupId, [Map<String, dynamic>? action]) async {
     calls.add(action);
     switch (action?['action']) {
+      case 'setMatchmaking':
+        paused = action!['enabled'] == false;
+        if (paused) queued = null;
       case 'joinReady':
         result = null;
         queued = action!['size'];
@@ -328,6 +331,7 @@ class _Api extends Api {
       'autoHost': hosted,
       'readyCheck': readyCheck,
       'isAdmin': admin,
+      'paused': paused,
       'result': result,
       'roomNotice': roomNotice,
       'cooldown': cooldown,
@@ -376,6 +380,7 @@ Future<void> _open(
   Size size, {
   Locale? locale,
   String kind = 'com',
+  bool owner = true,
   bool? phoneRoute,
 }) async {
   tester.view.physicalSize = size;
@@ -393,7 +398,7 @@ Future<void> _open(
     ..group = Group(
       id: 'com',
       name: 'COM',
-      isOwner: true,
+      isOwner: owner,
       inviteCode: 'test',
       rooms: [],
       channels: [
@@ -1347,6 +1352,49 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
+  testWidgets('Only the COM owner can pause and resume search from Admin', (tester) async {
+    final api = _Api()..admin = true;
+    await _open(tester, api, const Size(1400, 980));
+    Future<void> tap(Finder f) async {
+      await tester.tap(f);
+      await tester.pumpAndSettle();
+    }
+
+    final admin = find.byTooltip('COM Admin');
+    final toggle = find.byType(SwitchListTile);
+    final button = find.ancestor(of: find.text('Find a match'), matching: find.bySubtype<FilledButton>());
+    await tap(admin);
+    expect(tester.widget<SwitchListTile>(toggle).value, true);
+    await tap(toggle);
+    expect(api.calls.last, {'action': 'setMatchmaking', 'enabled': false});
+    expect(tester.widget<SwitchListTile>(toggle).value, false);
+    await tap(admin);
+    expect(find.text('Matchmaking is paused.'), findsOneWidget);
+    expect(tester.widget<FilledButton>(button).onPressed, isNull);
+    await tap(admin);
+    await tap(toggle);
+    expect(api.calls.last, {'action': 'setMatchmaking', 'enabled': true});
+    await tap(admin);
+    expect(find.text('Matchmaking is paused.'), findsNothing);
+    expect(tester.widget<FilledButton>(button).onPressed, isNotNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('A COM admin on mobile sees a paused queue without an owner switch', (tester) async {
+    final api = _Api()
+      ..admin = true
+      ..paused = true
+      ..readyCheck = false;
+    await _open(tester, api, const Size(320, 680), owner: false);
+    expect(find.text('Matchmaking is paused.'), findsOneWidget);
+    expect(find.textContaining('Waiting for the COM server'), findsNothing);
+    await tester.tap(find.byTooltip('COM Admin'));
+    await tester.pumpAndSettle();
+    expect(find.byType(SwitchListTile), findsNothing);
+    expect(find.widgetWithText(ListTile, 'Echo#1234'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   for (final size in [const Size(320, 715), const Size(1500, 1000)]) {
     testWidgets('COM admin reviews a cheating ban, can opt out, and confirms the displayed preview at $size', (
       tester,
@@ -1360,6 +1408,15 @@ void main() {
       }
 
       await tap(find.byTooltip('COM Admin'));
+      if (size.width < 400) {
+        tester.view.physicalSize = const Size(320, 320);
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byType(TextField), 'Echo');
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        tester.view.physicalSize = size;
+        await tester.pumpAndSettle();
+      }
       await tap(find.widgetWithText(ListTile, 'Echo#1234'));
       expect(find.text('Grant COM Admin'), findsOneWidget);
       await tap(find.text('Ban from COM'));

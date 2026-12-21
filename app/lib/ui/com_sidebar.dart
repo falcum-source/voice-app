@@ -4,13 +4,23 @@ enum _Panel { profile, notifications, chat, missions, admin }
 
 /// Keep the queue and its heartbeat mounted while reading messages or invites.
 class _ComFrame extends StatefulWidget {
-  const _ComFrame(this.state, this.groupId, this.data, this.mode, this.busy, this.reply, this.body);
+  const _ComFrame(
+    this.state,
+    this.groupId,
+    this.data,
+    this.mode,
+    this.busy,
+    this.reply,
+    this.setMatchmaking,
+    this.body,
+  );
   final AppState state;
   final String groupId;
   final ComState? data;
   final int mode;
   final bool busy;
   final void Function(String action, String id) reply;
+  final ValueChanged<bool> setMatchmaking;
   final Widget Function(Widget? controls, VoidCallback matchChat, bool wide) body;
 
   @override
@@ -488,7 +498,13 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
                         tween: Tween(begin: 0, end: 1),
                         builder: (_, value, child) => Opacity(opacity: value, child: child),
                         child: panel == _Panel.admin
-                            ? _ComAdmin(widget.state, widget.groupId, () => _open(null))
+                            ? _ComAdmin(
+                                widget.state,
+                                widget.groupId,
+                                () => _open(null),
+                                paused: widget.data?.paused == true,
+                                setMatchmaking: widget.busy ? null : widget.setMatchmaking,
+                              )
                             : panel == _Panel.missions
                             ? _ComMissions(widget.state, widget.groupId, widget.data, () => _open(null))
                             : full

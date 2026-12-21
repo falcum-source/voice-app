@@ -3026,7 +3026,13 @@ class Api {
       throw ApiException(0, 'Your sign-in changed. Try again.');
     }
     final uri = Uri.parse(baseUrl.replaceAll(RegExp(r'/$'), '') + path);
-    final headers = {if (token != null) 'authorization': 'Bearer $token', 'content-type': ?type, 'x-e2ee': '1', 'x-story-layers': ?storyLayers};
+    final headers = {
+      if (token != null) 'authorization': 'Bearer $token',
+      'content-type': ?type,
+      'x-e2ee': '1',
+      'x-app-build': '${const int.fromEnvironment('APP_BUILD')}',
+      'x-story-layers': ?storyLayers,
+    };
     late http.Response response;
     try {
       response = await _fetch(method, uri, headers, body, timeout);
@@ -4722,7 +4728,12 @@ class Api {
     try {
       final request = http.Request('GET', Uri.parse('$_base/api/pictures/$id'))
         ..followRedirects = false
-        ..headers.addAll({if (token != null) 'authorization': 'Bearer $token', 'range': 'bytes=0-0', 'x-e2ee': '1'});
+        ..headers.addAll({
+          if (token != null) 'authorization': 'Bearer $token',
+          'range': 'bytes=0-0',
+          'x-e2ee': '1',
+          'x-app-build': '${const int.fromEnvironment('APP_BUILD')}',
+        });
       const timeout = Duration(seconds: 15);
       final response = await _pictureClient.send(request).timeout(timeout);
       // Older servers and intermediaries can ignore Range. End the probe

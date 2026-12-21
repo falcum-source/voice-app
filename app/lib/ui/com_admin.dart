@@ -10,7 +10,9 @@ String _reason(AppLocalizations s, String reason) => switch (reason) {
 };
 
 class _ComAdmin extends StatefulWidget {
-  const _ComAdmin(this.state, this.groupId, this.close);
+  const _ComAdmin(this.state, this.groupId, this.close, {required this.paused, required this.setMatchmaking});
+  final bool paused;
+  final ValueChanged<bool>? setMatchmaking;
   final AppState state;
   final String groupId;
   final VoidCallback close;
@@ -185,7 +187,7 @@ class _ComAdminState extends State<_ComAdmin> {
                 if (busy) const LinearProgressIndicator() else const SizedBox(height: 4),
                 const SizedBox(height: 10),
                 if (user == null)
-                  ..._members(s)
+                  Expanded(child: _members(s))
                 else ...[
                   Row(
                     children: [
@@ -219,7 +221,7 @@ class _ComAdminState extends State<_ComAdmin> {
     );
   }
 
-  List<Widget> _members(AppLocalizations s) {
+  Widget _members(AppLocalizations s) {
     final group = widget.state.group!;
     final people = group.members
         .where(
@@ -229,17 +231,45 @@ class _ComAdminState extends State<_ComAdmin> {
               (u.username.toLowerCase().contains(search) || u.name.toLowerCase().contains(search)),
         )
         .toList();
-    return [
-      if (owner) ...[Text(s.comAdminInfo, style: _ComViewState._hint), const SizedBox(height: 16)],
-      TextField(
-        decoration: InputDecoration(hintText: s.comSearch, prefixIcon: const Icon(Icons.search)),
-        onChanged: (v) => setState(() => search = v.toLowerCase().trim()),
-      ),
-      const SizedBox(height: 12),
-      if (people.isEmpty) Text(s.comNone, style: _ComViewState._hint),
-      Expanded(
-        child: ListView.builder(
-          primary: false,
+    // Let the owner controls scroll with the members when a keyboard
+    // leaves very little height for the list.
+    return CustomScrollView(
+      primary: false,
+      slivers: [
+        SliverToBoxAdapter(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (owner) ...[
+                SwitchListTile(
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    side: BorderSide(color: lineColor),
+                  ),
+                  tileColor: surfaceColor,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                  title: Text(
+                    widget.paused ? s.comPaused : s.comMatchmakingToggle,
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                  subtitle: Text(widget.paused ? s.comResumeHint : s.comPauseHint, style: _ComViewState._hint),
+                  value: !widget.paused,
+                  onChanged: busy ? null : widget.setMatchmaking,
+                ),
+                const SizedBox(height: 16),
+                Text(s.comAdminInfo, style: _ComViewState._hint),
+                const SizedBox(height: 16),
+              ],
+              TextField(
+                decoration: InputDecoration(hintText: s.comSearch, prefixIcon: const Icon(Icons.search)),
+                onChanged: (v) => setState(() => search = v.toLowerCase().trim()),
+              ),
+              const SizedBox(height: 12),
+              if (people.isEmpty) Text(s.comNone, style: _ComViewState._hint),
+            ],
+          ),
+        ),
+        SliverList.builder(
           itemCount: people.length,
           itemBuilder: (_, i) {
             final p = people[i];
@@ -252,8 +282,8 @@ class _ComAdminState extends State<_ComAdmin> {
             );
           },
         ),
-      ),
-    ];
+      ],
+    );
   }
 
   Widget _number(TextEditingController controller, String label) => TextField(

@@ -190,6 +190,7 @@ class ComRoomNotice {
 class ComState {
   ComState.fromJson(Map<String, dynamic> json)
     : readyCheck = json['readyCheck'] == true,
+      paused = json['paused'] == true,
       isAdmin = json['isAdmin'] == true,
       timeoutReason = json['timeoutReason'] as String?,
       queues = ComRank.list(json['queues']),
@@ -214,7 +215,7 @@ class ComState {
   final int? queued, secondsLeft, range;
   final int liveMatches;
   final String? gameName;
-  final bool autoHost, needsNames, isAdmin, readyCheck;
+  final bool autoHost, needsNames, isAdmin, readyCheck, paused;
   final String? timeoutReason;
   final ComResult? result;
   final ComRoomNotice? roomNotice;

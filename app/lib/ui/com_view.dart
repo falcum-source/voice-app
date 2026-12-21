@@ -131,7 +131,7 @@ class _ComViewState extends State<ComView> {
     final cue = (_cues[state] ??= ComCues()).change(old, next, left: left);
     queueMotion = cue;
     if (cue != null) Sounds.instance.matchmaking(cue);
-    if (cue == ComCue.cancelled) showMessage(context, context.l10n.comReadyCancelled);
+    if (cue == ComCue.cancelled && !next.paused) showMessage(context, context.l10n.comReadyCancelled);
     timer.shown = next.offer == null;
     offerTimer.shown = next.offer != null;
     final ended = old?.match;
@@ -153,7 +153,7 @@ class _ComViewState extends State<ComView> {
       state.profileCards.invalidate();
     } else if (next.queued != null || next.match != null || next.offer != null) {
       summary = null;
-    } else if (old?.queued != null && !busy) {
+    } else if (old?.queued != null && !busy && !next.paused) {
       summary = (strings) => strings.comEnded;
     }
     // A host failure belongs in Notifications, including when a poll jumps
@@ -182,6 +182,8 @@ class _ComViewState extends State<ComView> {
     return switch (error.message) {
       'Choose a valid COM action.' => strings.comInvalid,
       'COM is unavailable here.' => strings.comUnavailable,
+      'Matchmaking is paused.' => strings.comPaused,
+      'Only the server’s owner can do that.' => strings.comForbidden,
       'You’re muted in this server.' => strings.comMuted,
       'Choose 5v5, 2v2 or 1v1.' => strings.comMode,
       'Leave your current queue or finish the match first.' => strings.comFinish,
@@ -214,6 +216,7 @@ class _ComViewState extends State<ComView> {
   Future<void> _act(
     String action, {
     int? size,
+    bool? enabled,
     ComMatch? game,
     String? offerId,
     Object? vote,
@@ -228,6 +231,7 @@ class _ComViewState extends State<ComView> {
       final next = await state.api.matchmaking(widget.groupId, {
         'action': action,
         'other': ?other,
+        'enabled': ?enabled,
         'size': ?size,
         'matchId': ?(offerId ?? game?.id),
         'vote': ?vote,
@@ -355,7 +359,16 @@ class _ComViewState extends State<ComView> {
         key: ValueKey((offer.id, offer.voting)),
       );
     }
-    return _ComFrame(state, widget.groupId, data, mode, busy, (action, id) => _act(action, other: id), _body);
+    return _ComFrame(
+      state,
+      widget.groupId,
+      data,
+      mode,
+      busy,
+      (action, id) => _act(action, other: id),
+      (enabled) => _act('setMatchmaking', enabled: enabled),
+      _body,
+    );
   }
 
   Widget _body(Widget? controls, VoidCallback matchChat, bool wide) {
@@ -775,7 +788,12 @@ class _ComViewState extends State<ComView> {
   Widget _modes(ComState current, ComRank selected, bool wide, bool tall) {
     final strings = context.l10n;
     final canStart =
-        current.readyCheck && timeout == null && !busy && _leader(current) && selected.size >= current.party.length;
+        !current.paused &&
+        current.readyCheck &&
+        timeout == null &&
+        !busy &&
+        _leader(current) &&
+        selected.size >= current.party.length;
     final identify = current.autoHost && current.gameName == null;
     final waitingForNames = current.autoHost && current.needsNames && !identify;
     return Column(
@@ -820,7 +838,26 @@ class _ComViewState extends State<ComView> {
             );
           },
         ),
-        if (!current.readyCheck)
+        if (current.paused)
+          Padding(
+            padding: const EdgeInsets.only(top: 16),
+            child: Semantics(
+              liveRegion: true,
+              child: Wrap(
+                alignment: WrapAlignment.center,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 8,
+                children: [
+                  Icon(Icons.pause_circle_outline_rounded, color: accent, size: 20),
+                  Text(
+                    strings.comPaused,
+                    style: TextStyle(color: accent, fontWeight: FontWeight.w700),
+                  ),
+                ],
+              ),
+            ),
+          )
+        else if (!current.readyCheck)
           Padding(
             padding: const EdgeInsets.only(top: 12),
             child: Text(strings.comWaitingServer, style: _hint, textAlign: TextAlign.center),

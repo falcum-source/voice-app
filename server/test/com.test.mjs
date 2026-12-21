@@ -28,7 +28,8 @@ async function fixture(t, testSite = true, cops) {
   t.after(() => { server.close(); db.close(); });
   async function api(user, path, body, status = 200, method = body ? 'POST' : 'GET') {
     const res = await fetch(`http://127.0.0.1:${server.address().port}/api/${path}`, {
-      method, headers: { 'content-type': 'application/json', ...(user && { authorization: 'Bearer ' + user.token }) },
+      method, headers: { 'content-type': 'application/json',
+        ...(user?.build !== null && { 'x-app-build': user?.build ?? '2255' }), ...(user && { authorization: 'Bearer ' + user.token }) },
       ...(body && { body: JSON.stringify(body) }),
     });
     const data = await res.json();
@@ -188,6 +189,7 @@ test('COM is test-only, provisioned once for the exact tag and available only by
   assert.deepEqual(group.channels.map(c => [c.kind, c.name]), [
     ['com', 'play'], ['com-ranks', 'rank-leaderboards'], ['com-history', 'history'],
     ...['global','eu','na','sa','tr','asia'].map(region => ['com-chat-' + region, region]),
+    ['text', 'update-required'],
   ]);
   assert.equal(group.members.length, 1);
   assert.ok(group.icon);
@@ -424,7 +426,7 @@ test('COM upgrades the existing pilot once without replacing its channel, member
   for (let i = 0; i < 2; i++) {
     await start();
     const upgraded = (await api(owner, path)).group;
-    assert.deepEqual(upgraded.channels.map(c => c.name), ['play','rank-leaderboards','history','global','eu','na','sa','tr','asia']);
+    assert.deepEqual(upgraded.channels.map(c => c.name), ['play','rank-leaderboards','history','global','eu','na','sa','tr','asia','update-required']);
     assert.equal(upgraded.channels[0].id, play.id);
     assert.deepEqual(upgraded.rooms.map(r => r.name), ['Custom room']);
     assert.equal(upgraded.channels[3].id, global.id);
@@ -1144,4 +1146,95 @@ test('COM leaders can revoke, transfer and kick only within their idle party', a
   await act(c,'kick',a);
   assert.deepEqual((await com(c)).party,[]);
   assert.deepEqual((await com(a)).party,[]);
+});
+
+test('COM exposes only the owner-written update channel on older or unknown builds', async t => {
+  const { db, api, com, path, group, owner, signup, invite, start } = await fixture(t);
+  const guest = await signup('oldclient');
+  const old = { ...guest, build: '2254' };
+  const updates = group.channels.find(c => c.name === 'update-required');
+  assert.equal(updates.kind, 'text');
+  assert.equal(updates.canSend, true);
+  assert.deepEqual((await invite(old)).group.channels.map(c => c.id), [updates.id]);
+  const global = group.channels.find(c => c.name === 'global');
+  const messages = 'channels/' + updates.id + '/messages';
+  await api(owner, messages, { text: 'Install the update' });
+  await api(owner, 'channels/' + global.id + '/messages', { text: 'Playing today' });
+  await api(owner, 'channels/' + updates.id, null, 403, 'DELETE');
+  await api(owner, 'channels/' + updates.id, { sendRoles: null }, 403, 'PATCH');
+  db.prepare("INSERT INTO rooms(id,group_id,name,created_at) VALUES ('custom',?,'Custom room',0)").run(group.id);
+  db.prepare('INSERT INTO com_admins VALUES (?,?)').run(group.id, guest.user.id);
+  await start();
+  for (const build of [null, '0', '2254', '2255x']) {
+    const client = { ...guest, build };
+    const limited = (await api(client, path)).group;
+    assert.deepEqual(limited.channels.map(c => [c.id, c.kind, c.canSend]), [[updates.id, 'text', false]]);
+    assert.deepEqual(limited.categories, []);
+    assert.deepEqual(limited.rooms, []);
+    assert.equal((await api(client, messages)).messages[0].text, 'Install the update');
+    await api(client, messages, { text: 'No' }, 403);
+    await com(client, null, 404);
+    await com(client, { action: 'joinReady', size: 1 }, 404);
+    await api(client, 'channels/' + global.id + '/messages', null, 404);
+    await api(client, 'rooms/custom/token', {}, 404);
+    assert.deepEqual((await api(client, path + '/search?q=Playing')).messages, []);
+  }
+  const oldOwner = { ...owner, build: '1440' };
+  assert.deepEqual((await api(oldOwner, path)).group.channels.map(c => c.id), [updates.id]);
+  await api(oldOwner, messages, { text: 'Updated instructions' });
+  for (const build of ['2255', '2256']) {
+    const client = { ...guest, build };
+    const current = (await api(client, path)).group;
+    assert.equal(current.channels[0].kind, 'com');
+    assert.equal(current.channels.some(c => c.id === updates.id), false);
+    await api(client, messages, null, 404);
+    assert.equal((await com(client)).isAdmin, true);
+    assert.equal((await api(old, path)).group.channels.length, 1);
+  }
+  const other = (await api(old, 'groups', { name: 'COM' })).group;
+  assert.ok(other.channels.some(c => c.name === 'general' && c.canSend));
+});
+
+test('only the owner can pause COM, clearing queues and pending games while active games finish', async t => {
+  const { db, com, fill, start, group, api } = await fixture(t);
+  const [owner, a, b, c, d, e, f, g] = await fill(8);
+  const join = { action: 'joinReady', size: 1 };
+  const stop = { action: 'setMatchmaking', enabled: false };
+  assert.equal((await com(owner)).paused, false);
+  await com(a, stop, 403);
+  db.prepare('INSERT INTO com_admins VALUES (?,?)').run(group.id, a.user.id);
+  await com(a, stop, 403);
+  await com(owner, { ...stop, enabled: 'false' }, 400);
+  for (const u of [a, b]) await com(u, join);
+  const active = await acceptAndVote(com, [a, b]);
+  for (const u of [c, d]) await com(u, join);
+  const matchId = (await com(c)).offer.id;
+  for (const u of [c, d]) await com(u, { action: 'acceptMatch', matchId });
+  for (const u of [e, f]) await com(u, join);
+  assert.equal((await com(g, { ...join, size: 5 })).queued, 5);
+  assert.equal((await com(owner, stop)).paused, true);
+  await start();
+  t.mock.timers.tick(25000);
+  for (const u of [c, d, e, f, g]) {
+    const state = await com(u, { action: 'pulse' });
+    assert.equal(state.paused, true);
+    assert.equal(state.readyCheck, false);
+    assert.equal(state.queued, null);
+    assert.equal(state.offer, undefined);
+    assert.equal(state.match, undefined);
+    assert.equal(state.cooldown, 0);
+    assert.equal(state.liveMatches, 1);
+    assert.ok(state.queues.every(q => q.waiting === 0));
+  }
+  await com(g, join, 409);
+  await com(owner, { action: 'join', size: 2 }, 409);
+  await com(c, { action: 'pickMap', matchId, vote: 'Warehouse' }, 409);
+  assert.equal((await com(a)).match.id, active.id);
+  await api(a, 'channels/' + active.chatId + '/messages', { text: 'Still playing' });
+  const first = (await com(a)).match.team === 'A' ? a : b;
+  await com(first, { action: 'lobby', matchId: active.id, lobby: 'match' });
+  for (const u of [a,b]) await com(u, { action: 'vote', matchId: active.id, vote: 'A' });
+  assert.equal((await com(first)).queues.find(q => q.size === 1).wins, 1);
+  assert.equal((await com(owner, { ...stop, enabled: true })).paused, false);
+  assert.equal((await com(g, join)).queued, 1);
 });
