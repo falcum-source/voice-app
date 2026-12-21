@@ -21,13 +21,18 @@
 - [ ] B10. Compare [mobile voice calls](optimizations/15-mobile-calls.md#device-verification) with the old and new defaults on iPhone 17, iPad Pro 2020 and Android. Check 30 minutes of conversation with the screen on and locked, quiet speech, speaker and Bluetooth, and muting while sharing sound. Confirm the saved noise engine returns after cooling. Record thermal state and battery use under the same conditions.
 - [ ] F9. Server settings → Onboarding. Managers set the welcome (title, text, colour, last button), rules, questions whose answers give roles (no roles with permissions), and up to three public "Start here" channels, preview and save. Someone joining goes through it and can't write until they finish; members can change their answers from the server menu. Servers that had the old welcome screen get onboarding with its greeting and rules.
 
-## Critical Ops chat commands
+## Critical Ops ranked voice experiment
 
 - Open **Settings → Accessibility**. Confirm that `/search` and `/crosshair` start off and are hidden in chat. Manually typing a disabled command should keep it private. Enable each separately, check that only opted-in users get crosshair previews, and switch accounts on the same device to check that the settings are separate.
+- On the test site, owners, admins and people selected for **Critical Ops ranked voice test** can also opt into **Ranked voice test**. No call should start from enabling the switch. With search enabled, use `/search player name` → **Ranked voice test** during a ranked match. The check uses the existing server API key and shows whether v2 returned completed results, no ranked results, or an unknown result. It never uses history or a public name to admit anyone to voice.
+- With search off, select **Join voice test → Join simulated match** on two test accounts. Real microphone audio can reach other testers. After both have waited at least ten seconds, check mute and deafen in the shared call. Expect standby after 90 seconds, with a break of at least 30 seconds before another round. Leave early and check that the last peer returns to standby. Turning the voice switch off should immediately cancel waiting or end the call.
+- Compare 15 minutes of standby with idle Destinova on Android and iPhone under the same conditions. Record battery and temperature. Verify no capture indicator, LiveKit connection, or game API checks while waiting. Check recovery after the OS suspends a backgrounded app. A timed-out session must require rejoining.
+- Real matchmaking still requires a trusted way to link accounts and a live ranked feed with match ID, team and expiry. Live custom game events don't establish ranked membership.
 
 ## Running the checks
 
 - From the repository root, start a local LiveKit development instance with `livekit-server --dev --bind 127.0.0.1`, then run `bash tests/voice-reconnect.sh` with Chrome available.
+- With the same local LiveKit instance, run `node tests/ranked-voice.mjs` to exercise two voice clients in Chrome. It uses a temporary in-memory site and requires working local WebRTC.
 - From `app/`, run `flutter test test/game_audio_test.dart test/iphone_voice_route_test.dart test/phone_screen_sound_test.dart test/voice_listening_test.dart test/welcome_screen_test.dart`.
 - From `server/`, run `npm test`. The image checks require optional npm packages and the release build of `picture-check`. The video checks require FFmpeg.
 

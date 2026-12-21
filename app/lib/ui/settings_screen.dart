@@ -15,6 +15,7 @@ import '../activity.dart';
 import '../api.dart';
 import '../audio_mode.dart';
 import '../desktop.dart';
+import '../features.dart';
 import '../font_file.dart' show maxOwnFontBytes;
 import '../voice.dart' show MicProcessing, ScreenQuality, VoiceController;
 import '../avatars.dart';
@@ -31,6 +32,7 @@ import '../updater.dart';
 import '../webrtc_library.dart';
 import 'beta_cards_view.dart' show BetaCardsBanner;
 import 'card_customiser.dart';
+import 'cops_view.dart';
 import 'cursors.dart';
 import 'shop_view.dart';
 import 'card_styles.dart';
@@ -582,23 +584,47 @@ class AccessibilitySettings extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final state = AppScope.of(context);
+    final voice = state.voice;
     return SettingsPage(
       title: 'Accessibility',
       builder: () => [
-        SettingsSection('Critical Ops', [
-          AppSwitchTile(
-            title: const Text('/search'),
-            subtitle: const Text('Look up a player privately from any chat.'),
-            value: state.copsEnabled('search'),
-            onChanged: (on) => state.setCopsEnabled('search', on),
-          ),
-          AppSwitchTile(
-            title: const Text('/crosshair'),
-            subtitle: const Text('Share crosshair codes and see previews in chat.'),
-            value: state.copsEnabled('crosshair'),
-            onChanged: (on) => state.setCopsEnabled('crosshair', on),
-          ),
-        ]),
+        ValueListenableBuilder(
+          valueListenable: Features.keys,
+          builder: (context, _, _) => SettingsSection('Critical Ops', [
+            if (Features.on('cops-ranked-voice-test')) ...[
+              AppSwitchTile(
+                title: const Text('Ranked voice test'),
+                subtitle: const Text('Try simulated teams with real voice. Joining is a separate step.'),
+                value: state.rankedVoiceEnabled,
+                onChanged: (on) => state.setCopsEnabled('voice', on),
+              ),
+              if (state.rankedVoiceEnabled)
+                if (voice.rankedWaiting || voice.rankedTest)
+                  ListTile(
+                    title: Text(voice.rankedWaiting ? 'Waiting for teammates · Mic off' : 'Ranked voice test'),
+                    trailing: TextButton(onPressed: () => voice.leave(), child: const Text('Leave')),
+                  )
+                else
+                  SettingsNavRow(
+                    icon: Icons.headset_mic_outlined,
+                    title: 'Join voice test',
+                    onTap: () => showRankedVoiceTest(context, state),
+                  ),
+            ],
+            AppSwitchTile(
+              title: const Text('/search'),
+              subtitle: const Text('Look up a player privately from any chat.'),
+              value: state.copsEnabled('search'),
+              onChanged: (on) => state.setCopsEnabled('search', on),
+            ),
+            AppSwitchTile(
+              title: const Text('/crosshair'),
+              subtitle: const Text('Share crosshair codes and see previews in chat.'),
+              value: state.copsEnabled('crosshair'),
+              onChanged: (on) => state.setCopsEnabled('crosshair', on),
+            ),
+          ]),
+        ),
       ],
     );
   }

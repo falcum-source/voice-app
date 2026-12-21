@@ -313,7 +313,7 @@ class _WideLayout extends StatelessWidget {
                 ],
               ),
             ),
-            MotionSize(child: state.voice.connected || state.voice.connecting ? VoiceStatusCard(state) : null),
+            MotionSize(child: state.voice.connected || state.voice.connecting || state.voice.rankedWaiting ? VoiceStatusCard(state) : null),
             UserBar(state),
           ],
         ),
@@ -445,7 +445,7 @@ class _PhoneLayout extends StatelessWidget {
                             Expanded(
                               child: _sidebar(context, state, phone: true),
                             ),
-                            MotionSize(child: state.voice.connected || state.voice.connecting ? VoiceStatusCard(state) : null),
+                            MotionSize(child: state.voice.connected || state.voice.connecting || state.voice.rankedWaiting ? VoiceStatusCard(state) : null),
                           ],
                         ),
                       ),
