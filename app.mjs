@@ -2940,7 +2940,7 @@ export function createApp({ db, liveKit, comOwnerTagHash = null, securityKey = r
 
   // Only test has ACCOUNTS_FROM. The pilot has no live provisioning, routes or data.
   const com = accountsFrom && comOwnerTagHash ? createCom({
-    db, cops, ownerTagHash: comOwnerTagHash, now, transaction, fail, text, q, chat, dashboard, inviteCode,
+    db, cops, ownerTagHash: comOwnerTagHash, profileShape, hidesFrom, now, transaction, fail, text, q, chat, dashboard, inviteCode,
     groupChanged, mutedUntil, maxRooms: MAX_ROOMS,
     protectedMember: (group, id) => powers(group, id).perms.has('admin'),
     async onComBan(group, target, req, reason) {

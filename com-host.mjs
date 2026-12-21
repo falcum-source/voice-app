@@ -106,6 +106,9 @@ export function createHosts({ db, cops, now, fail, transaction, complete, canClo
     const full = ids.length === 2 * room.size && ids.every(n => seen.has(n));
     storeAttendance.run(id, deadline, JSON.stringify([...seen]), reliable ? JSON.stringify(present) : null,
       reliable ? time : row?.last_good ?? null, Number(unsafe), Number(full));
+    // Count the latest roster before acting on votes. Once everyone has joined,
+    // a later disconnect must never reopen voting.
+    if (!full && reliable && canClose(id)) return complete(id, null);
     if (!full && time >= deadline) {
       const missing = reliable && !unsafe && ids.length === 2 * room.size
         ? new Set(ids.filter(n => !seen.has(n))) : null;
@@ -151,11 +154,12 @@ export function createHosts({ db, cops, now, fail, transaction, complete, canClo
     if (final) return complete(id, final);
     const failed = host.rejection_reason || ['rejected','failed','expired','closed','ended'].includes(host.status);
     if (failed) return complete(id, null, true);
-    // Re-check the host after both teams agree. A late vote must never
-    // erase a game whose first round has already begun.
+    // Critical Ops can start its round clock while the lobby is still empty.
     const started = active.started || host.match_started_at || host.round > 0 || host.scores?.some?.(n => n > 0);
-    if (!started && canClose(id)) return complete(id, null);
-    if (host.status === 'pending') return;
+    if (host.status === 'pending') {
+      if (!started && canClose(id)) complete(id, null);
+      return;
+    }
     if (host.room?.has_password === false) return complete(id, null, true);
     const room = host.room?.code || host.room?.name;
     if (room) {
@@ -234,6 +238,7 @@ export function createHosts({ db, cops, now, fail, transaction, complete, canClo
   }
   return {
     identify, joining, tick, record, attendance,
+    roomFilled: id => Boolean(attendanceRow.get(id)?.full),
     begin: id => { if (api) add.run(id); },
     host: id => find.get(id),
     account: id => account.get(id),

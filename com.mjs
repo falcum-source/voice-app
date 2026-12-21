@@ -6,6 +6,7 @@ import { matchTeams, searchLimit, spread } from './com-queue.mjs';
 import { createHosts, readResult } from './com-host.mjs';
 import { createComAdmin } from './com-admin.mjs';
 import { createReady } from './com-ready.mjs';
+import { createMissions } from './com-missions.mjs';
 import { createParties } from './com-party.mjs';
 
 const sizes = [5, 2, 1];
@@ -24,7 +25,7 @@ function rank(row) {
 }
 
 export function createCom({ db, cops, ownerTagHash, now, transaction, fail, text, q, chat, dashboard, inviteCode,
-  groupChanged, closeRoom, maxRooms, mutedUntil, protectedMember, onComBan }) {
+  groupChanged, closeRoom, maxRooms, mutedUntil, protectedMember, onComBan, profileShape, hidesFrom }) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS com_setup (
       singleton INTEGER PRIMARY KEY CHECK(singleton = 1), group_id TEXT NOT NULL, channel_id TEXT NOT NULL
@@ -157,6 +158,7 @@ export function createCom({ db, cops, ownerTagHash, now, transaction, fail, text
       WHERE NOT EXISTS (SELECT 1 FROM com_history h WHERE h.user_id=r.user_id)
         AND json_extract(summary, '$.outcome') IN ('win', 'loss');
   `);
+  const missions = createMissions({ db, q, fail, now, profileShape });
   const penalty = db.prepare('SELECT * FROM com_penalties WHERE user_id=?');
   const cooldown = id => Math.max(0, Math.ceil((Math.max(penalty.get(id)?.until ?? 0, admin.active(id)?.until ?? 0) - now()) / 1000));
   function suspend(id, ended) {
@@ -373,6 +375,20 @@ export function createCom({ db, cops, ownerTagHash, now, transaction, fail, text
   }, 30_000);
   expiry.unref();
 
+  // Only invalidate the affected profile in a mounted lineup. Keep the actual
+  // style (including any hidden style) behind the normal profile permissions.
+  const appearance = db.prepare(`SELECT u.card_style, u.banner_color, u.keep_banner_effect, b.updated_at
+    FROM users u LEFT JOIN banners b ON b.user_id=u.id WHERE u.id=?`);
+  const versionSalt = randomUUID();
+  function appearanceVersions(id, status) {
+    const ids = new Set([id, ...status.party.map(p => p.id), ...status.pending.map(p => p.id)]);
+    return Object.fromEntries([...ids].map(uid => {
+      const row = appearance.get(uid);
+      const token = createHash('sha256').update(versionSalt + uid + JSON.stringify(row)).digest('base64url');
+      return [uid, token.slice(0, 16)];
+    }));
+  }
+
   function state(id) {
     const me = player.get(id);
     const roomNotice = notice.get(id);
@@ -384,7 +400,7 @@ export function createCom({ db, cops, ownerTagHash, now, transaction, fail, text
       const status = parties.status(id);
       const party = status.party.map(p => ({ ...p, gameName: hosts.account(p.id)?.name ?? null, ranks: p.id === id ? queues : ranks(p.id) }));
       return { queues, roomNotice, isAdmin, readyCheck:true, timeoutReason: admin.active(id)?.reason, cooldown: Math.max(cooldown(id), ...party.map(p => cooldown(p.id))),
-        ...hosts.status(id), ...status, party, liveMatches: live.get(config.group_id).n, queued: me?.size ?? null,
+        ...hosts.status(id), ...status, party, appearanceVersions: appearanceVersions(id, status), liveMatches: live.get(config.group_id).n, queued: me?.size ?? null,
         ...(me && { secondsLeft: Math.ceil((searchLimit - elapsed) / 1000), range: spread(elapsed) }) };
     }
     const game = match.get(me.match_id);
@@ -394,7 +410,7 @@ export function createCom({ db, cops, ownerTagHash, now, transaction, fail, text
     const host = hosts.host(game.id);
     const attendance = hosts.attendance(game.id);
     return { queues, roomNotice, isAdmin, readyCheck:true, match: { ...selection,
-      closeVote: host?.started ? null : closeVote(game,id),
+      closeVote: host && hosts.roomFilled(game.id) ? null : closeVote(game,id),
       chatId: game.id, joinSeconds: attendance.seconds,
       autoHost: Boolean(host), started: Boolean(host?.started), scores: JSON.parse(host?.scores ?? '[]'),
       id: game.id, size: game.size, team: me.team, captain: Boolean(me.captain),
@@ -420,6 +436,38 @@ export function createCom({ db, cops, ownerTagHash, now, transaction, fail, text
       if (closed.length) void hosts.tick();
       if (response.applied && body.action === 'ban') await onComBan(group, body.target, req, body.reason);
       return response;
+    }));
+    app.get('/api/groups/:groupId/com/missions', auth, limiter(45, 60e3, req => req.user.id), route(req => {
+      check(req);
+      return missions(req.user.id);
+    }));
+    app.post('/api/groups/:groupId/com/missions', auth, limiter(30, 60e3, req => req.user.id), route(req => {
+      check(req);
+      return transaction(() => missions(req.user.id, req.body ?? {}));
+    }));
+    app.get('/api/groups/:groupId/com/profiles/:userId', auth, limiter(60, 60e3, req => req.user.id), route(req => {
+      const group = check(req);
+      const id = req.params.userId, viewer = req.user.id;
+      if (!q.member.get(group.id, id) || hidesFrom(id, viewer) || hidesFrom(viewer, id)) {
+        fail(404, 'COM profile unavailable.');
+      }
+      const historyId = historyChannel.get(group.id)?.id;
+      const rankId = rankChannel.get(group.id)?.id;
+      const ranked = rankId && chat.canView(rankId, group.id, viewer);
+      // Public COM results only. Never return private notices, moderation,
+      // room details, parties, queue state or the linked numeric player ID.
+      const recent = [];
+      if (historyId && chat.canView(historyId, group.id, viewer)) {
+        for (const row of history.all(id)) {
+          const { size, outcome, map, rating, delta, scores, kills, deaths, assists, damage } = JSON.parse(row.summary);
+          if (outcome === 'win' || outcome === 'loss') {
+            recent.push({ size, outcome, map, rating, delta, scores, kills, deaths, assists, damage, ended:row.ended });
+          }
+        }
+      }
+      const queues = ranks(id).map(r => ({ ...r, place: ranked && r.wins+r.losses > 0
+        ? board.all(group.id, r.size, id).find(p => p.user_id === id)?.place : null }));
+      return { queues, gameName: hosts.account(id)?.name ?? null, history:recent };
     }));
     app.get('/api/groups/:groupId/com/history', auth, route(req => {
       const group = check(req);
@@ -486,7 +534,7 @@ export function createCom({ db, cops, ownerTagHash, now, transaction, fail, text
           pulse.run(now(), id);
           return form(group.id, me.size);
         }
-        if (['invite', 'accept', 'decline', 'revoke', 'depart'].includes(action)) {
+        if (['invite', 'accept', 'decline', 'revoke', 'depart', 'kick', 'transfer'].includes(action)) {
           if (['invite', 'accept'].includes(action) && mutedUntil(group.id, id)) fail(403, 'You’re muted in this server.');
           return parties.act(group, id, action, req.body.other);
         }
@@ -520,13 +568,13 @@ export function createCom({ db, cops, ownerTagHash, now, transaction, fail, text
         if (ready.pending(game.id)) return ready.act(game, id, action, vote);
         const host = hosts.host(matchId);
         if (action === 'cancel' || action === 'closeMap') {
-          if (host?.started) fail(409, 'A match already started.');
+          if (host && hosts.roomFilled(matchId)) fail(409, 'A match already started.');
           if (action === 'closeMap' && typeof vote !== 'boolean') fail(400, 'Choose a valid COM action.');
           if (action === 'closeMap' && !vote) db.prepare('DELETE FROM com_close_votes WHERE match_id=? AND user_id=?').run(matchId,id);
           else db.prepare('INSERT OR IGNORE INTO com_close_votes VALUES (?,?)').run(matchId,id);
           if (!closeVote(game,id).passed) return;
           if (!host) return finish(game, closed);
-          // The worker verifies the first round has not started before closing.
+          // The worker checks the latest roster before closing.
           db.prepare('UPDATE com_hosts SET last_poll=NULL WHERE match_id=?').run(matchId);
           return;
         }

@@ -27,6 +27,7 @@
 //
 // Streamer keeps the original membership identifiers in the API, purchase records and phone stores. This preserves
 // existing subscriptions, renewals and gifts. Both gifted and paid Streamer access remove the iPhone watermark.
+import { isComCard } from './com-missions.mjs';
 import { productSync } from './store-products.mjs';
 import { createEarnings } from './earnings.mjs';
 import { playBilling } from './google-play.mjs';
@@ -70,7 +71,7 @@ export { PRICES, FREE_STYLES, PAID_STYLES, BUNDLES, SEASONS } from './card-catal
  */
 export function styleAllowed(style, allowed, view = SEED_VIEW) {
   if (style == null || style === 'plain' || /^custom-[0-9a-f]{6}-[0-9a-f]{6}$/.test(style)) return true;
-  const ok = id => !view.known(id) || view.free(id) || allowed(id);
+  const ok = id => (!view.known(id) && !isComCard(id)) || view.free(id) || allowed(id);
   const mix = /^mix_([^_]+)_([^_]+)_([^_]+)$/.exec(style);
   if (!mix) return ok(style);
   const [, colours, frame, decor] = mix;
@@ -256,9 +257,11 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
     let mine = null;
     let theirs = null;
     return styleAllowed(style, id => {
-      if (!v.hidden(id) && !(beta && v.beta(id))) return true;
+      // New COM rewards are held back even before the owner's first registry sync.
+      if (!(isComCard(id) && !v.known(id)) && !v.hidden(id) && !(beta && v.beta(id))) return true;
       mine ??= user ? holdings(user) : { owned: new Set(), claimed: new Set() };
       if (mine.owned.has(id) || mine.claimed.has(id)) return true;
+      if (wearerId && isComCard(id) && holdings({ id:wearerId }).owned.has(id)) return true;
       theirs ??= wearerId ? betaHeld(wearerId).all : new Set();
       return theirs.has(id);
     }, v);
@@ -347,6 +350,9 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
         if (e.status === 'seasonal' && e.from != null && e.from > now() && !has(id)) continue;
         added.push(id);
       }
+    }
+    for (const id of mine?.owned ?? []) {
+      if (isComCard(id) && !v.known(id)) added.push(id);
     }
     return { all: owner, manage: isOwnerNow(user), hidden, added };
   }
