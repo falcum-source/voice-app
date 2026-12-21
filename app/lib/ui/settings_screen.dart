@@ -2201,11 +2201,13 @@ class _ProfileState extends State<_Profile> {
             const SizedBox(height: 12),
             Wrap(
               alignment: WrapAlignment.center,
+              crossAxisAlignment: WrapCrossAlignment.center,
               spacing: 8,
               runSpacing: 8,
               children: [
                 FilledButton.icon(
                   onPressed: busy ? null : _choose,
+                  style: _pictureButtonStyle,
                   icon: const Icon(Icons.photo_outlined, size: 18),
                   label: Text(picture == null ? 'Add picture' : 'Change picture'),
                 ),
@@ -2231,17 +2233,19 @@ class _ProfileState extends State<_Profile> {
               )
             else ...[
               Wrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
                 spacing: 8,
                 runSpacing: 8,
                 children: [
                   OutlinedButton.icon(
                     onPressed: bannerBusy ? null : _chooseBanner,
+                    style: _pictureButtonStyle,
                     icon: bannerBusy
-                        ? const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                        ? const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2))
                         : const Icon(Icons.wallpaper_outlined, size: 18),
                     label: Text(look.banner == null ? 'Upload banner picture' : 'Change banner picture'),
                   ),
-                  if (look.banner != null) _removeButton(bannerBusy ? null : _removeBanner, height: 40),
+                  if (look.banner != null) _removeButton(bannerBusy ? null : _removeBanner),
                 ],
               ),
               const SizedBox(height: 14),
@@ -2392,13 +2396,15 @@ class _ProfileState extends State<_Profile> {
     );
   }
 
-  Widget _removeButton(VoidCallback? onPressed, {double height = 48}) => OutlinedButton(
+  static const _pictureButtonStyle = ButtonStyle(
+    visualDensity: VisualDensity.standard,
+    minimumSize: WidgetStatePropertyAll(Size(0, 40)),
+    padding: WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 12, vertical: 8)),
+  );
+
+  Widget _removeButton(VoidCallback? onPressed) => OutlinedButton(
     onPressed: onPressed,
-    style: OutlinedButton.styleFrom(
-      foregroundColor: danger,
-      minimumSize: Size(0, height),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(height == 48 ? 10 : 20)),
-    ),
+    style: _pictureButtonStyle.merge(OutlinedButton.styleFrom(foregroundColor: danger)),
     child: const Text('Remove'),
   );
 
