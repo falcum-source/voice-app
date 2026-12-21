@@ -918,20 +918,70 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  test('search sound plays only on confirmed joins, including a party leader starting the search', () async {
+    final cues = ComCues(), api = _Api()..guest = true;
+    final idle = await api.matchmaking('com');
+    expect(cues.change(null, idle), isNull);
+    expect(cues.change(idle, idle), isNull);
+    api.queued = 5;
+    final queued = await api.matchmaking('com');
+    expect(cues.change(idle, queued), ComCue.searching);
+    expect(cues.change(null, queued), isNull);
+    expect(cues.change(queued, queued), isNull);
+    expect(cues.change(queued, idle), isNull);
+    expect(cues.change(idle, queued), ComCue.searching);
+    api.queued = null;
+    api.offer = _offer;
+    expect(cues.change(idle, await api.matchmaking('com')), ComCue.found);
+  });
+
+  for (final reduced in [false, true]) {
+    testWidgets('one entrance sweep with a responsive leave button, reduced motion $reduced', (tester) async {
+      if (reduced) {
+        final platform = tester.binding.platformDispatcher;
+        platform.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
+        addTearDown(platform.clearAccessibilityFeaturesTestValue);
+      }
+      final api = _Api();
+      await _open(tester, api, const Size(1350, 1020));
+      final paint = find
+          .descendant(of: find.byKey(const ValueKey(('com-search', 5))), matching: find.byType(CustomPaint))
+          .first;
+      await tester.tap(find.text('Find a match'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 330));
+      expect(tester.widget<CustomPaint>(paint).foregroundPainter, reduced ? isNull : isNotNull);
+      expect(find.text('Leave queue').hitTestable(), findsOneWidget);
+      await tester.pumpAndSettle();
+      expect(tester.widget<CustomPaint>(paint).foregroundPainter, isNull);
+      await tester.pump(const Duration(seconds: 4));
+      expect(tester.widget<CustomPaint>(paint).foregroundPainter, isNull);
+      await tester.tap(find.text('Leave queue'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Find a match'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(find.text('Leave queue'));
+      await tester.pumpAndSettle();
+      expect(api.queued, isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   test('ready sounds are distinct and never replay on repeated state or channel changes', () async {
     final cues = ComCues();
     final api = _Api()..offer = {..._offer};
     final initial = await api.matchmaking('com');
     expect(cues.change(null, initial), ComCue.found);
-    expect(cues.change(initial.offer, initial), isNull);
+    expect(cues.change(initial, initial), isNull);
     expect(cues.change(null, initial), isNull);
     final accepted = await api.matchmaking('com', {'action': 'acceptMatch'});
-    expect(cues.change(initial.offer, accepted), ComCue.accepted);
-    expect(cues.change(accepted.offer, accepted), isNull);
+    expect(cues.change(initial, accepted), ComCue.accepted);
+    expect(cues.change(accepted, accepted), isNull);
     api.offer = null;
-    expect(cues.change(accepted.offer, await api.matchmaking('com')), ComCue.cancelled);
+    expect(cues.change(accepted, await api.matchmaking('com')), ComCue.cancelled);
     api.match = _match;
-    expect(cues.change(accepted.offer, await api.matchmaking('com')), isNull);
+    expect(cues.change(accepted, await api.matchmaking('com')), isNull);
     for (final cue in ComCue.values) {
       final audio = await rootBundle.load('assets/sounds/com_${cue.name}.wav');
       expect(audio.lengthInBytes, greaterThan(16000));
@@ -1000,7 +1050,11 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.getRect(find.byType(ProfileBanner)), card);
       expect(tester.getRect(find.text('Find a match')), action);
-      if (panel == 'Notifications') expect(tester.getTopLeft(find.text(panel)).dy, lessThan(90));
+      if (panel == 'Notifications') {
+        final drawer = find.ancestor(of: find.text(panel), matching: find.byType(Material)).first;
+        expect(tester.getRect(drawer), const Rect.fromLTWH(1450 - 58 - 366, 0, 366, 980));
+        expect(tester.widget<Material>(drawer).elevation, 0);
+      }
     }
     await tester.tapAt(const Offset(95, 190));
     await tester.pumpAndSettle();

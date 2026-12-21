@@ -54,14 +54,18 @@ class ComOffer {
   int get count => voting ? maps.fold(0, (n, m) => n + m.votes) : accepted;
 }
 
-enum ComCue { found, accepted, cancelled }
+enum ComCue { searching, found, accepted, cancelled }
 
 /// Keep repeated polls and navigation between COM channels from replaying a cue.
 class ComCues {
   String? _announced;
-  ComCue? change(ComOffer? before, ComState next) {
+  ComCue? change(ComState? previous, ComState next) {
+    final before = previous?.offer;
     final current = next.offer;
     if (current == null) {
+      // Only a confirmed transition into a queue. Reopening Play mid-search
+      // is silent, and an immediate match takes priority over the search cue.
+      if (previous != null && previous.queued == null && next.queued != null) return ComCue.searching;
       if (before != null && !before.voting && next.match == null && next.result == null) return ComCue.cancelled;
       return null;
     }

@@ -248,10 +248,9 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
       child: DecoratedBox(
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(floating ? 18 : 0),
-          border: Border.all(color: lineColor),
+          border: floating ? Border.all(color: lineColor) : const Border(left: BorderSide(color: lineColor)),
         ),
         child: Column(
-          mainAxisSize: floating && inbox ? MainAxisSize.min : MainAxisSize.max,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Padding(
@@ -275,17 +274,13 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
             if (inbox) ...[
               const Divider(height: 1),
               if (invites.isEmpty && notice == null)
-                Flexible(
-                  child: Center(
-                    heightFactor: floating ? 5 : null,
-                    child: Text(strings.comNoNotifications, style: _ComViewState._hint),
-                  ),
+                Expanded(
+                  child: Center(child: Text(strings.comNoNotifications, style: _ComViewState._hint)),
                 )
               else
-                Flexible(
+                Expanded(
                   child: ListView.separated(
                     primary: false,
-                    shrinkWrap: floating,
                     itemCount: invites.length + (notice == null ? 0 : 1),
                     itemBuilder: (_, i) => i < invites.length ? _invite(invites[i]) : _roomNotice(notice!),
                     separatorBuilder: (_, _) => const Divider(height: 1),
@@ -395,7 +390,7 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
       builder: (context, space) {
         final rail = desktop && space.maxWidth >= 545;
         final full = _full(panel);
-        final floating = !full && rail;
+        final floating = rail && panel == _Panel.chat;
         final bodyWidth = space.maxWidth - (rail ? 58 : 0);
         final sidebarWidth = math.min(bodyWidth, desktop && !full ? (floating ? 390.0 : 366.0) : bodyWidth);
         // Clip the moving edge while keeping the message composer at its final width.
@@ -467,7 +462,13 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
                             onTap: () => _open(null),
                             child: FadeTransition(
                               opacity: _progress,
-                              child: ColoredBox(color: floating ? Colors.black12 : Colors.black45),
+                              child: ColoredBox(
+                                color: rail && panel == _Panel.notifications
+                                    ? Colors.transparent
+                                    : floating
+                                    ? Colors.black12
+                                    : Colors.black45,
+                              ),
                             ),
                           ),
                           Align(alignment: Alignment.topRight, child: side),

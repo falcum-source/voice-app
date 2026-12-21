@@ -67,7 +67,7 @@ class _ComViewState extends State<ComView> {
   ComState? data;
   Object? error;
   String Function(AppLocalizations)? summary;
-  bool busy = false, polling = false;
+  bool busy = false, polling = false, queueEntrance = false;
   int revision = 0, mode = 5;
   DateTime? deadline, joinDeadline, timeout;
   Future<List<ComResult>>? history;
@@ -115,7 +115,8 @@ class _ComViewState extends State<ComView> {
 
   void _apply(ComState next) {
     final old = data;
-    final cue = (_cues[state] ??= ComCues()).change(old?.offer, next);
+    final cue = (_cues[state] ??= ComCues()).change(old, next);
+    queueEntrance = cue == ComCue.searching;
     if (cue != null) Sounds.instance.matchmaking(cue);
     if (cue == ComCue.cancelled) showMessage(context, context.l10n.comReadyCancelled);
     timer.shown = next.offer == null;
@@ -992,7 +993,7 @@ class _ComViewState extends State<ComView> {
 
   Widget _searching(ComState current, ComRank q) {
     final needed = 2 * q.size - q.waiting;
-    return _panel([
+    final panel = _panel([
       Row(
         children: [
           Icon(Icons.radar, color: accent),
@@ -1025,6 +1026,17 @@ class _ComViewState extends State<ComView> {
       const SizedBox(height: 14),
       OutlinedButton(onPressed: busy ? null : () => _act('leave'), child: Text(context.l10n.comLeaveQueue)),
     ], tone: accent);
+    final duration = Motion.time(context, 920);
+    final animate = queueEntrance && duration != Duration.zero;
+    return TweenAnimationBuilder<double>(
+      key: ValueKey(('com-search', q.size)),
+      duration: duration,
+      tween: Tween(begin: animate ? 0 : 1, end: 1),
+      curve: Curves.easeInOutSine,
+      builder: (_, progress, child) =>
+          CustomPaint(foregroundPainter: progress < 1 ? _QueueSweep(progress, accent) : null, child: child),
+      child: MotionIn(onMount: animate, rise: 12, child: panel),
+    );
   }
 
   List<Widget> _game(ComMatch m, VoidCallback matchChat) {
@@ -1237,6 +1249,66 @@ class _ComViewState extends State<ComView> {
       ),
     ],
   );
+}
+
+// One wave from the radar when the queue opens. Keep the meter, timer and
+// leave button live beneath it. No repeating animation while the player waits.
+class _QueueSweep extends CustomPainter {
+  const _QueueSweep(this.progress, this.tone);
+  final double progress;
+  final Color tone;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final bounds = Rect.fromLTWH(0, 0, size.width, size.height - 12);
+    final clip = RRect.fromRectAndRadius(bounds, const Radius.circular(15));
+    const origin = Offset(29, 29);
+    final strength = math.sin(math.pi * progress);
+    final width = (size.width * .3).clamp(124.0, 360.0);
+    final x = (size.width + width) * progress - width * .5;
+    final beam = Rect.fromLTWH(x - width * .8, 0, width, bounds.height);
+    canvas.save();
+    canvas.clipRRect(clip, doAntiAlias: true);
+    canvas.drawRect(
+      bounds,
+      Paint()
+        ..shader = LinearGradient(
+          colors: [
+            tone.withValues(alpha: 0),
+            tone.withValues(alpha: .06 * strength),
+            tone.withValues(alpha: .18 * strength),
+            tone.withValues(alpha: 0),
+          ],
+          stops: const [0, .5, .8, 1],
+          begin: const Alignment(-1, -.16),
+          end: const Alignment(1, .16),
+        ).createShader(beam),
+    );
+    for (final delay in [0.0, .13, .29]) {
+      final t = progress - delay;
+      if (t <= 0) continue;
+      final r = 14.0 + Motion.enter.transform(t) * math.min(bounds.height, size.width * .55);
+      canvas.drawCircle(
+        origin,
+        r,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.5
+          ..color = tone.withValues(alpha: .44 * strength * (1 - t)),
+      );
+    }
+    canvas.drawRRect(
+      clip,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 3
+        ..color = tone.withValues(alpha: strength * .72),
+    );
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_QueueSweep old) => old.progress != progress || old.tone != tone;
 }
 
 class _Countdown extends StatefulWidget {
