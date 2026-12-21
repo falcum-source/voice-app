@@ -15,18 +15,19 @@ import 'theme.dart';
 
 /// Opens the menu on the card saved as [start]; the name to save it by (null for the plain card) once Save is
 /// pressed, or [start] when it's closed some other way or nothing was changed.
-Future<String?> customiseCard(BuildContext context, {required String? start, required Color banner}) async {
+Future<String?> customiseCard(BuildContext context, {required String? start, required Color banner, bool keepScene = false}) async {
   // A colour or frame the menu no longer lists opens on the listed one that looks the same.
   final listed = CardParts.of(start).listed;
   final saved = await showAppDialog<(String?,)>(
     context: context,
-    builder: (_) => _CardCustomiser(start: listed, banner: banner, shopContext: context),
+    builder: (_) => _CardCustomiser(start: listed, banner: banner, shopContext: context, keepScene: keepScene),
   );
   return saved == null || saved.$1 == listed.id ? start : saved.$1;
 }
 
 class _CardCustomiser extends StatefulWidget {
-  const _CardCustomiser({required this.start, required this.banner, required this.shopContext});
+  const _CardCustomiser({required this.start, required this.banner, required this.shopContext, required this.keepScene});
+  final bool keepScene;
   final CardParts start;
   final Color banner;
 
@@ -72,7 +73,7 @@ class _CardCustomiserState extends State<_CardCustomiser> {
               child: SizedBox(
                 height: MediaQuery.sizeOf(context).height < 720 ? 90 : 140,
                 child: FittedBox(
-                  child: _Preview(style: parts.style, banner: widget.banner),
+                  child: _Preview(style: parts.style, banner: widget.banner, keepScene: widget.keepScene),
                 ),
               ),
             ),
@@ -455,7 +456,8 @@ class _CardCustomiserState extends State<_CardCustomiser> {
 
 /// The card as it will look, bigger than the choices.
 class _Preview extends StatelessWidget {
-  const _Preview({required this.style, required this.banner});
+  const _Preview({required this.style, required this.banner, required this.keepScene});
+  final bool keepScene;
   final CardStyle style;
   final Color banner;
 
@@ -478,7 +480,7 @@ class _Preview extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          CardEffectOver(child: Container(height: 48, color: banner)),
+          CardEffectOver(keepScene: keepScene, child: Container(height: 48, color: banner)),
           const SizedBox(height: 14),
           for (final w in [.7, .45])
             Padding(

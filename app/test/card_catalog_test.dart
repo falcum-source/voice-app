@@ -29,7 +29,7 @@ class _Api extends Fake implements Api {
 
   final worn = <String?>[];
   @override
-  Future<ProfileLook> setCardStyle(String? style) async {
+  Future<ProfileLook> setCardStyle(String? style, {bool? keepBannerEffect}) async {
     worn.add(style);
     return ProfileLook(cardStyle: style);
   }

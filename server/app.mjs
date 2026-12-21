@@ -445,9 +445,9 @@ export function createApp({ db, liveKit, comOwnerTagHash = null, securityKey = r
     lookCyclesDue: db.prepare('SELECT id FROM users WHERE look_cycle_minutes IS NOT NULL AND look_cycle_next <= ? LIMIT 200'),
     profileSavesOldestFirst: db.prepare('SELECT id FROM profile_saves WHERE user_id = ? ORDER BY created_at, id'),
     avatarOf: db.prepare('SELECT image FROM avatars WHERE user_id = ?'),
-    profileOf: db.prepare('SELECT id, bio, banner_color, card_style, email, site_admin, app_tester, supporter, developer, badges, created_at FROM users WHERE id = ?'),
+    profileOf: db.prepare('SELECT id, bio, banner_color, card_style, keep_banner_effect, email, site_admin, app_tester, supporter, developer, badges, created_at FROM users WHERE id = ?'),
     setBadges: db.prepare('UPDATE users SET badges = ? WHERE id = ?'),
-    setCardStyle: db.prepare('UPDATE users SET card_style = ? WHERE id = ?'),
+    setCardStyle: db.prepare('UPDATE users SET card_style = ?, keep_banner_effect = COALESCE(?, keep_banner_effect) WHERE id = ?'),
     setProfile: db.prepare('UPDATE users SET bio = ?, banner_color = ? WHERE id = ?'),
     setChannels: db.prepare('UPDATE users SET twitch_channel = ?, youtube_channel = ?, show_channels = ? WHERE id = ?'),
     showsChannels: db.prepare('SELECT show_channels AS on_ FROM users WHERE id = ?'),
@@ -2765,6 +2765,7 @@ export function createApp({ db, liveKit, comOwnerTagHash = null, securityKey = r
       && (!viewer || viewer.id === userId || shop.cardStyleVisibleTo(viewer, row.card_style, userId)) ? row.card_style : null;
     return { ...(row.bio && { bio: row.bio }), ...(row.banner_color != null && { bannerColor: row.banner_color }),
       ...(bannerAt && { banner: bannerAt.toString(36) }), ...(cardStyle && { cardStyle }),
+      ...(row.keep_banner_effect && { keepBannerEffect: true }),
       ...(badges.length && { badges }) };
   }
   // Badges on the profile card: 'admin' for Destinova's admins (the owners and those they made admins; not a server's
@@ -2798,7 +2799,9 @@ export function createApp({ db, liveKit, comOwnerTagHash = null, securityKey = r
     const style = req.body?.style ?? null;
     if (style !== null && !(typeof style === 'string' && /^[a-z0-9_-]{1,64}$/.test(style))) fail(400, 'Unknown card style.');
     if (style !== null && !shop.cardStyleAllowed(req.user, style)) fail(403, 'Get this style in the shop first.');
-    q.setCardStyle.run(style === 'plain' ? null : style, req.user.id);
+    const keep = req.body?.keepBannerEffect;
+    if (keep !== undefined && typeof keep !== 'boolean') fail(400, 'Bad request.');
+    q.setCardStyle.run(style === 'plain' ? null : style, keep === undefined ? null : Number(keep), req.user.id);
     return { profile: profileShape(req.user.id) };
   }));
   app.put('/api/me/profile', auth, limiter(60, 3600e3, req => req.user.id), route(req => {
@@ -2883,7 +2886,7 @@ export function createApp({ db, liveKit, comOwnerTagHash = null, securityKey = r
       else q.dropAvatar.run(user.id);
       if (save.banner) q.putBanner.run(user.id, save.banner, save.banner_type, now());
       else q.dropBanner.run(user.id);
-      if (save.card_style && (style === null || shop.cardStyleAllowed(user, style))) q.setCardStyle.run(style, user.id);
+      if (save.card_style && (style === null || shop.cardStyleAllowed(user, style))) q.setCardStyle.run(style, null, user.id);
       q.setLookCycleLast.run(save.id, user.id);
     });
   }

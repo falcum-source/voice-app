@@ -1582,7 +1582,8 @@ class _CardEffectScope extends InheritedWidget {
 /// over this too, so a banner picture or GIF doesn't hide it. It's drawn right on top of [child] and under whatever
 /// comes after it (the profile picture, which overlaps the banner, stays in front of the flames).
 class CardEffectOver extends StatefulWidget {
-  const CardEffectOver({super.key, required this.child});
+  const CardEffectOver({super.key, required this.child, this.keepScene = false});
+  final bool keepScene;
   final Widget child;
 
   /// How long a full scene (one that fills the top of the card) plays over the banner when the card opens, before it
@@ -1627,9 +1628,8 @@ class _CardEffectOverState extends State<CardEffectOver> with SingleTickerProvid
     final scope = context.dependOnInheritedWidgetOfExactType<_CardEffectScope>();
     final scroll = Scrollable.maybeOf(context)?.position;
     final decor = scope?.decor.$1;
-    // A full scene (the private batches: a sky, a castle, a moon) would hide the banner for good: it plays once,
-    // then fades out. Lighter effects (flames, snow) stay over the banner as before.
-    _play(decor != null && decor.scene ? decor : null, MediaQuery.disableAnimationsOf(context));
+    // Only temporary scenes need a timer. Switching to a permanent scene also cancels a pending fade.
+    _play(!widget.keepScene && decor != null && decor.scene ? decor : null, MediaQuery.disableAnimationsOf(context));
     Widget? over;
     if (scope != null) {
       over = _EffectOver(
@@ -4517,8 +4517,10 @@ class CardStyleSample extends StatelessWidget {
     required this.onTap,
     this.label,
     this.still = false,
+    this.keepScene = false,
   });
   final bool still;
+  final bool keepScene;
   final CardStyle style;
 
   /// Shown under it instead of the style's name.
@@ -4634,7 +4636,7 @@ class CardStyleSample extends StatelessWidget {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          CardEffectOver(child: Container(height: 18, color: banner)),
+                          CardEffectOver(keepScene: keepScene, child: Container(height: 18, color: banner)),
                           const SizedBox(height: 5),
                           Padding(
                             padding: const EdgeInsets.symmetric(horizontal: 8),

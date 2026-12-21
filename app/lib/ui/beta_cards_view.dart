@@ -137,6 +137,7 @@ class CardOnMyProfile extends StatelessWidget {
                       right: 0,
                       height: height,
                       child: CardEffectOver(
+                        keepScene: look?.keepBannerEffect ?? false,
                         child: me == null
                             ? ColoredBox(color: banner)
                             : ProfileBanner(userId: me.id, username: me.username, look: look, height: height),

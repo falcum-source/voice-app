@@ -2089,7 +2089,7 @@ class _ProfileState extends State<_Profile> {
 
   // The saved bio and colour stay as they were; only the banner picture changed.
   ProfileLook _withBanner(String? version) =>
-      ProfileLook(bio: look?.bio ?? '', bannerColor: look?.bannerColor, banner: version, cardStyle: look?.cardStyle);
+      (look ?? const ProfileLook()).withBanner(version);
 
   /// Saves the banner colour straight away (with the bio as it's saved, not as it's being typed).
   Future<void> _setColor(Color? color) async {
@@ -2099,7 +2099,7 @@ class _ProfileState extends State<_Profile> {
     if (value == before.bannerColor) return;
     final tap = ++_colorTaps;
     final api = AppScope.of(context).api;
-    setState(() => look = ProfileLook(bio: before.bio, bannerColor: value, banner: before.banner, cardStyle: before.cardStyle));
+    setState(() => look = before.withBioAndColor(before.bio, value));
     try {
       await _inTurn(() async {
         if (tap != _colorTaps) return; // tapped again since: that tap saves its colour
@@ -2107,12 +2107,12 @@ class _ProfileState extends State<_Profile> {
         _remember(saved);
         _savedColor = saved.bannerColor;
         if (mounted && tap == _colorTaps) {
-          setState(() => look = ProfileLook(bio: saved.bio, bannerColor: saved.bannerColor, banner: look?.banner, cardStyle: look?.cardStyle));
+          setState(() => look = (look ?? before).withBioAndColor(saved.bio, saved.bannerColor));
         }
       });
     } catch (e) {
       if (mounted && tap == _colorTaps) {
-        setState(() => look = ProfileLook(bio: (look ?? before).bio, bannerColor: _savedColor, banner: look?.banner, cardStyle: look?.cardStyle));
+        setState(() => look = (look ?? before).withBioAndColor((look ?? before).bio, _savedColor));
         showError(context, e);
       }
     }
@@ -2122,26 +2122,34 @@ class _ProfileState extends State<_Profile> {
   Future<void> _customiseCard(String name) async {
     final current = look;
     if (current == null) return;
-    final picked = await customiseCard(context, start: current.cardStyle, banner: ProfileBanner.colorOf(name, current));
+    final picked = await customiseCard(
+      context,
+      start: current.cardStyle,
+      banner: ProfileBanner.colorOf(name, current),
+      keepScene: current.keepBannerEffect,
+    );
     if (mounted) await _setCardStyle(picked);
   }
 
   /// Saves the card's style (by name; null for plain) straight away; puts the old one back if that fails.
-  Future<void> _setCardStyle(String? value) async {
+  Future<void> _setCardStyle(String? value, {bool? keepBannerEffect}) async {
     final before = look;
     if (before == null) return;
-    if (value == before.cardStyle) return;
+    final keep = keepBannerEffect ?? before.keepBannerEffect;
+    if (value == before.cardStyle && keep == before.keepBannerEffect) return;
     final api = AppScope.of(context).api;
-    ProfileLook styled(ProfileLook l, String? s) =>
-        ProfileLook(bio: l.bio, bannerColor: l.bannerColor, banner: l.banner, cardStyle: s);
-    setState(() => look = styled(before, value));
+    ProfileLook styled(ProfileLook l, String? s, bool persistent) =>
+        ProfileLook(bio: l.bio, bannerColor: l.bannerColor, banner: l.banner, cardStyle: s, keepBannerEffect: persistent);
+    setState(() => look = styled(before, value, keep));
     try {
-      final saved = await _inTurn(() => api.setCardStyle(value));
+      final saved = await _inTurn(() => api.setCardStyle(value, keepBannerEffect: keep));
       _remember(saved);
-      if (mounted && look?.cardStyle == value) setState(() => look = styled(look!, saved.cardStyle));
+      if (mounted && look?.cardStyle == value && look?.keepBannerEffect == keep) {
+        setState(() => look = styled(look!, saved.cardStyle, saved.keepBannerEffect));
+      }
     } catch (e) {
-      if (mounted) {
-        setState(() => look = styled(look ?? before, before.cardStyle));
+      if (mounted && look?.cardStyle == value && look?.keepBannerEffect == keep) {
+        setState(() => look = styled(look!, before.cardStyle, before.keepBannerEffect));
         showError(context, e);
       }
     }
@@ -2178,7 +2186,7 @@ class _ProfileState extends State<_Profile> {
         final saved = await api.setProfile(bio: text, bannerColor: (look ?? before).bannerColor);
         _remember(saved);
         _savedColor = saved.bannerColor;
-        if (mounted) setState(() => look = ProfileLook(bio: saved.bio, bannerColor: look?.bannerColor, banner: look?.banner, cardStyle: look?.cardStyle));
+        if (mounted) setState(() => look = (look ?? before).withBioAndColor(saved.bio, look?.bannerColor));
         return saved;
       });
       if (!mounted) return;
@@ -2327,6 +2335,7 @@ class _ProfileState extends State<_Profile> {
                       bannerColor: before?.bannerColor,
                       banner: now.banner,
                       cardStyle: now.cardStyle,
+                      keepBannerEffect: now.keepBannerEffect,
                     ),
                   );
                 },
@@ -2347,6 +2356,7 @@ class _ProfileState extends State<_Profile> {
                   CardStyleSample(
                     style: cardStyleOf(look.cardStyle),
                     label: 'Your card',
+                    keepScene: look.keepBannerEffect,
                     banner: ProfileBanner.colorOf(name, look),
                     selected: false,
                     onTap: () => _customiseCard(name),
@@ -2358,6 +2368,14 @@ class _ProfileState extends State<_Profile> {
                   ),
                 ],
               ),
+              if (cardStyleOf(look.cardStyle).decor.scene)
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(context.l10n.keepBannerEffect),
+                  subtitle: Text(context.l10n.keepBannerEffectHint),
+                  value: look.keepBannerEffect,
+                  onChanged: (on) => _setCardStyle(look.cardStyle, keepBannerEffect: on),
+                ),
               // Beta testers: their free cards (nothing for anyone else).
               const BetaCardsBanner(padding: EdgeInsets.only(top: 10)),
               const SizedBox(height: 24),
@@ -2466,7 +2484,10 @@ class _ProfileState extends State<_Profile> {
             height: bannerHeight + 40,
             child: Stack(
               children: [
-                CardEffectOver(child: ProfileBanner(userId: userId, username: name, look: look, height: bannerHeight)),
+                CardEffectOver(
+                  keepScene: look?.keepBannerEffect ?? false,
+                  child: ProfileBanner(userId: userId, username: name, look: look, height: bannerHeight),
+                ),
                 Positioned(
                   left: 14,
                   top: bannerHeight - 44,

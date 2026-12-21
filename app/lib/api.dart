@@ -3158,8 +3158,11 @@ class Api {
   /// is now (with the new banner's version).
   Future<ProfileLook> setBanner(Uint8List bytes, String type) async =>
       _lookFrom(await _bytes('PUT', '/api/me/banner', body: bytes, type: type, timeout: const Duration(seconds: 90)));
-  Future<ProfileLook> setCardStyle(String? style) async => ProfileLook.fromJson(
-    (await _send('PUT', '/api/me/card-style', {'style': style}))['profile'] as Map<String, dynamic>,
+  Future<ProfileLook> setCardStyle(String? style, {bool? keepBannerEffect}) async => ProfileLook.fromJson(
+    (await _send('PUT', '/api/me/card-style', {
+      'style': style,
+      'keepBannerEffect': ?keepBannerEffect,
+    }))['profile'] as Map<String, dynamic>,
   );
   Future<ProfileLook> removeBanner() async => _lookFrom(await _bytes('DELETE', '/api/me/banner'));
 
@@ -5230,17 +5233,36 @@ class ShopInfo {
 
 /// How someone's profile card looks: their bio, banner colour, and banner picture (its version; null without one).
 class ProfileLook {
-  const ProfileLook({this.bio = '', this.bannerColor, this.banner, this.cardStyle});
+  const ProfileLook({this.bio = '', this.bannerColor, this.banner, this.cardStyle, this.keepBannerEffect = false});
   final String bio;
   final int? bannerColor;
   final String? banner;
 
   /// The card's style by name (see cardStyles); null for the plain one.
   final String? cardStyle;
+  final bool keepBannerEffect;
+
+  ProfileLook withBioAndColor(String text, int? color) => ProfileLook(
+    bio: text,
+    bannerColor: color,
+    banner: banner,
+    cardStyle: cardStyle,
+    keepBannerEffect: keepBannerEffect,
+  );
+
+  ProfileLook withBanner(String? version) => ProfileLook(
+    bio: bio,
+    bannerColor: bannerColor,
+    banner: version,
+    cardStyle: cardStyle,
+    keepBannerEffect: keepBannerEffect,
+  );
+
   factory ProfileLook.fromJson(Map<String, dynamic> json) => ProfileLook(
     bio: json['bio'] as String? ?? '',
     bannerColor: (json['bannerColor'] as num?)?.toInt(),
     banner: json['banner'] as String?,
+    keepBannerEffect: json['keepBannerEffect'] == true,
     cardStyle: json['cardStyle'] as String?,
   );
 }

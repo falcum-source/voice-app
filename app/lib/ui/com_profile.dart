@@ -479,6 +479,7 @@ class _IdentityState extends State<_Identity> {
                       child: Stack(
                         children: [
                           CardEffectOver(
+                            keepScene: look?.keepBannerEffect ?? false,
                             child: ProfileBanner(userId: user.id, username: user.username, look: look, height: height),
                           ),
                           Positioned(

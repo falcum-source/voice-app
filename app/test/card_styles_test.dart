@@ -439,7 +439,7 @@ void main() {
     expect(CardDecor.gpt1ThornOath.scene, isTrue);
     expect(CardDecor.fire.scene, isFalse);
     final key = GlobalKey();
-    await tester.pumpWidget(
+    Future<void> showCard({bool keep = false}) => tester.pumpWidget(
       MaterialApp(
         home: Center(
           child: RepaintBoundary(
@@ -452,7 +452,7 @@ void main() {
                 banner: const Color(0xFF336699),
                 blur: false,
                 child: Stack(
-                  children: [CardEffectOver(child: Container(height: 150, color: const Color(0xFF336699)))],
+                  children: [CardEffectOver(keepScene: keep, child: Container(height: 150, color: const Color(0xFF336699)))],
                 ),
               ),
             ),
@@ -460,6 +460,7 @@ void main() {
         ),
       ),
     );
+    await showCard();
     Future<List<int>> banner() async {
       final boundary = key.currentContext!.findRenderObject() as RenderRepaintBoundary;
       final pixels = await tester.runAsync(() async {
@@ -483,6 +484,18 @@ void main() {
     await tester.pump(CardEffectOver.sceneFade ~/ 2 + const Duration(milliseconds: 100));
     expect(overlay, findsNothing);
     expect(await banner(), [0x33, 0x66, 0x99], reason: 'then the banner shows');
+
+    await showCard(keep: true);
+    await tester.pump(CardEffectOver.sceneShown);
+    await tester.pump(CardEffectOver.sceneFade);
+    expect(overlay, findsNothing);
+    expect(await banner(), isNot([0x33, 0x66, 0x99]), reason: 'the scene stays visible when pinned');
+
+    await showCard();
+    expect(overlay, findsOneWidget);
+    await tester.pump(CardEffectOver.sceneShown);
+    await tester.pump(CardEffectOver.sceneFade);
+    expect(await banner(), [0x33, 0x66, 0x99]);
   });
 
   testWidgets('continuous effects and frames advance on consecutive 60 Hz ticks', (tester) async {

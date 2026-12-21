@@ -388,6 +388,7 @@ class _PlayerCardState extends State<_PlayerCard> {
                   child: Stack(
                     children: [
                       CardEffectOver(
+                        keepScene: look?.keepBannerEffect ?? false,
                         child: ProfileBanner(userId: person.id, username: person.username, look: look, height: header),
                       ),
                       Positioned(

@@ -30,7 +30,8 @@ class ProfileCards {
         old.bio == look.bio &&
         old.banner == look.banner &&
         old.bannerColor == look.bannerColor &&
-        old.cardStyle == look.cardStyle) {
+        old.cardStyle == look.cardStyle &&
+        old.keepBannerEffect == look.keepBannerEffect) {
       return;
     }
     myLook = look;

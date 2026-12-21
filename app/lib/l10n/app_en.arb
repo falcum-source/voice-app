@@ -1,5 +1,9 @@
 {
   "@@locale": "en",
+  "keepBannerEffect": "Keep banner effect visible",
+  "@keepBannerEffect": { "x-pendingTranslation": true },
+  "keepBannerEffectHint": "Turn off to let the effect fade and reveal your banner after a few seconds.",
+  "@keepBannerEffectHint": { "x-pendingTranslation": true },
   "language": "Language",
   "deviceLanguage": "Use device language",
   "settings": "Settings",

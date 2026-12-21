@@ -800,7 +800,10 @@ class _ProfileCardState extends State<_ProfileCard> {
               height: bannerHeight + 52,
               child: Stack(
                 children: [
-                  CardEffectOver(child: ProfileBanner(userId: person.id, username: person.username, look: look, height: bannerHeight)),
+                  CardEffectOver(
+                    keepScene: look?.keepBannerEffect ?? false,
+                    child: ProfileBanner(userId: person.id, username: person.username, look: look, height: bannerHeight),
+                  ),
                   Positioned(
                     left: 18,
                     top: bannerHeight - 46,
