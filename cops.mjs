@@ -84,8 +84,10 @@ export function createCops({ apiKey = null, fetchImpl = fetch, now = Date.now, l
     if (!server || server.until <= now()) {
       const online = Object.entries(await hosted('status/servers'))
         .filter(([id, s]) => /^\d+$/.test(id) && s.status === 'online');
-      const pick = online.find(([, s]) => /^(eu|europe)/i.test(s.name)) ?? online[0];
-      if (!pick) throw new Error('No available server');
+      // Public status names carry the location (e.g. EU-DE-1). The first
+      // European host can be in France. Do not silently relocate the room.
+      const pick = online.find(([, s]) => /(?:^|[^a-z])(?:de|eu-?de|germany|deutschland|frankfurt)(?:$|[^a-z])/i.test(s.name));
+      if (!pick) throw new Error('No German server online');
       server = { id: Number(pick[0]), until: now() + 60_000 };
     }
     const { autohost } = await hosted('autohost/create', {
