@@ -18,12 +18,17 @@ $thirdParty = Join-Path $root 'third_party'
 $work = Join-Path $env:RUNNER_TEMP 'webrtc-h264'
 Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
 New-Item -ItemType Directory $work | Out-Null
-gh release download $tag -R $env:GITHUB_REPOSITORY -p $zipName -p "$zipName.shasum" -D $work 2>$null
-if ($env:WEBRTC_TAG -and ($LASTEXITCODE -ne 0 -or -not (Test-Path (Join-Path $work $zipName)))) {
-  throw "No WebRTC library in the release $tag (build it first with libwebrtc.yml)"
+# A transient GitHub error should not silently switch a test build
+# to software encoding. Retry the download, never a checksum failure.
+for ($attempt = 1; $attempt -le 3; $attempt++) {
+  gh release download $tag -R $env:GITHUB_REPOSITORY -p $zipName -p "$zipName.shasum" -D $work --clobber 2>$null
+  $downloaded = $LASTEXITCODE -eq 0 -and (Test-Path "$work/$zipName") -and (Test-Path "$work/$zipName.shasum")
+  if ($downloaded) { break }
+  if ($attempt -lt 3) { Start-Sleep -Seconds (2 * $attempt) }
 }
-if ($LASTEXITCODE -ne 0 -or -not (Test-Path (Join-Path $work $zipName))) {
-  Write-Host "No $tag library yet: keeping flutter_webrtc's stock libwebrtc (H.264 on the processor)."
+if (-not $downloaded) {
+  if ($env:WEBRTC_TAG) { throw "No WebRTC library in the release $tag (build it first with libwebrtc.yml)" }
+  Write-Warning "Could not download $tag after 3 attempts. Keeping flutter_webrtc's stock libwebrtc (H.264 on the processor)."
   $global:LASTEXITCODE = 0
   exit 0
 }

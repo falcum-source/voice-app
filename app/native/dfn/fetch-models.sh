@@ -8,7 +8,7 @@ out="${1:?Usage: fetch-models.sh <folder>}"
 commit=7b14b895fe7fc42cab72b4a4c1e49c982bd6404b # as build-ios.sh and build-apps.sh
 mkdir -p "$out"
 for model in DeepFilterNet3_onnx.tar.gz DeepFilterNet3_ll_onnx.tar.gz; do
-  curl -sSfL --retry 3 -o "$out/$model" "https://raw.githubusercontent.com/Rikorose/DeepFilterNet/$commit/models/$model"
+  curl -sSfL --connect-timeout 15 --max-time 120 --retry 3 --retry-connrefused -o "$out/$model" "https://raw.githubusercontent.com/Rikorose/DeepFilterNet/$commit/models/$model"
 done
 cd "$out"
 sha256sum -c - <<SUMS
