@@ -93,6 +93,31 @@ class _Dm extends Fake implements ChannelChat {
 }
 
 void main() {
+  testWidgets('Accessibility keeps the two Critical Ops commands independent and per account', (tester) async {
+    final (state, context) = await _app(tester);
+    addTearDown(state.dispose);
+    unawaited(Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const AccessibilitySettings())));
+    await _frames(tester, 14);
+    expect(find.byType(AppSwitchTile), findsNWidgets(2));
+    expect(state.copsEnabled('search'), isFalse);
+    expect(state.copsEnabled('crosshair'), isFalse);
+
+    await tester.tap(find.text('/search'));
+    await _frames(tester);
+    expect(state.copsEnabled('search'), isTrue);
+    expect(state.copsEnabled('crosshair'), isFalse);
+    await tester.tap(find.text('/crosshair'));
+    await _frames(tester);
+    expect(state.copsEnabled('crosshair'), isTrue);
+
+    state.user = User('other', 'other#0001');
+    expect(state.copsEnabled('search'), isFalse);
+    expect(state.copsEnabled('crosshair'), isFalse);
+    state.user = User('me', 'me#0001');
+    expect(state.copsEnabled('search'), isTrue);
+    expect(state.copsEnabled('crosshair'), isTrue);
+  });
+
   testWidgets('two thumbs open search without live blur on Android', (tester) async {
     final (state, context) = await _app(tester);
     tester.view.physicalSize = const Size(400, 840);

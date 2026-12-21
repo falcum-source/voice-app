@@ -3,7 +3,6 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
-import '../features.dart';
 import '../state.dart';
 import 'theme.dart';
 
@@ -24,6 +23,7 @@ class _CopsDialog extends StatefulWidget {
 
 class _CopsDialogState extends State<_CopsDialog> {
   late final Future<CopsPlayer> player = widget.state.api.copsPlayer(widget.name);
+
   @override
   Widget build(BuildContext context) => AlertDialog(
     title: Row(
@@ -38,98 +38,19 @@ class _CopsDialogState extends State<_CopsDialog> {
       child: FutureBuilder<CopsPlayer>(
         future: player,
         builder: (context, snapshot) {
+          if (snapshot.hasError) {
+            return Text(snapshot.error.toString(), style: const TextStyle(color: mutedText));
+          }
           final p = snapshot.data;
-          if (p == null && !snapshot.hasError) {
+          if (p == null) {
             return const SizedBox(height: 120, child: Center(child: CircularProgressIndicator()));
           }
-          return Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (p != null)
-                Flexible(child: _Profile(p))
-              else
-                Text(snapshot.error.toString(), style: const TextStyle(color: mutedText)),
-              ValueListenableBuilder(
-                valueListenable: Features.keys,
-                builder: (context, _, _) => widget.state.rankedVoiceEnabled
-                    ? TextButton.icon(
-                        onPressed: () async {
-                          final joined = await showRankedVoiceTest(context, widget.state, player: p?.name);
-                          if (joined && context.mounted) Navigator.pop(context);
-                        },
-                        icon: const Icon(Icons.headset_mic_outlined),
-                        label: const Text('Ranked voice test'),
-                      )
-                    : const SizedBox.shrink(),
-              ),
-            ],
-          );
+          return _Profile(p);
         },
       ),
     ),
-    actions: [
-      TextButton(onPressed: () => Navigator.pop(context), child: const Text('Close')),
-    ],
+    actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Close'))],
   );
-}
-
-/// Checking a public profile never consents to voice or identifies a teammate.
-Future<bool> showRankedVoiceTest(BuildContext context, AppState state, {String? player}) async {
-  if (!state.rankedVoiceEnabled) return false;
-  final user = state.user?.id;
-  final check = player == null ? null : state.api.rankedCheck(player);
-  final join = await showAppDialog<bool>(
-    context: context,
-    builder: (context) => AlertDialog(
-      title: const Text('Simulated match · real voice'),
-      content: SizedBox(
-        width: 380,
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (check != null) ...[
-                FutureBuilder<String>(
-                  future: check,
-                  builder: (context, result) => Text(
-                    result.connectionState != ConnectionState.done
-                        ? 'Checking Critical Ops…'
-                        : switch (result.data) {
-                            'finished' => 'The API returned only completed ranked matches for this player.',
-                            'none' => 'The API returned no ranked matches for this player.',
-                            'unknown' => 'A live team couldn’t be confirmed.',
-                            _ => 'Couldn’t check match history. Try again in a minute.',
-                          },
-                    style: const TextStyle(color: mutedText),
-                  ),
-                ),
-                const Divider(height: 32),
-              ],
-              const Text('This test can’t detect a live ranked game. Your mic stays off while you wait. '
-                  'After at least 10 seconds you may automatically talk with up to four other testers, including strangers.'),
-              const SizedBox(height: 12),
-              const Text('After 90 seconds you’ll return to standby for at least 30 seconds. '
-                  'Rounds repeat until you leave.'),
-            ],
-          ),
-        ),
-      ),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
-        FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Join simulated match')),
-      ],
-    ),
-  );
-  if (join != true || !context.mounted || state.user?.id != user || !state.rankedVoiceEnabled) return false;
-  try {
-    await state.voice.joinRankedTest(state.api, gameAudio: state.gameAudio);
-    return state.voice.rankedWaiting || state.voice.rankedTest;
-  } catch (e) {
-    if (context.mounted) showError(context, e);
-    return false;
-  }
 }
 
 class _Profile extends StatelessWidget {
@@ -214,7 +135,7 @@ class _Line extends StatelessWidget {
         Expanded(
           child: Text(label, style: const TextStyle(color: mutedText)),
         ),
-        Expanded(flex: 2, child: Text(value, textAlign: TextAlign.end)),
+        Text(value),
       ],
     ),
   );

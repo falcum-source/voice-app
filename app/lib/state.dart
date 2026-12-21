@@ -74,7 +74,6 @@ class AppState extends ChangeNotifier {
       if (signedIn && !starting) _refreshAfterResume();
     }, onError: (Object _) {});
     Features.keys.addListener(_thankBetaTester);
-    Features.keys.addListener(_checkRankedAccess);
     api.onServerUpdating = serverUpdate.started;
     api.onSignedOut = () {
       signInNote = 'Your session expired. Sign in again to continue.';
@@ -134,7 +133,7 @@ class AppState extends ChangeNotifier {
     // The soundboard of the server voice room you're in plays while you're connected (not in DM calls), not when deafened.
     Sounds.instance.inCall = () => voice.connected || voice.connecting;
     voice.addListener(() {
-      roomSounds.follow(voice.connected && !voice.dmCall && !voice.rankedTest ? voice.roomId : null);
+      roomSounds.follow(voice.connected && !voice.dmCall ? voice.roomId : null);
       roomSounds.deafened = voice.deafened;
       // Each call starts with its panel at the standard size: a height dragged in one call isn't kept for the next.
       final call = voice.dmCall && (voice.connected || voice.connecting) ? voice.roomId : null;
@@ -564,7 +563,7 @@ class AppState extends ChangeNotifier {
       });
 
   Future<void> _leaveVoiceBeforeExit() async {
-    if (!voice.connected && !voice.connecting && !voice.rankedWaiting) return;
+    if (!voice.connected && !voice.connecting) return;
     try {
       await voice.leave().timeout(const Duration(seconds: 2));
     } catch (_) {}
@@ -1032,7 +1031,7 @@ class AppState extends ChangeNotifier {
   bool showFriends = false;
   bool gameAudio = true;
 
-  // Local to this account and device. An opt-in never starts a call on its own.
+  // Critical Ops command preferences are local to this account and device.
   String? _copsOwner;
   Set<String> _copsOptions = const {};
   bool copsEnabled(String key) {
@@ -1053,14 +1052,7 @@ class AppState extends ChangeNotifier {
       _copsOptions.remove(key);
     }
     unawaited(_prefs.setStringList('criticalOps.$_copsOwner', _copsOptions.toList()));
-    _checkRankedAccess();
     notifyListeners();
-  }
-
-  bool get rankedVoiceEnabled => Features.on('cops-ranked-voice-test') && copsEnabled('voice');
-
-  void _checkRankedAccess() {
-    if ((voice.rankedTest || voice.rankedWaiting) && !rankedVoiceEnabled) unawaited(voice.leave());
   }
 
   /// Asks "Join …?" before joining a voice room. Turned off by "Don't ask again" there, or in Voice & audio settings.
@@ -1410,8 +1402,6 @@ class AppState extends ChangeNotifier {
     windowActive.removeListener(_backInFront);
     unawaited(_networks?.cancel());
     Features.keys.removeListener(_thankBetaTester);
-    Features.keys.removeListener(_checkRankedAccess);
-    if (voice.rankedWaiting || voice.rankedTest) unawaited(voice.leave());
     MemoryTrim.trimRequests.removeListener(_trimInactive);
     live.stop();
     serverUpdate.dispose();

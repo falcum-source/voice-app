@@ -25,7 +25,6 @@ import { createLinks } from './links.mjs';
 import { createGifs } from './gifs.mjs';
 import { createTranslate } from './translate.mjs';
 import { createCops } from './cops.mjs';
-import { rankedVoiceRoutes } from './ranked-voice.mjs';
 import { channelUrl, createLiveChannels, twitchChannel, youtubeChannel } from './live-channels.mjs';
 import { createSpotify } from './spotify.mjs';
 import { fetchRoleIcon, fetchTemplate, planImport, templateCode } from './discord-import.mjs';
@@ -47,7 +46,7 @@ import { createSizeAlerts } from './size-alerts.mjs';
 import { aloneWatch } from './alone.mjs';
 import { togetherWatch } from './together.mjs';
 import { createShop, createShopLaunch, BETA_FEATURE } from './shop.mjs';
-import { createFeatures, FEATURES, RANKED_VOICE, STRIPE_CHECKOUT } from './features.mjs';
+import { createFeatures, FEATURES, STRIPE_CHECKOUT } from './features.mjs';
 import { createReleases } from './releases.mjs';
 import { createGrowth } from './growth.mjs';
 import { createGameActivity } from './game-activity.mjs';
@@ -1239,8 +1238,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
   // Feature switches (see features.mjs): new features for the owners, admins and chosen people until an owner turns
   // them on for everyone. The app review accounts only get the ones on for everyone.
   const features = createFeatures({ db, now, fail, isAdmin: moderation.isAdmin, isOwner: moderation.isOwner,
-    isReviewer, userByName: input => userByName(db, fail, input),
-    features: featureList.filter(f => accountsFrom || f.key !== RANKED_VOICE), transaction,
+    isReviewer, userByName: input => userByName(db, fail, input), features: featureList, transaction,
     releaseReady: user => {
       // Require a public release record, never a test build. The owner confirms external store availability.
       const platforms = releases.state(user).platforms;
@@ -5765,12 +5763,6 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
   translator.routes(app, { auth, route, fail, limit: [limiter(30, 60e3, req => req.user.id), limiter(600, 60e3, () => 'all')] });
   // ---------- /search: Critical Ops players (see cops.mjs) ----------
   cops.routes(app, { auth, route, fail, limit: [limiter(10, 60e3, req => req.user.id), limiter(50, 60e3, () => 'all')] });
-  if (accountsFrom) rankedVoiceRoutes(app, { auth, route, fail, limiter, features, hidesFrom, liveKit, cops, deviceId, now,
-    activeUser: (id, hash) => {
-      if (q.session.get(hash, sessionCutoff())?.user_id !== id) return null;
-      const user = q.userById.get(id);
-      return user && !user.delete_at && !moderation.suspension(user) ? user : null;
-    } });
 
   // ---------- Favourite GIFs, in folders you name ----------
   // Up to 500 GIFs (their links: GIPHY's files as the picker sends them, or any GIF link sent in a chat), each in one

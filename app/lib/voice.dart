@@ -21,7 +21,6 @@ import 'package:flutter_webrtc/flutter_webrtc.dart'
         getRtpReceiverCapabilities,
         getRtpSenderCapabilities,
         navigator;
-import 'package:http/http.dart' as http;
 import 'package:livekit_client/livekit_client.dart';
 // The iPhone's screen sharing (the system's "Start Broadcast"); not exported by the package.
 // ignore: implementation_imports
@@ -1083,13 +1082,13 @@ class VoiceController extends ChangeNotifier {
   }
 
   /// Whether your microphone is going out right now: unmuted, not deafened, and (in push to talk) the key held.
-  bool get sending => micLive && (!pushToTalk || _talkHeld);
+  bool get sending => micOn && !deafened && (!pushToTalk || _talkHeld) && !serverMuted;
 
   /// Muted in this server by a moderator (/mute): you can listen, but your microphone can't go out until it ends.
   bool serverMuted = false;
 
   /// Whether your microphone is on as the buttons show it: not muted by you, nor deafened, nor muted by a moderator.
-  bool get micLive => micOn && !deafened && !serverMuted && !rankedWaiting && !_rankedAlone;
+  bool get micLive => micOn && !deafened && !serverMuted;
 
   Future<void> _loadPushToTalk() async {
     try {
@@ -1262,13 +1261,6 @@ class VoiceController extends ChangeNotifier {
     _announce(local);
     final want = sending;
     try {
-      if (_rankedAlone) {
-        if (local.getTrackPublicationBySource(TrackSource.microphone) != null) {
-          await closeMicrophone(local, stopped: _micStopped);
-          _micStopped = true;
-        }
-        return;
-      }
       if (serverMuted) {
         // LiveKit has taken the microphone off already; stop recording too. Nothing may be published meanwhile.
         await closeMicrophone(local, stopped: _micStopped);
@@ -1789,25 +1781,10 @@ class VoiceController extends ChangeNotifier {
   // the time alone ran on while people were talking and they were taken out (ticket #10).
   bool get _alone {
     final room = _room;
-    return room != null && !dmCall && !rankedTest && !reconnecting && room.remoteParticipants.isEmpty;
+    return room != null && !dmCall && !reconnecting && room.remoteParticipants.isEmpty;
   }
 
-  bool get _rankedAlone => rankedTest && _room?.remoteParticipants.isEmpty == true;
-
-  void _checkAlone({bool peerLeft = false}) {
-    // Don't capture while the second client is connecting. A real peer leaving
-    // needs very little grace. Returning to standby tears down the entire call.
-    if (_rankedAlone && !reconnecting) {
-      if (peerLeft) unawaited(_applyMic());
-      _rankedEmpty ??= Timer(Duration(seconds: peerLeft ? 1 : 8), () {
-        _rankedEmpty = null;
-        if (_rankedAlone && !reconnecting) _onRankedEmpty?.call();
-      });
-    } else if (_rankedEmpty != null) {
-      _rankedEmpty?.cancel();
-      _rankedEmpty = null;
-      if (rankedTest && !reconnecting) unawaited(_applyMic());
-    }
+  void _checkAlone() {
     if (!_alone) {
       _stopAloneTimer();
     } else {
@@ -2182,7 +2159,7 @@ class VoiceController extends ChangeNotifier {
           .catchError((Object e) => debugPrint('Voice state: $e')),
     );
     final id = roomId;
-    if (id != null && !rankedTest && !again && micChanged) onAnnounce?.call(id, micOff: micOff, deafened: deafened);
+    if (id != null && !again && micChanged) onAnnounce?.call(id, micOff: micOff, deafened: deafened);
   }
 
   /// Tells the room whose screens you watch now (see [_announce]).
@@ -2682,7 +2659,6 @@ class VoiceController extends ChangeNotifier {
   /// Turns your camera on or off. Gives the reason when it couldn't be turned on (not allowed, no camera, muted by
   /// a moderator), to show to you.
   Future<String?> setCamera(bool on) async {
-    if (on && rankedTest) return 'This test call is voice only.';
     final local = _room?.localParticipant;
     if (local == null || _cameraBusy) return null;
     // A moderator's mute takes away publishing altogether (LiveKit's canPublish), so the camera is blocked too:
@@ -3828,7 +3804,6 @@ class VoiceController extends ChangeNotifier {
     bool? withSound,
     bool fresh = false,
   }) async {
-    if (on && rankedTest) return;
     final local = _room?.localParticipant;
     if (local == null) return;
     if (_iPhone) {
@@ -4243,10 +4218,10 @@ class VoiceController extends ChangeNotifier {
   // Start the plugins while the join dialog is open. The model and the
   // microphone wait for a confirmed join with capture enabled.
   Future<void> prepareWindowsAudio() async {
-    if (!Desktop.available || connected || connecting || rankedWaiting || (VoiceLibrary.loaded && _playsRead != null)) return;
+    if (!Desktop.available || connected || connecting || (VoiceLibrary.loaded && _playsRead != null)) return;
     try {
       await VoiceLibrary.load();
-      if (connected || connecting || rankedWaiting || !windowActive.value) return;
+      if (connected || connecting || !windowActive.value) return;
       await Future.wait([
         _readPlays(),
         Desktop.dontDuckOtherSounds(),
@@ -4260,9 +4235,8 @@ class VoiceController extends ChangeNotifier {
   /// Gets the open group's rooms ready to join: fetches their voice passes and starts connecting to the voice
   /// service, so a click on a room only has to finish the last step.
   Future<void> warmUp(Api api, Iterable<String> roomIds) async {
-    if (_endRanked != null) return;
     final session = (api.baseUrl, api.token, api.device);
-    bool changed() => _endRanked != null || session != (api.baseUrl, api.token, api.device);
+    bool changed() => session != (api.baseUrl, api.token, api.device);
     final pass = await _passes.warm(api, roomIds);
     if (changed() || pass == null || connected || connecting) return;
     if (_canReusePrepared) return;
@@ -4374,116 +4348,6 @@ class VoiceController extends ChangeNotifier {
 
   /// True while the call is a DM's or group chat's (then [roomId] and [groupId] are the conversation's id).
   bool dmCall = false;
-
-  // Test rooms have their own namespace and don't participate in server voice
-  // presence, DM ringing, soundboards or the five-minute idle timeout.
-  bool get rankedTest => roomId?.startsWith('cops_') == true;
-  bool get rankedWaiting => _endRanked != null && !connected && !connecting;
-  Timer? _rankedEmpty;
-  void Function()? _endRanked, _onRankedEmpty;
-
-  Future<void> joinRankedTest(Api api, {required bool gameAudio}) async {
-    if (connected || connecting || _endRanked != null) throw ApiException(409, 'Leave your current call first.');
-    final session = (api.baseUrl, api.token, api.device);
-    bool signedIn() => session == (api.baseUrl, api.token, api.device);
-    _discardPrepared();
-    error = null;
-    String? id;
-    http.Client? client;
-    void finish() {
-      client?.close();
-      client = null;
-      _onRankedEmpty = null;
-      if (id != null && signedIn()) unawaited(api.leaveRankedTest(id).catchError((Object _) {}));
-    }
-
-    _endRanked = finish;
-    notifyListeners();
-    try {
-      final start = await api.startRankedTest();
-      id = start.id;
-      if (start.room.isNotEmpty) throw ApiException(409, 'This server needs an update to support standby.');
-    } catch (_) {
-      if (_endRanked != finish) return;
-      await leave();
-      rethrow;
-    }
-    final queue = id;
-    if (_endRanked != finish || !signedIn()) {
-      if (_endRanked == finish) await leave();
-      if (signedIn()) unawaited(api.leaveRankedTest(queue).catchError((Object _) {}));
-      return;
-    }
-
-    // Only an automatic move preserves the queue. Both join and leave clear
-    // the old room synchronously, before awaiting any platform work.
-    Future<void> move(RankedVoicePass? next) async {
-      final pass = next?.pass;
-      if (pass == null && rankedWaiting) return;
-      _endRanked = null;
-      var firstPass = true;
-      final moving = pass == null ? leave() : join(
-        api,
-        groupId: 'cops_test',
-        roomId: next!.room,
-        roomName: pass.roomName,
-        gameAudio: gameAudio,
-        loadPass: () async {
-          if (firstPass) {
-            firstPass = false;
-            return pass;
-          }
-          final fresh = await api.pollRankedTest(queue, null);
-          if (fresh?.room != next.room) throw ApiException(410, 'The voice test changed rooms.');
-          return fresh!.pass!;
-        },
-      );
-      _endRanked = finish;
-      if (pass == null) notifyListeners();
-      await moving;
-    }
-
-    // One long request per change or server heartbeat. Cancellation also
-    // invalidates a late response from a previous room or account.
-    Future<void> watch(String room, {bool empty = false}) async {
-      client?.close();
-      final connection = client = http.Client();
-      bool current() {
-        if (client != connection) return false;
-        if (signedIn()) return true;
-        unawaited(leave());
-        return false;
-      }
-      if (empty) await move(null);
-      var failures = 0;
-      while (current()) {
-        try {
-          final sent = DateTime.now();
-          final next = await api.pollRankedTest(queue, room, empty: empty, client: connection);
-          if (!current()) return;
-          failures = 0;
-          empty = false;
-          if (next != null) {
-            room = next.room;
-            await move(next);
-          } else if (DateTime.now().difference(sent).inSeconds < 2) {
-            // A proxy returning immediately must never create a tight loop.
-            await Future<void>.delayed(const Duration(seconds: 5));
-          }
-        } catch (e) {
-          if (!current()) return;
-          if (++failures >= 2 || (e is ApiException && e.status >= 400 && e.status < 500)) {
-            await leave();
-            return;
-          }
-          await Future<void>.delayed(const Duration(seconds: 5));
-        }
-      }
-    }
-
-    _onRankedEmpty = () => unawaited(watch(roomId!, empty: true));
-    unawaited(watch(''));
-  }
 
   /// Joins a server's voice room, or with [loadPass] and [dmCall] a DM's or group chat's call.
   /// Done once the server has taken this device out of a call a closed app left it in (AppState.clearLeftoverVoice,
@@ -4686,7 +4550,7 @@ class VoiceController extends ChangeNotifier {
           _checkScreenCodec();
           _checkStreams(room);
           if (_room == room && !_blocked.contains(e.participant.identity)) Sounds.instance.otherLeft();
-          if (_room == room) _checkAlone(peerLeft: true);
+          if (_room == room) _checkAlone();
           notifyListeners();
           unawaited(_applyScreenLimit());
         })
@@ -4852,7 +4716,7 @@ class VoiceController extends ChangeNotifier {
       final initial = pass.joinState && !dmCall ? (micOff: !micOn || serverMuted, deafened: deafened) : null;
       final participant = room.localParticipant;
       if (participant != null && initial != null && onJoined != null) _initialState[participant] = initial;
-      if (!rankedTest) onJoined?.call(roomId, initial);
+      onJoined?.call(roomId, initial);
       if (denied) onMicError?.call('You joined muted. Allow microphone access in your phone’s settings to talk.');
       if (kIsWeb) {
         silenceVideoPlayers();
@@ -4941,7 +4805,7 @@ class VoiceController extends ChangeNotifier {
       debugPrint('Closing a room that was never joined: $e');
     }
     unawaited(room.dispose().catchError((Object _) => false));
-    if (this.roomId != roomId && !roomId.startsWith('cops_')) onJoinDropped?.call(roomId, dmCall: dmCall);
+    if (this.roomId != roomId) onJoinDropped?.call(roomId, dmCall: dmCall);
   }
 
   /// Hangs up. Your name goes from the room at once; the connection closes just after.
@@ -4949,15 +4813,7 @@ class VoiceController extends ChangeNotifier {
     _joins++; // a join still connecting is overtaken
     final room = _room;
     // An idle join has no tracks, timers or platform services to tear down.
-    if (room == null && !connecting && roomId == null) {
-      if (_endRanked != null) {
-        _endRanked?.call();
-        _endRanked = null;
-        notifyListeners();
-        return;
-      }
-      if (switching) return;
-    }
+    if (switching && room == null && !connecting && roomId == null) return;
     final previous = roomId;
     final wasCall = dmCall;
     final record = onJoinTiming;
@@ -4987,15 +4843,11 @@ class VoiceController extends ChangeNotifier {
     // may never have reached the server. Never evict a same-room rejoin.
     if (room != null && previous != null) {
       record?.call('Voice leave +${clock!.elapsedMilliseconds} ms: room disconnected');
-      if (roomId != previous && !previous.startsWith('cops_')) onLeft?.call(previous, switching: switching, dmCall: wasCall);
+      if (roomId != previous) onLeft?.call(previous, switching: switching, dmCall: wasCall);
     }
   }
 
   void _cleanUp({bool switching = false}) {
-    _rankedEmpty?.cancel();
-    _rankedEmpty = null;
-    _endRanked?.call();
-    _endRanked = null;
     _phoneLevels?.dispose();
     _phoneLevels = null;
     windowActive.removeListener(_refreshSpeakers);
