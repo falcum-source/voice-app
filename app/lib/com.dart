@@ -109,6 +109,19 @@ class ComResult {
   final int? kills, deaths, assists, damage, ended, delta, rating;
 }
 
+class ComRoomNotice {
+  ComRoomNotice.fromJson(Map<String, dynamic> json)
+    : id = json['id'] as String,
+      size = json['size'] as int,
+      ended = json['ended'] as int?,
+      seen = json['seen'] == 1;
+  final String id;
+  final int size;
+  final int? ended;
+  final bool seen;
+  String get mode => '${size}v$size';
+}
+
 class ComState {
   ComState.fromJson(Map<String, dynamic> json)
     : queues = ComRank.list(json['queues']),
@@ -119,6 +132,7 @@ class ComState {
       gameName = json['gameName'] as String?,
       needsNames = (json['party'] as List? ?? const []).any((p) => p['gameName'] == null),
       result = json['result'] == null ? null : ComResult.fromJson(json['result']),
+      roomNotice = json['roomNotice'] == null ? null : ComRoomNotice.fromJson(json['roomNotice']),
       liveMatches = json['liveMatches'] as int? ?? 0,
       partyRanks = {for (final p in json['party'] as List? ?? const []) p['id'] as String: ComRank.list(p['ranks'])},
       party = _people(json['party']),
@@ -132,6 +146,7 @@ class ComState {
   final String? gameName;
   final bool autoHost, needsNames;
   final ComResult? result;
+  final ComRoomNotice? roomNotice;
   final Map<String, List<ComRank>> partyRanks;
   final int cooldown;
   final List<PartyMember> party, pending;

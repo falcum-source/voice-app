@@ -12,18 +12,36 @@ const catalog = locale => JSON.parse(readFileSync(dir + 'app_' + locale + '.arb'
 const keys = messages => Object.keys(messages).filter(key => !key.startsWith('@')).sort();
 const placeholders = text => [...new Set([...text.matchAll(/\{(\w+)\s*[,}]/g)].map(m => m[1]))].sort();
 
-test('every language has every message and its placeholders', () => {
+// gen-l10n substitutes the template's English text when a locale omits a key.
+// Only explicitly deferred messages can use this fallback on TEST.
+function checkMessages(english, messages, locale, release) {
+  assert.equal(messages['@@locale'], locale);
+  for (const key of keys(english)) {
+    const label = locale + '.' + key;
+    if (!release && !Object.hasOwn(messages, key) && english['@' + key]?.['x-pendingTranslation'] === true) continue;
+    assert.ok(typeof messages[key] === 'string' && messages[key].trim(), label + ' is missing or empty');
+    assert.deepEqual(placeholders(messages[key]), placeholders(english[key]), label);
+  }
+  for (const key of keys(messages)) assert.ok(Object.hasOwn(english, key), locale + '.' + key + ' has no English source');
+}
+
+test('only marked, missing messages may fall back to English on TEST', () => {
+  const en = { title: 'Play', invite: 'Invite {name}', '@invite': { 'x-pendingTranslation': true } };
+  const fr = { '@@locale': 'fr', title: 'Jouer' };
+  checkMessages(en, fr, 'fr', false);
+  assert.throws(() => checkMessages(en, fr, 'fr', true), /fr.invite/);
+  assert.throws(() => checkMessages(en, { '@@locale': 'fr' }, 'fr', false), /fr.title/);
+  assert.throws(() => checkMessages(en, { ...fr, invite: '' }, 'fr', false), /fr.invite/);
+  assert.throws(() => checkMessages(en, { ...fr, invite: 'Inviter {who}' }, 'fr', false), /fr.invite/);
+  assert.throws(() => checkMessages(en, { ...fr, extra: 'Autre' }, 'fr', false), /fr.extra/);
+  checkMessages(en, { ...fr, invite: 'Inviter {name}' }, 'fr', true);
+});
+
+test('catalogs cover non-deferred messages and preserve all placeholders', () => {
   const english = catalog('en');
   assert.deepEqual(readdirSync(dir).filter(f => f.endsWith('.arb')).sort(), locales.map(l => 'app_' + l + '.arb'));
   for (const locale of locales) {
-    const messages = catalog(locale);
-    assert.equal(messages['@@locale'], locale);
-    assert.deepEqual(keys(messages), keys(english), locale);
-    for (const key of keys(english)) {
-      const label = locale + '.' + key;
-      assert.ok(typeof messages[key] === 'string' && messages[key].trim(), label + ' is empty');
-      assert.deepEqual(placeholders(messages[key]), placeholders(english[key]), label);
-    }
+    checkMessages(english, catalog(locale), locale, process.env.RELEASE === 'true');
   }
 });
 
@@ -72,5 +90,5 @@ test('new Flutter labels use the translation catalogs', () => {
       else missed.push(path + ':' + line + ' ' + value);
     }
   }
-  assert.deepEqual(missed, [], 'Use context.l10n and update all app/lib/l10n/app_*.arb files');
+  assert.deepEqual(missed, [], 'Use context.l10n and mark new app_en.arb messages with x-pendingTranslation on TEST');
 });

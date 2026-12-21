@@ -13,9 +13,6 @@ import 'profile_card.dart' show showProfile;
 import 'role_name.dart';
 import 'theme.dart';
 
-const comRed = Color(0xFFD53A2F);
-const comLightRed = Color(0xFFFF7669);
-
 /// Leader in the middle, followed by the two inner seats and then the outer seats.
 class ComLineup extends StatelessWidget {
   const ComLineup(this.state, this.group, this.members, this.current, this.selected, this.invite, {super.key});
@@ -79,7 +76,7 @@ class ComLineup extends StatelessWidget {
               color: Colors.transparent,
               child: InkWell(
                 onTap: invite,
-                hoverColor: comRed.withValues(alpha: .09),
+                hoverColor: accent.withValues(alpha: .09),
                 child: SizedBox(
                   height: extent,
                   child: Column(
@@ -131,7 +128,7 @@ class ComLineup extends StatelessWidget {
       }
       const border = CircleBorder(side: BorderSide(color: Colors.white24));
       final button = Material(
-        color: panelColor.withValues(alpha: .8),
+        color: panelColor,
         shape: border,
         child: InkWell(
           customBorder: border,
@@ -225,10 +222,10 @@ class _Slot extends StatelessWidget {
   final bool empty, leader;
   @override
   Widget build(BuildContext context) => CustomPaint(
-    foregroundPainter: _SlotBorder(leader),
+    foregroundPainter: _SlotBorder(leader, leader ? accent : Colors.white24),
     child: ClipPath(
       clipper: const _SlotPath(),
-      child: CustomPaint(painter: empty ? const _Stripes() : null, child: child),
+      child: CustomPaint(painter: empty ? _Stripes(surfaceColor, panelColor) : null, child: child),
     ),
   );
 }
@@ -254,21 +251,23 @@ class _SlotPath extends CustomClipper<Path> {
 }
 
 class _SlotBorder extends CustomPainter {
-  const _SlotBorder(this.leader);
+  const _SlotBorder(this.leader, this.color);
   final bool leader;
+  final Color color;
   @override
   void paint(Canvas canvas, Size size) {
     final path = const _SlotPath().getClip(size);
     final paint = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = leader ? 2 : 1
-      ..color = leader ? comLightRed : Colors.white24;
+      ..color = color;
     if (leader) {
       final glow = Rect.fromCenter(center: Offset(size.width / 2, size.height - 3), width: size.width, height: 38);
       canvas.drawOval(
         glow,
         Paint()
-          ..shader = const RadialGradient(colors: [Color(0x55FF442D), Color(0x00FF442D)]).createShader(glow)
+          ..shader = RadialGradient(colors: [color.withValues(alpha: .33), color.withValues(alpha: 0)])
+              .createShader(glow)
           ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 10),
       );
     }
@@ -276,25 +275,26 @@ class _SlotBorder extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_SlotBorder oldDelegate) => oldDelegate.leader != leader;
+  bool shouldRepaint(_SlotBorder oldDelegate) => oldDelegate.leader != leader || oldDelegate.color != color;
 }
 
 class _Stripes extends CustomPainter {
-  const _Stripes();
+  const _Stripes(this.top, this.bottom);
+  final Color top, bottom;
   @override
   void paint(Canvas canvas, Size size) {
     final rect = Offset.zero & size;
     canvas.drawRect(
       rect,
       Paint()
-        ..shader = const LinearGradient(
+        ..shader = LinearGradient(
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
-          colors: [Color(0xFF17171C), Color(0xFF101115)],
+          colors: [top, bottom],
         ).createShader(rect),
     );
     final pen = Paint()
-      ..color = const Color(0x0BFFFFFF)
+      ..color = lineColor.withValues(alpha: .043)
       ..strokeWidth = .85;
     for (double x = -size.height; x < size.width; x += 16) {
       canvas.drawLine(Offset(x, size.height), Offset(x + size.height, 0), pen);
@@ -302,7 +302,7 @@ class _Stripes extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_Stripes oldDelegate) => false;
+  bool shouldRepaint(_Stripes oldDelegate) => oldDelegate.top != top || oldDelegate.bottom != bottom;
 }
 
 class _Leader extends StatelessWidget {

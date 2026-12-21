@@ -88,6 +88,9 @@ class _ComViewState extends State<ComView> {
     } else if (old?.queued != null && !busy) {
       summary = (strings) => strings.comEnded;
     }
+    // A host failure belongs in Notifications, including when a poll jumps
+    // straight from searching to a failed room without ever seeing the match.
+    if (next.result?.outcome == 'failed') summary = null;
     joinDeadline = next.match?.joinSeconds == null
         ? null
         : DateTime.now().add(Duration(seconds: next.match!.joinSeconds!));
@@ -269,7 +272,8 @@ class _ComViewState extends State<ComView> {
   }
 
   @override
-  Widget build(BuildContext context) => _ComFrame(state, data, busy, (action, id) => _act(action, other: id), _body);
+  Widget build(BuildContext context) =>
+      _ComFrame(state, widget.groupId, data, busy, (action, id) => _act(action, other: id), _body);
 
   Widget _body(Widget? controls, VoidCallback matchChat, bool wide) {
     final current = data;
@@ -279,142 +283,126 @@ class _ComViewState extends State<ComView> {
     final selected = current?.queues.where((q) => q.size == (current.queued ?? mode)).firstOrNull;
     final past = widget.kind == 'com-history';
     final ranks = widget.kind == 'com-ranks';
-    return DecoratedBox(
-      decoration: wide
-          ? const BoxDecoration(
-              gradient: RadialGradient(
-                center: Alignment(0, -.55),
-                radius: .96,
-                colors: [Color(0xFF25191C), Color(0xFF111116), Color(0xFF0D0E11)],
-              ),
-            )
-          : const BoxDecoration(),
-      child: LayoutBuilder(
-        builder: (context, space) {
-          final tall = wide && space.maxHeight >= 930;
-          final inset = wide ? (space.maxWidth * .046).clamp(24.0, 98.0) : 16.0;
-          final maxWidth = past || ranks || match != null ? 1120.0 : (space.maxHeight * 1.4).clamp(900.0, 1660.0);
-          return SingleChildScrollView(
-            padding: EdgeInsets.symmetric(horizontal: inset, vertical: tall ? 38 : 18),
-            child: Center(
-              child: ConstrainedBox(
-                constraints: BoxConstraints(maxWidth: maxWidth),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Row(
-                      children: [
-                        ServerAvatar(
-                          widget.groupId,
-                          'COM',
-                          icon: group?.icon,
-                          square: true,
-                          size: tall
-                              ? 62
-                              : wide
-                              ? 50
-                              : 42,
-                        ),
-                        const SizedBox(width: 11),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                'COM',
-                                style: TextStyle(
-                                  color: wide ? Colors.white : accent,
-                                  fontSize: tall ? 32 : 24,
-                                  height: 1.1,
-                                  letterSpacing: 1.5,
-                                  fontWeight: FontWeight.w900,
-                                  fontStyle: FontStyle.italic,
-                                ),
-                              ),
-                              if (controls == null || space.maxWidth > 410 || ranks || past)
-                                Text(
-                                  past
-                                      ? strings.comHistory
-                                      : ranks
-                                      ? strings.comBoards
-                                      : strings.comMatchmaking,
-                                  style: tall ? _hint.copyWith(fontSize: 16) : _hint,
-                                ),
-                            ],
-                          ),
-                        ),
-                        ?controls,
-                        if (group != null)
-                          IconButton.filledTonal(
-                            style: wide
-                                ? IconButton.styleFrom(
-                                    foregroundColor: comLightRed,
-                                    backgroundColor: comRed.withValues(alpha: .13),
-                                    minimumSize: Size.square(tall ? 50 : 42),
-                                  )
-                                : null,
-                            tooltip: strings.comInvite,
-                            icon: const Icon(Icons.person_add_alt),
-                            onPressed: () => showInvite(context, state, group),
-                          ),
-                      ],
-                    ),
-                    SizedBox(height: tall ? 34 : 18),
-                    if (error != null)
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Text(_errorText(error!), style: const TextStyle(color: danger)),
-                          ),
-                          TextButton(onPressed: _refresh, child: Text(strings.retry)),
-                        ],
+    // Leave the page background to Destinova, including its glass and seasonal effects.
+    return LayoutBuilder(
+      builder: (context, space) {
+        final tall = wide && space.maxHeight >= 930;
+        final inset = wide ? (space.maxWidth * .046).clamp(24.0, 98.0) : 16.0;
+        final maxWidth = past || ranks || match != null ? 1120.0 : (space.maxHeight * 1.4).clamp(900.0, 1660.0);
+        return SingleChildScrollView(
+          padding: EdgeInsets.symmetric(horizontal: inset, vertical: tall ? 38 : 18),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: maxWidth),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      ServerAvatar(
+                        widget.groupId,
+                        'COM',
+                        icon: group?.icon,
+                        square: true,
+                        size: tall
+                            ? 62
+                            : wide
+                            ? 50
+                            : 42,
                       ),
-                    if (current == null && error == null) const Center(child: CircularProgressIndicator()),
-                    if (match != null)
-                      ..._game(match, matchChat)
-                    else if (current != null && selected != null) ...[
-                      if (past) ...[
-                        if (current.queued != null) _searching(current, selected),
-                        _history(),
-                      ] else if (ranks) ...[
-                        if (current.queued != null) _searching(current, selected),
-                        _Leaderboard(state.api, widget.groupId, state.user?.id, current.queues, _errorText),
-                      ] else ...[
-                        if (current.result case final result?)
-                          _result(result)
-                        else if (summary != null)
-                          Padding(
-                            padding: const EdgeInsets.only(bottom: 12),
-                            child: Text(summary!(strings), style: TextStyle(color: accent)),
-                          ),
-                        if (group != null) ..._party(current, group, selected, wide, tall),
-                        if (current.queued != null)
-                          _searching(current, selected)
-                        else
-                          _modes(current, selected, wide, tall),
-                        SizedBox(height: tall ? 18 : 10),
-                        Wrap(
-                          alignment: WrapAlignment.center,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          spacing: 18,
-                          runSpacing: 4,
+                      const SizedBox(width: 11),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            _stat(Icons.sports_esports_outlined, strings.comLive('${current.liveMatches}')),
-                            _stat(
-                              Icons.groups_outlined,
-                              strings.comTotal('${current.queues.fold(0, (n, q) => n + q.waiting)}'),
+                            Text(
+                              'COM',
+                              style: TextStyle(
+                                color: accent,
+                                fontSize: tall ? 32 : 24,
+                                height: 1.1,
+                                letterSpacing: 1.5,
+                                fontWeight: FontWeight.w900,
+                                fontStyle: FontStyle.italic,
+                              ),
                             ),
+                            if (controls == null || space.maxWidth > 410 || ranks || past)
+                              Text(
+                                past
+                                    ? strings.comHistory
+                                    : ranks
+                                    ? strings.comBoards
+                                    : strings.comMatchmaking,
+                                style: tall ? _hint.copyWith(fontSize: 16) : _hint,
+                              ),
                           ],
                         ),
+                      ),
+                      ?controls,
+                      if (group != null)
+                        IconButton.filledTonal(
+                          style: wide ? IconButton.styleFrom(minimumSize: Size.square(tall ? 50 : 42)) : null,
+                          tooltip: strings.comInvite,
+                          icon: const Icon(Icons.person_add_alt),
+                          onPressed: () => showInvite(context, state, group),
+                        ),
+                    ],
+                  ),
+                  SizedBox(height: tall ? 34 : 18),
+                  if (error != null)
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(_errorText(error!), style: const TextStyle(color: danger)),
+                        ),
+                        TextButton(onPressed: _refresh, child: Text(strings.retry)),
                       ],
+                    ),
+                  if (current == null && error == null) const Center(child: CircularProgressIndicator()),
+                  if (match != null)
+                    ..._game(match, matchChat)
+                  else if (current != null && selected != null) ...[
+                    if (past) ...[
+                      if (current.queued != null) _searching(current, selected),
+                      _history(),
+                    ] else if (ranks) ...[
+                      if (current.queued != null) _searching(current, selected),
+                      _Leaderboard(state.api, widget.groupId, state.user?.id, current.queues, _errorText),
+                    ] else ...[
+                      if (current.result case final result? when result.outcome != 'failed')
+                        _result(result)
+                      else if (summary != null)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 12),
+                          child: Text(summary!(strings), style: TextStyle(color: accent)),
+                        ),
+                      if (group != null) ..._party(current, group, selected, wide, tall),
+                      if (current.queued != null)
+                        _searching(current, selected)
+                      else
+                        _modes(current, selected, wide, tall),
+                      SizedBox(height: tall ? 18 : 10),
+                      Wrap(
+                        alignment: WrapAlignment.center,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 18,
+                        runSpacing: 4,
+                        children: [
+                          _stat(Icons.sports_esports_outlined, strings.comLive('${current.liveMatches}')),
+                          _stat(
+                            Icons.groups_outlined,
+                            strings.comTotal('${current.queues.fold(0, (n, q) => n + q.waiting)}'),
+                          ),
+                        ],
+                      ),
                     ],
                   ],
-                ),
+                ],
               ),
             ),
-          );
-        },
-      ),
+          ),
+        );
+      },
     );
   }
 
@@ -622,7 +610,6 @@ class _ComViewState extends State<ComView> {
                   ),
                   if (canInvite)
                     TextButton.icon(
-                      style: wide ? TextButton.styleFrom(foregroundColor: comLightRed) : null,
                       icon: Icon(Icons.add, size: tall ? 22 : 18),
                       label: Text(strings.comAdd, style: tall ? const TextStyle(fontSize: 18) : null),
                       onPressed: invite,
@@ -771,8 +758,6 @@ class _ComViewState extends State<ComView> {
                       ? 56
                       : 48,
                 ),
-                backgroundColor: wide ? comRed : null,
-                foregroundColor: wide ? Colors.white : null,
                 shape: wide
                     ? const BeveledRectangleBorder(
                         borderRadius: BorderRadius.only(topRight: Radius.circular(16), bottomLeft: Radius.circular(16)),
@@ -810,23 +795,16 @@ class _ComViewState extends State<ComView> {
   Widget _mode(ComRank q, bool chosen, bool tooBig, bool narrow, bool wide, bool tall) {
     final strings = context.l10n;
     final radius = BorderRadius.circular(wide ? 10 : 15);
-    final highlight = wide ? comLightRed : accent;
-    final tone = chosen ? highlight : mutedText;
+    final tone = chosen ? accent : mutedText;
     final title = q.placed ? q.title : strings.comUnranked;
     return Semantics(
       selected: chosen,
       button: true,
       child: MotionSurface(
-        color: wide
-            ? chosen
-                  ? const Color(0xFF28191A)
-                  : const Color(0xFF19191F)
-            : chosen
-            ? cardColor
-            : surfaceColor,
+        color: chosen ? cardColor : surfaceColor,
         shape: RoundedRectangleBorder(
           borderRadius: radius,
-          side: BorderSide(color: chosen ? highlight : lineColor, width: 1.4),
+          side: BorderSide(color: chosen ? accent : lineColor, width: 1.4),
         ),
         child: InkWell(
           borderRadius: radius,
@@ -869,7 +847,7 @@ class _ComViewState extends State<ComView> {
                                 ? 31
                                 : 23,
                             height: 1.15,
-                            color: chosen ? highlight : null,
+                            color: chosen ? accent : null,
                             fontWeight: FontWeight.w800,
                           ),
                         ),
@@ -881,7 +859,7 @@ class _ComViewState extends State<ComView> {
                           : chosen
                           ? Icons.check_circle_rounded
                           : Icons.radio_button_unchecked,
-                      color: chosen ? highlight : Colors.white38,
+                      color: chosen ? accent : Colors.white38,
                       size: narrow ? 15 : 19,
                     ),
                   ],
@@ -1131,8 +1109,8 @@ class _ComViewState extends State<ComView> {
                     color: p.joined == null
                         ? mutedText
                         : p.joined!
-                        ? const Color(0xFF64D4AB)
-                        : comLightRed,
+                        ? accent
+                        : danger,
                     fontWeight: FontWeight.w700,
                   ),
                 ),

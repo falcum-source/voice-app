@@ -915,6 +915,10 @@
   "comAsia": "Asia",
   "comMatchChat": "Match chat",
   "comInboxEmpty": "No pending invitations.",
+  "comNoNotifications": "No notifications yet.",
+  "@comNoNotifications": {
+    "x-pendingTranslation": true
+  },
   "comJoined": "In room",
   "comMissing": "Missing",
   "comUnknown": "Checking",

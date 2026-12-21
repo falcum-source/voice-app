@@ -40,7 +40,7 @@ class _Api extends Api {
   int? queued;
   int waiting = 0;
   bool invite = false, guest = false;
-  Map<String, dynamic>? match, result;
+  Map<String, dynamic>? match, result, roomNotice;
   bool hosted = false, fullParty = false;
   final profiles = <String>[];
 
@@ -137,6 +137,7 @@ class _Api extends Api {
     calls.add(action);
     switch (action?['action']) {
       case 'join':
+        result = null;
         queued = action!['size'];
         waiting = 1;
       case 'leave':
@@ -148,10 +149,13 @@ class _Api extends Api {
       case 'accept':
         guest = true;
         invite = false;
+      case 'readRoomNotice':
+        if (roomNotice?['id'] == action!['matchId']) roomNotice?['seen'] = 1;
     }
     return ComState.fromJson({
       'autoHost': hosted,
       'result': result,
+      'roomNotice': roomNotice,
       'cooldown': cooldown,
       'gameName': gameName,
       'queues': [
@@ -461,7 +465,67 @@ void main() {
     await tester.tap(find.text('Accept'));
     await tester.pumpAndSettle();
     expect(api.guest, isTrue);
-    expect(find.text('No pending invitations.'), findsOneWidget);
+    expect(find.text('No notifications yet.'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('a previous room failure appears only in Notifications and stays read across queue refreshes', (
+    tester,
+  ) async {
+    final api = _Api()
+      ..result = {'outcome': 'failed', 'size': 1}
+      ..roomNotice = {'id': 'legacy', 'size': 1, 'seen': 0};
+    await _open(tester, api, const Size(1350, 900));
+    final bell = find.byTooltip('Notifications');
+    final badge = find.descendant(of: bell, matching: find.text('1'));
+    final failure = find.textContaining('closed early');
+    expect(failure, findsNothing);
+    expect(badge, findsOneWidget);
+    await tester.tap(bell);
+    await tester.pumpAndSettle();
+    expect(failure, findsOneWidget);
+    expect(find.textContaining('1v1  ·  Critical Ops room'), findsOneWidget);
+    expect(badge, findsNothing);
+    await tester.tap(bell);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Find a match'));
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+    expect(failure, findsNothing);
+    expect(badge, findsNothing);
+    await tester.tap(bell);
+    await tester.pumpAndSettle();
+    expect(failure, findsOneWidget);
+    expect(api.calls.where((a) => a?['action'] == 'readRoomNotice'), hasLength(1));
+    expect(find.text('Searching 1v1'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('closing an active room leaves no fallback banner and shares the phone inbox with invites', (
+    tester,
+  ) async {
+    final api = _Api()..match = _match;
+    await _open(tester, api, const Size(320, 680));
+    api.match = null;
+    api.invite = true;
+    api.result = {'outcome': 'failed', 'size': 1};
+    api.roomNotice = {'id': 'game', 'size': 1, 'ended': 1750000000000, 'seen': 0};
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Match closed'), findsNothing);
+    expect(find.textContaining('closed early'), findsNothing);
+    final bell = find.byTooltip('Notifications');
+    expect(find.descendant(of: bell, matching: find.text('2')), findsOneWidget);
+    await tester.tap(bell);
+    await tester.pumpAndSettle();
+    expect(find.text('Accept'), findsOneWidget);
+    expect(find.textContaining('closed early'), findsOneWidget);
+    expect(api.calls.last?['matchId'], 'game');
+    api.roomNotice = {'id': 'second', 'size': 2, 'ended': 1750001000000, 'seen': 0};
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('2v2  ·  Critical Ops room'), findsOneWidget);
+    expect(api.calls.last?['matchId'], 'second');
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -545,6 +609,114 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Party queue timeout'), findsOneWidget);
     expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Find a match')).onPressed, isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final glass in [false, true]) {
+    testWidgets('desktop uses the Appearance palette and keeps the angled action (glass $glass)', (tester) async {
+      final look = Appearance.instance;
+      final previous = (look.season, look.accentColor, look.frosted);
+      addTearDown(() {
+        look.setSeason(previous.$1);
+        look.setAccent(previous.$2);
+        look.setFrosted(previous.$3);
+      });
+      if (glass) {
+        look.setAccent(accentChoices.firstWhere((c) => c.$1 == 'Orange').$2);
+      } else {
+        look.setSeason('winter');
+      }
+      look.setFrosted(glass);
+      await _open(tester, _Api(), const Size(1650, 1050));
+      expect(tester.widget<Text>(find.text('COM')).style!.color, accent);
+      final modes = tester.widgetList<MotionSurface>(find.byType(MotionSurface)).toList();
+      expect(modes.map((m) => m.color), [cardColor, surfaceColor, surfaceColor]);
+      final button = find.widgetWithText(FilledButton, 'Find a match');
+      final material = tester.widget<Material>(find.descendant(of: button, matching: find.byType(Material)).first);
+      expect(material.color, accent);
+      expect(material.shape, isA<BeveledRectangleBorder>());
+      final body = find.ancestor(of: find.text('COM'), matching: find.byType(DecoratedBox));
+      expect(
+        tester
+            .widgetList<DecoratedBox>(body)
+            .where((b) => b.decoration is BoxDecoration && (b.decoration as BoxDecoration).gradient != null),
+        isEmpty,
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  for (final width in [375.0, 1350.0]) {
+    testWidgets('COM ease-in-out drawer slides both ways at width $width', (tester) async {
+      await _open(tester, _Api(), Size(width, 860));
+      await tester.tap(find.byTooltip('Notifications'));
+      await tester.pump();
+      final title = find.text('Notifications');
+      double left() => tester.getTopLeft(title).dx;
+      final start = left();
+      const step = Duration(milliseconds: 70);
+      await tester.pump(step);
+      final first = left();
+      await tester.pump(step);
+      final middle = left();
+      await tester.pump(step);
+      final last = left();
+      await tester.pump(step);
+      final end = left();
+      final distance = start - end;
+      expect(distance, greaterThan(300));
+      expect(start - first, inExclusiveRange(0.0, distance * .2));
+      expect(start - middle, closeTo(distance * .5, distance * .05));
+      expect(last - end, inExclusiveRange(0.0, distance * .2));
+
+      await tester.tap(find.byTooltip('Close'));
+      await tester.pump();
+      await tester.pump(step);
+      expect(left(), closeTo(last, 1));
+      await tester.pump(step);
+      expect(left(), closeTo(middle, 1));
+      await tester.pumpAndSettle();
+      expect(title, findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets('a quick reversal keeps one conversation active and the queue mounted', (tester) async {
+    final api = _Api();
+    await _open(tester, api, const Size(1350, 880));
+    await tester.tap(find.text('Find a match'));
+    await tester.pumpAndSettle();
+    final chat = find.byTooltip('Chat');
+    await tester.tap(chat);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 170));
+    await tester.tap(chat);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 60));
+    await tester.tap(chat);
+    await tester.pumpAndSettle();
+    expect(api.readChannels.where((id) => id == 'global'), hasLength(1));
+    expect(find.text('Global'), findsOneWidget);
+    await tester.tap(find.byTooltip('Notifications'));
+    await tester.pumpAndSettle();
+    expect(find.text('Notifications'), findsOneWidget);
+    expect(find.text('Searching 5v5'), findsOneWidget);
+    expect(api.queued, 5);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('the COM drawer opens immediately when animations are disabled', (tester) async {
+    final platform = tester.binding.platformDispatcher;
+    platform.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
+    addTearDown(platform.clearAccessibilityFeaturesTestValue);
+    await _open(tester, _Api(), const Size(1350, 880));
+    await tester.tap(find.byTooltip('Notifications'));
+    await tester.pump();
+    expect(tester.getTopLeft(find.text('Notifications')).dx, lessThan(1000));
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('Notifications'), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

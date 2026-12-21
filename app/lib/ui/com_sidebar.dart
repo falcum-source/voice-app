@@ -4,8 +4,9 @@ enum _Panel { notifications, chat }
 
 /// Keep the queue and its heartbeat mounted while reading messages or invites.
 class _ComFrame extends StatefulWidget {
-  const _ComFrame(this.state, this.data, this.busy, this.reply, this.body);
+  const _ComFrame(this.state, this.groupId, this.data, this.busy, this.reply, this.body);
   final AppState state;
+  final String groupId;
   final ComState? data;
   final bool busy;
   final void Function(String action, String id) reply;
@@ -15,18 +16,60 @@ class _ComFrame extends StatefulWidget {
   State<_ComFrame> createState() => _ComFrameState();
 }
 
-class _ComFrameState extends State<_ComFrame> {
+class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixin {
+  late final _slide = AnimationController(vsync: this);
+  late final _progress = _slide.drive(CurveTween(curve: Motion.resize));
   _Panel? panel;
+  bool closing = false;
   String? selected;
+  String? _read, _reading;
+  bool get _unreadRoom {
+    final notice = widget.data?.roomNotice;
+    return notice != null && !notice.seen && notice.id != _read;
+  }
+
+  Future<void> _readRoom() async {
+    final id = widget.data?.roomNotice?.id;
+    if (id == null || !_unreadRoom || _reading == id) return;
+    _reading = id;
+    try {
+      // Never replace live queue or match data with the acknowledgement response.
+      await widget.state.api.matchmaking(widget.groupId, {'action': 'readRoomNotice', 'matchId': id});
+      if (mounted && widget.data?.roomNotice?.id == id) setState(() => _read = id);
+    } catch (_) {
+      // Retry with the next successful refresh while Notifications is open.
+    } finally {
+      if (_reading == id) _reading = null;
+    }
+  }
+
   ComInvite? toast;
   // Switching between Play, History and Leaderboards mustn't replay an invite.
   static final _seen = Expando<Set<(String, int)>>();
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _slide.duration = Motion.time(context, 280);
+    if (_slide.duration == Duration.zero) {
+      if (closing) panel = null;
+      closing = false;
+      _slide.value = panel == null ? 0 : 1;
+    }
+  }
+
+  @override
+  void dispose() {
+    _slide.dispose();
+    super.dispose();
+  }
 
   @override
   void didUpdateWidget(_ComFrame oldWidget) {
     super.didUpdateWidget(oldWidget);
     final current = widget.data;
     if (current == null || current == oldWidget.data) return;
+    if (panel == _Panel.notifications && !closing) _readRoom();
     final seen = _seen[widget.state] ??= {};
     final keys = current.invites.map((i) => i.key).toSet();
     seen.retainAll(keys);
@@ -37,14 +80,37 @@ class _ComFrameState extends State<_ComFrame> {
     final previous = oldWidget.data?.match?.chatId;
     if (previous != current.match?.chatId) {
       // Don't move an active conversation (or a draft) to a different audience.
-      if (previous != null && previous == selected && panel == _Panel.chat) panel = null;
+      if (previous != null && previous == selected && panel == _Panel.chat) {
+        panel = null;
+        closing = false;
+        _slide.reset();
+      }
       if (panel != _Panel.chat) selected = current.match?.chatId;
     }
   }
 
   void _open(_Panel? next, {String? channel}) => setState(() {
+    if (next == null) {
+      if (closing || panel == null) return;
+      closing = true;
+      // Reverse from the current position. Reopening cancels the pending dismissal.
+      _slide.reverse().then((_) {
+        if (mounted && closing) {
+          setState(() {
+            panel = null;
+            closing = false;
+          });
+        }
+      });
+      return;
+    }
+    closing = false;
+    if (!_slide.isCompleted) _slide.forward();
     panel = next;
-    if (next == _Panel.notifications) toast = null;
+    if (next == _Panel.notifications) {
+      toast = null;
+      _readRoom();
+    }
     if (channel != null) selected = channel;
     if (next == _Panel.chat && selected == null) {
       selected =
@@ -54,7 +120,7 @@ class _ComFrameState extends State<_ComFrame> {
   });
 
   Widget _button(_Panel target, IconData icon, String label, int count) {
-    final active = panel == target;
+    final active = panel == target && !closing;
     return IconButton(
       tooltip: label,
       onPressed: () => _open(active ? null : target),
@@ -113,10 +179,43 @@ class _ComFrameState extends State<_ComFrame> {
     ),
   );
 
-  Widget _sidebar(List<TextChannel> chats) {
+  Widget _roomNotice(ComRoomNotice notice) {
+    final locale = MaterialLocalizations.of(context);
+    final date = notice.ended == null ? null : DateTime.fromMillisecondsSinceEpoch(notice.ended!);
+    return Padding(
+      padding: const EdgeInsets.all(16),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.meeting_room_outlined, color: accent, size: 22),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('${notice.mode}  ·  ${context.l10n.comRoom}', style: const TextStyle(fontWeight: FontWeight.w700)),
+                const SizedBox(height: 5),
+                Text(context.l10n.comAutoFail),
+                if (date != null) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    '${locale.formatShortDate(date)}  ·  ${locale.formatTimeOfDay(TimeOfDay.fromDateTime(date))}',
+                    style: _ComViewState._hint,
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _sidebar(List<TextChannel> chats, {required bool docked}) {
     final strings = context.l10n;
     final inbox = panel == _Panel.notifications;
     final invites = widget.data?.invites ?? const [];
+    final notice = widget.data?.roomNotice;
     final channel = chats.where((c) => c.id == selected).firstOrNull ?? chats.firstOrNull;
     String label(TextChannel c) => switch (c.kind) {
       'com-chat-match' => strings.comMatchChat,
@@ -128,7 +227,8 @@ class _ComFrameState extends State<_ComFrame> {
       _ => strings.comGlobal,
     };
     return Material(
-      color: panelColor,
+      // Overlaid panels need a readable backing even on the clearest glass setting.
+      color: !docked && Appearance.instance.glassy ? dialogColor : panelColor,
       child: DecoratedBox(
         decoration: const BoxDecoration(
           border: Border(left: BorderSide(color: lineColor)),
@@ -156,15 +256,15 @@ class _ComFrameState extends State<_ComFrame> {
             ),
             if (inbox) ...[
               const Divider(height: 1),
-              if (invites.isEmpty)
+              if (invites.isEmpty && notice == null)
                 Expanded(
-                  child: Center(child: Text(strings.comInboxEmpty, style: _ComViewState._hint)),
+                  child: Center(child: Text(strings.comNoNotifications, style: _ComViewState._hint)),
                 )
               else
                 Expanded(
                   child: ListView.separated(
-                    itemCount: invites.length,
-                    itemBuilder: (_, i) => _invite(invites[i]),
+                    itemCount: invites.length + (notice == null ? 0 : 1),
+                    itemBuilder: (_, i) => i < invites.length ? _invite(invites[i]) : _roomNotice(notice!),
                     separatorBuilder: (_, _) => const Divider(height: 1),
                   ),
                 ),
@@ -252,7 +352,7 @@ class _ComFrameState extends State<_ComFrame> {
       _Panel.notifications,
       Icons.notifications_none_rounded,
       strings.notifications,
-      widget.data?.invites.length ?? 0,
+      (widget.data?.invites.length ?? 0) + (_unreadRoom ? 1 : 0),
     );
     final chat = _button(
       _Panel.chat,
@@ -269,7 +369,32 @@ class _ComFrameState extends State<_ComFrame> {
         final rail = desktop && space.maxWidth >= 545;
         final dock = rail && space.maxWidth >= 1000;
         final sidebarWidth = math.min(space.maxWidth - (rail ? 58 : 0), desktop ? 366.0 : space.maxWidth);
-        final side = panel == null ? null : SizedBox(width: sidebarWidth, child: _sidebar(chats));
+        // Clip the moving edge while keeping the message composer at its final width.
+        // On tab changes only the incoming panel stays mounted, with one live chat listener.
+        final side = panel == null
+            ? null
+            : SizeTransition(
+                axis: Axis.horizontal,
+                alignment: Alignment.centerLeft,
+                sizeFactor: _progress,
+                child: IgnorePointer(
+                  ignoring: closing,
+                  child: ExcludeFocus(
+                    excluding: closing,
+                    child: SizedBox(
+                      width: sidebarWidth,
+                      child: TweenAnimationBuilder<double>(
+                        key: ValueKey(panel),
+                        duration: Motion.time(context, 180),
+                        curve: Motion.resize,
+                        tween: Tween(begin: 0, end: 1),
+                        builder: (_, value, child) => Opacity(opacity: value, child: child),
+                        child: _sidebar(chats, docked: dock),
+                      ),
+                    ),
+                  ),
+                ),
+              );
         final bodyWidth = space.maxWidth - (rail ? 58 : 0) - (dock && side != null ? sidebarWidth : 0);
         return PopScope(
           canPop: panel == null,
@@ -294,7 +419,10 @@ class _ComFrameState extends State<_ComFrame> {
                         if (!dock && side != null) ...[
                           GestureDetector(
                             onTap: () => _open(null),
-                            child: const ColoredBox(color: Colors.black45),
+                            child: FadeTransition(
+                              opacity: _progress,
+                              child: const ColoredBox(color: Colors.black45),
+                            ),
                           ),
                           Align(alignment: Alignment.centerRight, child: side),
                         ],
@@ -401,7 +529,7 @@ class _InviteToastState extends State<_InviteToast> with SingleTickerProviderSta
       child: Material(
         elevation: 14,
         clipBehavior: Clip.antiAlias,
-        color: surfaceColor,
+        color: dialogColor,
         shape: RoundedRectangleBorder(
           side: BorderSide(color: accent.withValues(alpha: .5)),
           borderRadius: BorderRadius.circular(16),

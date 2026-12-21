@@ -136,6 +136,13 @@ export function createCom({ db, cops, ownerTagHash, now, transaction, fail, text
       PRIMARY KEY (user_id, match_id)
     );
     CREATE INDEX IF NOT EXISTS com_history_recent ON com_history(user_id, ended DESC);
+    CREATE TABLE IF NOT EXISTS com_room_notices (
+      user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      match_id TEXT NOT NULL, size INTEGER NOT NULL, ended INTEGER, seen INTEGER NOT NULL DEFAULT 0
+    );
+    INSERT OR IGNORE INTO com_room_notices(user_id, match_id, size)
+      SELECT user_id, 'legacy', json_extract(summary, '$.size') FROM com_results
+        WHERE json_extract(summary, '$.outcome') = 'failed';
     INSERT OR IGNORE INTO com_history(user_id, match_id, summary)
       SELECT user_id, 'legacy', summary FROM com_results r
       WHERE NOT EXISTS (SELECT 1 FROM com_history h WHERE h.user_id=r.user_id)
@@ -152,6 +159,11 @@ export function createCom({ db, cops, ownerTagHash, now, transaction, fail, text
   }
   const history = db.prepare('SELECT ended, summary FROM com_history WHERE user_id=? ORDER BY ended DESC, rowid DESC LIMIT 50');
   const saveHistory = db.prepare('INSERT INTO com_history VALUES (?,?,?,?)');
+  // Keep the most recent room failure across requeues. A late read from one
+  // device must never acknowledge a different room or another player's notice.
+  const notice = db.prepare('SELECT match_id AS id, size, ended, seen FROM com_room_notices WHERE user_id=?');
+  const saveNotice = db.prepare('INSERT OR REPLACE INTO com_room_notices(user_id, match_id, size, ended) VALUES (?,?,?,?)');
+  const readNotice = db.prepare('UPDATE com_room_notices SET seen=1 WHERE user_id=? AND match_id=? AND seen=0');
   const historyChannel = db.prepare("SELECT id FROM channels WHERE group_id=? AND kind='com-history'");
   const match = db.prepare('SELECT * FROM com_matches WHERE id = ?');
   const ratings = db.prepare('SELECT * FROM com_ratings WHERE user_id = ?');
@@ -252,6 +264,7 @@ export function createCom({ db, cops, ownerTagHash, now, transaction, fail, text
     }
     const ended = now();
     for (const p of people) {
+      if (failed) saveNotice.run(p.id, game.id, game.size, ended);
       parties.pulse(p.id);
       const win = p.team === winner;
       const missed = missing?.has(p.game_id) === true;
@@ -299,13 +312,14 @@ export function createCom({ db, cops, ownerTagHash, now, transaction, fail, text
 
   function state(id) {
     const me = player.get(id);
+    const roomNotice = notice.get(id);
     const numbers = counts.all();
     const queues = ranks(id).map(r => ({ ...r, waiting: numbers.find(n => n.size === r.size)?.n ?? 0 }));
     if (!me?.match_id) {
       const elapsed = me && now() - me.started;
       const status = parties.status(id);
       const party = status.party.map(p => ({ ...p, gameName: hosts.account(p.id)?.name ?? null, ranks: p.id === id ? queues : ranks(p.id) }));
-      return { queues, cooldown: Math.max(cooldown(id), ...party.map(p => cooldown(p.id))),
+      return { queues, roomNotice, cooldown: Math.max(cooldown(id), ...party.map(p => cooldown(p.id))),
         ...hosts.status(id), ...status, party, liveMatches: live.get(config.group_id).n, queued: me?.size ?? null,
         ...(me && { secondsLeft: Math.ceil((searchLimit - elapsed) / 1000), range: spread(elapsed) }) };
     }
@@ -313,7 +327,7 @@ export function createCom({ db, cops, ownerTagHash, now, transaction, fail, text
     const room = q.room.get(me.team === 'A' ? game.room_a : game.room_b);
     const host = hosts.host(game.id);
     const attendance = hosts.attendance(game.id);
-    return { queues, match: {
+    return { queues, roomNotice, match: {
       chatId: game.id, joinSeconds: attendance.seconds,
       autoHost: Boolean(host), started: Boolean(host?.started), scores: JSON.parse(host?.scores ?? '[]'),
       id: game.id, size: game.size, team: me.team, captain: Boolean(me.captain),
@@ -372,6 +386,11 @@ export function createCom({ db, cops, ownerTagHash, now, transaction, fail, text
       const closed = [];
       const formed = transaction(() => {
         const me = player.get(id);
+        if (action === 'readRoomNotice') {
+          if (typeof matchId !== 'string') fail(400, 'Missing match ID.');
+          readNotice.run(id, matchId);
+          return;
+        }
         if (action === 'pulse') {
           parties.pulse(id);
           if (!me || me.match_id) return;

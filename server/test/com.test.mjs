@@ -407,7 +407,7 @@ test('a refused auto-host releases both teams without rating them or invoking a 
     if (url.endsWith('servers')) return Response.json({ 8: { status: 'online' } });
     return new Response(null, { status: 403 });
   } });
-  const { api, fill, path, com } = await fixture(t, true, cops);
+  const { api, fill, path, com, start } = await fixture(t, true, cops);
   const [a, b] = await fill(2);
   for (const [user, name] of [[a, 'A'], [b, 'B']]) {
     await api(user, path + '/com/player', { name });
@@ -419,6 +419,32 @@ test('a refused auto-host releases both teams without rating them or invoking a 
     assert.equal(status.result.outcome, 'failed');
     assert.equal(status.queues[2].rating, 1000);
   }
+  const first = (await com(a)).roomNotice;
+  assert.ok(first.id && first.ended);
+  assert.equal(first.size, 1);
+  assert.equal(first.seen, 0);
+  const read = { action: 'readRoomNotice', matchId: first.id };
+  assert.equal((await com(a, read)).roomNotice.seen, 1);
+  assert.equal((await com(b)).roomNotice.seen, 0);
+  await start();
+  assert.equal((await com(a)).roomNotice.seen, 1);
+  assert.equal((await com(a, { action: 'join', size: 1 })).roomNotice.seen, 1);
+  await com(b, { action: 'join', size: 1 });
+  const second = (await com(a, read)).roomNotice;
+  assert.notEqual(second.id, first.id);
+  assert.equal(second.seen, 0);
+});
+
+test('a legacy COM room failure moves into the private inbox once, without inventing a date', async t => {
+  const { db, owner, com, fill, start } = await fixture(t);
+  const [, other] = await fill(2);
+  db.prepare('INSERT INTO com_results VALUES (?, ?)').run(owner.user.id, JSON.stringify({ size: 2, outcome: 'failed' }));
+  await start();
+  assert.deepEqual((await com(owner)).roomNotice, { id: 'legacy', size: 2, ended: null, seen: 0 });
+  assert.equal((await com(other)).roomNotice, undefined);
+  await com(owner, { action: 'readRoomNotice', matchId: 'legacy' });
+  await start();
+  assert.equal((await com(owner)).roomNotice.seen, 1);
 });
 
 test('COM global and regional conversations are separate, persistent, members only and moderated', async t => {
