@@ -108,6 +108,8 @@ concurrency:
 
 env:
   FLUTTER_VERSION: 3.50.2
+  # Treat a stalled cache segment as a miss and let the job rebuild.
+  SEGMENT_DOWNLOAD_TIMEOUT_MINS: 3
   # Versions: each release to the live site is the next 1.0.x (1.0.2, 1.0.3, …; 0.1.0 to 0.1.41 before Dec 2026),
   # counted by the v1.0.* tags (.github/app-version.sh, used by the "version" steps; see also the tag-release job).
   # Test builds say which release they lead up to (1.0.2-test.2200). The apps
@@ -161,23 +163,16 @@ jobs:
           echo "$changed"
           echo "app=$([ -n "$changed" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
 
-  # The server's tests and the browser version, in one job: every job is billed as at least a whole minute.
-  web:
+  # These jobs use the same commit, including the checked-in WASM files.
+  # The site waits for every check, but compiling it can start immediately.
+  server-tests:
     needs: phone-policy
     if: inputs.phone_check != true
-    name: server tests + web
     runs-on: ubuntu-latest
+    permissions: { contents: read }
     defaults: { run: { working-directory: app } }
     steps:
       - uses: actions/checkout@v4
-      - name: Version
-        shell: bash
-        run: |
-          . "$GITHUB_WORKSPACE/.github/app-version.sh"
-          if [ -n "$APP_TAG" ]; then v="${APP_TAG#v}"; elif [ "$RELEASE" = true ]; then v="$base"; else v="$base-test.${{ github.run_number }}"; fi
-          echo "APP_VERSION=$v" >> "$GITHUB_ENV"
-          echo "BUILD_NAME=$base" >> "$GITHUB_ENV"
-          echo "Version $v (build ${{ github.run_number }})"
       - uses: actions/setup-node@v4
         with: { node-version: 24, cache: npm, cache-dependency-path: server/package-lock.json }
       - name: Check interface translations
@@ -186,9 +181,12 @@ jobs:
           TRANSLATION_BASE: ${{ github.event.before || github.event.pull_request.base.sha }}
         run: |
           if [ -n "$TRANSLATION_BASE" ]; then
-            git fetch --quiet --depth=1 origin "$TRANSLATION_BASE"
+            git fetch --quiet --depth=1 origin "$TRANSLATION_BASE" || {
+              sleep 3
+              git fetch --quiet --depth=1 origin "$TRANSLATION_BASE"
+            }
           fi
-          node --test tests/translations.test.mjs
+          node --test tests/translations.test.mjs tests/build.test.mjs
       - name: Verify the Rust modules and audio fallbacks
         env:
           RUSTUP_TOOLCHAIN: 1.90.0
@@ -209,23 +207,102 @@ jobs:
       - name: Check chart latency and event loop responsiveness under load
         run: node test/server-load.mjs
         working-directory: server
+
+  app-tests:
+    needs: phone-policy
+    if: inputs.phone_check != true
+    runs-on: ubuntu-latest
+    permissions: { contents: read }
+    defaults: { run: { working-directory: app } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - run: rustup toolchain install 1.90.0 --profile minimal
       - uses: subosito/flutter-action@v2
         with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true }
       - run: flutter pub get
-      - run: flutter analyze
-      - run: flutter test --no-pub test/language_test.dart
+      # Share the first verified LiveKit download with the rest of the Flutter tests.
+      - run: bash ../.github/flutter-test.sh --no-pub test/language_test.dart
       - run: bash native/test/run_gif.sh
       - name: Test the app core on native and web
         run: bash native/test/core.sh
         env:
           RUSTUP_TOOLCHAIN: 1.90.0
+
+  web:
+    needs: phone-policy
+    if: inputs.phone_check != true
+    runs-on: ubuntu-latest
+    permissions: { contents: read }
+    defaults: { run: { working-directory: app } }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version
+        shell: bash
+        run: |
+          . "$GITHUB_WORKSPACE/.github/app-version.sh"
+          if [ -n "$APP_TAG" ]; then v="${APP_TAG#v}"; elif [ "$RELEASE" = true ]; then v="$base"; else v="$base-test.${{ github.run_number }}"; fi
+          echo "APP_VERSION=$v" >> "$GITHUB_ENV"
+          echo "BUILD_NAME=$base" >> "$GITHUB_ENV"
+          echo "Version $v (build ${{ github.run_number }})"
+      - uses: subosito/flutter-action@v2
+        with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true }
+      - run: flutter pub get
+      - run: flutter analyze --no-pub
       # --wasm: browsers that can run it (current Chrome, Edge, Firefox, Safari 18.2+ on iPhone and Mac) get the
       # WebAssembly build, which is much smoother, especially on iPhones; the rest get the JavaScript one.
       # APP_VERSION: the website says which version it is (Settings), like the apps.
       # Serve the bundled renderer from the same origin, including on networks that block the external CDN.
-      - run: flutter build web --release --wasm --no-web-resources-cdn --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }}
+      - run: flutter build web --no-pub --release --wasm --no-web-resources-cdn --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }}
       - uses: actions/upload-artifact@v4
-        with: { name: destinova-web, path: app/build/web }
+        with: { name: destinova-web, path: app/build/web, if-no-files-found: error }
+
+  # Build the static scanner alongside the other jobs, even on a cold
+  # cache. The model files come from the deployment checkout, never the cache.
+  picture-check:
+    needs: phone-policy
+    if: inputs.phone_check != true && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && !(github.event_name == 'workflow_dispatch' && inputs.apps && inputs.app_tag)
+    runs-on: ubuntu-latest
+    permissions: { contents: read }
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - id: scanner-key
+        shell: bash
+        run: |
+          key=$(bash .github/rust-cache-key.sh server/picture-check)
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        if: github.event_name == 'push'
+        id: scanner
+        with:
+          path: bin/picture-check
+          key: scanner-musl-v1-${{ steps.scanner-key.outputs.key }}
+      - uses: actions/cache@v4
+        if: steps.scanner.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            server/picture-check/target
+          key: picture-check-${{ hashFiles('server/picture-check/Cargo.lock') }}
+      - name: Compile the static Linux picture checker
+        if: steps.scanner.outputs.cache-hit != 'true'
+        working-directory: server/picture-check
+        run: |
+          sudo apt-get -o Acquire::Retries=3 install -y -q musl-tools >/dev/null
+          rustup target add x86_64-unknown-linux-musl
+          CC_x86_64_unknown_linux_musl=musl-gcc cargo build --release --locked --target x86_64-unknown-linux-musl
+          install -D target/x86_64-unknown-linux-musl/release/picture-check ../../bin/picture-check
+      - name: Verify the scanner loads both deployed models
+        shell: bash
+        run: |
+          for model in nsfw_vit_tiny_384:384 nsfw_mobilenet_v2:224; do
+            timeout 90 bin/picture-check "server/picture-check/model/${model%:*}.onnx" "${model#*:}" </dev/null | grep -Fx ready
+          done
+      - uses: actions/upload-artifact@v4
+        with: { name: destinova-scanner, path: bin/picture-check, if-no-files-found: error }
 
   # A ready-to-run copy of the server with the browser version and the app downloads inside, on the "deploy" branch
   # (live) or "deploy-test" (test). Hostinger deploys each site from its branch, so it never builds the Flutter app.
@@ -240,7 +317,7 @@ jobs:
   # uploaded to App Store Connect (ios job). The server reads that file every minute and posts what's new.
   deploy-site:
     if: inputs.phone_check != true && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && !(github.event_name == 'workflow_dispatch' && inputs.apps && inputs.app_tag)
-    needs: [web]
+    needs: [server-tests, app-tests, web, picture-check]
     runs-on: ubuntu-latest
     permissions: { contents: write }
     concurrency: { group: "${{ (github.event_name == 'workflow_dispatch' && inputs.release) && 'deploy' || 'deploy-test' }}", cancel-in-progress: false }
@@ -279,26 +356,14 @@ jobs:
               fs.writeFileSync(file + ".br", br);
               console.log(file, data.length, "->", br.length);
             })).catch(e => { console.error(e); process.exit(1); });'
-      # The picture check in Rust (server/picture-check: about 60 MB of memory instead of TensorFlow's 250 MB, see
-      # server/scanner.mjs): one self-contained Linux program (musl), so it runs whatever the server has installed.
-      - uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            server/picture-check/target
-          key: picture-check-${{ hashFiles('server/picture-check/Cargo.lock') }}
-      - name: Picture check in Rust
+      - uses: actions/download-artifact@v4
+        with: { name: destinova-scanner, path: out/picture-check }
+      - name: Package the picture checker and both models
         run: |
-          sudo apt-get install -y -q musl-tools >/dev/null
-          rustup target add x86_64-unknown-linux-musl
-          cd server/picture-check
-          CC_x86_64_unknown_linux_musl=musl-gcc cargo build --release --locked --target x86_64-unknown-linux-musl
-          mkdir -p ../../out/picture-check/model
-          cp target/x86_64-unknown-linux-musl/release/picture-check ../../out/picture-check/
-          cp model/nsfw_vit_tiny_384.onnx ../../out/picture-check/model/
-          # nsfwjs's model, run beside it: it tells harmless drawings and anime from hentai (see scanner.mjs).
-          cp model/nsfw_mobilenet_v2.onnx ../../out/picture-check/model/
+          # Downloaded artifacts lose the executable bit.
+          chmod 755 out/picture-check/picture-check
+          mkdir -p out/picture-check/model
+          cp server/picture-check/model/{nsfw_vit_tiny_384,nsfw_mobilenet_v2}.onnx out/picture-check/model/
       - name: Put the server next to the browser version
         run: |
           cp server/package.json server/package-lock.json server/*.mjs server/core.wasm server/.env.example out/
@@ -322,7 +387,11 @@ jobs:
           for attempt in 1 2 3 4 5; do
             cd "$top"
             rm -rf previous site && cp -r out site
-            git clone -q --depth 1 -b "$DEPLOY_BRANCH" "$repo" previous
+            if ! git -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=60 clone -q --depth 1 -b "$DEPLOY_BRANCH" "$repo" previous; then
+              echo "Deploy checkout failed on attempt $attempt."
+              sleep $((attempt * 5))
+              continue
+            fi
             if [ -d previous/web/downloads ]; then cp -r previous/web/downloads site/web/; fi
             mv previous/.git site/
             # The website's update post, keeping the app builds' entries already on the branch.
@@ -442,7 +511,11 @@ jobs:
           for attempt in 1 2 3 4 5; do
             cd "$top"
             rm -rf out
-            git clone -q --depth 1 -b "$DEPLOY_BRANCH" "$repo" out
+            if ! git -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=60 clone -q --depth 1 -b "$DEPLOY_BRANCH" "$repo" out; then
+              echo "Deploy checkout failed on attempt $attempt."
+              sleep $((attempt * 5))
+              continue
+            fi
             mkdir -p out/web/downloads
             if [ "$HELD" = "true" ]; then
               # Only the files that aren't the apps (Android's signing key fingerprint).
@@ -728,12 +801,28 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: app/build/windows
-          key: windows-build-${{ env.FLUTTER_VERSION }}-${{ hashFiles('app/pubspec.lock') }}-${{ github.run_id }}
+          # CMake and Flutter still rebuild. Avoid saving another ~195 MB
+          # copy of the same native build tree on every Dart-only push.
+          key: windows-build-${{ env.FLUTTER_VERSION }}-${{ hashFiles('app/pubspec.lock') }}-${{ hashFiles('app/windows/runner/**', 'app/windows/*.txt', 'app/windows/flutter/*.txt', 'native/flutter_webrtc/**', '.github/*.ps1') }}
           restore-keys: windows-build-${{ env.FLUTTER_VERSION }}-${{ hashFiles('app/pubspec.lock') }}-
-      # DeepFilterNet (the microphone's noise removal, app/native/dfn), a Rust library the app links. Skipped for an
-      # older release's app code from before it.
+      # Reuse the two final Rust outputs only on automatic TEST pushes.
+      # A miss still benefits from the existing dependency cache. Release
+      # and older-tag builds continue to run their own build-apps.sh.
+      - id: audio-key
+        if: github.event_name == 'push'
+        shell: bash
+        working-directory: .
+        run: |
+          key=$(bash .github/rust-cache-key.sh app/native/dfn app/native/core native/flutter_webrtc/loopback_mix.rs)
+          echo "key=$key" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v4
-        if: hashFiles('app/native/dfn/build-apps.sh') != ''
+        id: audio
+        if: github.event_name == 'push'
+        with:
+          path: app/native/dfn/out/windows
+          key: dfn-msvc-v1-${{ steps.audio-key.outputs.key }}
+      - uses: actions/cache@v4
+        if: steps.audio.outputs.cache-hit != 'true' && hashFiles('app/native/dfn/build-apps.sh') != ''
         with:
           path: |
             ~/.cargo/registry
@@ -746,7 +835,11 @@ jobs:
         timeout-minutes: 40
         shell: bash
         run: |
-          native/dfn/build-apps.sh windows
+          if [[ "${{ steps.audio.outputs.cache-hit }}" != true ]]; then
+            native/dfn/build-apps.sh windows
+          fi
+          test -s native/dfn/out/windows/destinova_dfn.lib
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then test -s native/dfn/out/windows/loopback_mix.obj; fi
           echo "DESTINOVA_REQUIRE_DFN=1" >> "$GITHUB_ENV"
       - run: flutter build windows --release --build-name=${{ env.BUILD_NAME }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }} --dart-define=API_URL=${{ env.API_URL }} --dart-define=TEST_APP=${{ env.TEST_APP }}
       # An older release's app code (app_tag) gets the WebRTC library it went out with: the webrtc-win-h264 library is
@@ -891,7 +984,7 @@ jobs:
           description: Destinova Setup
           description-url: https://destinovacall.com
       - uses: actions/upload-artifact@v4
-        with: { name: destinova-windows-installer, path: app/build/installer/DestinovaSetup.exe }
+        with: { name: destinova-windows-installer, path: app/build/installer/DestinovaSetup.exe, compression-level: 0, if-no-files-found: error }
 
   # The Microsoft Store package (Destinova.msix): the normal app for the live server, which the Store signs and
   # updates (STORE_APP turns the app's own updater off). With a release it's that release's code; without, the newest
