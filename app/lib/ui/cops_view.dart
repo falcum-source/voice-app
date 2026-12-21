@@ -3,6 +3,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
+import '../l10n/language.dart';
 import '../state.dart';
 import 'theme.dart';
 
@@ -38,8 +39,16 @@ class _CopsDialogState extends State<_CopsDialog> {
       child: FutureBuilder<CopsPlayer>(
         future: player,
         builder: (context, snapshot) {
-          if (snapshot.hasError) {
-            return Text(snapshot.error.toString(), style: const TextStyle(color: mutedText));
+          if (snapshot.error case final error?) {
+            final message = switch (error) {
+              ApiException(status: 400) => context.l10n.searchPlayerHint,
+              ApiException(status: 404) => context.l10n.comGameMissing,
+              ApiException(status: 429 || 503) => context.l10n.copsTooMany,
+              ApiException(status: 502) => context.l10n.comGameBusy,
+              ApiException(connectionFailed: true) => context.l10n.connectionError,
+              _ => error.toString(),
+            };
+            return Text(message, style: const TextStyle(color: mutedText));
           }
           final p = snapshot.data;
           if (p == null) {
@@ -49,7 +58,7 @@ class _CopsDialogState extends State<_CopsDialog> {
         },
       ),
     ),
-    actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Close'))],
+    actions: [TextButton(onPressed: () => Navigator.pop(context), child: Text(context.l10n.close))],
   );
 }
 
@@ -61,12 +70,38 @@ class _Profile extends StatelessWidget {
 
   // The game's ranks by number (0 while placement matches are left).
   static const _ranks = [
-    'Unranked', 'Iron', 'Bronze', 'Silver', 'Gold', 'Platinum', 'Diamond', 'Master', 'Spec Ops', 'Elite Ops',
+    'Unranked',
+    'Iron',
+    'Bronze',
+    'Silver',
+    'Gold',
+    'Platinum',
+    'Diamond',
+    'Master',
+    'Spec Ops',
+    'Elite Ops',
   ];
-  static String _rank(int? n) => n != null && n >= 0 && n < _ranks.length ? _ranks[n] : '${n ?? 0}';
+  // The server returns the account age as an English duration.
+  static String _age(AppLocalizations strings, String value) => switch (value) {
+    'under a week' => strings.copsWeek,
+    'under a month' => strings.copsMonth,
+    'under 3 months' => strings.copsMonths,
+    'under a year' => strings.copsYear,
+    'under 2 years' => strings.copsYears('2'),
+    'under 3 years' => strings.copsYears('3'),
+    'under 4 years' => strings.copsYears('4'),
+    '5+ years' => strings.copsFiveYears,
+    _ => value,
+  };
 
   @override
   Widget build(BuildContext context) {
+    final strings = context.l10n;
+    String rank(int? n) => n == 0
+        ? strings.comUnranked
+        : n != null && n > 0 && n < _ranks.length
+        ? _ranks[n]
+        : '${n ?? 0}';
     final r = p.ranked;
     final t = p.total;
     return SingleChildScrollView(
@@ -76,9 +111,10 @@ class _Profile extends StatelessWidget {
         children: [
           Text(
             [
-              'Level ${p.level}',
-              if (p.clanName != null) 'Clan ${p.clanName}${p.clanTag?.isNotEmpty == true ? ' [${p.clanTag}]' : ''}',
-              if (p.accountAge != null) 'Account ${p.accountAge}',
+              strings.copsLevel('${p.level}'),
+              if (p.clanName != null)
+                '${strings.copsClan(p.clanName!)}${p.clanTag?.isNotEmpty == true ? ' [${p.clanTag}]' : ''}',
+              if (p.accountAge case final age?) strings.copsAge(_age(strings, age)),
             ].join(' · '),
             style: const TextStyle(color: mutedText),
           ),
@@ -86,36 +122,36 @@ class _Profile extends StatelessWidget {
             Padding(
               padding: const EdgeInsets.only(top: 6),
               child: Text(
-                p.bannedForGood || p.banDaysLeft == 0 ? 'Banned' : 'Banned for ${p.banDaysLeft} more days',
+                p.bannedForGood || p.banDaysLeft == 0 ? strings.copsBanned : strings.copsBannedDays('${p.banDaysLeft}'),
                 style: const TextStyle(color: danger, fontWeight: FontWeight.w600),
               ),
             ),
           const SizedBox(height: 14),
           Text(
-            p.season == null ? 'Ranked' : 'Ranked, season ${p.season}',
+            p.season == null ? strings.copsRanked : strings.copsSeason('${p.season}'),
             style: const TextStyle(fontWeight: FontWeight.w600),
           ),
           const SizedBox(height: 6),
           if ((r['placementLeft'] ?? 0) > 0)
-            _Line('Placement matches left', '${r['placementLeft']}')
+            _Line(strings.copsPlacement, '${r['placementLeft']}')
           else ...[
-            _Line('Rank', '${_rank(r['rank'])} (best ${_rank(r['highestRank'])})'),
-            _Line('Rating', '${r['mmr']}'),
+            _Line(strings.copsRank, strings.copsBestRank(rank(r['rank']), rank(r['highestRank']))),
+            _Line(strings.copsRating, '${r['mmr']}'),
           ],
           if ((r['elitePosition'] ?? 0) > 0) _Line('Elite Ops', '#${r['elitePosition']}'),
           if (p.seasonRanked.isNotEmpty)
             _Line(
-              'Kills / deaths',
+              strings.copsKD,
               '${p.seasonRanked['kills']} / ${p.seasonRanked['deaths']} '
-                  '(K/D ${_ratio(p.seasonRanked['kills'] ?? 0, p.seasonRanked['deaths'] ?? 0)})',
+              '(K/D ${_ratio(p.seasonRanked['kills'] ?? 0, p.seasonRanked['deaths'] ?? 0)})',
             ),
-          _Line('Won / lost', '${r['wins']} / ${r['losses']}'),
+          _Line(strings.copsRecord, '${r['wins']} / ${r['losses']}'),
           const SizedBox(height: 14),
-          const Text('All seasons', style: TextStyle(fontWeight: FontWeight.w600)),
+          Text(strings.copsAll, style: const TextStyle(fontWeight: FontWeight.w600)),
           const SizedBox(height: 6),
-          _Line('Kills / deaths', '${t['kills']} / ${t['deaths']} (K/D ${_ratio(t['kills'] ?? 0, t['deaths'] ?? 0)})'),
-          _Line('Assists', '${t['assists']}'),
-          _Line('Won / lost', '${t['wins']} / ${t['losses']}'),
+          _Line(strings.copsKD, '${t['kills']} / ${t['deaths']} (K/D ${_ratio(t['kills'] ?? 0, t['deaths'] ?? 0)})'),
+          _Line(strings.copsAssists, '${t['assists']}'),
+          _Line(strings.copsRecord, '${t['wins']} / ${t['losses']}'),
         ],
       ),
     );
@@ -135,7 +171,7 @@ class _Line extends StatelessWidget {
         Expanded(
           child: Text(label, style: const TextStyle(color: mutedText)),
         ),
-        Text(value),
+        Flexible(child: Text(value, textAlign: TextAlign.end)),
       ],
     ),
   );

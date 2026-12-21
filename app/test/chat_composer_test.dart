@@ -49,7 +49,12 @@ class _Api extends Api {
   @override
   Future<CopsPlayer> copsPlayer(String name) async {
     playerNames.add(name);
-    return CopsPlayer.fromJson({'name': name});
+    return CopsPlayer.fromJson({
+      'name': name,
+      'level': 12,
+      'accountAge': 'under 2 years',
+      'ranked': {'rank': 2, 'highestRank': 3},
+    });
   }
 
   bool failEdits = false;
@@ -255,6 +260,18 @@ void main() {
     }, variant: phone ? phones : TargetPlatformVariant.only(TargetPlatform.windows));
   }
 
+  check('the Critical Ops switch enables sharing a crosshair without posting the command', (tester, view) async {
+    const code =
+        'EWi4W2vKQ9JOq5k6Q6ane3xOoD7IwrkQ9STCCTtgLbpJxFF8T9aHm5ES2cQ5tDSb2mwxLtV5HkBZ1KMRRgJ8N4HdkvXlRO39LhCTo';
+    view.state.setCopsEnabled(true);
+    await tester.enterText(view.field, '/crosshair $code');
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(view.api.sent.single.$2, code);
+    expect(find.text('Copy code'), findsOneWidget);
+  });
+
   check('disabled game commands stay private and enabled search accepts full names', (tester, view) async {
     for (final draft in ['/search Two Words', '/crosshair private']) {
       await tester.enterText(view.field, draft);
@@ -265,12 +282,24 @@ void main() {
       expect(view.api.sent, isEmpty);
       expect(view.api.playerNames, isEmpty);
     }
-    view.state.setCopsEnabled('search', true);
+    view.state.setCopsEnabled(true);
+    await tester.enterText(view.field, '/');
+    await tester.pumpAndSettle();
+    expect(find.text('Look up a player privately from any chat.'), findsOneWidget);
+    expect(find.text('Share crosshair codes and see previews in chat.'), findsOneWidget);
+    view.state.setCopsEnabled(false);
+    await tester.enterText(view.field, '/c');
+    await tester.pumpAndSettle();
+    expect(find.text('Share crosshair codes and see previews in chat.'), findsNothing);
+    view.state.setCopsEnabled(true);
     await tester.enterText(view.field, '/search Two Words');
     await tester.pump();
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pump();
+    await tester.pumpAndSettle();
     expect(view.api.playerNames, ['Two Words']);
+    expect(find.textContaining('Account under 2 years'), findsOneWidget);
+    expect(find.text('Bronze (best Silver)'), findsOneWidget);
     expect(view.api.sent, isEmpty);
   });
 

@@ -1049,27 +1049,20 @@ class AppState extends ChangeNotifier {
   bool showFriends = false;
   bool gameAudio = true;
 
-  // Critical Ops command preferences are local to this account and device.
-  String? _copsOwner;
-  Set<String> _copsOptions = const {};
-  bool copsEnabled(String key) {
+  // The commands share one switch per account on this device. Keep the
+  // existing list format so older installs can read changes to the switch.
+  static const _copsCommands = ['search', 'crosshair'];
+  bool get copsEnabled {
     final id = user?.id;
     if (id == null) return false;
-    if (_copsOwner != id) {
-      _copsOwner = id;
-      _copsOptions = {...?_prefs.getStringList('criticalOps.$id')};
-    }
-    return _copsOptions.contains(key);
+    final saved = _prefs.get('criticalOps.$id');
+    return saved is List && _copsCommands.any(saved.contains);
   }
 
-  void setCopsEnabled(String key, bool on) {
-    if (user == null || copsEnabled(key) == on) return;
-    if (on) {
-      _copsOptions.add(key);
-    } else {
-      _copsOptions.remove(key);
-    }
-    unawaited(_prefs.setStringList('criticalOps.$_copsOwner', _copsOptions.toList()));
+  void setCopsEnabled(bool on) {
+    final id = user?.id;
+    if (id == null || on == copsEnabled) return;
+    unawaited(_prefs.setStringList('criticalOps.$id', on ? _copsCommands : const []));
     notifyListeners();
   }
 

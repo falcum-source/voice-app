@@ -93,29 +93,48 @@ class _Dm extends Fake implements ChannelChat {
 }
 
 void main() {
-  testWidgets('Accessibility keeps the two Critical Ops commands independent and per account', (tester) async {
+  testWidgets('Accessibility has one Critical Ops switch per account and device', (tester) async {
     final (state, context) = await _app(tester);
     addTearDown(state.dispose);
     unawaited(Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const AccessibilitySettings())));
     await _frames(tester, 14);
-    expect(find.byType(AppSwitchTile), findsNWidgets(2));
-    expect(state.copsEnabled('search'), isFalse);
-    expect(state.copsEnabled('crosshair'), isFalse);
+    expect(find.text('Language'), findsOneWidget);
+    expect(find.byType(AppSwitchTile), findsOneWidget);
+    expect(find.text('/search'), findsNothing);
+    expect(find.text('/crosshair'), findsNothing);
+    expect(state.copsEnabled, isFalse);
 
-    await tester.tap(find.text('/search'));
+    final toggle = find.text('Critical Ops account');
+    await tester.tap(toggle);
     await _frames(tester);
-    expect(state.copsEnabled('search'), isTrue);
-    expect(state.copsEnabled('crosshair'), isFalse);
-    await tester.tap(find.text('/crosshair'));
-    await _frames(tester);
-    expect(state.copsEnabled('crosshair'), isTrue);
+    expect(tester.widget<AppSwitchTile>(find.byType(AppSwitchTile)).value, isTrue);
+    expect(state.copsEnabled, isTrue);
+    expect(state.prefs.getStringList('criticalOps.me'), ['search', 'crosshair']);
 
     state.user = User('other', 'other#0001');
-    expect(state.copsEnabled('search'), isFalse);
-    expect(state.copsEnabled('crosshair'), isFalse);
+    expect(state.copsEnabled, isFalse);
     state.user = User('me', 'me#0001');
-    expect(state.copsEnabled('search'), isTrue);
-    expect(state.copsEnabled('crosshair'), isTrue);
+    expect(state.copsEnabled, isTrue);
+    await tester.tap(toggle);
+    await _frames(tester);
+    expect(state.copsEnabled, isFalse);
+    expect(state.prefs.getStringList('criticalOps.me'), isEmpty);
+  });
+
+  testWidgets('either former command opts the account into the shared switch', (tester) async {
+    final (state, _) = await _app(tester);
+    addTearDown(state.dispose);
+    for (final command in ['search', 'crosshair']) {
+      await state.prefs.setStringList('criticalOps.$command', [command]);
+      state.user = User(command, 'test#0001');
+      expect(state.copsEnabled, isTrue);
+      state.setCopsEnabled(false);
+      expect(state.copsEnabled, isFalse);
+    }
+    state.user = null;
+    state.setCopsEnabled(true);
+    expect(state.copsEnabled, isFalse);
+    await _frames(tester, 14);
   });
 
   testWidgets('two thumbs open search without live blur on Android', (tester) async {

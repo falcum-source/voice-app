@@ -573,6 +573,105 @@
   "voice": "Voice",
   "mutedServers": "Muted servers",
   "mutedChats": "Muted DMs and group chats",
+  "criticalOpsAccount": "Critical Ops account",
+  "enableCriticalOps": "To use {command}, turn on Critical Ops account in Settings → Accessibility.",
+  "@enableCriticalOps": {
+    "placeholders": {
+      "command": {
+        "type": "String"
+      }
+    }
+  },
+  "commandOnly": "Use {command} in a new message without attachments.",
+  "@commandOnly": {
+    "placeholders": {
+      "command": {
+        "type": "String"
+      }
+    }
+  },
+  "playerNameArg": "name",
+  "crosshairArg": "code",
+  "searchPlayerHint": "Enter a player’s name after /search.",
+  "crosshairHint": "Paste a code after /crosshair.",
+  "invalidCrosshair": "That code is invalid. Copy a code from Settings → Crosshair in Critical Ops.",
+  "copsCrosshair": "Critical Ops crosshair",
+  "copsCopy": "Copy code",
+  "copsCopied": "Crosshair code copied. Paste it in Settings → Crosshair.",
+  "copsLevel": "Level {level}",
+  "@copsLevel": {
+    "placeholders": {
+      "level": {
+        "type": "String"
+      }
+    }
+  },
+  "copsClan": "Clan {name}",
+  "@copsClan": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "copsAge": "Account {age}",
+  "@copsAge": {
+    "placeholders": {
+      "age": {
+        "type": "String"
+      }
+    }
+  },
+  "copsWeek": "under a week",
+  "copsMonth": "under a month",
+  "copsMonths": "under 3 months",
+  "copsYear": "under a year",
+  "copsYears": "under {count} years",
+  "@copsYears": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "copsFiveYears": "5+ years",
+  "copsBanned": "Banned",
+  "copsBannedDays": "Days left on ban · {days}",
+  "@copsBannedDays": {
+    "placeholders": {
+      "days": {
+        "type": "String"
+      }
+    }
+  },
+  "copsRanked": "Ranked",
+  "copsSeason": "Ranked, season {season}",
+  "@copsSeason": {
+    "placeholders": {
+      "season": {
+        "type": "String"
+      }
+    }
+  },
+  "copsPlacement": "Placement matches left",
+  "copsRank": "Rank",
+  "copsBestRank": "{rank} (best {best})",
+  "@copsBestRank": {
+    "placeholders": {
+      "rank": {
+        "type": "String"
+      },
+      "best": {
+        "type": "String"
+      }
+    }
+  },
+  "copsRating": "Rating",
+  "copsKD": "Kills / deaths",
+  "copsRecord": "Won / lost",
+  "copsAll": "All seasons",
+  "copsAssists": "Assists",
+  "copsTooMany": "Lots of searches right now. Try again in a minute.",
   "playerLookup": "Look up a player privately from any chat.",
   "crosshair": "Share crosshair codes and see previews in chat.",
   "deviceUnavailable": "{device} is unavailable. Choose Automatic to clear this preference.",

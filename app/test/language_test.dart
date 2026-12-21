@@ -80,14 +80,20 @@ void main() {
     nav.push(MaterialPageRoute<void>(builder: (_) => const SettingsScreen()));
     await tester.pumpAndSettle();
     expect(find.text('Voz e áudio'), findsOneWidget);
+    expect(find.text('Idioma'), findsNothing);
+    await tap('Acessibilidade');
+    expect(find.text('Conta do Critical Ops'), findsOneWidget);
     await tap('Idioma');
     await tap('Deutsch');
-    expect(find.text('Einstellungen'), findsOneWidget);
+    expect(find.text('Barrierefreiheit'), findsOneWidget);
     platform.localesTestValue = const [Locale('fr', 'CA')];
     await tester.pumpAndSettle();
-    expect(find.text('Einstellungen'), findsOneWidget);
+    expect(find.text('Barrierefreiheit'), findsOneWidget);
     await tap('Sprache');
     await tap('Gerätesprache verwenden');
+    expect(find.text('Accessibilité'), findsOneWidget);
+    nav.pop();
+    await tester.pumpAndSettle();
     expect(find.text('Paramètres'), findsOneWidget);
     expect(prefs.containsKey('interfaceLanguage'), isFalse);
     nav.pop();
@@ -99,7 +105,7 @@ void main() {
   });
 
   for (final locale in AppLanguage.names.keys) {
-    testWidgets('voice and notification settings fit narrow screens in $locale', (tester) async {
+    testWidgets('accessibility, voice and notification settings fit narrow screens in $locale', (tester) async {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = const Size(320, 540);
       addTearDown(tester.view.reset);
@@ -129,9 +135,15 @@ void main() {
           home: page,
         ),
       );
+      await tester.pumpWidget(host(const AccessibilitySettings()));
+      await tester.pumpAndSettle();
+      final strings = tester.element(find.byType(AccessibilitySettings)).l10n;
+      expect(find.text(strings.language), findsOneWidget);
+      expect(find.text(strings.criticalOpsAccount), findsOneWidget);
+      expect(find.byType(AppSwitchTile), findsOneWidget);
+
       await tester.pumpWidget(host(const VoiceSettings()));
       await tester.pumpAndSettle();
-      final strings = tester.element(find.byType(VoiceSettings)).l10n;
       expect(find.text(strings.voiceAudio), findsOneWidget);
       expect(strings.localeName, startsWith(locale.languageCode));
       final scroll = tester.state<ScrollableState>(find.byType(Scrollable).first).position;

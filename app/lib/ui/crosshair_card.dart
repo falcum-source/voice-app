@@ -4,6 +4,7 @@ import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:material_ui/material_ui.dart';
 
 import '../cops_crosshair.dart';
+import '../l10n/language.dart';
 import 'theme.dart';
 
 /// Whether [text] is only a Critical Ops crosshair code: the chat shows the crosshair.
@@ -57,20 +58,20 @@ class CrosshairCard extends StatelessWidget {
               children: [
                 const Icon(Icons.gps_fixed, size: 16, color: mutedText),
                 const SizedBox(width: 8),
-                const Expanded(
+                Expanded(
                   child: Text(
-                    'Critical Ops crosshair',
+                    context.l10n.copsCrosshair,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                    style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
                   ),
                 ),
                 TextButton.icon(
                   icon: const Icon(Icons.copy, size: 16),
-                  label: const Text('Copy code'),
+                  label: Text(context.l10n.copsCopy),
                   onPressed: () async {
                     await Clipboard.setData(ClipboardData(text: trimmed));
-                    if (context.mounted) showMessage(context, 'Crosshair code copied. Paste it in Settings > Crosshair.');
+                    if (context.mounted) showMessage(context, context.l10n.copsCopied);
                   },
                 ),
               ],

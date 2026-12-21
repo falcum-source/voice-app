@@ -82,7 +82,6 @@ class SettingsScreen extends StatelessWidget {
       title: strings.settings,
       children: [
         SettingsSection(strings.accountSettings, [
-          const LanguagePicker(),
           SettingsNavRow(icon: Icons.person_outline, title: strings.yourAccount, onTap: () => open(const AccountSettings())),
           SettingsNavRow(icon: Icons.mic_none_outlined, title: strings.voiceAudio, onTap: () {
             unawaited(state.refreshScreenAdmin());
@@ -585,18 +584,13 @@ class AccessibilitySettings extends StatelessWidget {
     return SettingsPage(
       title: context.l10n.accessibility,
       builder: () => [
-        SettingsSection('Critical Ops', [
+        SettingsSection(context.l10n.appSettings, [
+          const LanguagePicker(),
           AppSwitchTile(
-            title: const Text('/search'),
-            subtitle: Text(context.l10n.playerLookup),
-            value: state.copsEnabled('search'),
-            onChanged: (on) => state.setCopsEnabled('search', on),
-          ),
-          AppSwitchTile(
-            title: const Text('/crosshair'),
-            subtitle: Text(context.l10n.crosshair),
-            value: state.copsEnabled('crosshair'),
-            onChanged: (on) => state.setCopsEnabled('crosshair', on),
+            secondary: const Icon(Icons.sports_esports_outlined),
+            title: Text(context.l10n.criticalOpsAccount),
+            value: state.copsEnabled,
+            onChanged: state.setCopsEnabled,
           ),
         ]),
       ],

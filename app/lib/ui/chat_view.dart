@@ -1385,12 +1385,12 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     if (words.startsWith('/')) {
       final name = _copsCommand.firstMatch(words)?[1]?.toLowerCase();
       if (name != null) {
-        if (!widget.state.copsEnabled(name)) {
-          showError(context, 'Enable /$name in Settings → Accessibility.');
+        if (!widget.state.copsEnabled) {
+          showError(context, context.l10n.enableCriticalOps('/$name'));
           return;
         }
         if (editingNow != null || attached.isNotEmpty || attachedFiles.isNotEmpty) {
-          showError(context, 'Use /$name in a new message without attachments.');
+          showError(context, context.l10n.commandOnly('/$name'));
           return;
         }
         words = '/$name${words.substring(name.length + 1)}';
@@ -1438,9 +1438,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       if (code == null || !isCrosshairCode(code)) {
         showError(
           context,
-          code == null
-              ? 'Paste the code: /crosshair code'
-              : 'That isn’t a Critical Ops crosshair code (copy it in the game: Settings > Crosshair).',
+          code == null ? context.l10n.crosshairHint : context.l10n.invalidCrosshair,
         );
         return;
       }
@@ -2097,12 +2095,13 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   List<_Command> get _myCommands {
     final group = _group;
     return [
-      for (final c in _commands)
-        if (c.name == 'search' || c.name == 'crosshair'
-            ? widget.state.copsEnabled(c.name)
-            : c.permission == _anyone ||
-            (group != null && (c.permission.isEmpty ? group.levels : group.can(c.permission))))
-          c,
+      if (widget.state.copsEnabled) ...[
+        _Command('search', context.l10n.playerNameArg, context.l10n.playerLookup, '', Icons.person_search),
+        _Command('crosshair', context.l10n.crosshairArg, context.l10n.crosshair, '', Icons.gps_fixed),
+      ],
+      if (group != null)
+        for (final c in _serverCommands)
+          if (c.permission.isEmpty ? group.levels : group.can(c.permission)) c,
     ];
   }
 
@@ -2224,7 +2223,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     final args = words.split(RegExp(r'\s+')).skip(1).where((a) => a.isNotEmpty).toList();
     if (command.name == 'search') {
       if (args.isEmpty) {
-        if (mounted) showError(context, 'Say who: /search name');
+        if (mounted) showError(context, context.l10n.searchPlayerHint);
         return false;
       }
       final player = words.substring('/search'.length).trim().replaceFirst(RegExp(r'^@'), '');
@@ -6060,7 +6059,7 @@ class _Bubble extends StatelessWidget {
       );
       if (lifted) body = withShadow(body);
     } else if (!m.hasPicture && !m.hasFile && !m.hasVoice && m.more.isEmpty &&
-        AppScope.of(context).copsEnabled('crosshair') && isCrosshairCode(m.text)) {
+        AppScope.of(context).copsEnabled && isCrosshairCode(m.text)) {
       // A message that's only a Critical Ops crosshair code shows the crosshair (with the code to copy), no bubble.
       body = Column(
         crossAxisAlignment: mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
@@ -8051,9 +8050,7 @@ class _ForwardHeading extends StatelessWidget {
   );
 }
 
-/// A standard emoji suggested for what's typed after a colon.
-/// A command typed in a server's chat, for people whose roles allow [permission] (empty: everyone, when the server
-/// has levels on).
+/// Server commands require [permission], or levels enabled for /levels.
 class _Command {
   const _Command(this.name, this.args, this.about, this.permission, this.icon);
   final String name;
@@ -8065,12 +8062,7 @@ class _Command {
   final IconData icon;
 }
 
-/// A command anyone may use, in any chat.
-const _anyone = '*';
-
-const _commands = [
-  _Command('search', 'name', 'Look up a Critical Ops player.', _anyone, Icons.person_search),
-  _Command('crosshair', 'code', 'Show a Critical Ops crosshair code in the chat.', _anyone, Icons.gps_fixed),
+const _serverCommands = [
   _Command('levels', '', 'See the server’s leaderboard and your level.', '', Icons.military_tech),
   _Command(
     'kick',
