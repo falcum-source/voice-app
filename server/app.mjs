@@ -3357,8 +3357,11 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     const range = DASHBOARD_RANGES[req.query.range] ? String(req.query.range) : '7d';
     const offsetMs = offsetOf(req.query.tz);
     const key = `${group.id} ${range} ${offsetMs}`;
+    // Keep matchmaking current even when the voice and membership snapshot is cached.
+    const response = data => ({ dashboard: group.id === com?.groupId() && !comLimited(group.id, req.user.id)
+      ? { ...data, com: com.dashboardStats(data.points[0].from) } : data });
     const cached = dashboardCache.get(key);
-    if (cached && now() - cached.at < 30e3) return { dashboard: cached.data };
+    if (cached && now() - cached.at < 30e3) return response(cached.data);
     const members = q.members.all(group.id);
     const roomIds = q.rooms.all(group.id).map(room => voiceRoom(room.id));
     let inVoice = null, roomsInUse = null;
@@ -3380,7 +3383,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     const data = dashboard.overview(group.id, range, { offsetMs, live });
     if (dashboardCache.size > 500) dashboardCache.clear();
     dashboardCache.set(key, { at: now(), data });
-    return { dashboard: data };
+    return response(data);
   }));
   // The member log: joins, leaves, kicks, bans and mutes, newest first, 50 at a time (`before`: the last page's next).
   app.get('/api/groups/:groupId/dashboard/log', auth, dashboardLimit, route(req => {

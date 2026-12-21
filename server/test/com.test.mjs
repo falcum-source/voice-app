@@ -226,6 +226,7 @@ test('COM is provisioned once for the owner email and available only by membersh
   await com(guest, { action: 'join', size: 3 }, 400);
   assert.equal((await com(guest, { action: 'join', size: 5 })).queued, 5);
   await com(guest, { action: 'join', size: 2 }, 409);
+  assert.equal((await api(owner, path + '/dashboard')).dashboard.com.queued, 1);
   assert.equal((await com(guest, { action: 'leave' })).queued, null);
   await com(guest, { action: 'join', size: 1 });
   db.exec('UPDATE com_players SET seen=0');
@@ -240,7 +241,9 @@ for (const size of [1, 2, 5]) test(`${size}v${size} has match chat, team-only vo
   const { group, owner, api, com, path, fill, removed, start } = await fixture(t);
   const people = await fill(size * 2 + 1);
   const outsider = people.at(-1);
+  const stats = async () => (await api(owner, path + '/dashboard')).dashboard.com;
   for (const u of people.slice(0, -1)) await com(u, { action: 'join', size });
+  assert.equal((await stats()).ongoing, 0);
   await acceptAndVote(com, people.slice(0, -1));
   if (size === 2) await start();
   const games = await Promise.all(people.slice(0, -1).map(async u => ({ u, ...((await com(u)).match) })));
@@ -280,6 +283,7 @@ for (const size of [1, 2, 5]) test(`${size}v${size} has match chat, team-only vo
   assert.equal((await com(b.u)).match.password, '12345');
   assert.equal((await com(outsider)).match, undefined);
   assert.equal((await com(outsider)).liveMatches, 1);
+  assert.equal((await stats()).ongoing, 1);
   const result = { action: 'vote', matchId: a.id, vote: 'A' };
   await com(outsider, result, 409);
   if (size > 1) await com(games.find(p => !p.captain).u, result, 403);
@@ -290,6 +294,13 @@ for (const size of [1, 2, 5]) test(`${size}v${size} has match chat, team-only vo
   assert.ok(before.comRanks.every(r => r.title === 'Unranked'));
   assert.equal((await com(b.u, result)).match, undefined);
   await com(b.u, result, 409);
+  const summary = await stats();
+  assert.equal(summary.total, 1);
+  assert.equal(summary.period, 1);
+  assert.equal(summary.ongoing, 0);
+  assert.deepEqual(summary.modes.flatMap(m => m.bands), [
+    { size, low: 900, players: size }, { size, low: 1000, players: size },
+  ]);
   assert.equal(removed.length, size===1 ? 0 : 2);
   await api(a.u,messages,null,404);
   assert.equal((await api(owner, path)).group.rooms.length, 0);

@@ -2,6 +2,39 @@
   "@@locale": "en",
   "keepBannerEffect": "Keep banner effect visible",
   "keepBannerEffectHint": "Turn off to let the effect fade and reveal your banner after a few seconds.",
+  "comStatsTitle": "COM matchmaking",
+  "@comStatsTitle": {
+    "x-pendingTranslation": true
+  },
+  "comStatsTotal": "Rated games · all time",
+  "@comStatsTotal": {
+    "x-pendingTranslation": true
+  },
+  "comStatsPeriod": "Rated games · selected period",
+  "@comStatsPeriod": {
+    "x-pendingTranslation": true
+  },
+  "comStatsLive": "Games in progress",
+  "@comStatsLive": {
+    "x-pendingTranslation": true
+  },
+  "comStatsQueue": "Players in queue",
+  "@comStatsQueue": {
+    "x-pendingTranslation": true
+  },
+  "comStatsElo": "Players by Elo · {size}v{size}",
+  "@comStatsElo": {
+    "x-pendingTranslation": true,
+    "placeholders": {
+      "size": {
+        "type": "int"
+      }
+    }
+  },
+  "comStatsEmpty": "No ranked players in this mode yet.",
+  "@comStatsEmpty": {
+    "x-pendingTranslation": true
+  },
   "language": "Language",
   "deviceLanguage": "Use device language",
   "settings": "Settings",

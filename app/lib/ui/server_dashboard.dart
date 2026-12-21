@@ -7,6 +7,7 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
+import '../l10n/language.dart';
 import '../main.dart';
 import '../state.dart';
 import '../visible_timer.dart';
@@ -180,6 +181,19 @@ class _DashboardBodyState extends State<_DashboardBody> {
     void open(Map<String, dynamic> person) => _openPerson(context, state, person);
 
     return [
+      if (d['com'] case final Map<String, dynamic> com) ...[
+        _Tiles(context.l10n.comStatsTitle, [
+          _Tile(Icons.sports_esports_outlined, context.l10n.comStatsTotal, com['total']),
+          _Tile(Icons.date_range, context.l10n.comStatsPeriod, com['period']),
+          _Tile(Icons.play_circle_outline, context.l10n.comStatsLive, com['ongoing'], color: speakingGreen),
+          _Tile(Icons.people_outline, context.l10n.comStatsQueue, com['queued']),
+        ]),
+        for (final mode in _list(com['modes']).cast<Map<String, dynamic>>())
+          _Ranked(context.l10n.comStatsElo(mode['size'] as int), [
+            for (final band in _list(mode['bands']).cast<Map<String, dynamic>>())
+              _Rank('${band['low']}–${(band['low'] as int) + 99}', band['players'] as int, _num(band['players'])),
+          ], empty: context.l10n.comStatsEmpty, showRank: false),
+      ],
       // Right now.
       _Tiles('Right now', [
         _Tile(Icons.people_alt_outlined, 'Members', live['members']),
@@ -699,7 +713,8 @@ class _Rank {
 }
 
 class _Ranked extends StatelessWidget {
-  const _Ranked(this.title, this.rows, {required this.empty, this.onPerson});
+  const _Ranked(this.title, this.rows, {required this.empty, this.onPerson, this.showRank = true});
+  final bool showRank;
   final String title;
   final List<_Rank> rows;
   final String empty;
@@ -724,10 +739,11 @@ class _Ranked extends StatelessWidget {
               padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
               child: Row(
                 children: [
-                  SizedBox(
-                    width: 22,
-                    child: Text('${i + 1}', style: const TextStyle(color: mutedText, fontWeight: FontWeight.w600)),
-                  ),
+                  if (showRank)
+                    SizedBox(
+                      width: 22,
+                      child: Text('${i + 1}', style: const TextStyle(color: mutedText, fontWeight: FontWeight.w600)),
+                    ),
                   if (r.person != null) ...[
                     Avatar(r.person!['username'] as String? ?? r.name, size: 28),
                     const SizedBox(width: 10),
