@@ -45,6 +45,13 @@ ChannelPage _page(int start, int end, {bool more = false}) => ChannelPage.fromJs
 class _Api extends Api {
   _Api() : super('https://example.test', token: 'test');
 
+  final playerNames = <String>[];
+  @override
+  Future<CopsPlayer> copsPlayer(String name) async {
+    playerNames.add(name);
+    return CopsPlayer.fromJson({'name': name});
+  }
+
   bool failEdits = false;
   bool blockWords = false;
   final deleted = <String>[];
@@ -247,6 +254,25 @@ void main() {
       }
     }, variant: phone ? phones : TargetPlatformVariant.only(TargetPlatform.windows));
   }
+
+  check('disabled game commands stay private and enabled search accepts full names', (tester, view) async {
+    for (final draft in ['/search Two Words', '/crosshair private']) {
+      await tester.enterText(view.field, draft);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pump();
+      expect(view.input, draft);
+      expect(view.api.sent, isEmpty);
+      expect(view.api.playerNames, isEmpty);
+    }
+    view.state.setCopsEnabled('search', true);
+    await tester.enterText(view.field, '/search Two Words');
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(view.api.playerNames, ['Two Words']);
+    expect(view.api.sent, isEmpty);
+  });
 
   check('emoji suggestions ignore a stationary mouse when filtering', (tester, view) async {
     view.state.emojiHistory = ['🙃', '🚄', '💠'];

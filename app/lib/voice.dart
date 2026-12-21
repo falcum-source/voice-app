@@ -21,6 +21,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart'
         getRtpReceiverCapabilities,
         getRtpSenderCapabilities,
         navigator;
+import 'package:http/http.dart' as http;
 import 'package:livekit_client/livekit_client.dart';
 // The iPhone's screen sharing (the system's "Start Broadcast"); not exported by the package.
 // ignore: implementation_imports
@@ -1082,13 +1083,13 @@ class VoiceController extends ChangeNotifier {
   }
 
   /// Whether your microphone is going out right now: unmuted, not deafened, and (in push to talk) the key held.
-  bool get sending => micOn && !deafened && (!pushToTalk || _talkHeld) && !serverMuted;
+  bool get sending => micLive && (!pushToTalk || _talkHeld);
 
   /// Muted in this server by a moderator (/mute): you can listen, but your microphone can't go out until it ends.
   bool serverMuted = false;
 
   /// Whether your microphone is on as the buttons show it: not muted by you, nor deafened, nor muted by a moderator.
-  bool get micLive => micOn && !deafened && !serverMuted;
+  bool get micLive => micOn && !deafened && !serverMuted && !rankedWaiting && !_rankedAlone;
 
   Future<void> _loadPushToTalk() async {
     try {
@@ -1261,6 +1262,13 @@ class VoiceController extends ChangeNotifier {
     _announce(local);
     final want = sending;
     try {
+      if (_rankedAlone) {
+        if (local.getTrackPublicationBySource(TrackSource.microphone) != null) {
+          await closeMicrophone(local, stopped: _micStopped);
+          _micStopped = true;
+        }
+        return;
+      }
       if (serverMuted) {
         // LiveKit has taken the microphone off already; stop recording too. Nothing may be published meanwhile.
         await closeMicrophone(local, stopped: _micStopped);
@@ -1784,7 +1792,22 @@ class VoiceController extends ChangeNotifier {
     return room != null && !dmCall && !rankedTest && !reconnecting && room.remoteParticipants.isEmpty;
   }
 
-  void _checkAlone() {
+  bool get _rankedAlone => rankedTest && _room?.remoteParticipants.isEmpty == true;
+
+  void _checkAlone({bool peerLeft = false}) {
+    // Don't capture while the second client is connecting. A real peer leaving
+    // needs very little grace. Returning to standby tears down the entire call.
+    if (_rankedAlone && !reconnecting) {
+      if (peerLeft) unawaited(_applyMic());
+      _rankedEmpty ??= Timer(Duration(seconds: peerLeft ? 1 : 8), () {
+        _rankedEmpty = null;
+        if (_rankedAlone && !reconnecting) _onRankedEmpty?.call();
+      });
+    } else if (_rankedEmpty != null) {
+      _rankedEmpty?.cancel();
+      _rankedEmpty = null;
+      if (rankedTest && !reconnecting) unawaited(_applyMic());
+    }
     if (!_alone) {
       _stopAloneTimer();
     } else {
@@ -4220,10 +4243,10 @@ class VoiceController extends ChangeNotifier {
   // Start the plugins while the join dialog is open. The model and the
   // microphone wait for a confirmed join with capture enabled.
   Future<void> prepareWindowsAudio() async {
-    if (!Desktop.available || connected || connecting || (VoiceLibrary.loaded && _playsRead != null)) return;
+    if (!Desktop.available || connected || connecting || rankedWaiting || (VoiceLibrary.loaded && _playsRead != null)) return;
     try {
       await VoiceLibrary.load();
-      if (connected || connecting || !windowActive.value) return;
+      if (connected || connecting || rankedWaiting || !windowActive.value) return;
       await Future.wait([
         _readPlays(),
         Desktop.dontDuckOtherSounds(),
@@ -4237,8 +4260,9 @@ class VoiceController extends ChangeNotifier {
   /// Gets the open group's rooms ready to join: fetches their voice passes and starts connecting to the voice
   /// service, so a click on a room only has to finish the last step.
   Future<void> warmUp(Api api, Iterable<String> roomIds) async {
+    if (_endRanked != null) return;
     final session = (api.baseUrl, api.token, api.device);
-    bool changed() => session != (api.baseUrl, api.token, api.device);
+    bool changed() => _endRanked != null || session != (api.baseUrl, api.token, api.device);
     final pass = await _passes.warm(api, roomIds);
     if (changed() || pass == null || connected || connecting) return;
     if (_canReusePrepared) return;
@@ -4354,72 +4378,111 @@ class VoiceController extends ChangeNotifier {
   // Test rooms have their own namespace and don't participate in server voice
   // presence, DM ringing, soundboards or the five-minute idle timeout.
   bool get rankedTest => roomId?.startsWith('cops_') == true;
-  Timer? _rankedPoll;
-  void Function()? _endRanked;
+  bool get rankedWaiting => _endRanked != null && !connected && !connecting;
+  Timer? _rankedEmpty;
+  void Function()? _endRanked, _onRankedEmpty;
 
   Future<void> joinRankedTest(Api api, {required bool gameAudio}) async {
-    if (connected || connecting) throw ApiException(409, 'Leave your current call first.');
-    final before = _joins;
-    final session = (api.baseUrl, api.token);
-    final first = await api.startRankedTest();
+    if (connected || connecting || _endRanked != null) throw ApiException(409, 'Leave your current call first.');
+    final session = (api.baseUrl, api.token, api.device);
+    bool signedIn() => session == (api.baseUrl, api.token, api.device);
+    _discardPrepared();
+    error = null;
+    String? id;
+    http.Client? client;
     void finish() {
-      if (session == (api.baseUrl, api.token)) unawaited(api.leaveRankedTest(first.id).catchError((Object _) {}));
+      client?.close();
+      client = null;
+      _onRankedEmpty = null;
+      if (id != null && signedIn()) unawaited(api.leaveRankedTest(id).catchError((Object _) {}));
     }
-    if (_joins != before || session != (api.baseUrl, api.token)) {
-      finish();
+
+    _endRanked = finish;
+    notifyListeners();
+    try {
+      final start = await api.startRankedTest();
+      id = start.id;
+      if (start.room.isNotEmpty) throw ApiException(409, 'This server needs an update to support standby.');
+    } catch (_) {
+      if (_endRanked != finish) return;
+      await leave();
+      rethrow;
+    }
+    final queue = id;
+    if (_endRanked != finish || !signedIn()) {
+      if (_endRanked == finish) await leave();
+      if (signedIn()) unawaited(api.leaveRankedTest(queue).catchError((Object _) {}));
       return;
     }
-    Future<void> move(RankedVoicePass next) async {
-      // Only this automatic transition keeps the opt-in. A manual room switch
-      // or hangup invalidates even a poll already in flight.
+
+    // Only an automatic move preserves the queue. Both join and leave clear
+    // the old room synchronously, before awaiting any platform work.
+    Future<void> move(RankedVoicePass? next) async {
+      final pass = next?.pass;
+      if (pass == null && rankedWaiting) return;
       _endRanked = null;
       var firstPass = true;
-      final joining = join(
+      final moving = pass == null ? leave() : join(
         api,
         groupId: 'cops_test',
-        roomId: next.room,
-        roomName: next.pass.roomName,
+        roomId: next!.room,
+        roomName: pass.roomName,
         gameAudio: gameAudio,
         loadPass: () async {
           if (firstPass) {
             firstPass = false;
-            return next.pass;
+            return pass;
           }
-          final fresh = await api.pollRankedTest(first.id, null);
-          if (fresh == null || fresh.room != next.room) throw ApiException(410, 'The voice test changed rooms.');
-          return fresh.pass;
+          final fresh = await api.pollRankedTest(queue, null);
+          if (fresh?.room != next.room) throw ApiException(410, 'The voice test changed rooms.');
+          return fresh!.pass!;
         },
       );
-      final attempt = _joins;
       _endRanked = finish;
-      await joining;
-      bool current() => attempt == _joins && connected && roomId == next.room && session == (api.baseUrl, api.token);
-      if (!current()) return;
-      var failures = 0;
-      void schedule() {
-        _rankedPoll = Timer(const Duration(seconds: 3), () async {
-          if (!current()) return;
-          try {
-            final changed = await api.pollRankedTest(first.id, next.room);
-            if (!current()) return;
-            failures = 0;
-            if (changed != null) {
-              await move(changed);
-              return;
-            }
-          } catch (e) {
-            if (!current()) return;
-            if (++failures >= 2 || (e is ApiException && e.status >= 400 && e.status < 500)) {
-              await leave();
-              return;
-            }
-          }
-          schedule();
-        });
-      }
-      schedule();
+      if (pass == null) notifyListeners();
+      await moving;
     }
-    await move(first);
+
+    // One long request per change or server heartbeat. Cancellation also
+    // invalidates a late response from a previous room or account.
+    Future<void> watch(String room, {bool empty = false}) async {
+      client?.close();
+      final connection = client = http.Client();
+      bool current() {
+        if (client != connection) return false;
+        if (signedIn()) return true;
+        unawaited(leave());
+        return false;
+      }
+      if (empty) await move(null);
+      var failures = 0;
+      while (current()) {
+        try {
+          final sent = DateTime.now();
+          final next = await api.pollRankedTest(queue, room, empty: empty, client: connection);
+          if (!current()) return;
+          failures = 0;
+          empty = false;
+          if (next != null) {
+            room = next.room;
+            await move(next);
+          } else if (DateTime.now().difference(sent).inSeconds < 2) {
+            // A proxy returning immediately must never create a tight loop.
+            await Future<void>.delayed(const Duration(seconds: 5));
+          }
+        } catch (e) {
+          if (!current()) return;
+          if (++failures >= 2 || (e is ApiException && e.status >= 400 && e.status < 500)) {
+            await leave();
+            return;
+          }
+          await Future<void>.delayed(const Duration(seconds: 5));
+        }
+      }
+    }
+
+    _onRankedEmpty = () => unawaited(watch(roomId!, empty: true));
+    unawaited(watch(''));
   }
 
   /// Joins a server's voice room, or with [loadPass] and [dmCall] a DM's or group chat's call.
@@ -4623,7 +4686,7 @@ class VoiceController extends ChangeNotifier {
           _checkScreenCodec();
           _checkStreams(room);
           if (_room == room && !_blocked.contains(e.participant.identity)) Sounds.instance.otherLeft();
-          if (_room == room) _checkAlone();
+          if (_room == room) _checkAlone(peerLeft: true);
           notifyListeners();
           unawaited(_applyScreenLimit());
         })
@@ -4886,7 +4949,15 @@ class VoiceController extends ChangeNotifier {
     _joins++; // a join still connecting is overtaken
     final room = _room;
     // An idle join has no tracks, timers or platform services to tear down.
-    if (switching && room == null && !connecting && roomId == null) return;
+    if (room == null && !connecting && roomId == null) {
+      if (_endRanked != null) {
+        _endRanked?.call();
+        _endRanked = null;
+        notifyListeners();
+        return;
+      }
+      if (switching) return;
+    }
     final previous = roomId;
     final wasCall = dmCall;
     final record = onJoinTiming;
@@ -4921,8 +4992,8 @@ class VoiceController extends ChangeNotifier {
   }
 
   void _cleanUp({bool switching = false}) {
-    _rankedPoll?.cancel();
-    _rankedPoll = null;
+    _rankedEmpty?.cancel();
+    _rankedEmpty = null;
     _endRanked?.call();
     _endRanked = null;
     _phoneLevels?.dispose();

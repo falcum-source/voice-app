@@ -1374,6 +1374,20 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     final target = chat;
     var words = _withTokens(input.text.trim());
     final editingNow = editing;
+    if (words.startsWith('/')) {
+      final name = _copsCommand.firstMatch(words)?[1]?.toLowerCase();
+      if (name != null) {
+        if (!widget.state.copsEnabled(name)) {
+          showError(context, 'Enable /$name in Settings → Accessibility.');
+          return;
+        }
+        if (editingNow != null || attached.isNotEmpty || attachedFiles.isNotEmpty) {
+          showError(context, 'Use /$name in a new message without attachments.');
+          return;
+        }
+        words = '/$name${words.substring(name.length + 1)}';
+      }
+    }
     if (editingNow != null) {
       // A refused send has no server message to edit or delete.
       if (editingNow.failed) {
@@ -1411,7 +1425,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     // A moderation command runs instead of being sent; if it can't, the words stay to be fixed.
     var command = pictures.isEmpty && files.isEmpty ? _commandIn(words) : null;
     if (command?.name == 'crosshair') {
-      // /crosshair CODE sends the code itself: every chat draws a message that's only a crosshair code.
+      // Send just the code. Each recipient controls their own preview.
       final code = words.split(RegExp(r'\s+')).skip(1).where((a) => a.isNotEmpty).firstOrNull;
       if (code == null || !isCrosshairCode(code)) {
         showError(
@@ -2069,13 +2083,16 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   }
 
   // ---------- Commands (/search, /levels, /kick, /ban, /mute, /unmute, /clear) ----------
-  /// The commands you may use here: /search in any chat; the others only in a server, and only ones your roles allow.
-  /// Nobody else sees them listed.
+  static final _copsCommand = RegExp(r'^/(search|crosshair)(?:\s|$)', caseSensitive: false);
+
+  /// Only list enabled commands and those your roles allow in this chat.
   List<_Command> get _myCommands {
     final group = _group;
     return [
       for (final c in _commands)
-        if (c.permission == _anyone ||
+        if (c.name == 'search' || c.name == 'crosshair'
+            ? widget.state.copsEnabled(c.name)
+            : c.permission == _anyone ||
             (group != null && (c.permission.isEmpty ? group.levels : group.can(c.permission))))
           c,
     ];
@@ -2202,7 +2219,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         if (mounted) showError(context, 'Say who: /search name');
         return false;
       }
-      await showCopsPlayer(context, widget.state, args.first.replaceFirst('@', ''));
+      final player = words.substring('/search'.length).trim().replaceFirst(RegExp(r'^@'), '');
+      await showCopsPlayer(context, widget.state, player);
       return true;
     }
     final group = _group;
@@ -6026,7 +6044,8 @@ class _Bubble extends StatelessWidget {
         ],
       );
       if (lifted) body = withShadow(body);
-    } else if (!m.hasPicture && !m.hasFile && !m.hasVoice && m.more.isEmpty && isCrosshairCode(m.text)) {
+    } else if (!m.hasPicture && !m.hasFile && !m.hasVoice && m.more.isEmpty &&
+        AppScope.of(context).copsEnabled('crosshair') && isCrosshairCode(m.text)) {
       // A message that's only a Critical Ops crosshair code shows the crosshair (with the code to copy), no bubble.
       body = Column(
         crossAxisAlignment: mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,

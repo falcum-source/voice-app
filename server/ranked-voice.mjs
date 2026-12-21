@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { copsName } from './cops.mjs';
 import { RANKED_VOICE } from './features.mjs';
 
-const WAIT = 10_000, ROUND = 90_000, TIMEOUT = 45_000;
+const WAIT = 10_000, ROUND = 90_000, BREAK = 30_000, TIMEOUT = 55_000;
 const newRoom = () => 'cops_' + randomUUID();
 
 // Only the server supplies assignments, keyed by signed-in Destinova user id.
@@ -27,7 +27,7 @@ export function rankedTeams(waiting, assignments, now, hidesFrom) {
   return [...games.values()].flatMap(game => [...game.values()]).filter(team => team.length >= 2 && team.length <= 5);
 }
 
-// One simulated round per opt-in. The first five testers form a team, the next
+// A simulated round for the current queue. The first five testers form a team, the next
 // five the opposing team. A cohort never acquires new members after the start.
 function simulatedRound(ids, now) {
   const assignments = new Map();
@@ -52,66 +52,85 @@ export function rankedVoiceRoutes(app, { auth, route, fail, limiter, features, h
     return { status: await cops.rankedCheck(name).catch(() => 'unavailable') };
   }));
 
+  // Waiting is just an entry here. No LiveKit room, token, participant lookup or
+  // game API poll. A single deadline covers all pending matches and expirations.
+  let timer;
   function stop(s) {
     sessions.delete(s.user.id);
-    void liveKit.removeParticipant(s.room, s.user.id);
+    if (s.room) void liveKit.removeParticipant(s.room, s.user.id);
+    s.wake?.();
   }
 
-  // A stale tab must not stay audible when the match ends or consent expires.
-  function sweep(checkAccess = false) {
+  function standby(s, time) {
+    const old = s.room;
+    s.room = '';
+    s.team = null;
+    s.readyAt = time + BREAK;
+    s.wake?.();
+    // Disconnected/suspended clients may miss the change. Never reuse this room.
+    setTimeout(() => void liveKit.removeParticipant(old, s.user.id), 8000).unref();
+  }
+
+  function update() {
+    clearTimeout(timer);
     const time = now();
+    let next = Infinity;
+    const waiting = [];
     for (const s of sessions.values()) {
-      if (time - s.at >= TIMEOUT || (checkAccess && !enabled(activeUser(s.user.id, s.auth)))) {
-        stop(s);
-      } else if (s.team && (time >= s.until || s.team.some(id => hidesFrom(s.user.id, id) || hidesFrom(id, s.user.id)))) {
-        // Give the normal poll a chance to move the user first. Never reuse
-        // this round's room, even if a stale browser still holds its pass.
-        const old = s.room;
-        setTimeout(() => void liveKit.removeParticipant(old, s.user.id), 8000).unref();
-        s.team = null;
-        s.room = s.solo;
+      if (time - s.at >= TIMEOUT) stop(s);
+    }
+    for (const s of sessions.values()) {
+      next = Math.min(next, s.at + TIMEOUT);
+      if (s.room) {
+        const peers = s.team.filter(id => id !== s.user.id && sessions.get(id)?.room === s.room);
+        if (time >= s.until || !peers.length || peers.some(id => hidesFrom(s.user.id, id) || hidesFrom(id, s.user.id))) {
+          standby(s, time);
+        } else {
+          next = Math.min(next, s.until);
+        }
+      }
+      if (!s.room && s.readyAt != null) {
+        if (s.readyAt > time) next = Math.min(next, s.readyAt);
+        else if (s.wake || time - s.at < WAIT) waiting.push(s.user.id);
       }
     }
-    const waiting = [...sessions.values()].filter(s =>
-      s.readyAt != null && !s.played && time - s.readyAt >= WAIT && time - s.at < WAIT);
-    if (waiting.length < 2) return;
-    const ids = waiting.slice(0, 10).map(s => s.user.id);
-    const assignments = simulatedRound(ids, time);
-    for (const team of rankedTeams(ids, assignments, time, hidesFrom)) {
-      const room = newRoom();
-      for (const id of team) {
-        const s = sessions.get(id);
-        s.played = true;
-        s.room = room;
-        s.team = team;
-        s.until = assignments.get(id).until;
+    for (let i = 0; i + 1 < waiting.length; i += 10) {
+      const ids = waiting.slice(i, i + 10);
+      const assignments = simulatedRound(ids, time);
+      for (const team of rankedTeams(ids, assignments, time, hidesFrom)) {
+        const room = newRoom();
+        for (const id of team) {
+          const s = sessions.get(id);
+          s.room = room;
+          s.team = team;
+          s.until = assignments.get(id).until;
+          next = Math.min(next, s.until);
+          s.wake?.();
+        }
       }
     }
+    if (Number.isFinite(next)) timer = setTimeout(update, next - time).unref();
   }
 
-  function pass(s, current) {
-    const name = s.team ? 'Test · Ranked team' : s.played ? 'Test · Match over, solo' : 'Test · Waiting solo';
-    if (current === s.room) return { id: s.id, room: s.room, name };
-    const token = liveKit.joinToken(s.room, s.user.id, s.user.username, s.device, { audioOnly: true });
-    return { id: s.id, room: s.room, name, url: liveKit.url, token };
+  function state(s, current) {
+    const answer = { id: s.id, room: s.room };
+    if (!s.room || current === s.room) return answer;
+    return { ...answer, name: 'Test · Ranked team', url: liveKit.url,
+      token: liveKit.joinToken(s.room, s.user.id, s.user.username, s.device, { audioOnly: true }) };
   }
 
-  let timer;
   app.post('/api/cops/voice/test', auth, allow, limiter(6, 60e3, req => req.user.id), route(req => {
     if (!liveKit.ready) fail(503, 'Voice is not set up on this server yet.');
-    const device = deviceId(req.body?.device);
+    if (req.body?.standby !== true) fail(409, 'Update Destinova to use low-power waiting.');
+    const device = deviceId(req.body.device);
     if (!device) fail(400, 'Missing device.');
-    sweep();
-    if (sessions.has(req.user.id)) fail(409, 'You already joined the voice test. If it closed, try again in 45 seconds.');
-    const solo = newRoom();
+    if (sessions.has(req.user.id)) update();
+    if (sessions.has(req.user.id)) fail(409, 'You already joined the voice test. If it closed, try again in a minute.');
     const user = { id: req.user.id, username: req.user.username };
-    const s = { id: randomUUID(), user, device, auth: req.tokenHash, at: now(), solo, room: solo };
-    sessions.set(req.user.id, s);
-    timer ??= setInterval(() => {
-      sweep(true);
-      if (!sessions.size) { clearInterval(timer); timer = null; }
-    }, 5000).unref();
-    return pass(s);
+    const s = { id: randomUUID(), user, device, auth: req.tokenHash, at: now(), room: '' };
+    sessions.set(user.id, s);
+    update();
+    return state(s);
   }));
 
   function mine(req) {
@@ -119,23 +138,49 @@ export function rankedVoiceRoutes(app, { auth, route, fail, limiter, features, h
     return s && s.id === req.body?.id && s.auth === req.tokenHash && s.device === req.body?.device ? s : null;
   }
 
-  app.post('/api/cops/voice/poll', auth, allow, limiter(60, 60e3, req => req.user.id), route(async req => {
-    sweep();
+  function wait(s, res) {
+    return new Promise(resolve => {
+      const wake = () => {
+        clearTimeout(deadline);
+        res.off('close', wake);
+        if (s.wake === wake) {
+          s.wake = null;
+          if (res.destroyed && !s.room) s.readyAt = null;
+        }
+        resolve();
+      };
+      const deadline = setTimeout(wake, 25_000).unref();
+      res.once('close', wake);
+      s.wake = wake;
+    });
+  }
+
+  app.post('/api/cops/voice/poll', auth, allow, limiter(30, 60e3, req => req.user.id), route(async (req, res) => {
     const s = mine(req);
-    if (!s) fail(410, 'The voice test ended.');
+    if (!s || now() - s.at >= TIMEOUT) fail(410, 'The voice test ended.');
+    const current = req.body.room;
     s.at = now();
-    // Issuing a pass is not the same as joining. Only LiveKit can confirm
-    // that the opt-in actually made it into its solo room.
-    if (s.readyAt == null && req.body.room === s.solo) {
-      const ids = await liveKit.participants(s.solo);
-      if (mine(req) !== s) fail(410, 'The voice test ended.');
-      if (ids.includes(s.user.id)) s.readyAt ??= now();
+    s.readyAt ??= s.at + WAIT;
+    // The app already closed media after the last peer left or nobody connected.
+    if (req.body.empty === true && current && current === s.room) standby(s, s.at);
+    s.wake?.();
+    update();
+    if (req.body.wait === true && current === s.room) await wait(s, res);
+    if (res.destroyed) return;
+    if (mine(req) !== s) fail(410, 'The voice test ended.');
+    if (!enabled(activeUser(s.user.id, s.auth))) {
+      stop(s);
+      update();
+      fail(403, 'Ranked voice testing is off.');
     }
-    return pass(s, req.body.room);
+    return state(s, current);
   }));
 
   app.post('/api/cops/voice/leave', auth, route(req => {
     const s = mine(req);
-    if (s) stop(s);
+    if (s) {
+      stop(s);
+      update();
+    }
   }));
 }

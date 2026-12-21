@@ -718,6 +718,7 @@ class VoiceScreen extends StatelessWidget {
 /// call at the top) and a server's room opens as its own page.
 void openCurrentCall(BuildContext context, AppState state) {
   final voice = state.voice;
+  if (voice.rankedWaiting) return;
   if (voice.rankedTest) {
     // Test calls have no server or chat to open on wide screens.
     Navigator.push(context, MaterialPageRoute<void>(builder: (_) => VoiceScreen(state)));
@@ -839,6 +840,28 @@ class _ConnectionSignalState extends State<ConnectionSignal> {
   }
 }
 
+// Standby has no live indicators, audio levels, clock or connection checks.
+class _RankedWaiting extends StatelessWidget {
+  const _RankedWaiting(this.voice);
+  final VoiceController voice;
+
+  @override
+  Widget build(BuildContext context) => Material(
+    color: panelColor,
+    child: Padding(
+      padding: const EdgeInsets.only(left: 12, right: 4),
+      child: Row(
+        children: [
+          const Icon(Icons.mic_off_outlined, size: 18, color: mutedText),
+          const SizedBox(width: 8),
+          const Expanded(child: Text('Waiting for teammates · Mic off', style: TextStyle(fontSize: 13))),
+          TextButton(onPressed: () => voice.leave(), child: const Text('Leave')),
+        ],
+      ),
+    ),
+  );
+}
+
 /// The "you're in voice" strip above your name: where, how long, how good your connection is (and its ping), LIVE
 /// while you share your screen, and a tap takes you there.
 class VoiceStatusCard extends StatelessWidget {
@@ -851,6 +874,7 @@ class VoiceStatusCard extends StatelessWidget {
 
   Widget _build(BuildContext context) {
     final voice = state.voice;
+    if (voice.rankedWaiting) return _RankedWaiting(voice);
     final waiting = voice.connecting || voice.reconnecting;
     final status = voice.connecting
         ? 'Connecting…'
@@ -1257,7 +1281,9 @@ class ReturnToCallBar extends StatelessWidget {
     builder: (context, _) {
       final voice = state.voice;
       final here = voice.dmCall && state.dms.any((d) => d.id == voice.groupId && d.channelId == channelId);
-      final show = (voice.connected || voice.connecting) && !here && MediaQuery.sizeOf(context).width < 820;
+      final narrow = MediaQuery.sizeOf(context).width < 820;
+      if (voice.rankedWaiting && narrow) return _RankedWaiting(voice);
+      final show = (voice.connected || voice.connecting) && !here && narrow;
       return MotionSize(
         alignment: Alignment.center,
         child: !show

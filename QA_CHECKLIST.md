@@ -23,8 +23,10 @@
 
 ## Critical Ops ranked voice experiment
 
-- On the test site, owners, admins and people selected for **Critical Ops ranked voice test** can use `/search player name` → **Ranked voice test**. Check a player during a ranked match. The check uses the existing server API key and shows whether v2 returned completed results, no ranked results, or an unknown result. It never uses history or a public name to admit anyone to voice.
-- On two test accounts select **Join simulated match**. Real microphone audio can reach other testers. Each account should start alone. Once both have waited at least ten seconds the simulated team should join one call. Check mute and deafen, then verify both return to private rooms after 90 seconds. Hang up while waiting and confirm no later move.
+- Open **Settings → Accessibility**. Confirm that `/search` and `/crosshair` start off and are hidden in chat. Manually typing a disabled command should keep it private. Enable each separately, check that only opted-in users get crosshair previews, and switch accounts on the same device to check that the settings are separate.
+- On the test site, owners, admins and people selected for **Critical Ops ranked voice test** can also opt into **Ranked voice test**. No call should start from enabling the switch. With search enabled, use `/search player name` → **Ranked voice test** during a ranked match. The check uses the existing server API key and shows whether v2 returned completed results, no ranked results, or an unknown result. It never uses history or a public name to admit anyone to voice.
+- With search off, select **Join voice test → Join simulated match** on two test accounts. Real microphone audio can reach other testers. After both have waited at least ten seconds, check mute and deafen in the shared call. Expect standby after 90 seconds, with a break of at least 30 seconds before another round. Leave early and check that the last peer returns to standby. Turning the voice switch off should immediately cancel waiting or end the call.
+- Compare 15 minutes of standby with idle Destinova on Android and iPhone under the same conditions. Record battery and temperature. Verify no capture indicator, LiveKit connection, or game API checks while waiting. Check recovery after the OS suspends a backgrounded app. A timed-out session must require rejoining.
 - Real matchmaking still requires a trusted way to link accounts and a live ranked feed with match ID, team and expiry. Live custom game events don't establish ranked membership.
 
 ## Running the checks

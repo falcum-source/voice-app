@@ -74,6 +74,7 @@ class AppState extends ChangeNotifier {
       if (signedIn && !starting) _refreshAfterResume();
     }, onError: (Object _) {});
     Features.keys.addListener(_thankBetaTester);
+    Features.keys.addListener(_checkRankedAccess);
     api.onServerUpdating = serverUpdate.started;
     api.onSignedOut = () {
       signInNote = 'Your session expired. Sign in again to continue.';
@@ -563,7 +564,7 @@ class AppState extends ChangeNotifier {
       });
 
   Future<void> _leaveVoiceBeforeExit() async {
-    if (!voice.connected && !voice.connecting) return;
+    if (!voice.connected && !voice.connecting && !voice.rankedWaiting) return;
     try {
       await voice.leave().timeout(const Duration(seconds: 2));
     } catch (_) {}
@@ -1031,6 +1032,37 @@ class AppState extends ChangeNotifier {
   bool showFriends = false;
   bool gameAudio = true;
 
+  // Local to this account and device. An opt-in never starts a call on its own.
+  String? _copsOwner;
+  Set<String> _copsOptions = const {};
+  bool copsEnabled(String key) {
+    final id = user?.id;
+    if (id == null) return false;
+    if (_copsOwner != id) {
+      _copsOwner = id;
+      _copsOptions = {...?_prefs.getStringList('criticalOps.$id')};
+    }
+    return _copsOptions.contains(key);
+  }
+
+  void setCopsEnabled(String key, bool on) {
+    if (user == null || copsEnabled(key) == on) return;
+    if (on) {
+      _copsOptions.add(key);
+    } else {
+      _copsOptions.remove(key);
+    }
+    unawaited(_prefs.setStringList('criticalOps.$_copsOwner', _copsOptions.toList()));
+    _checkRankedAccess();
+    notifyListeners();
+  }
+
+  bool get rankedVoiceEnabled => Features.on('cops-ranked-voice-test') && copsEnabled('voice');
+
+  void _checkRankedAccess() {
+    if ((voice.rankedTest || voice.rankedWaiting) && !rankedVoiceEnabled) unawaited(voice.leave());
+  }
+
   /// Asks "Join …?" before joining a voice room. Turned off by "Don't ask again" there, or in Voice & audio settings.
   bool askBeforeJoining = true;
 
@@ -1378,6 +1410,8 @@ class AppState extends ChangeNotifier {
     windowActive.removeListener(_backInFront);
     unawaited(_networks?.cancel());
     Features.keys.removeListener(_thankBetaTester);
+    Features.keys.removeListener(_checkRankedAccess);
+    if (voice.rankedWaiting || voice.rankedTest) unawaited(voice.leave());
     MemoryTrim.trimRequests.removeListener(_trimInactive);
     live.stop();
     serverUpdate.dispose();

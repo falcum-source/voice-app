@@ -43,12 +43,12 @@ async function setup(t, testSite = true) {
   const db = openDatabase(':memory:');
   const removed = [];
   const kit = liveKit({ apiKey: 'devkey', apiSecret: 'secret', url: 'ws://127.0.0.1:7880' });
-  const occupants = new Map(), sign = kit.joinToken;
+  const signed = [], sign = kit.joinToken;
   kit.joinToken = (room, id, ...args) => {
-    occupants.set(room, [id]);
+    signed.push([room, id]);
     return sign(room, id, ...args);
   };
-  kit.participants = async room => occupants.get(room) ?? [];
+  kit.participants = async () => assert.fail('No participant lookups while waiting');
   kit.removeParticipant = async (room, id) => removed.push([room, id]);
   kit.rooms = async () => [];
   const server = createApp({ db, liveKit: kit, attemptsPerMinute: 1000, accountsFrom: testSite ? 'https://example.invalid' : null,
@@ -65,9 +65,9 @@ async function setup(t, testSite = true) {
   };
   const make = async username => (await send('signup', null, { email: username + '@example.com', username, password: 'password123' })).data;
   const device = 'someDevice123';
-  const ask = (user, what, body = {}) => send('cops/voice/' + what, user?.token, { device, ...body });
+  const ask = (user, what, body = {}) => send('cops/voice/' + what, user?.token, { device, standby: true, ...body });
   const poll = (user, { id, room }) => ask(user, 'poll', { id, room });
-  return { send, make, ask, poll, removed, occupants };
+  return { send, make, ask, poll, removed, signed };
 }
 
 test('the simulation is absent outside the test site, even for an owner', async t => {
@@ -77,8 +77,8 @@ test('the simulation is absent outside the test site, even for an owner', async 
   assert.ok(!(await send('features', a.token)).data.features.includes('cops-ranked-voice-test'));
 });
 
-test('private solo passes, automatic shared audio, then private again and leave', async t => {
-  const { make, ask, poll, removed, send, occupants } = await setup(t);
+test('no media in standby, automatic shared audio, then no media between rounds', async t => {
+  const { make, ask, poll, removed, send, signed } = await setup(t);
   const a = await make('alice'), b = await make('bobby'), other = await make('other');
   assert.equal((await ask(null, 'test')).status, 401);
   assert.equal((await ask(other, 'test')).status, 403);
@@ -86,17 +86,17 @@ test('private solo passes, automatic shared audio, then private again and leave'
   assert.equal((await send('cops/voice/check?name=Alice', a.token)).data.status, 'unavailable');
   const sa = (await ask(a, 'test')).data;
   const sb = (await ask(b, 'test', { room: sa.room, id: sa.id })).data;
-  assert.ok(sa.token && sb.token);
-  assert.notEqual(sa.room, sb.room);
+  assert.deepEqual(sa, { id: sa.id, room: '' });
+  assert.deepEqual(sb, { id: sb.id, room: '' });
+  assert.notEqual(sa.id, sb.id);
   assert.equal((await ask(a, 'test')).status, 409);
   assert.equal((await poll(b, sa)).status, 410);
   assert.equal((await ask(a, 'poll', { id: sa.id, device: 'otherdev' })).status, 410);
   assert.equal((await poll(a, sa)).data.token, undefined);
-  occupants.delete(sb.room);
-  await poll(b, sb);
+
   t.mock.timers.tick(12_000);
   assert.equal((await poll(a, sa)).data.room, sa.room); // b hasn't joined voice yet
-  occupants.set(sb.room, [b.user.id]);
+  assert.deepEqual(signed, []);
   await poll(b, sb);
   t.mock.timers.tick(6000);
   await poll(a, sa);
@@ -120,10 +120,10 @@ test('private solo passes, automatic shared audio, then private again and leave'
   }
   await ask(a, 'leave', { id: sa.id });
   assert.equal((await poll(a, sa)).status, 410);
-  assert.deepEqual(removed[0], [sa.room, a.user.id]);
-  t.mock.timers.tick(46_000);
+  assert.equal(signed.length, 2);
+  t.mock.timers.tick(56_000);
   assert.equal((await poll(b, sb)).status, 410);
-  assert.deepEqual(removed[1], [sb.room, b.user.id]);
+  assert.deepEqual(removed, []);
 });
 
 test('a block before connection keeps participants apart, leaving cancels a pending assignment', async t => {
@@ -151,16 +151,48 @@ test('a late poll cannot move a replacement session or keep an abandoned call in
   await poll(a, old);
   await ask(a, 'leave', { id: old.id });
   const next = (await ask(a, 'test')).data;
-  assert.notEqual(old.room, next.room);
+  assert.notEqual(old.id, next.id);
   await ask(a, 'leave', { id: old.id });
   assert.equal((await poll(a, old)).status, 410);
   const other = (await ask(b, 'test')).data;
   await poll(b, other);
   await poll(a, next);
-  for (let i = 0; i < 10; i++) {
+  for (let i = 0; i < 12; i++) {
     t.mock.timers.tick(5000);
     assert.equal((await poll(a, next)).data.room, next.room);
   }
   assert.equal((await poll(b, other)).status, 410);
   await ask(a, 'leave', { id: next.id });
 });
+
+for (const reason of ['leave', 'empty']) {
+  test('a held request wakes when the last peer leaves via ' + reason, async t => {
+    const { ask, make, poll, signed } = await setup(t);
+    const a = await make('alice'), b = await make('bobby');
+    assert.equal((await ask(a, 'test', { standby: false })).status, 409);
+    const sa = (await ask(a, 'test')).data, sb = (await ask(b, 'test')).data;
+    await poll(a, sa);
+    await poll(b, sb);
+    t.mock.timers.tick(6000);
+    await poll(b, sb);
+    t.mock.timers.tick(4000);
+    const team = (await poll(a, sa)).data;
+    assert.ok(team.token);
+    let answered = false;
+    const pending = ask(a, 'poll', { id: sa.id, room: team.room, wait: true }).then(r => {
+      answered = true;
+      return r;
+    });
+    const peer = (await poll(b, sb)).data;
+    assert.equal(peer.room, team.room);
+    assert.equal(answered, false);
+    if (reason === 'leave') await ask(b, 'leave', { id: sb.id });
+    else assert.equal((await ask(b, 'poll', { id: sb.id, room: peer.room, empty: true })).data.room, '');
+    assert.deepEqual((await pending).data, { id: sa.id, room: '' });
+    t.mock.timers.tick(15_000);
+    assert.equal((await poll(a, sa)).data.room, '');
+    assert.equal(signed.length, 2);
+    await ask(a, 'leave', { id: sa.id });
+    await ask(b, 'leave', { id: sb.id });
+  });
+}

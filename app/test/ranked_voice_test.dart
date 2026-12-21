@@ -6,6 +6,9 @@ import 'package:destinova/main.dart' show AppScope;
 import 'package:destinova/state.dart';
 import 'package:destinova/ui/cops_view.dart';
 import 'package:destinova/ui/theme.dart';
+import 'package:destinova/ui/settings_screen.dart';
+import 'package:destinova/ui/voice_view.dart';
+import 'package:http/http.dart' as http;
 import 'package:destinova/voice.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -36,7 +39,7 @@ class _Api extends Api {
   }
 
   @override
-  Future<RankedVoicePass?> pollRankedTest(String id, String? room) {
+  Future<RankedVoicePass?> pollRankedTest(String id, String? room, {bool empty = false, http.Client? client}) {
     final poll = Completer<RankedVoicePass?>();
     polls.add(poll);
     return poll.future;
@@ -79,37 +82,114 @@ void main() {
     SharedPreferences.setMockInitialValues({});
   }
 
-  testWidgets('mute survives team moves and a late poll cannot rejoin after leave', (tester) async {
+  RankedVoicePass standby() => RankedVoicePass.fromJson({'id': 'queue', 'room': ''});
+  RankedVoicePass pass(String room) => RankedVoicePass('queue', 'cops_$room', VoicePass('url', room, room));
+
+  testWidgets('standby never joins, mute survives a round and a late poll cannot rejoin', (tester) async {
     prepare(tester);
     final api = _Api();
     final voice = _Voice()..micOn = false;
-    RankedVoicePass pass(String room) => RankedVoicePass('queue', 'cops_$room', VoicePass('url', room, room));
     final joined = voice.joinRankedTest(api, gameAudio: true);
-    api.starts.single.complete(pass('solo'));
+    api.starts.single.complete(standby());
     await joined;
-    const tick = Duration(seconds: 3);
-    await tester.pump(tick);
+    expect(voice.rankedWaiting, isTrue);
+    expect(voice.connected || voice.connecting, isFalse);
+    await tester.pump(const Duration(seconds: 25));
+    expect(voice.joined, isEmpty);
+    expect(api.polls, hasLength(1));
     api.polls.single.complete(null);
     await tester.pump();
-    for (final room in ['team', 'solo']) {
-      await tester.pump(tick);
-      api.polls.last.complete(pass(room));
-      await tester.pump();
-      expect(voice.roomId, 'cops_$room');
-      expect(voice.sending, isFalse);
-      expect(api.left, isEmpty);
-    }
-    await tester.pump(tick);
+    await tester.pump(const Duration(seconds: 5));
+    api.polls.last.complete(pass('team'));
+    await tester.pump();
+    expect(voice.roomId, 'cops_team');
+    expect(voice.sending, isFalse);
+    expect(voice.rankedWaiting, isFalse);
+    api.polls.last.complete(standby());
+    await tester.pump();
+    expect(voice.roomId, isNull);
+    expect(voice.rankedWaiting, isTrue);
+    expect(voice.micOn, isFalse);
+    expect(api.left, isEmpty);
     await voice.leave();
     api.polls.last.complete(pass('late'));
-    await tester.pump(tick);
+    await tester.pump(const Duration(seconds: 25));
     expect(api.left, ['queue']);
     expect(api.polls, hasLength(4));
-    expect(voice.joined, ['solo', 'team', 'solo']);
-    expect(voice.connected, isFalse);
+    expect(voice.joined, ['team']);
+    expect(voice.connected || voice.rankedWaiting, isFalse);
   });
 
-  testWidgets('a profile is not an opt-in and hanging up cancels a late solo pass', (tester) async {
+  testWidgets('Accessibility is per account, off by default, and opt-out stops standby', (tester) async {
+    prepare(tester);
+    final api = _Api();
+    final prefs = await SharedPreferences.getInstance();
+    final state = AppState(prefs, api)..user = User('a', 'alice');
+    addTearDown(state.dispose);
+    addTearDown(Features.clear);
+    await tester.binding.setSurfaceSize(const Size(360, 720));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(AppScope(
+      state: state,
+      child: MaterialApp(theme: buildTheme(), home: const AccessibilitySettings()),
+    ));
+    expect(find.text('Ranked voice test'), findsNothing);
+    Features.take(['cops-ranked-voice-test']);
+    await tester.pumpAndSettle();
+    for (final option in ['voice', 'search', 'crosshair']) {
+      expect(state.copsEnabled(option), isFalse);
+    }
+    await tester.tap(find.text('/crosshair'));
+    await tester.pumpAndSettle();
+    expect(state.copsEnabled('crosshair'), isTrue);
+    expect(state.copsEnabled('search'), isFalse);
+    state.user = User('b', 'bobby');
+    expect(state.copsEnabled('crosshair'), isFalse);
+    state.user = User('a', 'alice');
+    expect(state.copsEnabled('crosshair'), isTrue);
+    await tester.tap(find.text('Ranked voice test'));
+    await tester.pumpAndSettle();
+    expect(api.starts, isEmpty);
+    await tester.tap(find.text('Join voice test'));
+    await tester.pumpAndSettle();
+    expect(api.checks, isEmpty);
+    await tester.tap(find.text('Join simulated match'));
+    await tester.pumpAndSettle();
+    api.starts.single.complete(standby());
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Mic off'), findsOneWidget);
+    expect(state.voice.sending, isFalse);
+    await tester.tap(find.text('Ranked voice test'));
+    await tester.pumpAndSettle();
+    expect(api.left, ['queue']);
+    expect(state.voice.rankedWaiting, isFalse);
+    expect(state.copsEnabled('crosshair'), isTrue);
+    expect(state.copsEnabled('search'), isFalse);
+    api.polls.single.complete(pass('late'));
+    await tester.pumpAndSettle();
+    expect(state.voice.connecting, isFalse);
+  });
+
+  testWidgets('standby card is static and Leave cancels the held request', (tester) async {
+    prepare(tester);
+    final api = _Api();
+    final state = AppState(await SharedPreferences.getInstance(), api);
+    addTearDown(state.dispose);
+    final waiting = state.voice.joinRankedTest(api, gameAudio: true);
+    api.starts.single.complete(standby());
+    await waiting;
+    await tester.pumpWidget(MaterialApp(theme: buildTheme(), home: Scaffold(body: VoiceStatusCard(state))));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Waiting for teammates'), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    await tester.tap(find.text('Leave'));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 1));
+    expect(state.voice.rankedWaiting, isFalse);
+    expect(api.left, ['queue']);
+  });
+
+  testWidgets('a profile is not an opt-in and hanging up cancels a late standby response', (tester) async {
     prepare(tester);
     final api = _Api();
     final state = AppState(await SharedPreferences.getInstance(), api);
@@ -126,6 +206,9 @@ void main() {
         ),
       ),
     );
+    state.user = User('a', 'alice');
+    state.setCopsEnabled('search', true);
+    state.setCopsEnabled('voice', true);
     unawaited(showCopsPlayer(tester.element(find.text('open')), state, 'two words'));
     await tester.pumpAndSettle();
     expect(find.text('Ranked voice test'), findsNothing);
@@ -137,9 +220,9 @@ void main() {
     expect(api.checks, ['Two Words']);
     expect(api.starts, isEmpty);
     await tester.tap(find.text('Join simulated match'));
-    await tester.pump();
+    await tester.pumpAndSettle();
     await state.voice.leave();
-    api.starts.single.complete(RankedVoicePass('queue', 'cops_solo', VoicePass('url', 'pass', 'solo')));
+    api.starts.single.complete(standby());
     await tester.pumpAndSettle();
     expect(api.left, ['queue']);
     expect(state.voice.connected || state.voice.connecting, isFalse);
