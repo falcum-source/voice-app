@@ -183,7 +183,13 @@ test('someone with a group open hears straight away when another person joins or
   assert.equal((await api('GET', `/api/groups/${group.id}?mark=${mark}`, { token: c.token })).status, 404);
 });
 
-test('calling someone in a DM rings them until they answer, decline or the caller hangs up', async () => {
+test('calling someone in a DM rings them until they answer, decline or the caller hangs up', async t => {
+  // No WebRTC clients in this test. Simulate a confirmed empty room when running
+  // offline, since a failed lookup alone mustn't stop a call.
+  if (!lkUp) {
+    t.mock.method(voiceService, 'occupants', async names => new Map(names.map(name => [name, []])));
+    t.mock.method(voiceService, 'known', () => true);
+  }
   const a = await signup('callera');
   const b = await signup('calleeb');
   await api('POST', '/api/friends', { token: a.token, body: { username: b.user.username } });
