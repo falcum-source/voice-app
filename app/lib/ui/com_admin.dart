@@ -52,7 +52,7 @@ class _ComAdminState extends State<_ComAdmin> {
     'elo' => s.comSetElo,
     'revert' => s.comUndoGame,
     'grant' => s.comGrant,
-    'revoke' => s.comRevoke,
+    'revoke' => s.comRemoveAdmin,
     _ => s.comInvalid,
   };
 

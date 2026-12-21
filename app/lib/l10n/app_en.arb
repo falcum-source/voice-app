@@ -1,9 +1,7 @@
 {
   "@@locale": "en",
   "keepBannerEffect": "Keep banner effect visible",
-  "@keepBannerEffect": { "x-pendingTranslation": true },
   "keepBannerEffectHint": "Turn off to let the effect fade and reveal your banner after a few seconds.",
-  "@keepBannerEffectHint": { "x-pendingTranslation": true },
   "language": "Language",
   "deviceLanguage": "Use device language",
   "settings": "Settings",
@@ -82,27 +80,17 @@
   "setServer": "Set the server address first (tap “Server” below).",
   "authError": "Something went wrong. Check your connection and the server address, then try again.",
   "authTimeout": "The server took too long to reply. Check your connection and try again.",
-  "@authTimeout": {"x-pendingTranslation": true},
   "authDns": "Couldn’t find the server. Check the server address or try another network.",
-  "@authDns": {"x-pendingTranslation": true},
   "authTls": "Couldn’t establish a secure connection. Check your device’s date and time or try another network.",
-  "@authTls": {"x-pendingTranslation": true},
   "authOffline": "Couldn’t connect to the server. Check your Wi-Fi or try another network.",
-  "@authOffline": {"x-pendingTranslation": true},
   "authUnexpected": "Unexpected reply from the server. Check your Wi-Fi sign-in and the server address.",
-  "@authUnexpected": {"x-pendingTranslation": true},
   "authSwitched": "A different connection to the server works. Try again.",
-  "@authSwitched": {"x-pendingTranslation": true},
   "openWebApp": "Open in browser",
-  "@openWebApp": {"x-pendingTranslation": true},
   "webAppError": "Couldn’t open the browser. Visit {address} to continue.",
-  "@webAppError": {"x-pendingTranslation": true, "placeholders": {"address": {"type": "String"}}},
+  "@webAppError": {"placeholders": {"address": {"type": "String"}}},
   "signupsByApp": "Sign-ups today by app (UTC)",
-  "@signupsByApp": {"x-pendingTranslation": true},
   "signupsBrowser": "Browser",
-  "@signupsBrowser": {"x-pendingTranslation": true},
   "signupsUnknown": "App unknown",
-  "@signupsUnknown": {"x-pendingTranslation": true},
   "needLogin": "Enter your email or username.",
   "needPassword": "Enter your password.",
   "invalidEmail": "Enter a valid email address.",
@@ -837,16 +825,9 @@
     }
   },
   "comVoteClose": "Vote to close map",
-  "@comVoteClose": {
-    "x-pendingTranslation": true
-  },
   "comWithdraw": "Withdraw vote",
-  "@comWithdraw": {
-    "x-pendingTranslation": true
-  },
   "comCloseRule": "Before round one, each team needs {needed} of {size} votes. Closing the map leaves Elo unchanged.",
   "@comCloseRule": {
-    "x-pendingTranslation": true,
     "placeholders": {
       "needed": {
         "type": "String"
@@ -857,108 +838,32 @@
     }
   },
   "comCheckingRound": "Checking whether round one has started…",
-  "@comCheckingRound": {
-    "x-pendingTranslation": true
-  },
   "comAdmin": "COM Admin",
-  "@comAdmin": {
-    "x-pendingTranslation": true
-  },
   "comGrant": "Grant COM Admin",
-  "@comGrant": {
-    "x-pendingTranslation": true
-  },
-  "comRevoke": "Remove COM Admin",
-  "@comRevoke": {
-    "x-pendingTranslation": true
-  },
+  "comRemoveAdmin": "Remove COM Admin",
   "comAdminInfo": "Only the owner can assign this role. COM admins can manage queues, ban members, change Elo and reverse rated matches.",
-  "@comAdminInfo": {
-    "x-pendingTranslation": true
-  },
   "comRestrict": "Queue timeout",
-  "@comRestrict": {
-    "x-pendingTranslation": true
-  },
   "comLift": "Lift queue timeout",
-  "@comLift": {
-    "x-pendingTranslation": true
-  },
   "comBan": "Ban from COM",
-  "@comBan": {
-    "x-pendingTranslation": true
-  },
   "comBanHint": "This removes the player from the COM server and blocks them from rejoining. Unbanning won’t restore reversed matches.",
-  "@comBanHint": {
-    "x-pendingTranslation": true
-  },
   "comSetElo": "Set Elo",
-  "@comSetElo": {
-    "x-pendingTranslation": true
-  },
   "comNewElo": "New Elo (0–10,000)",
-  "@comNewElo": {
-    "x-pendingTranslation": true
-  },
   "comUndoGame": "Revert a game",
-  "@comUndoGame": {
-    "x-pendingTranslation": true
-  },
   "comReverted": "Match reverted",
-  "@comReverted": {
-    "x-pendingTranslation": true
-  },
   "comRefund": "Match reversal",
-  "@comRefund": {
-    "x-pendingTranslation": true
-  },
   "comAdjusted": "Elo adjustment",
-  "@comAdjusted": {
-    "x-pendingTranslation": true
-  },
   "comReason": "Reason",
-  "@comReason": {
-    "x-pendingTranslation": true
-  },
   "comCheating": "Cheating",
-  "@comCheating": {
-    "x-pendingTranslation": true
-  },
   "comToxicity": "Toxicity",
-  "@comToxicity": {
-    "x-pendingTranslation": true
-  },
   "comGriefing": "Griefing",
-  "@comGriefing": {
-    "x-pendingTranslation": true
-  },
   "comAbuse": "Abuse",
-  "@comAbuse": {
-    "x-pendingTranslation": true
-  },
   "comCorrection": "Correction",
-  "@comCorrection": {
-    "x-pendingTranslation": true
-  },
   "comOtherReason": "Other",
-  "@comOtherReason": {
-    "x-pendingTranslation": true
-  },
   "comReverseAll": "Revert every rated match",
-  "@comReverseAll": {
-    "x-pendingTranslation": true
-  },
   "comReverseHint": "Undo wins, losses and Elo changes for both teams across all modes.",
-  "@comReverseHint": {
-    "x-pendingTranslation": true
-  },
   "comReview": "Review changes",
-  "@comReview": {
-    "x-pendingTranslation": true
-  },
   "comReviewCount": "Rated matches to reverse · {count}",
   "@comReviewCount": {
-    "x-pendingTranslation": true,
     "placeholders": {
       "count": {
         "type": "String"
@@ -966,32 +871,13 @@
     }
   },
   "comConfirm": "Confirm changes",
-  "@comConfirm": {
-    "x-pendingTranslation": true
-  },
   "comApplied": "Changes saved.",
-  "@comApplied": {
-    "x-pendingTranslation": true
-  },
   "comForbidden": "You can’t manage this player.",
-  "@comForbidden": {
-    "x-pendingTranslation": true
-  },
   "comInvalid": "Choose a valid COM action.",
-  "@comInvalid": {
-    "x-pendingTranslation": true
-  },
   "comStale": "The details changed. Review the action again.",
-  "@comStale": {
-    "x-pendingTranslation": true
-  },
   "comMinutes": "Duration in minutes (1–43,200)",
-  "@comMinutes": {
-    "x-pendingTranslation": true
-  },
   "comForMinutes": "{value} min",
   "@comForMinutes": {
-    "x-pendingTranslation": true,
     "placeholders": {
       "value": {
         "type": "String"
@@ -1000,7 +886,6 @@
   },
   "comUntil": "Queue timeout until {time}",
   "@comUntil": {
-    "x-pendingTranslation": true,
     "placeholders": {
       "time": {
         "type": "String"
@@ -1008,29 +893,11 @@
     }
   },
   "comNoRated": "No rated games available to revert.",
-  "@comNoRated": {
-    "x-pendingTranslation": true
-  },
   "comNoMember": "That person isn’t in this server.",
-  "@comNoMember": {
-    "x-pendingTranslation": true
-  },
   "comReadyCancelled": "Match cancelled. Not everyone accepted.",
-  "@comReadyCancelled": {
-    "x-pendingTranslation": true
-  },
   "comWaitingServer": "Waiting for the COM server update. Match acceptance and map voting must be available before you can queue.",
-  "@comWaitingServer": {
-    "x-pendingTranslation": true
-  },
   "comNoticeRead": "Read",
-  "@comNoticeRead": {
-    "x-pendingTranslation": true
-  },
   "comDismissNotice": "Dismiss notification",
-  "@comDismissNotice": {
-    "x-pendingTranslation": true
-  },
   "comClosed": "Match closed · No rank change",
   "comVictory": "Victory",
   "comDefeat": "Defeat",
@@ -1125,68 +992,32 @@
     }
   },
   "comWinRate": "Win rate",
-  "@comWinRate": { "x-pendingTranslation": true },
   "comMatches": "Rated matches",
-  "@comMatches": { "x-pendingTranslation": true },
   "comEloTrend": "Elo history",
-  "@comEloTrend": { "x-pendingTranslation": true },
   "comRecent": "Recent matches",
-  "@comRecent": { "x-pendingTranslation": true },
   "comSample": "Up to 50 recent results across all modes.",
-  "@comSample": { "x-pendingTranslation": true },
   "comCombat": "Match stats",
-  "@comCombat": { "x-pendingTranslation": true },
   "comKdRatio": "K/D ratio",
-  "@comKdRatio": { "x-pendingTranslation": true },
   "comAvgDamage": "Avg. damage",
-  "@comAvgDamage": { "x-pendingTranslation": true },
   "comAvgKills": "Avg. kills",
-  "@comAvgKills": { "x-pendingTranslation": true },
   "comAvgDeaths": "Avg. deaths",
-  "@comAvgDeaths": { "x-pendingTranslation": true },
   "comAvgAssists": "Avg. assists",
-  "@comAvgAssists": { "x-pendingTranslation": true },
   "comTopElo": "Recent peak",
-  "@comTopElo": { "x-pendingTranslation": true },
   "comJoinedOn": "Joined COM",
-  "@comJoinedOn": { "x-pendingTranslation": true },
   "comPlayerCard": "View Destinova profile",
-  "@comPlayerCard": { "x-pendingTranslation": true },
   "comUnavailableStats": "No game stats for these matches.",
-  "@comUnavailableStats": { "x-pendingTranslation": true },
   "comRecentEmpty": "Your matches in this mode will appear here.",
-  "@comRecentEmpty": { "x-pendingTranslation": true },
   "comRatingEmpty": "Your Elo graph starts with your first rating change.",
-  "@comRatingEmpty": { "x-pendingTranslation": true },
   "comRecorded": "Matches with stats",
-  "@comRecorded": { "x-pendingTranslation": true },
   "comMore": "Show more",
-  "@comMore": { "x-pendingTranslation": true },
   "comChange": "Elo change",
-  "@comChange": { "x-pendingTranslation": true },
   "comFound": "Match found",
-  "@comFound": {
-    "x-pendingTranslation": true
-  },
   "comAcceptMatch": "Accept match",
-  "@comAcceptMatch": {
-    "x-pendingTranslation": true
-  },
   "comPickMap": "Vote for a map",
-  "@comPickMap": {
-    "x-pendingTranslation": true
-  },
   "comMapHint": "The most votes wins. Ties are settled at random.",
-  "@comMapHint": {
-    "x-pendingTranslation": true
-  },
   "comReadyWait": "Waiting for the other players…",
-  "@comReadyWait": {
-    "x-pendingTranslation": true
-  },
   "comAccepted": "{count} of {total} accepted",
   "@comAccepted": {
-    "x-pendingTranslation": true,
     "placeholders": {
       "count": {
         "type": "String"
@@ -1198,7 +1029,6 @@
   },
   "comVoted": "{count} of {total} voted",
   "@comVoted": {
-    "x-pendingTranslation": true,
     "placeholders": {
       "count": {
         "type": "String"
@@ -1210,7 +1040,6 @@
   },
   "comMapVotes": "Votes · {count}",
   "@comMapVotes": {
-    "x-pendingTranslation": true,
     "placeholders": {
       "count": {
         "type": "String"
@@ -1230,9 +1059,6 @@
   "comMatchChat": "Match chat",
   "comInboxEmpty": "No pending invitations.",
   "comNoNotifications": "No notifications yet.",
-  "@comNoNotifications": {
-    "x-pendingTranslation": true
-  },
   "comJoined": "In room",
   "comMissing": "Missing",
   "comUnknown": "Checking",
