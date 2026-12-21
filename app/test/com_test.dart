@@ -773,6 +773,8 @@ void main() {
         'autoHost': true,
         'lobby': 'JOIN',
         'joinSeconds': 230,
+        'started': true,
+        'scores': [0, 0],
         'room': null,
         'players': [
           {..._me, 'gameName': 'Scout', 'team': 'A', 'captain': true, 'joined': true},
@@ -783,6 +785,10 @@ void main() {
     expect(find.text('In room'), findsOneWidget);
     expect(find.text('Missing'), findsOneWidget);
     expect(find.text('1/2 in the room'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+    expect(find.text('Vote to close map'), findsOneWidget);
+    expect(find.textContaining('Until everyone has joined'), findsOneWidget);
     expect(find.text('Join Team A voice'), findsNothing);
     await tester.tap(find.text('Match chat'));
     await tester.pumpAndSettle();
@@ -1079,6 +1085,9 @@ void main() {
       expect(find.text('Vote for a map'), findsOneWidget);
       expect(find.text('Impasse'), findsOneWidget);
       expect(find.text('Overhaul'), findsOneWidget);
+      for (final map in ['impasse', 'overhaul', 'warehouse']) {
+        expect(find.image(AssetImage('assets/com_maps/$map.webp')), findsOneWidget);
+      }
       await tester.ensureVisible(find.text('Warehouse'));
       await tester.tap(find.text('Warehouse'));
       await tester.pumpAndSettle();
@@ -1093,6 +1102,7 @@ void main() {
       await tester.pump(const Duration(seconds: 1));
       await tester.pumpAndSettle();
       expect(find.textContaining('Elimination  ·  Warehouse'), findsOneWidget);
+      expect(find.image(const AssetImage('assets/com_maps/warehouse.webp')), findsOneWidget);
       expect(find.textContaining('Match cancelled'), findsNothing);
       await tester.pumpWidget(const SizedBox.shrink());
     });

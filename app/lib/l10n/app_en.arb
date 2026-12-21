@@ -837,6 +837,16 @@
       }
     }
   },
+  "comCloseWaiting": "Until everyone has joined, each team needs {needed} of {size} votes to close the room. Elo stays unchanged.",
+  "@comCloseWaiting": {
+    "x-pendingTranslation": true,
+    "placeholders": {
+      "needed": { "type": "String" },
+      "size": { "type": "String" }
+    }
+  },
+  "comCheckingAttendance": "Checking who has joined the room…",
+  "@comCheckingAttendance": { "x-pendingTranslation": true },
   "comCheckingRound": "Checking whether round one has started…",
   "comAdmin": "COM Admin",
   "comGrant": "Grant COM Admin",

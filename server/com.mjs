@@ -394,7 +394,7 @@ export function createCom({ db, cops, ownerTagHash, now, transaction, fail, text
     const host = hosts.host(game.id);
     const attendance = hosts.attendance(game.id);
     return { queues, roomNotice, isAdmin, readyCheck:true, match: { ...selection,
-      closeVote: host?.started ? null : closeVote(game,id),
+      closeVote: host && hosts.roomFilled(game.id) ? null : closeVote(game,id),
       chatId: game.id, joinSeconds: attendance.seconds,
       autoHost: Boolean(host), started: Boolean(host?.started), scores: JSON.parse(host?.scores ?? '[]'),
       id: game.id, size: game.size, team: me.team, captain: Boolean(me.captain),
@@ -520,13 +520,13 @@ export function createCom({ db, cops, ownerTagHash, now, transaction, fail, text
         if (ready.pending(game.id)) return ready.act(game, id, action, vote);
         const host = hosts.host(matchId);
         if (action === 'cancel' || action === 'closeMap') {
-          if (host?.started) fail(409, 'A match already started.');
+          if (host && hosts.roomFilled(matchId)) fail(409, 'A match already started.');
           if (action === 'closeMap' && typeof vote !== 'boolean') fail(400, 'Choose a valid COM action.');
           if (action === 'closeMap' && !vote) db.prepare('DELETE FROM com_close_votes WHERE match_id=? AND user_id=?').run(matchId,id);
           else db.prepare('INSERT OR IGNORE INTO com_close_votes VALUES (?,?)').run(matchId,id);
           if (!closeVote(game,id).passed) return;
           if (!host) return finish(game, closed);
-          // The worker verifies the first round has not started before closing.
+          // The worker checks the latest roster before closing.
           db.prepare('UPDATE com_hosts SET last_poll=NULL WHERE match_id=?').run(matchId);
           return;
         }

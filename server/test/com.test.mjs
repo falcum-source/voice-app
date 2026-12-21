@@ -789,7 +789,7 @@ for (const size of [1,2,5]) test(`COM ${size}v${size} needs independent team maj
   }
 });
 
-test('host checks the first round before honoring a vote and closes agreed rooms exactly once', async t => {
+test('host checks attendance before honoring a vote and closes agreed rooms exactly once', async t => {
   const { a,b,com,join,closed,advance,host } = await hostedGame(t);
   const close = async () => {
     const matchId = (await com(a)).match.id;
@@ -798,12 +798,23 @@ test('host checks the first round before honoring a vote and closes agreed rooms
     await advance(5);
     return matchId;
   };
+  host.match_started_at = 1;
+  host.round = 1;
+  host.players = [];
+  host.scores = [0,0];
+  await advance(5);
+  assert.ok((await com(a)).match.closeVote);
+  host.players = [{ user_id: 1 }];
+  await advance(5);
+  assert.ok((await com(b)).match.closeVote);
   await close();
   assert.deepEqual(closed,[1]);
   assert.equal((await com(b)).result.outcome,'void');
   await join();
-  host.round = 1;
+  host.players.push({ user_id: 2 }); // Last player arrives between the ballot and the poll.
   const matchId = await close();
+  host.players.pop();
+  await advance(5);
   assert.deepEqual(closed,[1]);
   assert.equal((await com(a)).match.closeVote,null);
   await com(b,{action:'cancel',matchId},409);

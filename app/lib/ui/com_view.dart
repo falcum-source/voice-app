@@ -1064,9 +1064,17 @@ class _ComViewState extends State<ComView> {
       Text(context.l10n.comOnTeam('${m.size}v${m.size}', m.team), style: _heading),
       const SizedBox(height: 12),
       if (m.map != null) ...[
-        Text(
-          [?m.mode, ?m.map].join('  ·  '),
-          style: TextStyle(color: accent, fontSize: 18, fontWeight: FontWeight.w700),
+        Row(
+          children: [
+            _mapPreview(m.map!, width: 112, height: 68),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                [?m.mode, ?m.map].join('  ·  '),
+                style: TextStyle(color: accent, fontSize: 18, fontWeight: FontWeight.w700),
+              ),
+            ),
+          ],
         ),
         const SizedBox(height: 12),
       ],
@@ -1176,7 +1184,11 @@ class _ComViewState extends State<ComView> {
           ),
           const SizedBox(height: 8),
           Text(
-            ballot.passed ? context.l10n.comCheckingRound : context.l10n.comCloseRule('${ballot.needed}', '${m.size}'),
+            ballot.passed
+                ? context.l10n.comCheckingAttendance
+                : m.autoHost
+                ? context.l10n.comCloseWaiting('${ballot.needed}', '${m.size}')
+                : context.l10n.comCloseRule('${ballot.needed}', '${m.size}'),
             style: _hint,
           ),
         ]),

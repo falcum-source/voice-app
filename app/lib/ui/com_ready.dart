@@ -204,22 +204,6 @@ class _ReadyScreenState extends State<_ReadyScreen> {
 
   Widget _map(String name, int votes, bool wide, bool disabled) {
     final chosen = widget.offer.picked == name;
-    final art = switch (name) {
-      'Warehouse' => Icons.warehouse_outlined,
-      'Impasse' => Icons.alt_route_rounded,
-      'Overhaul' => Icons.precision_manufacturing_rounded,
-      'Bureau' => Icons.business_rounded,
-      'Canals' => Icons.waves_rounded,
-      'Castello' => Icons.castle_outlined,
-      'Grounded' => Icons.flight_land_rounded,
-      'Legacy' => Icons.temple_buddhist_outlined,
-      'Plaza' => Icons.location_city_rounded,
-      'Port' => Icons.anchor_rounded,
-      'Raid' => Icons.radar_rounded,
-      'Soar' => Icons.flight_takeoff_rounded,
-      'Village' => Icons.holiday_village_outlined,
-      _ => Icons.map_outlined,
-    };
     final tone = chosen ? accent : mutedText;
     final radius = BorderRadius.circular(16);
     final text = Column(
@@ -258,13 +242,7 @@ class _ReadyScreenState extends State<_ReadyScreen> {
               direction: wide ? Axis.vertical : Axis.horizontal,
               mainAxisSize: MainAxisSize.min,
               children: [
-                DecoratedBox(
-                  decoration: BoxDecoration(shape: BoxShape.circle, color: tone.withValues(alpha: .1)),
-                  child: Padding(
-                    padding: EdgeInsets.all(wide ? 16 : 9),
-                    child: Icon(art, size: wide ? 46 : 24, color: tone),
-                  ),
-                ),
+                _mapPreview(name, width: wide ? double.infinity : 90, height: wide ? 126 : 60),
                 const SizedBox(height: 16, width: 12),
                 if (wide) text else Expanded(child: text),
                 const SizedBox(height: 16, width: 8),
@@ -276,4 +254,24 @@ class _ReadyScreenState extends State<_ReadyScreen> {
       ),
     );
   }
+}
+
+// Map screenshots from github.com/VarSwasTaken/Royal-Discord-Bot/tree/e62cba7/src/images/maps.
+// Elimination layouts from github.com/Klarexxx/Critical-Ops-Maps/tree/92dcd86.
+Widget _mapPreview(String name, {required double width, required double height}) {
+  final layout = const {'Warehouse', 'Impasse', 'Overhaul'}.contains(name);
+  return ClipRRect(
+    borderRadius: BorderRadius.circular(9),
+    child: ColoredBox(
+      color: const Color(0xff191b1d),
+      child: Image.asset(
+        'assets/com_maps/${name.toLowerCase()}.webp',
+        width: width,
+        height: height,
+        fit: layout ? BoxFit.contain : BoxFit.cover,
+        excludeFromSemantics: true,
+        errorBuilder: (_, _, _) => SizedBox(width: width, height: height, child: const Icon(Icons.map_outlined)),
+      ),
+    ),
+  );
 }
