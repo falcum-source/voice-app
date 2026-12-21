@@ -35,7 +35,11 @@ OutputBaseFilename=DestinovaSetup
 SetupIconFile=runner\resources\app_icon.ico
 UninstallDisplayIcon={app}\destinova.exe
 UninstallDisplayName={#Name}
+#ifdef TestApp
+Compression=lzma2/fast
+#else
 Compression=lzma2
+#endif
 SolidCompression=yes
 WizardStyle=modern
 ArchitecturesAllowed=x64compatible

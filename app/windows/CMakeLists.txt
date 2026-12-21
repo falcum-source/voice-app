@@ -57,6 +57,16 @@ add_subdirectory("runner")
 # them to the application.
 include(flutter/generated_plugins.cmake)
 
+# Compile two files at a time in the two largest C++ targets. Keep the
+# limit per project low as MSBuild can also run projects concurrently.
+if(MSVC AND CMAKE_GENERATOR MATCHES "Visual Studio")
+  foreach(target IN ITEMS ${BINARY_NAME} flutter_webrtc_plugin)
+    if(TARGET ${target})
+      target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/MP2>")
+    endif()
+  endforeach()
+endif()
+
 # The screen audio capturer runs inside the WebRTC DLL. Local builds without
 # the standalone Rust object use the C++ mixer in loopback_buffer.h.
 set(LOOPBACK_MIX "${CMAKE_CURRENT_SOURCE_DIR}/../native/dfn/out/windows/loopback_mix.obj")

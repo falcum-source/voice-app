@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 
 const workflow = readFileSync('.github/workflows/build.yml', 'utf8');
@@ -28,7 +30,49 @@ test('Windows native cache covers the shared core and the standalone audio objec
   assert.ok(windows.includes('rust-cache-key.sh app/native/dfn app/native/core native/flutter_webrtc/loopback_mix.rs'));
   assert.ok(windows.includes('test -s native/dfn/out/windows/loopback_mix.obj'));
   assert.ok(windows.includes('test -s native/dfn/out/windows/destinova_dfn.lib'));
+  assert.match(windows, /test -s native\/dfn\/out\/windows\/loopback_mix.obj[\s\S]*actions\/cache\/save@v4[\s\S]*steps.audio.outputs.cache-primary-key[\s\S]*flutter build windows/);
   assert.ok(!job('android').includes('steps.audio.'));
+});
+
+test('only TEST trades installer size for faster compression', () => {
+  const installer = readFileSync('app/windows/installer.iss', 'utf8');
+  assert.match(installer, /#ifdef TestApp\s+Compression=lzma2\/fast\s+#else\s+Compression=lzma2\s+#endif/);
+});
+
+test('iOS reuses only matching audio outputs and keeps the Swift check on cache hits', () => {
+  const ios = job('ios');
+  assert.ok(ios.includes('rust-cache-key.sh app/native/dfn app/native/core app/native/broadcast'));
+  const audio = ios.split('id: ios-audio')[1].split('      - uses: subosito')[0];
+  assert.match(audio, /key: dfn-iphoneos-.*runner.arch.*steps.ios-native.outputs.toolchain.*steps.ios-native.outputs.key/);
+  assert.doesNotMatch(audio, /restore-keys/);
+  assert.match(audio, /Compare broadcast PCM conversion with Swift\s+if: steps.claim.outputs.won == 'true'\s+run: bash native\/test\/run_broadcast.sh/);
+  for (const file of ['libdestinova_dfn.a', 'broadcast/libdestinova_broadcast.a',
+    'broadcast/module.modulemap', 'broadcast/broadcast_audio.h']) {
+    assert.ok(audio.split('native/dfn/build-ios.sh\n          fi')[1].includes('test -s native/dfn/out/ios/' + file));
+  }
+  assert.doesNotMatch(ios, /key: .*github.run_id|^ +~\/ios-build$/m);
+});
+
+test('preparing cached DeepFilterNet sources preserves timestamps after the first patch', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'dfn-prep-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const lib = join(dir, 'vendor/DeepFilterNet/libDF');
+  mkdirSync(join(lib, 'src'), { recursive: true });
+  copyFileSync('app/native/dfn/prepare-tract.sh', join(dir, 'prepare-tract.sh'));
+  const manifest = join(lib, 'Cargo.toml');
+  const source = join(lib, 'src/tract.rs');
+  writeFileSync(manifest, 'tract-core = "^0.21.4"\nndarray = "^0.15"\n');
+  writeFileSync(source, 'model.symbol_table.sym("s")\n');
+  function prepare() {
+    const result = spawnSync('bash', ['prepare-tract.sh'], { cwd: dir, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+  }
+  prepare();
+  assert.equal(readFileSync(manifest, 'utf8'), 'tract-core = "^0.22.3"\nndarray = "^0.16"\n');
+  assert.equal(readFileSync(source, 'utf8'), 'model.symbols.sym("s")\n');
+  for (const file of [manifest, source]) utimesSync(file, 1000000000, 1000000000);
+  prepare();
+  for (const file of [manifest, source]) assert.equal(statSync(file).mtimeMs, 1000000000000);
 });
 
 test('only transient LiveKit downloads retry and repeated errors still fail', () => {

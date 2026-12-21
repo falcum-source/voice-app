@@ -756,11 +756,8 @@ jobs:
           echo "APP_VERSION=$v" >> "$GITHUB_ENV"
           echo "BUILD_NAME=$base" >> "$GITHUB_ENV"
           echo "Version $v (build ${{ github.run_number }})"
-      # GitHub's Windows machines stopped having unzip (Dec 2026), which the Flutter setup needs.
-      - name: unzip for the Flutter setup
-        shell: pwsh
-        run: if (-not (Get-Command unzip -ErrorAction SilentlyContinue)) { choco install unzip -y --no-progress }
-      - uses: subosito/flutter-action@v2
+      # This revision falls back to Windows tar.exe when unzip is missing.
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
         with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true }
       - name: Check account connections with Dart and WinHTTP
         if: hashFiles('app/test/account_client_io_test.dart') != ''
@@ -815,7 +812,7 @@ jobs:
         run: |
           key=$(bash .github/rust-cache-key.sh app/native/dfn app/native/core native/flutter_webrtc/loopback_mix.rs)
           echo "key=$key" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         id: audio
         if: github.event_name == 'push'
         with:
@@ -841,7 +838,13 @@ jobs:
           test -s native/dfn/out/windows/destinova_dfn.lib
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then test -s native/dfn/out/windows/loopback_mix.obj; fi
           echo "DESTINOVA_REQUIRE_DFN=1" >> "$GITHUB_ENV"
-      - run: flutter build windows --release --build-name=${{ env.BUILD_NAME }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }} --dart-define=API_URL=${{ env.API_URL }} --dart-define=TEST_APP=${{ env.TEST_APP }}
+      # Keep the expensive work even if a newer push cancels packaging.
+      - uses: actions/cache/save@v4
+        if: github.event_name == 'push' && steps.audio.outputs.cache-hit != 'true' && steps.audio.outputs.cache-primary-key != ''
+        with:
+          path: app/native/dfn/out/windows
+          key: ${{ steps.audio.outputs.cache-primary-key }}
+      - run: flutter build windows --release --no-pub --build-name=${{ env.BUILD_NAME }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }} --dart-define=API_URL=${{ env.API_URL }} --dart-define=TEST_APP=${{ env.TEST_APP }}
       # An older release's app code (app_tag) gets the WebRTC library it went out with: the webrtc-win-h264 library is
       # rebuilt whenever native/libwebrtc changes, so it's taken from that release's installer (installed silently
       # into a folder of its own here). Only the library's insides changed between builds, not what the app calls.
@@ -1031,11 +1034,8 @@ jobs:
           echo "APP_VERSION=$v" >> "$GITHUB_ENV"
           echo "BUILD_NAME=$base" >> "$GITHUB_ENV"
           echo "Version $v (build ${{ github.run_number }})"
-      # GitHub's Windows machines stopped having unzip (Dec 2026), which the Flutter setup needs.
-      - name: unzip for the Flutter setup
-        shell: pwsh
-        run: if (-not (Get-Command unzip -ErrorAction SilentlyContinue)) { choco install unzip -y --no-progress }
-      - uses: subosito/flutter-action@v2
+      # This revision falls back to Windows tar.exe when unzip is missing.
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
         with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true }
       - name: WebRTC with hardware H.264
         shell: pwsh
@@ -1076,7 +1076,7 @@ jobs:
         run: |
           native/dfn/build-apps.sh windows
           echo "DESTINOVA_REQUIRE_DFN=1" >> "$GITHUB_ENV"
-      - run: flutter build windows --release --build-name=${{ env.BUILD_NAME }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }} --dart-define=API_URL=${{ env.API_URL }} --dart-define=TEST_APP=false --dart-define=STORE_APP=true
+      - run: flutter build windows --release --no-pub --build-name=${{ env.BUILD_NAME }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }} --dart-define=API_URL=${{ env.API_URL }} --dart-define=TEST_APP=false --dart-define=STORE_APP=true
       # "webrtc_from_run" with a release: the same libwebrtc.dll as the release's Windows app gets (see the windows job).
       - name: WebRTC library from an earlier build
         if: inputs.release && inputs.webrtc_from_run != ''
@@ -1432,9 +1432,28 @@ jobs:
           defaults write com.apple.dt.Xcode IDEPackageSupportUseBuiltinSCM -bool YES
           defaults write com.apple.dt.Xcode IDESkipPackagePluginFingerprintValidatation -bool YES
           defaults write com.apple.dt.Xcode IDESkipMacroFingerprintValidation -bool YES
-      # DeepFilterNet (the microphone's noise removal, app/native/dfn), a Rust library the app links: built first.
-      - uses: actions/cache@v4
+      # Only reuse the unsigned static libraries for identical sources,
+      # locked dependencies, Rust, Xcode and device SDK. Never prefix-match.
+      - id: ios-native
         if: steps.claim.outputs.won == 'true'
+        working-directory: .
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcode=$(xcodebuild -version | awk '/Build version/{print $3}')
+          sdk=$(xcrun --sdk iphoneos --show-sdk-version)
+          test -n "$xcode" && test -n "$sdk" || exit 1
+          key=$(bash .github/rust-cache-key.sh app/native/dfn app/native/core app/native/broadcast)
+          echo "toolchain=$xcode-$sdk" >> "$GITHUB_OUTPUT"
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        id: ios-audio
+        if: steps.claim.outputs.won == 'true'
+        with:
+          path: app/native/dfn/out/ios
+          key: dfn-iphoneos-v1-${{ runner.arch }}-${{ steps.ios-native.outputs.toolchain }}-${{ steps.ios-native.outputs.key }}
+      - uses: actions/cache@v4
+        if: ${{ steps.claim.outputs.won == 'true' && (steps.ios-audio.outputs.cache-hit != 'true') }}
         with:
           path: |
             ~/.cargo/registry
@@ -1448,7 +1467,19 @@ jobs:
       - name: DeepFilterNet for the iPhone
         if: steps.claim.outputs.won == 'true'
         timeout-minutes: 30
-        run: native/dfn/build-ios.sh
+        run: |
+          if [[ "${{ steps.ios-audio.outputs.cache-hit }}" != true ]]; then
+            native/dfn/build-ios.sh
+          fi
+          test -s native/dfn/out/ios/libdestinova_dfn.a
+          test -s native/dfn/out/ios/broadcast/libdestinova_broadcast.a
+          test -s native/dfn/out/ios/broadcast/module.modulemap
+          test -s native/dfn/out/ios/broadcast/broadcast_audio.h
+      - uses: actions/cache/save@v4
+        if: ${{ steps.claim.outputs.won == 'true' && (steps.ios-audio.outputs.cache-hit != 'true' && steps.ios-audio.outputs.cache-primary-key != '') }}
+        with:
+          path: app/native/dfn/out/ios
+          key: ${{ steps.ios-audio.outputs.cache-primary-key }}
       - uses: subosito/flutter-action@v2
         if: steps.claim.outputs.won == 'true'
         with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true }
@@ -1462,13 +1493,13 @@ jobs:
         run: flutter pub get && ../.github/ios-webrtc-detach-fix.sh
       - name: Compile without signing for phone checks or when Apple keys are unavailable
         if: ${{ steps.claim.outputs.won == 'true' && (env.ASC_KEY_ID == '') }}
-        run: flutter build ios --release --no-codesign --dart-define=API_URL=${{ env.API_URL }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }}
+        run: flutter build ios --release --no-codesign --no-pub --dart-define=API_URL=${{ env.API_URL }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }}
       # Signed with the team's certificate (made and kept by Apple, through the API key) and uploaded to
       # App Store Connect, where it shows in TestFlight after Apple's processing (about 15 minutes). From there it
       # can be sent to the App Store for review. In three steps, each with its full output as it goes, so a slow
       # build shows where it is (in the run's page on GitHub: click the job, then the step).
-      # Keeps the native build (CocoaPods downloads such as LiveKit's WebRTC, and the compiled plugins) between runs:
-      # only what changed is built again. A new run saves a fresh copy; the newest one is used.
+      # Archive builds create fresh products. Keep dependencies and compiler
+      # modules, without copying the entire DerivedData tree for each run.
       - uses: actions/cache@v4
         if: ${{ steps.claim.outputs.won == 'true' && (env.ASC_KEY_ID != '') }}
         with:
@@ -1476,11 +1507,8 @@ jobs:
             ~/Library/Caches/CocoaPods
             app/ios/Pods
             app/build/ios/SourcePackages
-            ~/ios-build
-          key: ios-build-${{ runner.arch }}-${{ env.FLUTTER_VERSION }}-${{ hashFiles('app/pubspec.lock') }}-${{ github.run_id }}
-          restore-keys: |
-            ios-build-${{ runner.arch }}-${{ env.FLUTTER_VERSION }}-${{ hashFiles('app/pubspec.lock') }}-
-            ios-build-${{ runner.arch }}-${{ env.FLUTTER_VERSION }}-
+            ~/ios-build/ModuleCache.noindex
+          key: ios-deps-v1-${{ runner.arch }}-${{ steps.ios-native.outputs.toolchain }}-${{ env.FLUTTER_VERSION }}-${{ inputs.swift_packages }}-${{ hashFiles('app/pubspec.lock', 'app/ios/Podfile', 'app/ios/Podfile.lock', 'app/ios/**/Package.resolved', 'app/native/dfn/*.podspec') }}
       - name: Prepare the iPhone project
         if: ${{ steps.claim.outputs.won == 'true' && (env.ASC_KEY_ID != '') }}
         timeout-minutes: 20
@@ -1489,9 +1517,25 @@ jobs:
           printf '%s\n' "$ASC_KEY" > "$RUNNER_TEMP/AuthKey_$ASC_KEY_ID.p8"
           # --no-codesign: Flutter's own check wants a certificate on the machine; Xcode signs in the next step instead,
           # with the API key.
-          flutter build ios --release --config-only --no-codesign -v --build-name=${{ env.BUILD_NAME }} --build-number=${{ github.run_number }} \
+          flutter build ios --release --config-only --no-codesign --no-pub -v --build-name=${{ env.BUILD_NAME }} --build-number=${{ github.run_number }} \
             --dart-define=API_URL=${{ env.API_URL }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }} \
             --dart-define=TEST_APP=${{ env.TEST_APP }}
+      # Use a Python with broad wheel support on Intel and Apple Silicon.
+      # Only pip's downloads and wheels are cached, never the signing files.
+      - uses: actions/setup-python@v6
+        if: ${{ steps.claim.outputs.won == 'true' && (env.ASC_KEY_ID != '') }}
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: .github/ios-requirements.txt
+      - name: Install App Store tools
+        if: ${{ steps.claim.outputs.won == 'true' && (env.ASC_KEY_ID != '') }}
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          python3 -m venv ~/codemagic
+          ~/codemagic/bin/python -m pip install --disable-pip-version-check -r ../.github/ios-requirements.txt
+          echo "$HOME/codemagic/bin" >> "$GITHUB_PATH"
       # Signing for the App Store, without a Mac of our own: Codemagic's free command-line tools (they only talk to
       # Apple, with the API key) make a fresh signing key, get an App Store certificate and profile for it, and set the
       # project to use them. The certificate is revoked at the end, so they don't pile up (Apple allows only a few);
@@ -1506,9 +1550,6 @@ jobs:
           APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.APPSTORE_PRIVATE_KEY }}
         run: |
           set -euo pipefail
-          python3 -m venv ~/codemagic && ~/codemagic/bin/pip install --quiet codemagic-cli-tools
-          echo "$HOME/codemagic/bin" >> "$GITHUB_PATH"
-          export PATH="$HOME/codemagic/bin:$PATH"
           ssh-keygen -t rsa -b 2048 -m PEM -f "$RUNNER_TEMP/cert_key" -q -N ""
           keychain initialize
           # The app, its screen sharing extension (app/ios/Broadcast) and the extension that opens encrypted messages in
