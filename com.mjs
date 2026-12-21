@@ -1,5 +1,6 @@
 // The invite-only Critical Ops pilot. Only the test site creates these tables.
 // A server with the same name or an imported channel never acquires COM access.
+import { existsSync, readFileSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { matchTeams, searchLimit, spread } from './com-queue.mjs';
 import { createHosts, readResult } from './com-host.mjs';
@@ -46,28 +47,48 @@ export function createCom({ db, cops, ownerTagHash, now, transaction, fail, text
   `);
   const setup = db.prepare('SELECT * FROM com_setup');
   let config = setup.get();
-  // Keep the original channel ID and its role restrictions when upgrading an existing pilot.
-  // Leave any custom channels, category order and user edits alone after the first upgrade.
+  // Upgrade once in place. Keep General's history, read positions and access
+  // rules by turning it into the Global conversation in the right-hand panel.
   function addChannels(groupId, playId) {
-    const play = db.prepare("SELECT * FROM channels WHERE id=? AND group_id=? AND kind='com'").get(playId, groupId);
-    if (!play) return; // A deliberately deleted pilot.
-    const exists = db.prepare('SELECT 1 FROM channels WHERE group_id=? AND kind=?');
-    const before = !exists.get(groupId, 'com-party'), after = !exists.get(groupId, 'com-ranks');
-    if (!before && !after) return;
-    const pos = play.position ?? 0;
-    for (const table of ['channels', 'rooms']) {
-      db.prepare(`UPDATE ${table} SET position=position+? WHERE group_id=? AND position>?`)
-        .run(Number(before) + Number(after), groupId, pos);
-    }
+    const byKind = db.prepare('SELECT * FROM channels WHERE group_id=? AND kind=?');
+    const play = byKind.get(groupId, 'com');
+    if (!play || play.id !== playId || byKind.get(groupId, 'com-history')) return;
+    // The deploy branch places Flutter's public assets beside the server.
+    const logo = ['./web/icons/com.webp', '../app/web/icons/com.webp']
+      .map(path => new URL(path, import.meta.url)).find(path => existsSync(path));
+    if (logo) db.prepare('INSERT OR REPLACE INTO group_icons VALUES (?,?,?,?)')
+      .run(groupId, readFileSync(logo), 'image/webp', now());
+    const finder = byKind.get(groupId, 'com-party'), board = byKind.get(groupId, 'com-ranks');
+    const pos = Math.min(play.position ?? 0, finder?.position ?? Infinity);
     const add = (name, kind, position) => {
       const id = chat.importChannel(groupId, { name, categoryId: play.category_id });
       db.prepare('UPDATE channels SET kind=?, position=?, view_roles=?, send_roles=? WHERE id=?')
         .run(kind, position, play.view_roles, play.send_roles, id);
     };
-    if (before) add('party-finder', 'com-party', pos);
-    db.prepare("UPDATE channels SET name=?, position=? WHERE id=?")
-      .run(play.name === 'matchmaking' ? 'play' : play.name, pos + Number(before), playId);
-    if (after) add('rank-leaderboards', 'com-ranks', pos + Number(before) + 1);
+    db.prepare('UPDATE channels SET name=?, position=? WHERE id=?')
+      .run(play.name === 'matchmaking' ? 'play' : play.name, pos, playId);
+    if (board) q.placeChannel.run(play.category_id, pos + 1, board.id, groupId);
+    else add('rank-leaderboards', 'com-ranks', pos + 1);
+    if (finder) {
+      db.prepare("UPDATE channels SET name='history', kind='com-history', category_id=?, position=? WHERE id=?")
+        .run(play.category_id, pos + 2, finder.id);
+    } else add('history', 'com-history', pos + 2);
+    const general = db.prepare(`SELECT id FROM channels WHERE group_id=? AND name='general'
+      AND kind IS NULL AND category_id IS ? ORDER BY created_at LIMIT 1`).get(groupId, play.category_id);
+    for (const [i, region] of ['global', 'eu', 'na', 'sa', 'tr', 'asia'].entries()) {
+      if (region === 'global' && general) {
+        db.prepare("UPDATE channels SET name='global', kind='com-chat-global', position=? WHERE id=?")
+          .run(pos + 3, general.id);
+      } else add(region, 'com-chat-' + region, pos + 3 + i);
+    }
+    // Only the original public lobby is retired. Match rooms and any extra rooms stay intact.
+    const lobby = db.prepare(`SELECT r.id, r.category_id FROM rooms r JOIN categories c ON r.category_id=c.id
+      WHERE r.group_id=? AND c.name='Voice' AND r.name='Lobby' ORDER BY r.created_at LIMIT 1`).get(groupId);
+    if (lobby) {
+      q.deleteRoom.run(lobby.id);
+      db.prepare(`DELETE FROM categories WHERE id=? AND NOT EXISTS (SELECT 1 FROM rooms WHERE category_id=?)
+        AND NOT EXISTS (SELECT 1 FROM channels WHERE category_id=?)`).run(lobby.category_id, lobby.category_id, lobby.category_id);
+    }
   }
   if (config) transaction(() => addChannels(config.group_id, config.channel_id));
 
@@ -80,18 +101,14 @@ export function createCom({ db, cops, ownerTagHash, now, transaction, fail, text
     config = transaction(() => {
       const existing = setup.get();
       if (existing) return existing;
-      const id = randomUUID(), games = randomUUID(), voice = randomUUID(), lobby = randomUUID();
+      const id = randomUUID(), games = randomUUID();
       q.insertGroup.run(id, 'COM', user.id, inviteCode(), now());
       q.insertMember.run(id, user.id, now());
       dashboard.record(id, 'join', user.id, { via: 'created' });
       q.insertCategory.run(games, id, 'Critical Ops', 0, now());
-      q.insertCategory.run(voice, id, 'Voice', 1, now());
       const channel = chat.importChannel(id, { name: 'play', categoryId: games });
       db.prepare("UPDATE channels SET kind = 'com' WHERE id = ?").run(channel);
       addChannels(id, channel);
-      chat.addFirstChannel(id, 'general', games);
-      q.insertRoom.run(lobby, id, 'Lobby', now(), id);
-      q.roomCategory.run(voice, lobby);
       db.prepare('INSERT INTO com_setup VALUES (1, ?, ?)').run(id, channel);
       return setup.get();
     });
@@ -106,6 +123,36 @@ export function createCom({ db, cops, ownerTagHash, now, transaction, fail, text
     canInvite: (groupId, id) => q.member.get(groupId, id) && chat.canView(config.channel_id, groupId, id) &&
       !mutedUntil(groupId, id) });
   const hosts = createHosts({ db, cops, now, fail, transaction, complete });
+  // One private summary per player and completed match. Pre-upgrade clients
+  // only retained the last hosted result, with no timestamp or Elo delta.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS com_penalties (
+      user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      missed INTEGER NOT NULL, strikes INTEGER NOT NULL, until INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS com_history (
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      match_id TEXT NOT NULL, ended INTEGER, summary TEXT NOT NULL,
+      PRIMARY KEY (user_id, match_id)
+    );
+    CREATE INDEX IF NOT EXISTS com_history_recent ON com_history(user_id, ended DESC);
+    INSERT OR IGNORE INTO com_history(user_id, match_id, summary)
+      SELECT user_id, 'legacy', summary FROM com_results r
+      WHERE NOT EXISTS (SELECT 1 FROM com_history h WHERE h.user_id=r.user_id)
+        AND json_extract(summary, '$.outcome') IN ('win', 'loss');
+  `);
+  const penalty = db.prepare('SELECT * FROM com_penalties WHERE user_id=?');
+  const cooldown = id => Math.max(0, Math.ceil(((penalty.get(id)?.until ?? 0) - now()) / 1000));
+  function suspend(id, ended) {
+    const previous = penalty.get(id);
+    const minutes = [5, 15, 30, 60, 120];
+    const index = previous && ended - previous.missed < 86400000 ? Math.min(previous.strikes, minutes.length - 1) : 0;
+    db.prepare('INSERT OR REPLACE INTO com_penalties VALUES (?,?,?,?)')
+      .run(id, ended, index + 1, ended + minutes[index] * 60_000);
+  }
+  const history = db.prepare('SELECT ended, summary FROM com_history WHERE user_id=? ORDER BY ended DESC, rowid DESC LIMIT 50');
+  const saveHistory = db.prepare('INSERT INTO com_history VALUES (?,?,?,?)');
+  const historyChannel = db.prepare("SELECT id FROM channels WHERE group_id=? AND kind='com-history'");
   const match = db.prepare('SELECT * FROM com_matches WHERE id = ?');
   const ratings = db.prepare('SELECT * FROM com_ratings WHERE user_id = ?');
   const save = db.prepare(`INSERT INTO com_ratings VALUES (?, ?, ?, ?, ?)
@@ -119,14 +166,15 @@ export function createCom({ db, cops, ownerTagHash, now, transaction, fail, text
     LEFT JOIN com_ratings r ON r.user_id=p.user_id AND r.size=p.size
     WHERE p.match_id=? ORDER BY p.team, p.captain DESC, p.rowid`);
   const assigned = db.prepare(`SELECT 1 FROM com_players p JOIN com_matches m ON m.id=p.match_id
-    WHERE p.user_id=? AND (CASE p.team WHEN 'A' THEN m.room_a ELSE m.room_b END)=? AND m.created>?`);
+    WHERE p.user_id=? AND m.size>1 AND (CASE p.team WHEN 'A' THEN m.room_a ELSE m.room_b END)=? AND m.created>?`);
   const expired = db.prepare(`SELECT * FROM com_matches m WHERE created<=? OR
-    (created<=? AND EXISTS (SELECT 1 FROM com_hosts h WHERE h.match_id=m.id AND started IS NULL)) OR
+    (created<=? AND EXISTS (SELECT 1 FROM com_hosts h WHERE h.match_id=m.id AND started IS NULL AND m.lobby IS NULL)) OR
     (SELECT COUNT(*) FROM com_players WHERE match_id=m.id) != size*2`);
   const dropStale = db.prepare(`DELETE FROM com_players WHERE match_id IS NULL AND leader IN (
     SELECT leader FROM com_players WHERE match_id IS NULL GROUP BY leader
     HAVING min(seen)<=? OR min(started)<=? OR count(*)!=max(party_size))`);
   const dropMatch = db.prepare('DELETE FROM com_matches WHERE id=?');
+  const dropChat = db.prepare("DELETE FROM channels WHERE id=? AND kind='com-chat-match'");
   const leave = db.prepare('DELETE FROM com_players WHERE leader=? AND match_id IS NULL');
   const add = db.prepare('INSERT INTO com_players (group_id,user_id,size,seen,leader,party_size,started) VALUES (?,?,?,?,?,?,?)');
   const pulse = db.prepare('UPDATE com_players SET seen=? WHERE user_id=? AND match_id IS NULL');
@@ -150,26 +198,37 @@ export function createCom({ db, cops, ownerTagHash, now, transaction, fail, text
     return { comRanks: ranks(id) };
   }
 
+  // Use the random match id as its private channel id. No server role, including
+  // owner, confers access to someone else's conversation.
+  const createChat = db.prepare(`INSERT OR IGNORE INTO channels(id,group_id,name,created_at,kind,view_roles)
+    VALUES (?,?,'match',?,'com-chat-match','')`);
+  if (config) for (const game of db.prepare('SELECT * FROM com_matches').all()) {
+    createChat.run(game.id, game.group_id, game.created);
+    if (game.size === 1) for (const id of [game.room_a, game.room_b]) q.deleteRoom.run(id);
+  }
   function form(groupId, size) {
-    if (q.roomCount.get(groupId).n + 2 > maxRooms) return false;
+    if (size > 1 && q.roomCount.get(groupId).n + 2 > maxRooms) return false;
     const teams = matchTeams(waiting.all(size), size, now());
     if (!teams) return false;
     const id = randomUUID(), a = 'com-' + randomUUID(), b = 'com-' + randomUUID();
     db.prepare(`INSERT INTO com_matches (id,group_id,size,created,room_a,room_b) VALUES (?,?,?,?,?,?)`)
       .run(id, groupId, size, now(), a, b);
     hosts.begin(id);
+    createChat.run(id, groupId, now());
     for (const [i, members] of teams.entries()) {
       const side = i ? 'B' : 'A', room = i ? b : a;
-      q.insertRoom.run(room, groupId, `${size}v${size} · ${side} · ${id.slice(0, 4)}`, now(), groupId);
-      q.setRoomLimit.run(size, room);
-      // Also keep the public-room fast path in the server list closed.
-      q.setRoomAccess.run('', room);
+      if (size > 1) {
+        q.insertRoom.run(room, groupId, `${size}v${size} · ${side} · ${id.slice(0, 4)}`, now(), groupId);
+        q.setRoomLimit.run(size, room);
+        // Also keep the public-room fast path in the server list closed.
+        q.setRoomAccess.run('', room);
+      }
       members.forEach((p, index) => assign.run(id, side, Number(index === 0), p.user_id));
     }
     return true;
   }
 
-  function complete(id, final, failed = false) {
+  function complete(id, final, failed = false, missing = null) {
     const closed = [];
     transaction(() => {
       const game = match.get(id);
@@ -177,36 +236,50 @@ export function createCom({ db, cops, ownerTagHash, now, transaction, fail, text
       const people = roster.all(id);
       const result = people.length === 2 * game.size && now() - game.created < gameLifetime
         ? readResult(final, people) : null;
-      finish(game, closed, result?.winner, result, failed);
+      finish(game, closed, result?.winner, result, failed, people.length === 2 * game.size ? missing : null);
     });
     notify(closed);
   }
 
-  function finish(game, closed, winner = 'void', result = null, failed = false) {
+  function finish(game, closed, winner = 'void', result = null, failed = false, missing = null) {
     const people = roster.all(game.id);
-    hosts.record(game, people, result, failed);
+    hosts.record(game, people, result, failed, missing);
+    let delta = 0;
     if (winner !== 'void') {
       if (people.length !== game.size * 2) fail(409, 'A player left. This match can’t be rated.');
       const difference = people.reduce((sum, p) => sum + (p.team === winner ? 1 : -1) * p.rating, 0) / game.size;
-      const delta = Math.max(1, Math.round(32 / (1 + 10 ** (difference / 400))));
-      for (const p of people) {
-        const win = p.team === winner;
-        save.run(p.id, game.size, Math.max(0, p.rating + (win ? delta : -delta)), Number(win), Number(!win));
+      delta = Math.max(1, Math.round(32 / (1 + 10 ** (difference / 400))));
+    }
+    const ended = now();
+    for (const p of people) {
+      parties.pulse(p.id);
+      const win = p.team === winner;
+      const missed = missing?.has(p.game_id) === true;
+      const rating = Math.max(0, p.rating + (missed ? -100 : win ? delta : -delta));
+      if (missed) suspend(p.id, ended);
+      if (delta || missed) save.run(p.id, game.size, rating, Number(win), Number(!win && !missed));
+      if (!failed && (delta || game.lobby)) {
+        saveHistory.run(p.id, game.id, ended, JSON.stringify({
+          size: game.size, outcome: missed ? 'missed' : !delta ? 'void' : win ? 'win' : 'loss', rating, delta: rating - p.rating,
+          scores: result?.scores ?? [], ...result?.stats.get(p.game_id),
+        }));
       }
     }
-    for (const p of people) parties.pulse(p.id);
     dropMatch.run(game.id);
-    for (const room of [game.room_a, game.room_b]) {
-      q.deleteRoom.run(room);
-      closed.push(room);
-    }
+    dropChat.run(game.id);
+    const rooms = game.size === 1 ? [] : [game.room_a, game.room_b];
+    for (const room of rooms) q.deleteRoom.run(room);
+    closed.push({ id: game.id, rooms });
   }
 
   // Never perform LiveKit work inside a transaction. Room ids are unique per match.
   function notify(closed) {
     if (!closed.length) return;
     groupChanged(config.group_id);
-    for (const room of closed) closeRoom(room);
+    for (const { id, rooms } of closed) {
+      chat.forgetChannel(id);
+      for (const room of rooms) closeRoom(room);
+    }
   }
   function clean() {
     if (!config) return;
@@ -232,18 +305,21 @@ export function createCom({ db, cops, ownerTagHash, now, transaction, fail, text
       const elapsed = me && now() - me.started;
       const status = parties.status(id);
       const party = status.party.map(p => ({ ...p, gameName: hosts.account(p.id)?.name ?? null, ranks: p.id === id ? queues : ranks(p.id) }));
-      return { queues, ...hosts.status(id), ...status, party, liveMatches: live.get(config.group_id).n, queued: me?.size ?? null,
+      return { queues, cooldown: Math.max(cooldown(id), ...party.map(p => cooldown(p.id))),
+        ...hosts.status(id), ...status, party, liveMatches: live.get(config.group_id).n, queued: me?.size ?? null,
         ...(me && { secondsLeft: Math.ceil((searchLimit - elapsed) / 1000), range: spread(elapsed) }) };
     }
     const game = match.get(me.match_id);
     const room = q.room.get(me.team === 'A' ? game.room_a : game.room_b);
     const host = hosts.host(game.id);
+    const attendance = hosts.attendance(game.id);
     return { queues, match: {
+      chatId: game.id, joinSeconds: attendance.seconds,
       autoHost: Boolean(host), started: Boolean(host?.started), scores: JSON.parse(host?.scores ?? '[]'),
       id: game.id, size: game.size, team: me.team, captain: Boolean(me.captain),
       players: roster.all(game.id).map(p => ({ id: p.id, username: p.username, team: p.team,
-        gameName: p.game_name, captain: Boolean(p.captain) })),
-      room: { id: room.id, name: room.name }, lobby: game.lobby, password: game.password,
+        gameName: p.game_name, joined: attendance.joined(p.game_id), captain: Boolean(p.captain) })),
+      room: room ? { id: room.id, name: room.name } : null, lobby: game.lobby, password: game.password,
       voteA: game.vote_a, voteB: game.vote_b,
     } };
   }
@@ -255,6 +331,13 @@ export function createCom({ db, cops, ownerTagHash, now, transaction, fail, text
       chat.channelFor(req, config.channel_id, { send });
       return group;
     }
+    app.get('/api/groups/:groupId/com/history', auth, route(req => {
+      const group = check(req);
+      const channel = historyChannel.get(group.id);
+      if (!channel) fail(404, 'COM is unavailable here.');
+      chat.channelFor(req, channel.id);
+      return { history: history.all(req.user.id).map(r => ({ ...JSON.parse(r.summary), ended: r.ended })) };
+    }));
     app.get('/api/groups/:groupId/com/ranks/:size', auth, route(req => {
       const group = check(req);
       const channel = rankChannel.get(group.id);
@@ -311,6 +394,7 @@ export function createCom({ db, cops, ownerTagHash, now, transaction, fail, text
           for (const member of members) {
             chat.channelFor({ user: member }, config.channel_id, { send: true });
             if (mutedUntil(group.id, member.id) || player.get(member.id)) fail(409, 'A party member is unavailable.');
+            if (cooldown(member.id)) fail(409, 'Your party has a matchmaking timeout.');
             hosts.joining(member.id);
             parties.clear(member.id);
             parties.pulse(member.id);
@@ -350,5 +434,7 @@ export function createCom({ db, cops, ownerTagHash, now, transaction, fail, text
   }
   return { provision, profile, routes,
     ready: () => Boolean(config && q.member.get(config.group_id, q.group.get(config.group_id)?.owner_id ?? '')),
-    canJoin: (room, id) => Boolean(assigned.get(id, room.id, now() - gameLifetime)) };
+    canJoin: (room, id) => room.kind === 'com-chat-match'
+      ? player.get(id)?.match_id === room.id && match.get(room.id)?.created > now() - gameLifetime
+      : Boolean(assigned.get(id, room.id, now() - gameLifetime)) };
 }
