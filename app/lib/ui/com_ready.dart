@@ -242,7 +242,7 @@ class _ReadyScreenState extends State<_ReadyScreen> {
               direction: wide ? Axis.vertical : Axis.horizontal,
               mainAxisSize: MainAxisSize.min,
               children: [
-                _mapPreview(name, width: wide ? double.infinity : 90, height: wide ? 126 : 60),
+                _mapPreview(name, width: wide ? double.infinity : 96),
                 const SizedBox(height: 16, width: 12),
                 if (wide) text else Expanded(child: text),
                 const SizedBox(height: 16, width: 8),
@@ -256,22 +256,22 @@ class _ReadyScreenState extends State<_ReadyScreen> {
   }
 }
 
-// Map screenshots from github.com/VarSwasTaken/Royal-Discord-Bot/tree/e62cba7/src/images/maps.
-// Elimination layouts from github.com/Klarexxx/Critical-Ops-Maps/tree/92dcd86.
-Widget _mapPreview(String name, {required double width, required double height}) {
-  final layout = const {'Warehouse', 'Impasse', 'Overhaul'}.contains(name);
-  return ClipRRect(
-    borderRadius: BorderRadius.circular(9),
-    child: ColoredBox(
-      color: const Color(0xff191b1d),
-      child: Image.asset(
-        'assets/com_maps/${name.toLowerCase()}.webp',
-        width: width,
-        height: height,
-        fit: layout ? BoxFit.contain : BoxFit.cover,
-        excludeFromSemantics: true,
-        errorBuilder: (_, _, _) => SizedBox(width: width, height: height, child: const Icon(Icons.map_outlined)),
+// Keep the full in-game view visible in the ballot and the selected room.
+Widget _mapPreview(String name, {required double width}) => SizedBox(
+  width: width,
+  child: AspectRatio(
+    aspectRatio: 16 / 9,
+    child: ClipRRect(
+      borderRadius: BorderRadius.circular(9),
+      child: ColoredBox(
+        color: panelColor,
+        child: Image.asset(
+          'assets/com_maps/${name.toLowerCase()}.webp',
+          fit: BoxFit.cover,
+          excludeFromSemantics: true,
+          errorBuilder: (_, _, _) => const Icon(Icons.map_outlined),
+        ),
       ),
     ),
-  );
-}
+  ),
+);

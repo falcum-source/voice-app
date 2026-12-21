@@ -1084,7 +1084,7 @@ class _ComViewState extends State<ComView> {
       if (m.map != null) ...[
         Row(
           children: [
-            _mapPreview(m.map!, width: 112, height: 68),
+            _mapPreview(m.map!, width: 112),
             const SizedBox(width: 12),
             Expanded(
               child: Text(

@@ -1,3 +1,5 @@
+import 'dart:ui' as ui;
+
 import 'package:destinova/api.dart';
 import 'package:destinova/com.dart';
 import 'package:destinova/l10n/language.dart';
@@ -1219,6 +1221,32 @@ void main() {
     }
   });
 
+  test('every COM map has a bundled widescreen screenshot', () async {
+    const maps = [
+      'bureau',
+      'canals',
+      'castello',
+      'grounded',
+      'legacy',
+      'plaza',
+      'port',
+      'raid',
+      'soar',
+      'village',
+      'impasse',
+      'overhaul',
+      'warehouse',
+    ];
+    for (final map in maps) {
+      final bytes = await rootBundle.load('assets/com_maps/$map.webp');
+      final codec = await ui.instantiateImageCodec(bytes.buffer.asUint8List(bytes.offsetInBytes, bytes.lengthInBytes));
+      addTearDown(codec.dispose);
+      final image = (await codec.getNextFrame()).image;
+      addTearDown(image.dispose);
+      expect(image.width / image.height, closeTo(16 / 9, .01), reason: map);
+    }
+  });
+
   for (final width in [320.0, 1440.0]) {
     testWidgets('ready check, live acceptance, vote and selected map at $width', (tester) async {
       final api = _Api()..offer = {..._offer};
@@ -1237,7 +1265,10 @@ void main() {
       expect(find.text('Impasse'), findsOneWidget);
       expect(find.text('Overhaul'), findsOneWidget);
       for (final map in ['impasse', 'overhaul', 'warehouse']) {
-        expect(find.image(AssetImage('assets/com_maps/$map.webp')), findsOneWidget);
+        final thumbnail = find.image(AssetImage('assets/com_maps/$map.webp'));
+        expect(thumbnail, findsOneWidget);
+        final size = tester.getSize(thumbnail);
+        expect(size.width / size.height, closeTo(16 / 9, .01));
       }
       await tester.ensureVisible(find.text('Warehouse'));
       await tester.tap(find.text('Warehouse'));
