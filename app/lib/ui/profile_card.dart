@@ -1000,6 +1000,25 @@ class _ProfileCardState extends State<_ProfileCard> {
                       const SizedBox(height: 12),
                     ],
                     if (isMe) ...[_statusPicker(), const SizedBox(height: 12)],
+                    if (p.comRanks.isNotEmpty) ...[
+                      _box([
+                        Text('COM RANKS', style: _sectionStyle),
+                        const SizedBox(height: 4),
+                        for (final rank in p.comRanks)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 4),
+                            child: Row(children: [
+                              Icon(Icons.shield_outlined, size: 17, color: rank.placed ? accent : _muted),
+                              const SizedBox(width: 6),
+                              Text(rank.mode, style: const TextStyle(fontWeight: FontWeight.w700)),
+                              const SizedBox(width: 12),
+                              Expanded(child: Text(rank.title, style: TextStyle(color: rank.placed ? null : _muted))),
+                              if (rank.placed) Text('${rank.rating}  ·  ${rank.record}', style: TextStyle(fontSize: 12, color: _muted)),
+                            ]),
+                          ),
+                      ]),
+                      const SizedBox(height: 12),
+                    ],
                     if (p.look.bio.isNotEmpty) ...[
                       _box([
                         Text('ABOUT ME', style: _sectionStyle),

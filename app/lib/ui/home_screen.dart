@@ -2618,7 +2618,9 @@ const channelKinds = [
 ];
 
 /// A channel's icon in the list: its kind's, or a lock on a normal channel only some roles can see.
-IconData channelIcon(TextChannel channel) => channel.kind == 'text'
+IconData channelIcon(TextChannel channel) => channel.kind == 'com'
+    ? Icons.sports_esports_outlined
+    : channel.kind == 'text'
     ? (channel.viewRoles != null ? Icons.lock_outline : Icons.tag)
     : channelKinds.firstWhere((k) => k.$1 == channel.kind, orElse: () => channelKinds.first).$4;
 
@@ -2712,7 +2714,7 @@ Future<void> channelMenu(BuildContext context, AppState state, Group group, Text
             onTap: () => Navigator.pop(context, 'access'),
           ),
           // Slow mode: not for the audit log (nobody writes in it) nor a tickets channel (tickets, not messages).
-          if (channel.kind != 'audit' && channel.kind != 'tickets' && channel.kind != 'guess')
+          if (channel.kind != 'audit' && channel.kind != 'tickets' && channel.kind != 'guess' && channel.kind != 'com')
             ListTile(
               leading: const Icon(Icons.timer_outlined),
               title: const Text('Slow mode'),
@@ -2723,7 +2725,7 @@ Future<void> channelMenu(BuildContext context, AppState state, Group group, Text
               onTap: () => Navigator.pop(context, 'slow'),
             ),
           // Links only: every message has to have a link (moderators can still write anything).
-          if (channel.kind != 'audit' && channel.kind != 'tickets' && channel.kind != 'guess')
+          if (channel.kind != 'audit' && channel.kind != 'tickets' && channel.kind != 'guess' && channel.kind != 'com')
             SwitchListTile(
               secondary: const Icon(Icons.link),
               title: const Text('Links only'),
@@ -2731,7 +2733,7 @@ Future<void> channelMenu(BuildContext context, AppState state, Group group, Text
               value: channel.linksOnly,
               onChanged: (_) => Navigator.pop(context, 'links'),
             ),
-          ListTile(
+          if (channel.kind != 'com') ListTile(
             leading: const Icon(Icons.delete_outline, color: danger),
             title: const Text('Delete channel', style: TextStyle(color: danger)),
             onTap: () => Navigator.pop(context, 'delete'),

@@ -9,6 +9,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'com.dart';
 import 'e2ee.dart';
 import 'features.dart';
 import 'guess.dart';
@@ -3460,6 +3461,9 @@ class Api {
         ([for (final g in json['groups'] as List) GroupSummary.fromJson(g as Map<String, dynamic>)], raw));
     return (List.of(groups), raw);
   }
+  Future<ComState> matchmaking(String groupId, [Map<String, dynamic>? action]) async =>
+      ComState.fromJson(await _send(action == null ? 'GET' : 'POST', '/api/groups/$groupId/com', action));
+
   Future<Group> group(String id) async =>
       Group.fromJson((await _send('GET', '/api/groups/$id'))['group'] as Map<String, dynamic>);
 
@@ -5194,6 +5198,7 @@ class Profile {
     this.badges = const [],
     this.channels = const [],
     this.apps,
+    this.comRanks = const [],
     this.canManageHistory = false,
     this.gameHistory,
     this.callTimeTogether,
@@ -5205,6 +5210,7 @@ class Profile {
 
   /// How long you and they have been in calls together (null on your own card, or from an older server).
   final Duration? callTimeTogether;
+  final List<ComRank> comRanks;
   final bool canManageHistory;
   final List<GameTime>? gameHistory;
 
@@ -5237,6 +5243,7 @@ class Profile {
   factory Profile.fromJson(Map<String, dynamic> json) {
     final user = json['user'] as Map<String, dynamic>;
     return Profile(
+      comRanks: ComRank.list(json['comRanks']),
       canManageHistory: json.containsKey('gameHistory'),
       gameHistory: (json['gameHistory'] as List?)
           ?.map((game) => GameTime.fromJson(game as Map<String, dynamic>))

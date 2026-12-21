@@ -24,6 +24,7 @@ import { hasProfanity, muteMinutesFor, punishmentOf, tidyBlockedWords, tidyPunis
 import { createLinks } from './links.mjs';
 import { createGifs } from './gifs.mjs';
 import { createTranslate } from './translate.mjs';
+import { createCom, comRoom } from './com.mjs';
 import { createCops } from './cops.mjs';
 import { channelUrl, createLiveChannels, twitchChannel, youtubeChannel } from './live-channels.mjs';
 import { createSpotify } from './spotify.mjs';
@@ -153,7 +154,7 @@ function limiter(limit, windowMs, keyOf = req => addressKey(req.ip)) {
 // Destinova's Streamlabs app (its Client ID isn't secret; its secret is the server's STREAMLABS_CLIENT_SECRET).
 const STREAMLABS_CLIENT_ID = '01a26ee6-5f48-73a1-a4f0-f5e54538bcba';
 
-export function createApp({ db, liveKit, securityKey = randomBytes(32), securityAlert = () => {}, requireAdminFactor = false,
+export function createApp({ db, liveKit, comOwnerTagHash = null, securityKey = randomBytes(32), securityAlert = () => {}, requireAdminFactor = false,
   mail = { ready: false }, links = createLinks(), gifs = createGifs(), translator = createTranslate(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, discordRoleIcon = fetchRoleIcon, attemptsPerMinute = 10, messagesPer10s, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, reportEncryptionKey = null, previousReportKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, fcm = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = null, aloneMs = 5 * 60e3, aloneCheckMs = 60e3, togetherCheckMs = 60e3, streamMs = 5 * 60e3, liveChannels = createLiveChannels(), liveCheckMs = 2 * 60e3, liveTickMs = 20e3, lookCycleTickMs = 60e3, growthTickMs = 60e3, shop: shopOptions = {}, streamlabs = null, spotify = createSpotify(), spotifyCheckMs = 15e3, spotifyTickMs = 5e3, sizeAlerts = false, accountGraceMs = 7 * 24 * 3600e3, deletionCheckMs = 3600e3, features: featureList = FEATURES, heldApps = () => null }) {
   // The app review accounts (see review-account.mjs): one, or a list (Apple's, Microsoft's and Google's).
   const stores = [reviewAccount].flat().filter(Boolean);
@@ -1183,6 +1184,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
   });
   const chat = createChat({ outbound, db, fail, text, now, transaction, messagesPer10s, memberGroup: (...a) => memberOfAny(...a),
     activeUser: id => { const user = q.userById.get(id); return Boolean(user) && !moderation.suspension(user); },
+    canJoinTeam: (room, id) => com?.canJoin(room, id) ?? false,
     copsPlayer: cops.lookUp ? name => cops.lookUp(name) : null,
     allowedGroup: (...a) => allowedGroup(...a), can: (group, userId, permission) => powers(group, userId).perms.has(permission),
     listGrants,
@@ -2933,10 +2935,22 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     try { await cycleLooks(); } catch (error) { console.error('Saved looks:', error); } finally { cyclingLooks = false; }
   }, lookCycleTickMs).unref();
 
+  // Only test has ACCOUNTS_FROM. The pilot has no live provisioning, routes or data.
+  const com = accountsFrom && comOwnerTagHash ? createCom({
+    db, ownerTagHash: comOwnerTagHash, now, transaction, fail, text, q, chat, dashboard, inviteCode,
+    groupChanged, mutedUntil, maxRooms: MAX_ROOMS,
+    closeRoom: id => {
+      roomSounds.clear(id);
+      void liveKit.removeAll(voiceRoom(id));
+    },
+  }) : null;
+  com?.routes(app, { auth, route, limiter, memberGroup });
+
   // ---------- Servers ----------
   // How many people's pictures the server list gets for each server with people in voice.
   const VOICE_PEOPLE_SHOWN = 8;
   app.get('/api/groups', auth, route(async req => {
+    com?.provision(req.user);
     const rows = q.groupsOf.all(req.user.id);
     // Each server's voice rooms you can see, so the server list can show where people are in voice (one LiveKit
     // request for all of them, and its answers are reused for two seconds).
@@ -3490,7 +3504,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     if (!q.member.get(group.id, target)) fail(404, 'That person isn’t in this server.');
     mustOutrank(group, req, target, 'move');
     const to = q.room.get(String(req.body?.roomId ?? ''));
-    if (!to || to.group_id !== group.id || !chat.seesPlace(to, group, req.user.id)) fail(404, 'That voice room isn’t in this server.');
+    if (!to || comRoom(to) || to.group_id !== group.id || !chat.seesPlace(to, group, req.user.id)) fail(404, 'That voice room isn’t in this server.');
     // The moved person needn't be able to see or join it themselves: the mover's Move members is what counts (see
     // movedInto). They still can't go in by themselves.
     const rooms = q.rooms.all(group.id);
@@ -3655,6 +3669,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
         // The Twitch and YouTube channels they linked and chose to show.
         ...(channels.length && { channels }) },
       ...gameHistory(other, me),
+      ...com?.profile(other.id, me),
       mutualServers: other.id === me ? [] : q.mutualServers.all(me, other.id)
         .map(g => ({ id: g.id, name: g.name, ...(g.icon_at && { icon: g.icon_at.toString(36) }) })),
       mutualFriends: other.id === me ? [] : q.mutualFriends.all(other.id, me),
@@ -4934,6 +4949,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
   app.patch('/api/rooms/:roomId', auth, route(async req => {
     const { room, group } = roomFor(req);
     allowedGroup(req, 'manage_channels', group.id);
+    if (comRoom(room)) fail(403, 'COM manages team voice rooms.');
     // { name } renames it, { categoryId } moves it into a category (null: into none), { userLimit } sets how many
     // people can be in it at once (0 or null: no limit), { viewRoles } makes it private to those roles (null:
     // everyone), { joinRoles } lets only those roles join it (null: everyone who sees it). Any can be left out.
@@ -4968,7 +4984,8 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
   app.delete('/api/rooms/:roomId', auth, route(async req => {
     const { room, group } = roomFor(req);
     allowedGroup(req, 'manage_channels', group.id);
-    if (q.roomCount.get(group.id).n <= 1) fail(400, 'A server needs at least one voice room.');
+    if (comRoom(room)) fail(403, 'COM manages team voice rooms.');
+    if (q.rooms.all(group.id).filter(r => !comRoom(r)).length <= 1) fail(400, 'A server needs at least one voice room.');
     q.deleteRoom.run(room.id);
     roomSounds.clear(room.id);
     await liveKit.removeAll(voiceRoom(room.id));
@@ -4992,6 +5009,8 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
       const others = ((await liveKit.occupants([vr])).get(vr) ?? []).filter(id => id !== req.user.id);
       if (others.length >= room.user_limit) fail(409, roomFullMessage(room));
     }
+    // The match can end while checking the room limit.
+    if (comRoom(room) && !com?.canJoin(room, req.user.id)) fail(404, 'That match has ended.');
     // Muted: in, but listening only.
     const muted = mutedUntil(group.id, req.user.id) != null;
     const token = liveKit.joinToken(voiceRoom(room.id), req.user.id, req.user.username, deviceId(req.body?.device), { canPublish: !muted });
@@ -6358,7 +6377,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     if (app.locals.rekeyReports) res.set('X-Destinova-Ticket-Auth', 'site-v2');
     // Tells the updater this copy handles SIGUSR2 (see serverUpdating); to an older one the signal would be fatal.
     res.set('X-Destinova-Update-Notice', '1');
-    res.json({ ok: true, voice: await liveKit.status(), email: mail.ready, guests,
+    res.json({ ok: true, voice: await liveKit.status(), email: mail.ready, guests, ...(com && { comReady: com.ready() }),
       pictureCheck: scanner ? scanner.status ?? Boolean(scanner.enabled) : false });
   });
   app.use('/api', (_req, _res, next) => next(new ApiError(404, 'Not found.')));

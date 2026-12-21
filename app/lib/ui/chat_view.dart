@@ -48,6 +48,7 @@ import 'custom_emoji.dart';
 import '../emoji_names.dart';
 import 'emoji_picker.dart';
 import 'chat_rows.dart' show sameChatDay;
+import 'com_view.dart';
 import 'cops_view.dart';
 import 'crosshair_card.dart';
 import 'custom_status.dart';
@@ -3251,8 +3252,10 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           // An updates channel, the first time: whether to get a notification for each update.
           if (_updatesChannel?.follow == null && _updatesChannel != null)
             _FollowUpdatesBar(widget.state, _updatesChannel!),
+          if (_isCom && !chat.unavailable)
+            Expanded(child: ComView(widget.state, widget.state.group!.id, key: ValueKey(chat.channelId)))
           // A guess-the-rank channel shows its clips as a game (guess_view.dart).
-          if (_isGuess && !chat.unavailable)
+          else if (_isGuess && !chat.unavailable)
             Expanded(child: GuessView(widget.state, chat, key: ValueKey('guess:${chat.channelId}')))
           // A tickets channel shows its tickets instead of messages (tickets_view.dart).
           else if (_isTickets && !chat.unavailable)
@@ -3397,10 +3400,13 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       ? widget.state.group?.channels.where((c) => c.id == chat.channelId && c.kind == 'updates').firstOrNull
       : null;
 
-  /// A channel that holds something else than messages: tickets, or guess-the-rank clips.
+  bool get _isCom =>
+      chat.isServer && widget.state.group?.channels.any((c) => c.id == chat.channelId && c.kind == 'com') == true;
+
+  /// These channels have their own view and don't accept message shortcuts.
   bool get _isTickets =>
       chat.isServer &&
-      widget.state.group?.channels.any((c) => c.id == chat.channelId && (c.kind == 'tickets' || c.kind == 'guess')) ==
+      widget.state.group?.channels.any((c) => c.id == chat.channelId && (c.kind == 'tickets' || c.kind == 'guess' || c.kind == 'com')) ==
           true;
 
   // Only animate live arrivals at the bottom. Loading history, scrolling back

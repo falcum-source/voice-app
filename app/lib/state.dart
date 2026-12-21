@@ -2699,14 +2699,14 @@ class AppState extends ChangeNotifier {
     await refreshGroups(openFirst: true);
   }
 
-  Future<void> joinVoice(VoiceRoom room) async {
+  Future<void> joinVoice(VoiceRoom room, {bool keepChannel = false}) async {
     final g = group;
     if (g == null) return;
     final previous = chat;
     // A room with a people limit: a fresh pass, so a full room is refused with a clear message.
     if (room.userLimit > 0) voice.dropPass(room.id);
     await voice.join(api, groupId: g.id, roomId: room.id, roomName: room.name, gameAudio: gameAudio);
-    if (voice.connected && voice.roomId == room.id && group?.id == g.id && !showFriends && chat == previous) {
+    if (!keepChannel && voice.connected && voice.roomId == room.id && group?.id == g.id && !showFriends && chat == previous) {
       closeChannel();
     }
     unawaited(reloadGroup(quiet: true));

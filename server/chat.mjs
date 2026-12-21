@@ -6,6 +6,7 @@ import { notificationPreview } from './notification-preview.mjs';
 // New messages show at once without asking every few seconds: a request for a channel's messages can name the mark
 // of what it already shows, and the server holds it until something in that channel changes (a message, a reaction,
 // someone reading or typing) or 25 seconds pass. The marks are kept in memory, so this suits one running server.
+import { comRoom } from './com.mjs';
 import { copsName } from './cops.mjs';
 import { sameClip } from './media.mjs';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -122,7 +123,7 @@ export function viewerPlatform(req) {
 
 export function createChat({ db, fail, text, now, transaction, memberGroup, allowedGroup, can, listGrants, titleOf = null, onDmActivity = () => {}, onRead = () => {}, onPing = () => {}, onMessage = () => {},
   keyVersion = () => false, checkPicture = async () => {}, checkVideo = async () => {}, customEmoji = () => false, groupChanged = () => {}, mutedUntil = () => null, onBlockedWord = () => '',
-  copsPlayer = null, rolePings = () => [], linkLimits = () => ({ noLinks: false, noEmbeds: false }), updateNotes = null, appTitle = 'Destinova', isAdmin = () => false, onServerMessage = () => {}, onTalk = () => {}, media,
+  canJoinTeam = () => false, copsPlayer = null, rolePings = () => [], linkLimits = () => ({ noLinks: false, noEmbeds: false }), updateNotes = null, appTitle = 'Destinova', isAdmin = () => false, onServerMessage = () => {}, onTalk = () => {}, media,
   outbound, messagesPer10s, hiddenFrom = () => false, activeUser = () => true, updateHeld = () => false }) {
   db.function('viewer_sees_held', { deterministic: false }, viewerSeesHeld);
   db.function('viewer_platform', { deterministic: false }, () => viewer.getStore()?.platform ?? null);
@@ -752,6 +753,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   /// category_id): everyone unless it's private (view_roles) or in a private category; then only those roles. The owner,
   /// admins and whoever can manage channels always can.
   function seesPlace(place, group, userId, snapshot = {}) {
+    // Match rosters take precedence even over channel management permissions.
+    if (comRoom(place)) return canJoinTeam(place, userId);
     if (!place || group.kind !== 'server' || (snapshot.manager ??= can(group, userId, 'manage_channels'))) return true;
     const own = roleList(place.view_roles);
     const category = categoryView(place.category_id, snapshot);
@@ -782,8 +785,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   }
   const CHANNEL_KINDS = ['text', 'announcement', 'rules', 'audit', 'tickets', 'updates', 'guess'];
   // Channels that hold something else than messages (tickets, guess-the-rank clips).
-  const NO_MESSAGES = { tickets: 'takes tickets, not messages: open a ticket instead', guess: 'takes clips to guess, not messages: post a clip instead' };
-  const kindOf = channel => (CHANNEL_KINDS.includes(channel.kind) ? channel.kind : 'text');
+  const NO_MESSAGES = { com: 'is for matchmaking', tickets: 'takes tickets, not messages: open a ticket instead', guess: 'takes clips to guess, not messages: post a clip instead' };
+  const kindOf = channel => (channel.kind === 'com' || CHANNEL_KINDS.includes(channel.kind) ? channel.kind : 'text');
 
   /// Writes [words] (what a moderator did, e.g. "banned ann") into each of the server's audit log channels, as
   /// [actorId]'s line.
@@ -1283,6 +1286,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     app.delete('/api/channels/:channelId', auth, route(req => {
       const { channel, group } = channelFor(req);
       allowedGroup(req, 'manage_channels', group.id);
+      if (channel.kind === 'com') fail(403, 'COM needs its matchmaking channel.');
       if (q.channelCount.get(group.id).n <= 1) fail(400, 'A server needs at least one text channel.');
       q.deleteChannel.run(channel.id);
       audit(group.id, req.user.id, `deleted the channel #${channel.name}`);
@@ -2812,5 +2816,5 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     if (!channel || channel.group_id !== groupId || kindOf(channel) === 'audit' || roleList(channel.view_roles)) return false;
     return !(channel.category_id && roleList(q.categoryRoles.get(channel.category_id)?.view_roles));
   }
-  return { routes, canView, isPublic, seesPlace, prepareVisibility, joinsRoom, viewRolesIn, viewRolesOf, liveChannel, erase, postNotice, audit, importChannel, categoryOf, MAX_CHANNELS, shareUpdate, releaseHeldUpdates, updateNotice, channelsFor, hasUnread, markGroupRead, unreadOf, serverBadges, readAllIn, addFirstChannel, firstChannel, inboxPreviews, changed: id => id && bump(id), wakeAll: () => lives.wakeAll(), reactionEmojis, setTicketStatus, guessChannels };
+  return { routes, channelFor, canView, isPublic, seesPlace, prepareVisibility, joinsRoom, viewRolesIn, viewRolesOf, liveChannel, erase, postNotice, audit, importChannel, categoryOf, MAX_CHANNELS, shareUpdate, releaseHeldUpdates, updateNotice, channelsFor, hasUnread, markGroupRead, unreadOf, serverBadges, readAllIn, addFirstChannel, firstChannel, inboxPreviews, changed: id => id && bump(id), wakeAll: () => lives.wakeAll(), reactionEmojis, setTicketStatus, guessChannels };
 }
