@@ -47,7 +47,7 @@ const _match = {
 class _Api extends Api {
   _Api() : super('http://test', token: 'test');
   final calls = <Map<String, dynamic>?>[];
-  bool admin = false;
+  bool admin = false, readyCheck = true, seenInvite = false, shownInvite = false;
   final adminCalls = <Map<String, dynamic>>[];
   @override
   Future<Map<String, dynamic>> comAdmin(String groupId, Map<String, dynamic> action) async {
@@ -220,7 +220,7 @@ class _Api extends Api {
   Future<ComState> matchmaking(String groupId, [Map<String, dynamic>? action]) async {
     calls.add(action);
     switch (action?['action']) {
-      case 'join':
+      case 'joinReady':
         result = null;
         queued = action!['size'];
         waiting = 1;
@@ -250,11 +250,17 @@ class _Api extends Api {
             for (final m in _maps) {...m, 'votes': m['name'] == action['vote'] ? 1 : 0},
           ],
         };
-      case 'readRoomNotice':
+      case 'readNotifications':
         if (roomNotice?['id'] == action!['matchId']) roomNotice?['seen'] = 1;
+        if (action['invites'] != null) seenInvite = true;
+      case 'inviteShown':
+        shownInvite = true;
+      case 'dismissRoomNotice':
+        if (roomNotice?['id'] == action!['matchId']) roomNotice = null;
     }
     return ComState.fromJson({
       'autoHost': hosted,
+      'readyCheck': readyCheck,
       'isAdmin': admin,
       'result': result,
       'roomNotice': roomNotice,
@@ -276,7 +282,9 @@ class _Api extends Api {
       'queued': queued,
       'match': match,
       'offer': offer,
-      'invites': [if (invite) _guest],
+      'invites': [
+        if (invite) {..._guest, 'seen': seenInvite, 'shown': shownInvite},
+      ],
       'party': [
         if (fullParty)
           for (final (i, p) in _party.indexed)
@@ -369,7 +377,7 @@ void main() {
       await tester.ensureVisible(join);
       await tester.tap(join);
       await tester.pumpAndSettle();
-      expect(api.calls.last, {'action': 'join', 'size': 5});
+      expect(api.calls.last, {'action': 'joinReady', 'size': 5});
       expect(find.text(strings.comSearching('5v5')), findsOneWidget);
       expect(find.text(strings.comCount('1')), findsOneWidget);
       await tester.pumpWidget(const SizedBox.shrink());
@@ -429,7 +437,7 @@ void main() {
       expect(api.queued, isNull);
       await tester.tap(find.text('Find a match'));
       await tester.pumpAndSettle();
-      expect(api.calls.last, {'action': 'join', 'size': n});
+      expect(api.calls.lastWhere((a) => a?['action'] != 'pulse'), {'action': 'joinReady', 'size': n});
       expect(find.text('Searching ${n}v$n'), findsOneWidget);
       await tester.ensureVisible(find.text('Leave queue'));
       await tester.tap(find.text('Leave queue'));
@@ -595,6 +603,63 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('a server without acceptance support cannot start a 1v1 until it upgrades', (tester) async {
+    final api = _Api()..readyCheck = false;
+    await _open(tester, api, const Size(1350, 970));
+    await tester.tap(find.text('1v1'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Waiting for the COM server update'), findsOneWidget);
+    final button = find.widgetWithText(FilledButton, 'Find a match');
+    expect(tester.widget<FilledButton>(button).onPressed, isNull);
+    api.readyCheck = true;
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Waiting for the COM server update'), findsNothing);
+    await tester.tap(find.text('Find a match'));
+    await tester.pumpAndSettle();
+    expect(api.calls.last, {'action': 'joinReady', 'size': 1});
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('fresh sessions keep opened invites and room notices read, without repeating the toast', (tester) async {
+    final api = _Api()
+      ..roomNotice = {'id': 'game', 'size': 1, 'seen': 0}
+      ..invite = true;
+    final bell = find.byTooltip('Notifications');
+    final badge = find.descendant(of: bell, matching: find.byType(Badge));
+    Future<void> reload() async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _open(tester, api, const Size(1350, 900));
+    }
+
+    await reload();
+    expect(api.shownInvite, true);
+    await reload();
+    expect(find.text('Accept'), findsNothing);
+    expect(tester.widget<Badge>(badge).isLabelVisible, true);
+    await tester.tap(bell);
+    await tester.pumpAndSettle();
+    expect(api.seenInvite, true);
+    expect(tester.widget<Badge>(badge).isLabelVisible, false);
+    await reload();
+    expect(find.text('Accept'), findsNothing);
+    expect(tester.widget<Badge>(badge).isLabelVisible, false);
+    await tester.tap(bell);
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.done_all_rounded), findsOneWidget);
+    expect(find.text('Accept'), findsOneWidget);
+    await tester.tap(find.byTooltip('Dismiss notification'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('closed early'), findsNothing);
+    await reload();
+    await tester.tap(bell);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('closed early'), findsNothing);
+    expect(api.calls.where((a) => a?['action'] == 'readNotifications'), hasLength(1));
+    expect(api.calls.where((a) => a?['action'] == 'inviteShown'), hasLength(1));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('a previous room failure appears only in Notifications and stays read across queue refreshes', (
     tester,
   ) async {
@@ -622,7 +687,7 @@ void main() {
     await tester.tap(bell);
     await tester.pumpAndSettle();
     expect(failure, findsOneWidget);
-    expect(api.calls.where((a) => a?['action'] == 'readRoomNotice'), hasLength(1));
+    expect(api.calls.where((a) => a?['action'] == 'readNotifications'), hasLength(1));
     expect(find.text('Searching 1v1'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
@@ -929,6 +994,8 @@ void main() {
     expect(cues.change(null, queued), isNull);
     expect(cues.change(queued, queued), isNull);
     expect(cues.change(queued, idle), isNull);
+    expect(cues.change(queued, idle, left: true), ComCue.leaving);
+    expect(cues.change(idle, idle, left: true), isNull);
     expect(cues.change(idle, queued), ComCue.searching);
     api.queued = null;
     api.offer = _offer;
@@ -957,6 +1024,13 @@ void main() {
       await tester.pump(const Duration(seconds: 4));
       expect(tester.widget<CustomPaint>(paint).foregroundPainter, isNull);
       await tester.tap(find.text('Leave queue'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 330));
+      final leavePaint = find
+          .descendant(of: find.byKey(const ValueKey('com-leave')), matching: find.byType(CustomPaint))
+          .first;
+      expect(tester.widget<CustomPaint>(leavePaint).foregroundPainter, reduced ? isNull : isNotNull);
+      expect(find.text('Find a match').hitTestable(), findsOneWidget);
       await tester.pumpAndSettle();
       await tester.tap(find.text('Find a match'));
       await tester.pump();

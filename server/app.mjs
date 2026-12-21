@@ -6389,7 +6389,7 @@ export function createApp({ db, liveKit, comOwnerTagHash = null, securityKey = r
     if (app.locals.rekeyReports) res.set('X-Destinova-Ticket-Auth', 'site-v2');
     // Tells the updater this copy handles SIGUSR2 (see serverUpdating); to an older one the signal would be fatal.
     res.set('X-Destinova-Update-Notice', '1');
-    res.json({ ok: true, voice: await liveKit.status(), email: mail.ready, guests, ...(com && { comReady: com.ready(), comHosting: Boolean(cops.hosting) }),
+    res.json({ ok: true, voice: await liveKit.status(), email: mail.ready, guests, ...(com && { comReady: com.ready(), comHosting: Boolean(cops.hosting), comReadyCheck: true }),
       pictureCheck: scanner ? scanner.status ?? Boolean(scanner.enabled) : false });
   });
   app.use('/api', (_req, _res, next) => next(new ApiError(404, 'Not found.')));

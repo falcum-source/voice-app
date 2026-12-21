@@ -79,3 +79,8 @@ test('reject single-runner, missing claim, missing runner and signing regression
     assert.throws(() => verify({...workflows,'build.yml':changed}));
   }
 });
+
+test('automatic TEST downloads require their website and API deployment to succeed', () => {
+  const publish = build.split('\n  deploy-apps:\n')[1].split('    needs:')[0];
+  assert.match(publish,/needs\.deploy-site\.result == 'success' \|\| \(github\.event_name == 'workflow_dispatch' && \(needs\.deploy-site\.result == 'cancelled'/);
+});

@@ -24,24 +24,67 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
   bool _full(_Panel? p) => p == _Panel.profile || p == _Panel.admin;
   bool closing = false;
   String? selected;
-  String? _read, _reading;
+  String? _read, _dismissed;
+  bool _reading = false;
+  final _readInvites = <(String, int)>{};
+  ComRoomNotice? get _notice {
+    final item = widget.data?.roomNotice;
+    return item?.id == _dismissed ? null : item;
+  }
+
   bool get _unreadRoom {
-    final notice = widget.data?.roomNotice;
+    final notice = _notice;
     return notice != null && !notice.seen && notice.id != _read;
   }
 
-  Future<void> _readRoom() async {
-    final id = widget.data?.roomNotice?.id;
-    if (id == null || !_unreadRoom || _reading == id) return;
-    _reading = id;
+  List<ComInvite> get _unreadInvites => [
+    for (final i in widget.data?.invites ?? const <ComInvite>[])
+      if (!i.seen && !_readInvites.contains(i.key)) i,
+  ];
+
+  Future<void> _readInbox() async {
+    final id = _unreadRoom ? _notice?.id : null;
+    final invites = _unreadInvites.take(100).toList();
+    if (_reading || (id == null && invites.isEmpty)) return;
+    _reading = true;
     try {
-      // Never replace live queue or match data with the acknowledgement response.
-      await widget.state.api.matchmaking(widget.groupId, {'action': 'readRoomNotice', 'matchId': id});
-      if (mounted && widget.data?.roomNotice?.id == id) setState(() => _read = id);
+      // Only acknowledge the exact items on screen. Never replace live queue
+      // or match data with the receipt response.
+      await widget.state.api.matchmaking(widget.groupId, {
+        'action': 'readNotifications',
+        'matchId': ?id,
+        if (invites.isNotEmpty) 'invites': [for (final i in invites) i.receipt],
+      });
+      if (mounted) {
+        setState(() {
+          if (id != null) _read = id;
+          _readInvites.addAll(invites.map((i) => i.key));
+        });
+      }
     } catch (_) {
       // Retry with the next successful refresh while Notifications is open.
     } finally {
-      if (_reading == id) _reading = null;
+      _reading = false;
+    }
+  }
+
+  Future<void> _shown(ComInvite invite) async {
+    try {
+      await widget.state.api.matchmaking(widget.groupId, {
+        'action': 'inviteShown',
+        'invites': [invite.receipt],
+      });
+    } catch (_) {
+      // The local toast is still suppressed for this session.
+    }
+  }
+
+  Future<void> _dismiss(ComRoomNotice notice) async {
+    try {
+      await widget.state.api.matchmaking(widget.groupId, {'action': 'dismissRoomNotice', 'matchId': notice.id});
+      if (mounted) setState(() => _dismissed = notice.id);
+    } catch (_) {
+      if (mounted) showError(context, context.l10n.connectionError);
     }
   }
 
@@ -71,13 +114,17 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
     super.didUpdateWidget(oldWidget);
     final current = widget.data;
     if (current == null || current == oldWidget.data) return;
-    if (panel == _Panel.notifications && !closing) _readRoom();
+    if (panel == _Panel.notifications && !closing) _readInbox();
     final seen = _seen[widget.state] ??= {};
     final keys = current.invites.map((i) => i.key).toSet();
     seen.retainAll(keys);
-    if (!keys.contains(toast?.key)) toast = null;
-    final fresh = current.invites.where((i) => !seen.contains(i.key)).firstOrNull;
-    if (fresh != null && panel != _Panel.notifications) toast = fresh;
+    _readInvites.retainAll(keys);
+    if (!current.invites.any((i) => i.key == toast?.key && !i.seen)) toast = null;
+    final fresh = current.invites.where((i) => !i.shown && !i.seen && !seen.contains(i.key)).firstOrNull;
+    if (fresh != null && panel != _Panel.notifications && MediaQuery.sizeOf(context).width >= 820) {
+      toast = fresh;
+      _shown(fresh);
+    }
     seen.addAll(keys);
     final previous = oldWidget.data?.match?.chatId;
     if (panel == _Panel.admin && !current.isAdmin) _open(null);
@@ -119,7 +166,7 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
     panel = next;
     if (next == _Panel.notifications) {
       toast = null;
-      _readRoom();
+      _readInbox();
     }
     if (channel != null) selected = channel;
     if (next == _Panel.chat && selected == null) {
@@ -193,13 +240,19 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
 
   Widget _roomNotice(ComRoomNotice notice) {
     final locale = MaterialLocalizations.of(context);
+    final read = notice.seen || _read == notice.id;
     final date = notice.ended == null ? null : DateTime.fromMillisecondsSinceEpoch(notice.ended!);
     return Padding(
       padding: const EdgeInsets.all(16),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(Icons.meeting_room_outlined, color: accent, size: 22),
+          Icon(
+            read ? Icons.done_all_rounded : Icons.meeting_room_outlined,
+            color: read ? mutedText : accent,
+            size: 22,
+            semanticLabel: read ? context.l10n.comNoticeRead : null,
+          ),
           const SizedBox(width: 12),
           Expanded(
             child: Column(
@@ -207,7 +260,7 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
               children: [
                 Text('${notice.mode}  ·  ${context.l10n.comRoom}', style: const TextStyle(fontWeight: FontWeight.w700)),
                 const SizedBox(height: 5),
-                Text(context.l10n.comAutoFail),
+                Text(context.l10n.comAutoFail, style: read ? const TextStyle(color: mutedText) : null),
                 if (date != null) ...[
                   const SizedBox(height: 8),
                   Text(
@@ -218,6 +271,11 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
               ],
             ),
           ),
+          IconButton(
+            tooltip: context.l10n.comDismissNotice,
+            onPressed: () => _dismiss(notice),
+            icon: const Icon(Icons.close_rounded, size: 17),
+          ),
         ],
       ),
     );
@@ -227,7 +285,7 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
     final strings = context.l10n;
     final inbox = panel == _Panel.notifications;
     final invites = widget.data?.invites ?? const [];
-    final notice = widget.data?.roomNotice;
+    final notice = _notice;
     final channel = chats.where((c) => c.id == selected).firstOrNull ?? chats.firstOrNull;
     String label(TextChannel c) => switch (c.kind) {
       'com-chat-match' => strings.comMatchChat,
@@ -374,7 +432,7 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
       _Panel.notifications,
       Icons.notifications_none_rounded,
       strings.notifications,
-      (widget.data?.invites.length ?? 0) + (_unreadRoom ? 1 : 0),
+      _unreadInvites.length + (_unreadRoom ? 1 : 0),
     );
     final chat = _button(
       _Panel.chat,

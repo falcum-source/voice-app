@@ -67,7 +67,8 @@ class _ComViewState extends State<ComView> {
   ComState? data;
   Object? error;
   String Function(AppLocalizations)? summary;
-  bool busy = false, polling = false, queueEntrance = false;
+  bool busy = false, polling = false;
+  ComCue? queueMotion;
   int revision = 0, mode = 5;
   DateTime? deadline, joinDeadline, timeout;
   Future<List<ComResult>>? history;
@@ -113,10 +114,10 @@ class _ComViewState extends State<ComView> {
     }
   }
 
-  void _apply(ComState next) {
+  void _apply(ComState next, {bool left = false}) {
     final old = data;
-    final cue = (_cues[state] ??= ComCues()).change(old, next);
-    queueEntrance = cue == ComCue.searching;
+    final cue = (_cues[state] ??= ComCues()).change(old, next, left: left);
+    queueMotion = cue;
     if (cue != null) Sounds.instance.matchmaking(cue);
     if (cue == ComCue.cancelled) showMessage(context, context.l10n.comReadyCancelled);
     timer.shown = next.offer == null;
@@ -220,7 +221,7 @@ class _ComViewState extends State<ComView> {
         'lobby': ?lobby,
         'password': ?password,
       });
-      if (mounted) _apply(next);
+      if (mounted) _apply(next, left: action == 'leave');
     } catch (e) {
       if (mounted) showError(context, _errorText(e));
     } finally {
@@ -460,7 +461,7 @@ class _ComViewState extends State<ComView> {
                       if (current.queued != null)
                         _searching(current, selected)
                       else
-                        _modes(current, selected, wide, tall),
+                        _queueTransition(_modes(current, selected, wide, tall), selected.size, leaving: true),
                       SizedBox(height: tall ? 18 : 10),
                       Wrap(
                         alignment: WrapAlignment.center,
@@ -755,7 +756,8 @@ class _ComViewState extends State<ComView> {
 
   Widget _modes(ComState current, ComRank selected, bool wide, bool tall) {
     final strings = context.l10n;
-    final canStart = timeout == null && !busy && _leader(current) && selected.size >= current.party.length;
+    final canStart =
+        current.readyCheck && timeout == null && !busy && _leader(current) && selected.size >= current.party.length;
     final identify = current.autoHost && current.gameName == null;
     final waitingForNames = current.autoHost && current.needsNames && !identify;
     return Column(
@@ -800,6 +802,11 @@ class _ComViewState extends State<ComView> {
             );
           },
         ),
+        if (!current.readyCheck)
+          Padding(
+            padding: const EdgeInsets.only(top: 12),
+            child: Text(strings.comWaitingServer, style: _hint, textAlign: TextAlign.center),
+          ),
         if (timeout != null)
           Padding(
             padding: const EdgeInsets.only(top: 14),
@@ -871,7 +878,7 @@ class _ComViewState extends State<ComView> {
                   : identify
                   ? () => _identify(current)
                   : canStart && !waitingForNames
-                  ? () => _act('join', size: selected.size)
+                  ? () => _act('joinReady', size: selected.size)
                   : null,
             ),
           ),
@@ -1026,16 +1033,22 @@ class _ComViewState extends State<ComView> {
       const SizedBox(height: 14),
       OutlinedButton(onPressed: busy ? null : () => _act('leave'), child: Text(context.l10n.comLeaveQueue)),
     ], tone: accent);
+    return _queueTransition(panel, q.size);
+  }
+
+  Widget _queueTransition(Widget panel, int size, {bool leaving = false}) {
     final duration = Motion.time(context, 920);
-    final animate = queueEntrance && duration != Duration.zero;
+    final animate = queueMotion == (leaving ? ComCue.leaving : ComCue.searching) && duration != Duration.zero;
     return TweenAnimationBuilder<double>(
-      key: ValueKey(('com-search', q.size)),
+      key: leaving ? const ValueKey('com-leave') : ValueKey(('com-search', size)),
       duration: duration,
       tween: Tween(begin: animate ? 0 : 1, end: 1),
       curve: Curves.easeInOutSine,
-      builder: (_, progress, child) =>
-          CustomPaint(foregroundPainter: progress < 1 ? _QueueSweep(progress, accent) : null, child: child),
-      child: MotionIn(onMount: animate, rise: 12, child: panel),
+      builder: (_, progress, child) => CustomPaint(
+        foregroundPainter: progress < 1 ? _QueueSweep(leaving ? 1 - progress : progress, accent, leaving) : null,
+        child: child,
+      ),
+      child: MotionIn(onMount: animate, rise: leaving ? -12 : 12, child: panel),
     );
   }
 
@@ -1254,13 +1267,14 @@ class _ComViewState extends State<ComView> {
 // One wave from the radar when the queue opens. Keep the meter, timer and
 // leave button live beneath it. No repeating animation while the player waits.
 class _QueueSweep extends CustomPainter {
-  const _QueueSweep(this.progress, this.tone);
+  const _QueueSweep(this.progress, this.tone, this.leaving);
+  final bool leaving;
   final double progress;
   final Color tone;
 
   @override
   void paint(Canvas canvas, Size size) {
-    final bounds = Rect.fromLTWH(0, 0, size.width, size.height - 12);
+    final bounds = Rect.fromLTWH(0, 0, size.width, size.height - (leaving ? 0 : 12));
     final clip = RRect.fromRectAndRadius(bounds, const Radius.circular(15));
     const origin = Offset(29, 29);
     final strength = math.sin(math.pi * progress);
@@ -1308,7 +1322,7 @@ class _QueueSweep extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_QueueSweep old) => old.progress != progress || old.tone != tone;
+  bool shouldRepaint(_QueueSweep old) => old.progress != progress || old.tone != tone || old.leaving != leaving;
 }
 
 class _Countdown extends StatefulWidget {

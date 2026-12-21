@@ -1015,6 +1015,18 @@
   "@comReadyCancelled": {
     "x-pendingTranslation": true
   },
+  "comWaitingServer": "Waiting for the COM server update. Match acceptance and map voting must be available before you can queue.",
+  "@comWaitingServer": {
+    "x-pendingTranslation": true
+  },
+  "comNoticeRead": "Read",
+  "@comNoticeRead": {
+    "x-pendingTranslation": true
+  },
+  "comDismissNotice": "Dismiss notification",
+  "@comDismissNotice": {
+    "x-pendingTranslation": true
+  },
   "comClosed": "Match closed · No rank change",
   "comVictory": "Victory",
   "comDefeat": "Defeat",

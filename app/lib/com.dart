@@ -54,18 +54,19 @@ class ComOffer {
   int get count => voting ? maps.fold(0, (n, m) => n + m.votes) : accepted;
 }
 
-enum ComCue { searching, found, accepted, cancelled }
+enum ComCue { searching, leaving, found, accepted, cancelled }
 
 /// Keep repeated polls and navigation between COM channels from replaying a cue.
 class ComCues {
   String? _announced;
-  ComCue? change(ComState? previous, ComState next) {
+  ComCue? change(ComState? previous, ComState next, {bool left = false}) {
     final before = previous?.offer;
     final current = next.offer;
     if (current == null) {
       // Only a confirmed transition into a queue. Reopening Play mid-search
       // is silent, and an immediate match takes priority over the search cue.
       if (previous != null && previous.queued == null && next.queued != null) return ComCue.searching;
+      if (left && previous?.queued != null && next.queued == null && next.match == null) return ComCue.leaving;
       if (before != null && !before.voting && next.match == null && next.result == null) return ComCue.cancelled;
       return null;
     }
@@ -134,9 +135,13 @@ class ComInvite {
     : id = json['id'] as String,
       username = json['username'] as String,
       sent = json['sent'] as int? ?? 0,
+      seen = json['seen'] == 1 || json['seen'] == true,
+      shown = json['shown'] == 1 || json['shown'] == true,
       remainingMs = json['remainingMs'] as int? ?? 120000;
   final String id, username;
   final int sent, remainingMs;
+  final bool seen, shown;
+  Map<String, dynamic> get receipt => {'id': id, 'sent': sent};
   (String, int) get key => (id, sent);
 }
 
@@ -174,7 +179,7 @@ class ComRoomNotice {
     : id = json['id'] as String,
       size = json['size'] as int,
       ended = json['ended'] as int?,
-      seen = json['seen'] == 1;
+      seen = json['seen'] == 1 || json['seen'] == true;
   final String id;
   final int size;
   final int? ended;
@@ -184,7 +189,8 @@ class ComRoomNotice {
 
 class ComState {
   ComState.fromJson(Map<String, dynamic> json)
-    : isAdmin = json['isAdmin'] == true,
+    : readyCheck = json['readyCheck'] == true,
+      isAdmin = json['isAdmin'] == true,
       timeoutReason = json['timeoutReason'] as String?,
       queues = ComRank.list(json['queues']),
       queued = json['queued'] as int?,
@@ -207,7 +213,7 @@ class ComState {
   final int? queued, secondsLeft, range;
   final int liveMatches;
   final String? gameName;
-  final bool autoHost, needsNames, isAdmin;
+  final bool autoHost, needsNames, isAdmin, readyCheck;
   final String? timeoutReason;
   final ComResult? result;
   final ComRoomNotice? roomNotice;

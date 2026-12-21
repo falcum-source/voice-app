@@ -170,9 +170,11 @@ export function createCom({ db, cops, ownerTagHash, now, transaction, fail, text
   const saveHistory = db.prepare('INSERT INTO com_history VALUES (?,?,?,?)');
   // Keep the most recent room failure across requeues. A late read from one
   // device must never acknowledge a different room or another player's notice.
-  const notice = db.prepare('SELECT match_id AS id, size, ended, seen FROM com_room_notices WHERE user_id=?');
+  const notice = db.prepare('SELECT match_id AS id, size, ended, seen FROM com_room_notices WHERE user_id=? AND seen<2');
   const saveNotice = db.prepare('INSERT OR REPLACE INTO com_room_notices(user_id, match_id, size, ended) VALUES (?,?,?,?)');
   const readNotice = db.prepare('UPDATE com_room_notices SET seen=1 WHERE user_id=? AND match_id=? AND seen=0');
+  // Retain a dismissed row so the pre-upgrade failure import cannot resurrect it on restart.
+  const dismissNotice = db.prepare('UPDATE com_room_notices SET seen=2 WHERE user_id=? AND match_id=?');
   const historyChannel = db.prepare("SELECT id FROM channels WHERE group_id=? AND kind='com-history'");
   const match = db.prepare('SELECT * FROM com_matches WHERE id = ?');
   const ratings = db.prepare('SELECT * FROM com_ratings WHERE user_id = ?');
@@ -381,17 +383,17 @@ export function createCom({ db, cops, ownerTagHash, now, transaction, fail, text
       const elapsed = me && now() - me.started;
       const status = parties.status(id);
       const party = status.party.map(p => ({ ...p, gameName: hosts.account(p.id)?.name ?? null, ranks: p.id === id ? queues : ranks(p.id) }));
-      return { queues, roomNotice, isAdmin, timeoutReason: admin.active(id)?.reason, cooldown: Math.max(cooldown(id), ...party.map(p => cooldown(p.id))),
+      return { queues, roomNotice, isAdmin, readyCheck:true, timeoutReason: admin.active(id)?.reason, cooldown: Math.max(cooldown(id), ...party.map(p => cooldown(p.id))),
         ...hosts.status(id), ...status, party, liveMatches: live.get(config.group_id).n, queued: me?.size ?? null,
         ...(me && { secondsLeft: Math.ceil((searchLimit - elapsed) / 1000), range: spread(elapsed) }) };
     }
     const game = match.get(me.match_id);
     const selection = ready.status(game, id);
-    if (selection.offer) return { queues, roomNotice, isAdmin, ...selection };
+    if (selection.offer) return { queues, roomNotice, isAdmin, readyCheck:true, ...selection };
     const room = q.room.get(me.team === 'A' ? game.room_a : game.room_b);
     const host = hosts.host(game.id);
     const attendance = hosts.attendance(game.id);
-    return { queues, roomNotice, isAdmin, match: { ...selection,
+    return { queues, roomNotice, isAdmin, readyCheck:true, match: { ...selection,
       closeVote: host?.started ? null : closeVote(game,id),
       chatId: game.id, joinSeconds: attendance.seconds,
       autoHost: Boolean(host), started: Boolean(host?.started), scores: JSON.parse(host?.scores ?? '[]'),
@@ -453,13 +455,26 @@ export function createCom({ db, cops, ownerTagHash, now, transaction, fail, text
       return state(id);
     }));
     app.post('/api/groups/:groupId/com', auth, limiter(60, 60e3, req => req.user.id), route(req => {
-      const { action, size, matchId, vote } = req.body ?? {};
+      const { size, matchId, vote } = req.body ?? {};
+      // New clients send a distinct action that pre-ready-check servers cannot
+      // interpret as an immediate room request. Older TEST clients still work.
+      const action = req.body?.action === 'joinReady' ? 'join' : req.body?.action;
       const group = check(req, ['join', 'lobby', 'invite', 'accept'].includes(action));
       const id = req.user.id;
       clean();
       const closed = [];
       const formed = transaction(() => {
         const me = player.get(id);
+        if (action === 'readNotifications' || action === 'inviteShown') {
+          parties.acknowledge(id, req.body.invites ?? [], action === 'readNotifications');
+          if (action === 'readNotifications' && typeof matchId === 'string') readNotice.run(id, matchId);
+          return;
+        }
+        if (action === 'dismissRoomNotice') {
+          if (typeof matchId !== 'string') fail(400, 'Missing match ID.');
+          dismissNotice.run(id,matchId);
+          return;
+        }
         if (action === 'readRoomNotice') {
           if (typeof matchId !== 'string') fail(400, 'Missing match ID.');
           readNotice.run(id, matchId);

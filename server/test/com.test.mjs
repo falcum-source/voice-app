@@ -934,3 +934,57 @@ test('COM bulk reversal covers older games beyond the profile limit and preserve
   assert.equal((await com(mod)).queues[2].rating,900);
   assert.equal(db.prepare("SELECT count(*) n FROM com_history WHERE json_extract(summary,'$.outcome')='missed'").get().n,2);
 });
+
+test('COM joinReady cannot skip acceptance or voting even for a full 1v1 queue', async t => {
+  const {api,com,db,fill}=await fixture(t);
+  const [a,b]=await fill(2);
+  assert.equal((await api(null,'health')).comReadyCheck,true);
+  assert.equal((await com(a)).readyCheck,true);
+  await com(a,{action:'joinReady',size:1});
+  const found=await com(b,{action:'joinReady',size:1});
+  assert.equal(found.match,undefined);
+  assert.equal(found.offer.accepted,0);
+  assert.equal(found.offer.seconds,20);
+  assert.equal(db.prepare('SELECT count(*) n FROM com_hosts').get().n,0);
+  const matchId=found.offer.id;
+  await com(a,{action:'acceptMatch',matchId});
+  const vote=await com(b,{action:'acceptMatch',matchId});
+  assert.equal(vote.match,undefined);
+  assert.deepEqual(vote.offer.maps.map(m=>m.name).sort(),['Impasse','Overhaul','Warehouse']);
+});
+
+test('COM read receipts survive reload and restart, are private and cannot mark later invites read', async t=>{
+  const {com,db,fill,start}=await fixture(t);
+  const [a,b,c]=await fill(3);
+  const send={action:'invite',other:b.user.id};
+  db.prepare('INSERT INTO com_results VALUES (?, ?)').run(b.user.id, JSON.stringify({size:1,outcome:'failed'}));
+  await start();
+  await com(a,send);
+  const {id,sent,seen,shown}=(await com(b)).invites[0];
+  assert.equal(seen,0);
+  assert.equal(shown,0);
+  const toast={action:'inviteShown',invites:[{id,sent}]};
+  const read={...toast,action:'readNotifications',matchId:'legacy'};
+  await com(c,read);
+  assert.equal((await com(b)).invites[0].shown,0);
+  await com(b,toast);
+  assert.equal((await com(b)).invites[0].shown,1);
+  assert.equal((await com(b)).invites[0].seen,0);
+  await com(b,read);
+  await com(b,toast);
+  await start();
+  const after=await com(b);
+  assert.equal(after.roomNotice.seen,1);
+  assert.equal(after.invites[0].seen,1);
+  await com(b,{action:'dismissRoomNotice',matchId:'legacy'});
+  await start();
+  assert.equal((await com(b)).roomNotice,undefined);
+  await com(b,{action:'decline',other:id});
+  t.mock.timers.tick(1000);
+  await com(a,send);
+  const newer=await com(b,read);
+  assert.equal(newer.invites[0].seen,0);
+  assert.equal(newer.invites[0].shown,0);
+  assert.equal(newer.roomNotice,undefined);
+  assert.equal((await com(b,{action:'accept',other:id})).party.length,2);
+});
