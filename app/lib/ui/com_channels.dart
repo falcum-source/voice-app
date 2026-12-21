@@ -4,7 +4,7 @@ class _Directory extends StatefulWidget {
   const _Directory(this.state, this.people, this.invite);
   final AppState state;
   final List<User> people;
-  final ValueChanged<String>? invite;
+  final void Function(User user, bool preview) invite;
   @override
   State<_Directory> createState() => _DirectoryState();
 }
@@ -40,10 +40,13 @@ class _DirectoryState extends State<_Directory> {
                 final p = found[i];
                 return ListTile(
                   contentPadding: EdgeInsets.zero,
-                  leading: Avatar(p.username, size: 34, status: widget.state.statusOf(p)),
+                  leading: InkWell(
+                    onTap: () => widget.invite(p, true),
+                    child: Avatar(p.username, size: 34, status: widget.state.statusOf(p)),
+                  ),
                   title: Text(p.username, maxLines: 1, overflow: TextOverflow.ellipsis),
                   trailing: Icon(Icons.person_add_alt, color: accent, semanticLabel: context.l10n.comInviteParty),
-                  onTap: widget.invite == null ? null : () => widget.invite!(p.id),
+                  onTap: () => widget.invite(p, false),
                 );
               },
             ),
@@ -107,54 +110,57 @@ class _LeaderboardState extends State<_Leaderboard> {
           return Column(
             children: [
               for (final p in snap.requireData)
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
-                  margin: const EdgeInsets.only(bottom: 5),
-                  decoration: BoxDecoration(
-                    color: p.id == widget.me ? cardColor : surfaceColor,
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  child: Row(
-                    children: [
-                      SizedBox(
-                        width: 40,
-                        child: Text(
-                          '#${p.place}',
-                          style: TextStyle(color: p.place <= 3 ? accent : mutedText, fontWeight: FontWeight.w700),
+                InkWell(
+                  onTap: () => openComProfile(context, User(p.id, p.username), mode: mode),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
+                    margin: const EdgeInsets.only(bottom: 5),
+                    decoration: BoxDecoration(
+                      color: p.id == widget.me ? cardColor : surfaceColor,
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Row(
+                      children: [
+                        SizedBox(
+                          width: 40,
+                          child: Text(
+                            '#${p.place}',
+                            style: TextStyle(color: p.place <= 3 ? accent : mutedText, fontWeight: FontWeight.w700),
+                          ),
                         ),
-                      ),
-                      Avatar(p.username, size: 32),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              p.username,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(fontWeight: FontWeight.w700),
-                            ),
-                            Text(p.rank.title, style: _ComViewState._hint),
-                          ],
+                        Avatar(p.username, size: 32),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                p.username,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontWeight: FontWeight.w700),
+                              ),
+                              Text(p.rank.title, style: _ComViewState._hint),
+                            ],
+                          ),
                         ),
-                      ),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.end,
-                          children: [
-                            Text(
-                              context.l10n.comEloValue('${p.rank.rating}'),
-                              style: TextStyle(color: accent, fontWeight: FontWeight.w700),
-                            ),
-                            Text(
-                              context.l10n.comRecord('${p.rank.losses}', '${p.rank.wins}'),
-                              style: _ComViewState._hint,
-                            ),
-                          ],
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.end,
+                            children: [
+                              Text(
+                                context.l10n.comEloValue('${p.rank.rating}'),
+                                style: TextStyle(color: accent, fontWeight: FontWeight.w700),
+                              ),
+                              Text(
+                                context.l10n.comRecord('${p.rank.losses}', '${p.rank.wins}'),
+                                style: _ComViewState._hint,
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
             ],

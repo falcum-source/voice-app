@@ -203,6 +203,7 @@ class ComState {
       roomNotice = json['roomNotice'] == null ? null : ComRoomNotice.fromJson(json['roomNotice']),
       liveMatches = json['liveMatches'] as int? ?? 0,
       partyRanks = {for (final p in json['party'] as List? ?? const []) p['id'] as String: ComRank.list(p['ranks'])},
+      appearanceVersions = Map<String, String>.from(json['appearanceVersions'] as Map? ?? const {}),
       party = _people(json['party']),
       cooldown = json['cooldown'] as int? ?? 0,
       invites = [for (final row in json['invites'] as List? ?? const []) ComInvite.fromJson(row)],
@@ -217,10 +218,63 @@ class ComState {
   final String? timeoutReason;
   final ComResult? result;
   final ComRoomNotice? roomNotice;
+  final Map<String, String> appearanceVersions;
   final Map<String, List<ComRank>> partyRanks;
   final int cooldown;
   final List<PartyMember> party, pending;
   final List<ComInvite> invites;
   final ComOffer? offer;
   final ComMatch? match;
+}
+
+class ComMission {
+  ComMission.fromJson(Map<String, dynamic> json)
+    : id = json['id'] as String,
+      value = json['value'] as int,
+      completed = json['completed'] as int,
+      targets = (json['targets'] as List).cast<int>();
+  final String id;
+  final int value, completed;
+  final List<int> targets;
+  bool get done => completed == targets.length;
+  int get target => done ? targets.last : targets[completed];
+}
+
+class ComReward {
+  ComReward.fromJson(Map<String, dynamic> json)
+    : id = json['id'] as String,
+      xp = json['xp'] as int,
+      level = json['level'] as int,
+      claimed = json['claimed'] == true,
+      equipped = json['equipped'] == true;
+  final String id;
+  final int xp, level;
+  final bool claimed, equipped;
+}
+
+class ComMissions {
+  ComMissions.fromJson(Map<String, dynamic> json)
+    : level = json['level'] as int,
+      xp = json['xp'] as int,
+      xpPerTier = json['xpPerTier'] as int,
+      profile = json['profile'] as Map<String, dynamic>?,
+      rewards = [for (final r in json['rewards'] as List) ComReward.fromJson(r as Map<String, dynamic>)],
+      missions = [for (final m in json['missions'] as List) ComMission.fromJson(m as Map<String, dynamic>)];
+  final int level, xp, xpPerTier;
+  final Map<String, dynamic>? profile;
+  final List<ComReward> rewards;
+  final List<ComMission> missions;
+
+  ComReward get featured => rewards.where((r) => !r.claimed).firstOrNull ?? rewards.last;
+  ComReward? get next => rewards.where((r) => r.xp > xp).firstOrNull;
+}
+
+class ComMemberStats {
+  ComMemberStats.fromJson(Map<String, dynamic> json)
+    : data = ComState.fromJson(json),
+      places = {for (final q in json['queues'] as List) q['size'] as int: q['place'] as int?},
+      history = [for (final r in json['history'] as List) ComResult.fromJson(r as Map<String, dynamic>)];
+  final ComState data;
+  final Map<int, int?> places;
+  final List<ComResult> history;
 }

@@ -96,7 +96,8 @@ Future<void> showBetaThanks(BuildContext context) async {
 
 /// A card on your own profile: your banner, your picture and your name in [style], as others would see it.
 class CardOnMyProfile extends StatelessWidget {
-  const CardOnMyProfile(this.style, {super.key});
+  const CardOnMyProfile(this.style, {this.subtitle, super.key});
+  final String? subtitle;
   final CardStyle style;
 
   @override
@@ -168,7 +169,7 @@ class CardOnMyProfile extends StatelessWidget {
                         style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: CardTone.ink(context)),
                       ),
                       const SizedBox(height: 2),
-                      Text(style.name, style: TextStyle(fontSize: 12, color: CardTone.muted(context))),
+                      Text(subtitle ?? style.name, style: TextStyle(fontSize: 12, color: CardTone.muted(context))),
                     ],
                   ),
                 ),

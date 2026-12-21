@@ -3008,6 +3008,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
 
   void _noticePerson(ChatMessage m) {
     if (m.userId.isEmpty) return;
+    if (openComProfile(context, User(m.userId, m.username))) return;
     personMenu(
       context,
       widget.state,
@@ -5794,6 +5795,7 @@ class _MessageRowState extends State<_MessageRow> {
 
   /// Their card, with the server (or group chat) this chat is in, so its owner can remove them from there.
   Future<void> _profile(BuildContext context, User person) {
+    if (openComProfile(context, person)) return Future.value();
     final state = widget.state;
     final chat = widget.chat;
     return personMenu(
@@ -6787,6 +6789,7 @@ class _LinkTextState extends State<_LinkText> {
 
 /// The card of someone @mentioned in [chat], with that server (or group chat) so its owner can remove them there.
 void _openMentioned(BuildContext context, ChannelChat chat, User person) {
+  if (openComProfile(context, person)) return;
   final state = AppScope.of(context);
   unawaited(
     personMenu(

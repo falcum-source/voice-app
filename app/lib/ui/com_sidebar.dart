@@ -1,6 +1,6 @@
 part of 'com_view.dart';
 
-enum _Panel { profile, notifications, chat, admin }
+enum _Panel { profile, notifications, chat, missions, admin }
 
 /// Keep the queue and its heartbeat mounted while reading messages or invites.
 class _ComFrame extends StatefulWidget {
@@ -21,9 +21,11 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
   late final _slide = AnimationController(vsync: this);
   late final _progress = _slide.drive(CurveTween(curve: Motion.resize));
   _Panel? panel;
-  bool _full(_Panel? p) => p == _Panel.profile || p == _Panel.admin;
+  bool _full(_Panel? p) => p == _Panel.profile || p == _Panel.admin || p == _Panel.missions;
   bool closing = false;
   String? selected;
+  User? member;
+  int? profileMode;
   String? _read, _dismissed;
   bool _reading = false;
   final _readInvites = <(String, int)>{};
@@ -143,7 +145,7 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
     }
   }
 
-  void _open(_Panel? next, {String? channel}) => setState(() {
+  void _open(_Panel? next, {String? channel, User? player, int? mode}) => setState(() {
     if (next == null) {
       if (closing || panel == null) return;
       closing = true;
@@ -163,6 +165,13 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
     if (_slide.isCompleted && panel != next && (_full(next) || _full(panel))) {
       _slide.forward(from: 0);
     }
+    if (next == _Panel.profile) {
+      member = player == null || player.id == widget.state.user?.id
+          ? null
+          : widget.state.group?.memberById(player.id) ?? player;
+      profileMode = mode;
+      toast = null;
+    }
     panel = next;
     if (next == _Panel.notifications) {
       toast = null;
@@ -180,7 +189,7 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
     final active = panel == target && !closing;
     return IconButton(
       tooltip: label,
-      onPressed: () => _open(active ? null : target),
+      onPressed: () => _open(active && !(target == _Panel.profile && member != null) ? null : target),
       style: IconButton.styleFrom(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
         backgroundColor: active ? accent.withValues(alpha: .13) : null,
@@ -200,12 +209,18 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
       children: [
         Row(
           children: [
-            Avatar(from.username, size: 36, status: widget.state.statusOf(User(from.id, from.username))),
+            InkWell(
+              onTap: () => _open(_Panel.profile, player: User(from.id, from.username)),
+              child: Avatar(from.username, size: 36, status: widget.state.statusOf(User(from.id, from.username))),
+            ),
             const SizedBox(width: 11),
             Expanded(
-              child: Text(
-                context.l10n.comInvitedYou(from.username),
-                style: const TextStyle(fontWeight: FontWeight.w600),
+              child: InkWell(
+                onTap: () => _open(_Panel.profile, player: User(from.id, from.username)),
+                child: Text(
+                  context.l10n.comInvitedYou(from.username),
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
               ),
             ),
             if (timer != null) ...[
@@ -428,6 +443,7 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
         ? _button(_Panel.admin, Icons.admin_panel_settings_outlined, strings.comAdmin, 0)
         : null;
     final profile = _button(_Panel.profile, Icons.person_outline, strings.profile, 0);
+    final missions = _button(_Panel.missions, Icons.military_tech_outlined, strings.comMissions, 0);
     final notifications = _button(
       _Panel.notifications,
       Icons.notifications_none_rounded,
@@ -473,8 +489,18 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
                         builder: (_, value, child) => Opacity(opacity: value, child: child),
                         child: panel == _Panel.admin
                             ? _ComAdmin(widget.state, widget.groupId, () => _open(null))
+                            : panel == _Panel.missions
+                            ? _ComMissions(widget.state, widget.groupId, widget.data, () => _open(null))
                             : full
-                            ? _ComProfile(widget.state, widget.groupId, widget.data, widget.mode, () => _open(null))
+                            ? _ComProfile(
+                                widget.state,
+                                widget.groupId,
+                                widget.data,
+                                profileMode ?? widget.mode,
+                                () => _open(null),
+                                member: member,
+                                key: ValueKey(member?.id),
+                              )
                             : Padding(
                                 padding: EdgeInsets.all(floating ? 12 : 0),
                                 child: _sidebar(chats, floating: floating),
@@ -508,7 +534,7 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
                                   ? null
                                   : Row(
                                       mainAxisSize: MainAxisSize.min,
-                                      children: [profile, notifications, chat, ?admin],
+                                      children: [profile, notifications, chat, missions, ?admin],
                                     ),
                               () => _open(_Panel.chat, channel: matchId),
                               desktop && bodyWidth >= 720,
@@ -541,16 +567,21 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
                         color: panelColor,
                         border: const Border(left: BorderSide(color: lineColor)),
                       ),
-                      child: Column(
-                        children: [
-                          const SizedBox(height: 12),
-                          profile,
-                          const SizedBox(height: 12),
-                          notifications,
-                          const SizedBox(height: 9),
-                          chat,
-                          if (admin != null) ...[const SizedBox(height: 9), admin],
-                        ],
+                      child: SingleChildScrollView(
+                        primary: false,
+                        child: Column(
+                          children: [
+                            const SizedBox(height: 12),
+                            profile,
+                            const SizedBox(height: 12),
+                            notifications,
+                            const SizedBox(height: 9),
+                            chat,
+                            const SizedBox(height: 9),
+                            missions,
+                            if (admin != null) ...[const SizedBox(height: 9), admin],
+                          ],
+                        ),
                       ),
                     ),
                 ],

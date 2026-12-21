@@ -9,19 +9,75 @@ import '../state.dart';
 import 'card_styles.dart';
 import 'font_choices.dart';
 import 'profile_banner.dart';
-import 'profile_card.dart' show showProfile;
+import 'com_view.dart' show openComProfile;
 import 'role_name.dart';
 import 'theme.dart';
 
 /// Leader in the middle, followed by the two inner seats and then the outer seats.
 class ComLineup extends StatelessWidget {
-  const ComLineup(this.state, this.group, this.members, this.current, this.selected, this.invite, {super.key});
+  const ComLineup(
+    this.state,
+    this.group,
+    this.members,
+    this.current,
+    this.selected,
+    this.invite, {
+    required this.manage,
+    super.key,
+  });
   final AppState state;
   final Group group;
   final List<PartyMember> members;
   final ComState current;
   final ComRank selected;
   final VoidCallback? invite;
+  final void Function(String action, String other)? manage;
+
+  Future<void> _menu(BuildContext context, User person, Offset point) async {
+    final s = context.l10n;
+    final overlay = Overlay.of(context).context.findRenderObject()! as RenderBox;
+    final local = overlay.globalToLocal(point);
+    final action = await showMenu<String>(
+      semanticLabel: s.comPartyManage,
+      context: context,
+      position: RelativeRect.fromRect(local & const Size(1, 1), Offset.zero & overlay.size),
+      items: [
+        PopupMenuItem(
+          value: 'transfer',
+          child: Row(
+            children: [
+              Icon(Icons.star_rounded, color: accent, size: 19),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(s.comPartyTransfer),
+                    if (current.pending.isNotEmpty)
+                      Text(s.comTransferNote, style: const TextStyle(fontSize: 11, color: mutedText)),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        PopupMenuItem(
+          value: 'kick',
+          child: Row(
+            children: [
+              const Icon(Icons.person_remove_outlined, color: danger, size: 19),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(s.comPartyKick, style: const TextStyle(color: danger)),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+    if (context.mounted && action != null) manage?.call(action, person.id);
+  }
 
   ComRank? _rank(String id) =>
       id == state.user?.id ? selected : current.partyRanks[id]?.where((r) => r.size == selected.size).firstOrNull;
@@ -64,7 +120,7 @@ class ComLineup extends StatelessWidget {
   );
 
   Widget _seat(BuildContext context, int i, bool desktop, double width, double extent, double diameter) {
-    if (i >= members.length) {
+    if (i >= members.length + current.pending.length) {
       if (desktop) {
         final size = (width * .18).clamp(28.0, 46.0);
         return Tooltip(
@@ -147,12 +203,29 @@ class ComLineup extends StatelessWidget {
         ),
       );
     }
-    final member = members[i];
+    final pending = i >= members.length;
+    final member = pending ? current.pending[i - members.length] : members[i];
     final user = group.memberById(member.id) ?? User(member.id, member.username);
     final rank = _rank(user.id);
     final leader = i == 0;
     final size = leader ? extent : diameter;
-    void open() => showProfile(context, state, user, server: group);
+    void open() => openComProfile(context, user, mode: selected.size);
+    final controls = !leader && !pending && manage != null;
+    Widget interactive(Widget child) => !controls
+        ? child
+        : GestureDetector(
+            onSecondaryTapDown: (e) => _menu(context, user, e.globalPosition),
+            onLongPressStart: (e) => _menu(context, user, e.globalPosition),
+            child: child,
+          );
+    final cancel = pending && manage != null
+        ? IconButton(
+            tooltip: context.l10n.comRevoke,
+            icon: const Icon(Icons.close_rounded, size: 17),
+            style: IconButton.styleFrom(backgroundColor: panelColor, foregroundColor: accent),
+            onPressed: () => manage!('revoke', user.id),
+          )
+        : null;
     if (desktop) {
       // Keep the ink and pointer region inside the same angled clip as the
       // banner. Ink on the page Material would bleed into the cutouts.
@@ -161,22 +234,60 @@ class ComLineup extends StatelessWidget {
         child: _Slot(
           empty: false,
           leader: leader,
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              _PlayerCard(state, group, user, rank, leader, key: ValueKey(user.id)),
-              Material(
-                type: MaterialType.transparency,
-                child: Tooltip(
-                  message: user.username,
-                  child: InkWell(
-                    onTap: open,
-                    hoverColor: accent.withValues(alpha: .08),
-                    child: const SizedBox.expand(),
+          child: interactive(
+            Stack(
+              fit: StackFit.expand,
+              children: [
+                Opacity(
+                  opacity: pending ? .44 : 1,
+                  child: _PlayerCard(
+                    state,
+                    group,
+                    user,
+                    rank,
+                    leader,
+                    current.appearanceVersions[user.id],
+                    key: ValueKey(user.id),
                   ),
                 ),
-              ),
-            ],
+                Material(
+                  type: MaterialType.transparency,
+                  child: Tooltip(
+                    message: user.username,
+                    triggerMode: controls ? TooltipTriggerMode.manual : TooltipTriggerMode.longPress,
+                    child: InkWell(
+                      onTap: open,
+                      hoverColor: accent.withValues(alpha: .08),
+                      child: const SizedBox.expand(),
+                    ),
+                  ),
+                ),
+                if (pending)
+                  Positioned(
+                    left: 5,
+                    right: 5,
+                    bottom: extent * .145,
+                    child: IgnorePointer(
+                      child: Center(
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(color: panelColor, borderRadius: BorderRadius.circular(14)),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(
+                                context.l10n.comPending,
+                                style: TextStyle(color: accent, fontWeight: FontWeight.w700),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                if (cancel != null) Positioned(right: 6, top: 10, child: cancel),
+              ],
+            ),
           ),
         ),
       );
@@ -198,7 +309,10 @@ class ComLineup extends StatelessWidget {
                     border: Border.all(color: leader ? accent : Colors.white24, width: 2),
                   ),
                   padding: const EdgeInsets.all(3),
-                  child: Avatar(user.username, size: size - 10),
+                  child: Opacity(
+                    opacity: pending ? .44 : 1,
+                    child: Avatar(user.username, size: size - 10),
+                  ),
                 ),
                 if (leader) const Positioned(bottom: 0, right: 0, child: _Leader()),
               ],
@@ -212,6 +326,13 @@ class ComLineup extends StatelessWidget {
           overflow: TextOverflow.ellipsis,
           style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
         ),
+        if (pending) ...[
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(context.l10n.comPending, style: const TextStyle(fontSize: 11, color: mutedText)),
+          ),
+          ?cancel,
+        ],
         if (rank != null) ...[
           const SizedBox(height: 4),
           FittedBox(
@@ -224,9 +345,12 @@ class ComLineup extends StatelessWidget {
         ],
       ],
     );
-    return Tooltip(
-      message: user.username,
-      child: InkWell(borderRadius: BorderRadius.circular(14), onTap: open, child: card),
+    return interactive(
+      Tooltip(
+        message: user.username,
+        triggerMode: controls ? TooltipTriggerMode.manual : TooltipTriggerMode.longPress,
+        child: InkWell(borderRadius: BorderRadius.circular(14), onTap: open, child: card),
+      ),
     );
   }
 }
@@ -334,7 +458,8 @@ class _Leader extends StatelessWidget {
 /// Reuse the profile's actual banner, frame, font and role colours. Loading the
 /// profile once per seat keeps four-second queue updates out of the profile API.
 class _PlayerCard extends StatefulWidget {
-  const _PlayerCard(this.state, this.group, this.user, this.rank, this.leader, {super.key});
+  const _PlayerCard(this.state, this.group, this.user, this.rank, this.leader, this.version, {super.key});
+  final String? version;
   final AppState state;
   final Group group;
   final User user;
@@ -347,7 +472,16 @@ class _PlayerCard extends StatefulWidget {
 
 class _PlayerCardState extends State<_PlayerCard> {
   late final cards = widget.state.profileCards;
-  late final profile = cards.load(widget.user.id, widget.group.id);
+  late Future<Profile> profile = cards.load(widget.user.id, widget.group.id);
+
+  @override
+  void didUpdateWidget(_PlayerCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.version != oldWidget.version) {
+      profile = cards.load(widget.user.id, widget.group.id, force: true);
+    }
+  }
+
   @override
   Widget build(BuildContext context) => FutureBuilder<Profile>(
     future: profile,
@@ -355,7 +489,7 @@ class _PlayerCardState extends State<_PlayerCard> {
     builder: (context, snapshot) {
       final person = widget.user;
       final me = widget.state.user?.id == person.id;
-      final look = snapshot.data?.look ?? (me ? cards.myLook : null);
+      final look = (me ? cards.myLook : null) ?? snapshot.data?.look;
       final style = cardStyleOf(look?.cardStyle);
       final banner = ProfileBanner.colorOf(person.username, look);
       final top = style.top(banner);

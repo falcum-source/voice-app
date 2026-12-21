@@ -3603,6 +3603,12 @@ class Api {
   Future<Map<String, dynamic>> comAdmin(String groupId, Map<String, dynamic> action) =>
       _send('POST', '/api/groups/$groupId/com/admin', action);
 
+  Future<ComMemberStats> comProfile(String groupId, String id) async =>
+      ComMemberStats.fromJson(await _send('GET', '/api/groups/$groupId/com/profiles/$id'));
+
+  Future<ComMissions> comMissions(String groupId, [Map<String, dynamic>? action]) async =>
+      ComMissions.fromJson(await _send(action == null ? 'GET' : 'POST', '/api/groups/$groupId/com/missions', action));
+
   Future<List<ComResult>> comHistory(String groupId) async {
     final json = await _send('GET', '/api/groups/$groupId/com/history');
     return [for (final row in json['history'] as List) ComResult.fromJson(row as Map<String, dynamic>)];

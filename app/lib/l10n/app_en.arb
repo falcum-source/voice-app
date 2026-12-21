@@ -905,6 +905,189 @@
   "comNoRated": "No rated games available to revert.",
   "comNoMember": "That person isn’t in this server.",
   "comReadyCancelled": "Match cancelled. Not everyone accepted.",
+  "comMissions": "Missions",
+  "@comMissions": {
+    "x-pendingTranslation": true
+  },
+  "comCollection": "Card styles",
+  "@comCollection": {
+    "x-pendingTranslation": true
+  },
+  "comMissionsHelp": "Earn {xp} XP per milestone in rated, auto-hosted COM matches.",
+  "@comMissionsHelp": {
+    "x-pendingTranslation": true,
+    "placeholders": {
+      "xp": {
+        "type": "int"
+      }
+    }
+  },
+  "comClaimStyle": "Claim",
+  "@comClaimStyle": {
+    "x-pendingTranslation": true
+  },
+  "comEquipStyle": "Equip",
+  "@comEquipStyle": {
+    "x-pendingTranslation": true
+  },
+  "comWearing": "Equipped",
+  "@comWearing": {
+    "x-pendingTranslation": true
+  },
+  "comUnlockStyle": "Unlocks at level {level} · {xp} XP",
+  "@comUnlockStyle": {
+    "x-pendingTranslation": true,
+    "placeholders": {
+      "level": {
+        "type": "int"
+      },
+      "xp": {
+        "type": "int"
+      }
+    }
+  },
+  "comStyleAvailable": "Ready to claim",
+  "@comStyleAvailable": {
+    "x-pendingTranslation": true
+  },
+  "comStyleOwned": "In your collection",
+  "@comStyleOwned": {
+    "x-pendingTranslation": true
+  },
+  "comFinishTrack": "All milestones complete",
+  "@comFinishTrack": {
+    "x-pendingTranslation": true
+  },
+  "comMissionXp": "{xp} XP",
+  "@comMissionXp": {
+    "x-pendingTranslation": true,
+    "placeholders": {
+      "xp": {
+        "type": "int"
+      }
+    }
+  },
+  "comNextXp": "{xp} XP to level {level}",
+  "@comNextXp": {
+    "x-pendingTranslation": true,
+    "placeholders": {
+      "xp": {
+        "type": "int"
+      },
+      "level": {
+        "type": "int"
+      }
+    }
+  },
+  "comProgressCount": "{value} / {target}",
+  "@comProgressCount": {
+    "x-pendingTranslation": true,
+    "placeholders": {
+      "value": {
+        "type": "int"
+      },
+      "target": {
+        "type": "int"
+      }
+    }
+  },
+  "comMissionLevel": "{n} of {total} milestones",
+  "@comMissionLevel": {
+    "x-pendingTranslation": true,
+    "placeholders": {
+      "n": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "comMissionError": "Couldn’t load your missions.",
+  "@comMissionError": {
+    "x-pendingTranslation": true
+  },
+  "comMissionUpdateError": "Couldn’t update your card style. Refresh and try again.",
+  "@comMissionUpdateError": {
+    "x-pendingTranslation": true
+  },
+  "comMissionGames": "Matches completed",
+  "@comMissionGames": {
+    "x-pendingTranslation": true
+  },
+  "comMissionWins": "Matches won",
+  "@comMissionWins": {
+    "x-pendingTranslation": true
+  },
+  "comMissionStreak": "Longest win streak",
+  "@comMissionStreak": {
+    "x-pendingTranslation": true
+  },
+  "comMissionBest": "Kills in one match",
+  "@comMissionBest": {
+    "x-pendingTranslation": true
+  },
+  "comMissionKills": "Total kills",
+  "@comMissionKills": {
+    "x-pendingTranslation": true
+  },
+  "comMissionAssists": "Total assists",
+  "@comMissionAssists": {
+    "x-pendingTranslation": true
+  },
+  "comMissionDamage": "Damage dealt",
+  "@comMissionDamage": {
+    "x-pendingTranslation": true
+  },
+  "comMissionElo": "Peak Elo in any queue",
+  "@comMissionElo": {
+    "x-pendingTranslation": true
+  },
+  "comMissionMaps": "Different maps played",
+  "@comMissionMaps": {
+    "x-pendingTranslation": true
+  },
+  "comMissionModes": "Queue modes won",
+  "@comMissionModes": {
+    "x-pendingTranslation": true
+  },
+  "comStyleView": "Preview {name}",
+  "@comStyleView": {
+    "x-pendingTranslation": true,
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "comMemberRecentEmpty": "No matches in this mode yet.",
+  "@comMemberRecentEmpty": {
+    "x-pendingTranslation": true
+  },
+  "comMemberRatingEmpty": "No rating changes yet.",
+  "@comMemberRatingEmpty": {
+    "x-pendingTranslation": true
+  },
+  "comPartyKick": "Kick from party",
+  "@comPartyKick": {
+    "x-pendingTranslation": true
+  },
+  "comPartyTransfer": "Make party leader",
+  "@comPartyTransfer": {
+    "x-pendingTranslation": true
+  },
+  "comPartyControl": "Only the party leader can do that.",
+  "@comPartyControl": {
+    "x-pendingTranslation": true
+  },
+  "comPartyManage": "Manage party member",
+  "@comPartyManage": {
+    "x-pendingTranslation": true
+  },
+  "comTransferNote": "This cancels your pending invitations.",
+  "@comTransferNote": {
+    "x-pendingTranslation": true
+  },
   "comWaitingServer": "Waiting for the COM server update. Match acceptance and map voting must be available before you can queue.",
   "comNoticeRead": "Read",
   "comDismissNotice": "Dismiss notification",

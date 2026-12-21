@@ -19,10 +19,12 @@ import 'package:material_ui/material_ui.dart';
 
 import '../card_access.dart';
 import 'gpt1_ink.dart';
+import 'profile_banner.dart' show ProfileBanner;
 import 'theme.dart';
 import 'window_active.dart';
 
 part 'card_motifs.dart';
+part 'card_upcoming_com.dart';
 part 'card_anime.dart';
 part 'card_upcoming_gpt1.dart';
 part 'card_upcoming_gpt2.dart';
@@ -272,7 +274,12 @@ enum CardDecor {
   nat20.private('Natural 20'),
   dungeon.private('Dungeon crawl'),
   spellbook.private('Spellbook'),
-  hoard.private('Dragon hoard');
+  hoard.private('Dragon hoard'),
+  comTide.private('Moonwake'),
+  comAscent.private('Crimson Steps'),
+  comNeon.private('Neon Ronin'),
+  comFrost.private('Whiteout'),
+  comEclipse.private('Golden Eclipse');
 
   const CardDecor() : _privateLabel = null;
   const CardDecor.private(this._privateLabel);
@@ -284,7 +291,8 @@ enum CardDecor {
 
   /// A full scene that fills the top of the card (the private batches, gpt1- and claude1-): over a banner it plays
   /// once when the card opens and then fades away, so it doesn't hide the person's banner.
-  bool get scene => name.startsWith('gpt1') || name.startsWith('claude1');
+  bool get scene => name.startsWith('gpt1') || name.startsWith('claude1') || isCom;
+  bool get isCom => name.startsWith('com');
   static final selectable = values.where((d) => !d.isPrivate).toList(growable: false);
 
   /// Also draws a layer over the card (its words, the picture): a few things passing in front, for depth. The rest of
@@ -812,6 +820,7 @@ const Map<String, List<CardStyle>> upcomingCardBatches = {
   'gpt-1': upcomingGpt1CardStyles,
   'gpt-2': upcomingGpt2CardStyles,
   'claude-1': upcomingClaude1CardStyles,
+  'COM': upcomingComCardStyles,
 };
 
 /// Every style in the app: those that are out, then every upcoming batch's.
@@ -1629,7 +1638,11 @@ class _CardEffectOverState extends State<CardEffectOver> with SingleTickerProvid
     final scroll = Scrollable.maybeOf(context)?.position;
     final decor = scope?.decor.$1;
     // Only temporary scenes need a timer. Switching to a permanent scene also cancels a pending fade.
-    _play(!widget.keepScene && decor != null && decor.scene ? decor : null, MediaQuery.disableAnimationsOf(context));
+    // Keep an earned scene moving over a plain swatch. Reveal personal pictures as usual.
+    final photo = widget.child is ProfileBanner ? widget.child as ProfileBanner : null;
+    final reveal = decor?.isCom != true || photo?.look?.banner != null || photo?.picture != null;
+    _play(reveal && !widget.keepScene && decor != null && decor.scene ? decor : null,
+        MediaQuery.disableAnimationsOf(context));
     Widget? over;
     if (scope != null) {
       over = _EffectOver(
@@ -1848,6 +1861,8 @@ class _Frame extends CustomPainter {
     canvas.save();
     canvas.clipRRect(RRect.fromRectAndRadius(rect, Radius.circular(radius)));
     switch (decor) {
+      case CardDecor.comTide || CardDecor.comAscent || CardDecor.comNeon || CardDecor.comFrost || CardDecor.comEclipse:
+        _paintCom(canvas, size, decor, time, banner);
       case CardDecor.snow:
         _snow(canvas, size);
       case CardDecor.lights:

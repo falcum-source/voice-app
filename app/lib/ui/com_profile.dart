@@ -3,7 +3,8 @@ part of 'com_view.dart';
 /// The queue stays mounted under this panel. Load private history and standings
 /// on demand, independently of matchmaking's four-second heartbeat.
 class _ComProfile extends StatefulWidget {
-  const _ComProfile(this.state, this.groupId, this.data, this.mode, this.close);
+  const _ComProfile(this.state, this.groupId, this.data, this.mode, this.close, {this.member, super.key});
+  final User? member;
   final AppState state;
   final String groupId;
   final ComState? data;
@@ -16,18 +17,26 @@ class _ComProfile extends StatefulWidget {
 
 class _ComProfileState extends State<_ComProfile> {
   late int mode = widget.data?.match?.size ?? widget.data?.queued ?? widget.mode;
-  late Future<List<ComResult>> history = widget.state.api.comHistory(widget.groupId);
+  late Future<ComMemberStats> memberStats = _memberStats();
+  Future<ComMemberStats> _memberStats() => widget.state.api.comProfile(widget.groupId, widget.member!.id);
+  Future<List<ComResult>> _history() =>
+      widget.member == null ? widget.state.api.comHistory(widget.groupId) : memberStats.then((m) => m.history);
+  late Future<List<ComResult>> history = _history();
   final places = <int, Future<List<ComStanding>>>{};
   bool expanded = false;
+  int revision = 0;
 
   void _reload() {
+    revision++;
     places.clear();
-    history = widget.state.api.comHistory(widget.groupId);
+    if (widget.member != null) memberStats = _memberStats();
+    history = _history()..ignore();
   }
 
   @override
   void didUpdateWidget(_ComProfile oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.member != null) return;
     if ((oldWidget.data?.match != null && widget.data?.match == null) ||
         _ratingsChanged(oldWidget.data?.queues, widget.data?.queues)) {
       _reload();
@@ -54,9 +63,35 @@ class _ComProfileState extends State<_ComProfile> {
 
   @override
   Widget build(BuildContext context) {
+    if (widget.member == null) return _content(null);
+    return FutureBuilder<ComMemberStats>(
+      future: memberStats,
+      builder: (context, snap) {
+        if (snap.hasData) return _content(snap.requireData);
+        return Material(
+          color: panelColor,
+          child: Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (snap.hasError) ...[
+                  Text(context.l10n.comUnavailable),
+                  TextButton(onPressed: () => setState(_reload), child: Text(context.l10n.retry)),
+                ] else
+                  const CircularProgressIndicator(),
+                TextButton(onPressed: widget.close, child: Text(context.l10n.close)),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _content(ComMemberStats? peer) {
     final s = context.l10n;
-    final user = widget.state.user;
-    final data = widget.data;
+    final user = widget.member ?? widget.state.user;
+    final data = peer?.data ?? widget.data;
     final q = data?.queues.where((q) => q.size == mode).firstOrNull;
     final gameName = data?.gameName ?? data?.match?.players.where((p) => p.id == user?.id).firstOrNull?.gameName;
     return Material(
@@ -119,16 +154,22 @@ class _ComProfileState extends State<_ComProfile> {
                                   child: Column(
                                     crossAxisAlignment: CrossAxisAlignment.stretch,
                                     children: [
-                                      _Identity(widget.state, user, widget.groupId, compact: !wide),
+                                      _Identity(
+                                        widget.state,
+                                        user,
+                                        widget.groupId,
+                                        version: (widget.data?.appearanceVersions[user.id], revision),
+                                        compact: !wide,
+                                      ),
                                       if (wide && official != null) ...[SizedBox(height: gap), official],
                                     ],
                                   ),
                                 ),
                                 SizedBox(width: gap, height: gap),
                                 if (wide)
-                                  Expanded(child: _dashboard(data, q, user, gap))
+                                  Expanded(child: _dashboard(data, q, user, gap, peer))
                                 else
-                                  _dashboard(data, q, user, gap),
+                                  _dashboard(data, q, user, gap, peer),
                                 if (!wide && official != null) ...[SizedBox(height: gap), official],
                               ],
                             ),
@@ -143,7 +184,7 @@ class _ComProfileState extends State<_ComProfile> {
     );
   }
 
-  Widget _dashboard(ComState data, ComRank q, User user, double gap) {
+  Widget _dashboard(ComState data, ComRank q, User user, double gap, ComMemberStats? peer) {
     final s = context.l10n;
     final total = q.wins + q.losses;
     return Column(
@@ -161,7 +202,10 @@ class _ComProfileState extends State<_ComProfile> {
         _box(
           LayoutBuilder(
             builder: (_, space) {
-              final standing = q.placed
+              final place = peer?.places[q.size];
+              final standing = peer != null
+                  ? _metric(s.comBoards, place == null ? '–' : '#$place')
+                  : q.placed
                   ? FutureBuilder<List<ComStanding>>(
                       key: ValueKey(q.size),
                       future: places.putIfAbsent(q.size, () => widget.state.api.comLeaderboard(widget.groupId, q.size)),
@@ -205,7 +249,7 @@ class _ComProfileState extends State<_ComProfile> {
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                _box(_EloChart(rated, key: ValueKey((mode, history)))),
+                _box(_EloChart(rated, mine: peer == null, key: ValueKey((mode, history)))),
                 SizedBox(height: gap),
                 if (games.isNotEmpty) ...[_box(_combat(games)), SizedBox(height: gap)],
                 _box(
@@ -216,7 +260,10 @@ class _ComProfileState extends State<_ComProfile> {
                       const SizedBox(height: 5),
                       Text(s.comSample, style: _label),
                       if (recent.isEmpty)
-                        Padding(padding: const EdgeInsets.symmetric(vertical: 18), child: Text(s.comRecentEmpty))
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 18),
+                          child: Text(peer == null ? s.comRecentEmpty : s.comMemberRecentEmpty),
+                        )
                       else ...[
                         const SizedBox(height: 12),
                         for (final row in recent.take(expanded ? recent.length : 5)) ...[
@@ -435,7 +482,8 @@ class _ComProfileState extends State<_ComProfile> {
 String _signed(int value) => '${value > 0 ? '+' : ''}$value';
 
 class _Identity extends StatefulWidget {
-  const _Identity(this.state, this.user, this.groupId, {required this.compact});
+  const _Identity(this.state, this.user, this.groupId, {required this.version, required this.compact});
+  final (String?, int) version;
   final AppState state;
   final User user;
   final String groupId;
@@ -446,7 +494,15 @@ class _Identity extends StatefulWidget {
 
 class _IdentityState extends State<_Identity> {
   late final cards = widget.state.profileCards;
-  late final profile = cards.load(widget.user.id, widget.groupId);
+  late Future<Profile> profile = cards.load(widget.user.id, widget.groupId);
+
+  @override
+  void didUpdateWidget(_Identity oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.version != widget.version) {
+      profile = cards.load(widget.user.id, widget.groupId, force: true);
+    }
+  }
 
   @override
   Widget build(BuildContext context) => FutureBuilder<Profile>(
@@ -455,7 +511,7 @@ class _IdentityState extends State<_Identity> {
     builder: (context, snapshot) {
       final s = context.l10n;
       final user = widget.user;
-      final look = snapshot.data?.look ?? cards.myLook;
+      final look = (user.id == widget.state.user?.id ? cards.myLook : null) ?? snapshot.data?.look;
       final style = cardStyleOf(look?.cardStyle);
       final banner = ProfileBanner.colorOf(user.username, look);
       final joined = snapshot.data?.serverJoinedAt;
@@ -546,7 +602,8 @@ class _IdentityState extends State<_Identity> {
 }
 
 class _EloChart extends StatefulWidget {
-  const _EloChart(this.results, {super.key});
+  const _EloChart(this.results, {required this.mine, super.key});
+  final bool mine;
   final List<ComResult> results;
   @override
   State<_EloChart> createState() => _EloChartState();
@@ -574,7 +631,7 @@ class _EloChartState extends State<_EloChart> {
         Text(s.comEloTrend, style: _ComProfileState._title),
         const SizedBox(height: 14),
         if (values.length < 2)
-          Text(s.comRatingEmpty, style: _ComProfileState._label)
+          Text(widget.mine ? s.comRatingEmpty : s.comMemberRatingEmpty, style: _ComProfileState._label)
         else ...[
           Wrap(
             spacing: 10,

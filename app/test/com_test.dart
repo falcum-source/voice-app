@@ -48,6 +48,67 @@ class _Api extends Api {
   _Api() : super('http://test', token: 'test');
   final calls = <Map<String, dynamic>?>[];
   bool admin = false, readyCheck = true, seenInvite = false, shownInvite = false;
+  bool pending = false;
+  final claims = <String>{};
+  String? equipped, viewed;
+
+  @override
+  Future<ComMemberStats> comProfile(String groupId, String id) async {
+    viewed = id;
+    return ComMemberStats.fromJson({
+      'queues': [
+        for (final size in [5, 2, 1])
+          {'size': size, 'rating': 1427, 'title': 'Legend', 'wins': 6, 'losses': 2, 'place': 4},
+      ],
+      'history': [
+        {'size': 5, 'rating': 1427, 'outcome': 'win', 'kills': 20, 'delta': 14, 'ended': 1750000000000},
+      ],
+    });
+  }
+
+  @override
+  Future<ComMissions> comMissions(String groupId, [Map<String, dynamic>? action]) async {
+    if (action?['action'] == 'claim') claims.add(action!['reward'] as String);
+    if (action?['action'] == 'equip') equipped = action!['reward'] as String;
+    const values = {
+      'games': [12, 1, 10, 50],
+      'wins': [7, 1, 5, 25],
+      'streak': [3, 2, 3, 5],
+      'best': [12, 5, 10, 20],
+      'kills': [76, 10, 100, 500],
+      'assists': [13, 3, 20, 75],
+      'damage': [8400, 1000, 10000, 50000],
+      'elo': [1088, 1050, 1150, 1300],
+      'maps': [4, 2, 5, 10],
+      'modes': [2, 1, 2, 3],
+    };
+    return ComMissions.fromJson({
+      'xp': 1500,
+      'level': 3,
+      'xpPerTier': 100,
+      if (equipped != null) 'profile': {'cardStyle': equipped},
+      'missions': [
+        for (final e in values.entries)
+          {
+            'id': e.key,
+            'value': e.value.first,
+            'targets': e.value.sublist(1),
+            'completed': e.value.skip(1).where((n) => e.value.first >= n).length,
+          },
+      ],
+      'rewards': [
+        for (final (i, name) in ['tide', 'ascent', 'neon', 'frost', 'eclipse'].indexed)
+          {
+            'id': 'com-$name',
+            'xp': [200, 600, 1200, 2000, 3000][i],
+            'level': i + 1,
+            'claimed': claims.contains('com-$name'),
+            'equipped': equipped == 'com-$name',
+          },
+      ],
+    });
+  }
+
   final adminCalls = <Map<String, dynamic>>[];
   @override
   Future<Map<String, dynamic>> comAdmin(String groupId, Map<String, dynamic> action) async {
@@ -87,12 +148,13 @@ class _Api extends Api {
   Map<String, dynamic>? match, result, roomNotice, offer;
   bool hosted = false, fullParty = false;
   final profiles = <String>[];
+  String? peerStyle;
 
   @override
   Future<Profile> profile(String userId, {String? serverId}) async {
     profiles.add(userId);
     final i = _party.indexWhere((p) => p['id'] == userId);
-    final style = ['sakura', 'ocean', 'forest', 'midnight', 'sunset'][i];
+    final style = (userId == 'other' ? peerStyle : null) ?? ['sakura', 'ocean', 'forest', 'midnight', 'sunset'][i];
     return Profile(
       user: User(userId, _party[i]['username']!),
       joinedAt: DateTime(2026),
@@ -253,6 +315,8 @@ class _Api extends Api {
       case 'readNotifications':
         if (roomNotice?['id'] == action!['matchId']) roomNotice?['seen'] = 1;
         if (action['invites'] != null) seenInvite = true;
+      case 'revoke':
+        pending = false;
       case 'inviteShown':
         shownInvite = true;
       case 'dismissRoomNotice':
@@ -285,6 +349,8 @@ class _Api extends Api {
       'invites': [
         if (invite) {..._guest, 'seen': seenInvite, 'shown': shownInvite},
       ],
+      'appearanceVersions': {'other': peerStyle ?? 'initial'},
+      'pending': [if (pending) _guest],
       'party': [
         if (fullParty)
           for (final (i, p) in _party.indexed)
@@ -357,6 +423,84 @@ Future<void> _open(
 }
 
 void main() {
+  // The card artwork animates continuously while visible.
+  Future<void> step(WidgetTester tester) async {
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 560));
+    await tester.pump(const Duration(milliseconds: 560));
+  }
+
+  for (final phone in [false, true]) {
+    final size = phone ? const Size(320, 740) : const Size(1540, 1020);
+    testWidgets('Missions previews and equips owned card styles on $size', (tester) async {
+      final api = _Api();
+      await _open(tester, api, size);
+      await tester.tap(find.byTooltip('Missions'));
+      await step(tester);
+      expect(find.text('Longest win streak'), findsOneWidget);
+      expect(find.text('Peak Elo in any queue'), findsOneWidget);
+      expect(find.text('Moonwake'), findsOneWidget);
+      await tester.ensureVisible(find.text('Claim'));
+      await tester.tap(find.text('Claim'));
+      await step(tester);
+      expect(api.claims, {'com-tide'});
+      expect(api.equipped, isNull);
+      await tester.tap(find.text('Equip'));
+      await step(tester);
+      expect(api.equipped, 'com-tide');
+      expect(find.text('Equipped'), findsOneWidget);
+      final last = find.byTooltip('Preview Golden Eclipse');
+      await tester.ensureVisible(last);
+      await tester.tap(last);
+      await step(tester);
+      expect(find.text('Golden Eclipse'), findsOneWidget);
+      expect(find.text('Claim'), findsNothing);
+      await tester.tap(find.byTooltip('Close'));
+      await step(tester);
+      if (!phone) {
+        expect(tester.widget<StyledCard>(find.byType(StyledCard)).style.id, 'com-tide');
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+    testWidgets('Pending invites reserve a seat and cancel on $size', (tester) async {
+      final api = _Api()..pending = true;
+      await _open(tester, api, size);
+      expect(find.byTooltip('Echo#1234'), findsOneWidget);
+      expect(find.text('Pending'), findsOneWidget);
+      expect(find.text('Party  ·  1/5'), findsOneWidget);
+      await tester.tap(find.byTooltip('Cancel invitation'));
+      await step(tester);
+      expect(api.calls.last, {'action': 'revoke', 'other': 'other'});
+      expect(find.text('Pending'), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+    testWidgets('Open a teammate’s COM stats and manage them on $size', (tester) async {
+      final api = _Api()..fullParty = true;
+      await _open(tester, api, size);
+      final player = find.byTooltip('Echo#1234');
+      await tester.tap(player);
+      await step(tester);
+      expect(api.viewed, 'other');
+      expect(find.text('#4'), findsOneWidget);
+      expect(find.text('Elo history'), findsOneWidget);
+      expect(api.historyReads, 0);
+      await tester.tap(find.byTooltip('Close').last);
+      await step(tester);
+      for (final (label, action) in [('Kick from party', 'kick'), ('Make party leader', 'transfer')]) {
+        if (phone) {
+          await tester.longPress(player);
+        } else {
+          await tester.tap(player, kind: PointerDeviceKind.mouse, buttons: 2);
+        }
+        await step(tester);
+        await tester.tap(find.text(label));
+        await step(tester);
+        expect(api.calls.lastWhere((a) => a?['action'] == action), {'action': action, 'other': 'other'});
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   for (final locale in AppLanguage.names.keys) {
     testWidgets('phone matchmaking in $locale keeps queue actions intact', (tester) async {
       final api = _Api()
@@ -546,6 +690,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(api.profiles, hasLength(5));
     expect(find.text('1100 Elo'), findsOneWidget);
+    api.peerStyle = 'com-ascent';
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pump();
+    await tester.pump();
+    expect(api.profiles, hasLength(6));
+    expect(api.profiles.last, 'other');
+    expect(tester.widgetList<StyledCard>(find.byType(StyledCard)).elementAt(1).style.id, 'com-ascent');
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

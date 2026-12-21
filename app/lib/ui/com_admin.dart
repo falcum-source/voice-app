@@ -189,7 +189,7 @@ class _ComAdminState extends State<_ComAdmin> {
                 else ...[
                   Row(
                     children: [
-                      Avatar(user.username, size: 40),
+                      InkWell(onTap: () => openComProfile(context, user), child: Avatar(user.username, size: 40)),
                       const SizedBox(width: 12),
                       Expanded(
                         child: Text(user.username, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 17)),
@@ -245,7 +245,7 @@ class _ComAdminState extends State<_ComAdmin> {
             final p = people[i];
             return ListTile(
               contentPadding: const EdgeInsets.symmetric(horizontal: 6),
-              leading: Avatar(p.username, size: 34),
+              leading: InkWell(onTap: () => openComProfile(context, p), child: Avatar(p.username, size: 34)),
               title: Text(p.username, overflow: TextOverflow.ellipsis),
               trailing: const Icon(Icons.chevron_right_rounded),
               onTap: busy ? null : () => _inspect(p),

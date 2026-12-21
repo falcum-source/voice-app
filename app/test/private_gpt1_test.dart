@@ -16,7 +16,10 @@ void main() {
     final gptEffects = privateEffects.where((d) => d.name.startsWith('gpt')).toSet();
     expect(gptEffects, drafts.map((s) => s.decor).toSet());
     expect(gptEffects.length, drafts.length);
-    expect(privateEffects.difference(gptEffects), upcomingClaude1CardStyles.map((s) => s.decor).toSet());
+    expect(
+      privateEffects.difference(gptEffects),
+      [...upcomingClaude1CardStyles, ...upcomingComCardStyles].map((s) => s.decor).toSet(),
+    );
     expect(effects.intersection(privateEffects), isEmpty);
     for (final style in drafts) {
       expect(ids.add(style.id), isTrue);

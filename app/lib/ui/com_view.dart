@@ -1,3 +1,4 @@
+import 'dart:async' show unawaited;
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show listEquals, defaultTargetPlatform, TargetPlatform;
@@ -13,6 +14,7 @@ import '../sounds.dart';
 import '../visible_timer.dart';
 import 'chat_view.dart' show ChatView;
 import 'card_styles.dart';
+import 'beta_cards_view.dart' show CardOnMyProfile;
 import 'com_lineup.dart';
 import 'cops_view.dart' show CopsPlayerDetails;
 import 'custom_emoji.dart' show ServerAvatar;
@@ -26,6 +28,7 @@ import 'window_active.dart' show windowShown;
 
 part 'com_admin.dart';
 part 'com_channels.dart';
+part 'com_missions.dart';
 part 'com_profile.dart';
 part 'com_ready.dart';
 part 'com_sidebar.dart';
@@ -38,6 +41,15 @@ bool _ratingsChanged(List<ComRank>? before, List<ComRank>? after) {
     [for (final q in before) (q.size, q.rating, q.wins, q.losses)],
     [for (final q in after) (q.size, q.rating, q.wins, q.losses)],
   );
+}
+
+/// Shared by the lineup, leaderboards, match rows and the embedded chat.
+/// Outside COM, let the caller use the regular profile actions.
+bool openComProfile(BuildContext context, User user, {int? mode}) {
+  final frame = context.findAncestorStateOfType<_ComFrameState>();
+  if (frame == null) return false;
+  frame._open(_Panel.profile, player: user, mode: mode);
+  return true;
 }
 
 class ComView extends StatefulWidget {
@@ -173,6 +185,7 @@ class _ComViewState extends State<ComView> {
       'You’re muted in this server.' => strings.comMuted,
       'Choose 5v5, 2v2 or 1v1.' => strings.comMode,
       'Leave your current queue or finish the match first.' => strings.comFinish,
+      'Only the party leader can do that.' => strings.comPartyControl,
       'Only your party leader can start a search.' => strings.comOnlyLeader,
       'Your party is too large for this queue.' => strings.comLarge,
       'A party member is unavailable.' => strings.comMember,
@@ -358,7 +371,7 @@ class _ComViewState extends State<ComView> {
       builder: (context, space) {
         final tall = wide && space.maxHeight >= 930;
         final split =
-            controls != null && space.maxWidth < (widget.showBack ? 390 : 316) + (current?.isAdmin == true ? 50 : 0);
+            controls != null && space.maxWidth < (widget.showBack ? 440 : 366) + (current?.isAdmin == true ? 50 : 0);
         final inset = wide ? (space.maxWidth * .046).clamp(24.0, 98.0) : 16.0;
         final maxWidth = past || ranks || match != null ? 1120.0 : (space.maxHeight * 1.4).clamp(900.0, 1660.0);
         return SingleChildScrollView(
@@ -457,7 +470,7 @@ class _ComViewState extends State<ComView> {
                           padding: const EdgeInsets.only(bottom: 12),
                           child: Text(summary!(strings), style: TextStyle(color: accent)),
                         ),
-                      if (group != null) ..._party(current, group, selected, wide, tall),
+                      if (group != null) ..._party(context, current, group, selected, wide, tall),
                       if (current.queued != null)
                         _searching(current, selected)
                       else
@@ -632,8 +645,10 @@ class _ComViewState extends State<ComView> {
     return users;
   }
 
-  Future<void> _invite(Group group, ComState current) async {
-    final other = await showAppDialog<String>(
+  Future<void> _invite(BuildContext source, Group group, ComState current) async {
+    final frame = source.findAncestorStateOfType<_ComFrameState>();
+    bool inspect = false;
+    final other = await showAppDialog<User>(
       context: context,
       builder: (context) => AlertDialog(
         title: Text(context.l10n.comInviteParty),
@@ -642,21 +657,29 @@ class _ComViewState extends State<ComView> {
         content: SizedBox(
           width: 350,
           height: 360,
-          child: _Directory(state, _candidates(group, current), (id) => Navigator.pop(context, id)),
+          child: _Directory(state, _candidates(group, current), (person, preview) {
+            inspect = preview;
+            Navigator.pop(context, person);
+          }),
         ),
         actions: [TextButton(onPressed: () => Navigator.pop(context), child: Text(context.l10n.close))],
       ),
     );
-    if (other != null) await _act('invite', other: other);
+    if (!mounted || other == null) return;
+    if (inspect) {
+      frame?._open(_Panel.profile, player: other);
+    } else {
+      await _act('invite', other: other.id);
+    }
   }
 
-  List<Widget> _party(ComState current, Group group, ComRank selected, bool wide, bool tall) {
+  List<Widget> _party(BuildContext source, ComState current, Group group, ComRank selected, bool wide, bool tall) {
     final lead = _leader(current);
     final me = state.user;
     final members = current.party.isEmpty && me != null ? [(id: me.id, username: me.username)] : current.party;
     final searching = current.queued != null;
     final canInvite = lead && !searching && members.length + current.pending.length < 5;
-    final invite = canInvite && !busy ? () => _invite(group, current) : null;
+    final invite = canInvite && !busy ? () => _invite(source, group, current) : null;
     final strings = context.l10n;
     return [
       Container(
@@ -708,26 +731,21 @@ class _ComViewState extends State<ComView> {
                 ],
               ),
             ),
-            ComLineup(state, group, members, current, selected, invite),
+            ComLineup(
+              state,
+              group,
+              members,
+              current,
+              selected,
+              invite,
+              manage: lead && !busy && !searching ? (action, other) => _act(action, other: other) : null,
+            ),
             if ((!lead && !searching) || current.pending.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
                 child: Column(
                   children: [
                     if (!lead && !searching) Text(strings.comLeaderStarts, style: _hint),
-                    for (final p in current.pending)
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Text(strings.comInvited(p.username), style: _hint, overflow: TextOverflow.ellipsis),
-                          ),
-                          IconButton(
-                            tooltip: strings.comRevoke,
-                            icon: const Icon(Icons.close, size: 17),
-                            onPressed: busy ? null : () => _act('revoke', other: p.id),
-                          ),
-                        ],
-                      ),
                     if (current.pending.isNotEmpty) Text(strings.comDuration, style: _hint),
                   ],
                 ),
@@ -1225,38 +1243,43 @@ class _ComViewState extends State<ComView> {
     ),
     const SizedBox(height: 6),
     for (final p in m.players.where((player) => player.team == team))
-      Padding(
-        padding: const EdgeInsets.symmetric(vertical: 4),
-        child: Row(
-          children: [
-            Expanded(
-              child: Text(
-                p.gameName ?? p.username,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(color: p.id == state.user?.id ? accent : null),
-              ),
-            ),
-            if (m.autoHost)
-              Expanded(
-                child: Text(
-                  p.joined == null
-                      ? context.l10n.comUnknown
-                      : p.joined!
-                      ? context.l10n.comJoined
-                      : context.l10n.comMissing,
-                  textAlign: TextAlign.end,
-                  style: _hint.copyWith(
-                    color: p.joined == null
-                        ? mutedText
-                        : p.joined!
-                        ? accent
-                        : danger,
-                    fontWeight: FontWeight.w700,
+      Builder(
+        builder: (context) => InkWell(
+          onTap: () => openComProfile(context, state.group?.memberById(p.id) ?? User(p.id, p.username), mode: m.size),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    p.gameName ?? p.username,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: p.id == state.user?.id ? accent : null),
                   ),
                 ),
-              ),
-            if (!m.autoHost && p.captain) Text(context.l10n.comCaptain, style: _hint),
-          ],
+                if (m.autoHost)
+                  Expanded(
+                    child: Text(
+                      p.joined == null
+                          ? context.l10n.comUnknown
+                          : p.joined!
+                          ? context.l10n.comJoined
+                          : context.l10n.comMissing,
+                      textAlign: TextAlign.end,
+                      style: _hint.copyWith(
+                        color: p.joined == null
+                            ? mutedText
+                            : p.joined!
+                            ? accent
+                            : danger,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                if (!m.autoHost && p.captain) Text(context.l10n.comCaptain, style: _hint),
+              ],
+            ),
+          ),
         ),
       ),
   ], tone: team == m.team ? accent : null);
