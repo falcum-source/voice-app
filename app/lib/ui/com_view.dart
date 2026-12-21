@@ -50,11 +50,13 @@ String? _roundStats(AppLocalizations s, ComResult r) {
 // Only actual rating or record changes invalidate history. Waiting counts
 // update on every poll and must not keep reloading the graph.
 bool _ratingsChanged(List<ComRank>? before, List<ComRank>? after) {
-  if (before == null || after == null) return false;
-  return !listEquals(
-    [for (final q in before) (q.size, q.rating, q.wins, q.losses)],
-    [for (final q in after) (q.size, q.rating, q.wins, q.losses)],
-  );
+  if (before == null || after == null || identical(before, after)) return false;
+  if (before.length != after.length) return true;
+  for (int i = 0; i < before.length; i++) {
+    final a = before[i], b = after[i];
+    if (a.size != b.size || a.rating != b.rating || a.wins != b.wins || a.losses != b.losses) return true;
+  }
+  return false;
 }
 
 /// Shared by the lineup, leaderboards, match rows and the embedded chat.
@@ -132,7 +134,7 @@ class _ComViewState extends State<ComView> {
     try {
       final active = data?.queued != null || data?.party.isNotEmpty == true;
       final status = await state.api.matchmaking(widget.groupId, active ? {'action': 'pulse'} : null);
-      if (mounted && version == revision) _apply(status);
+      if (mounted && version == revision && (error != null || !identical(status, data))) _apply(status);
     } catch (e) {
       if (mounted && version == revision) setState(() => error = e);
     } finally {
@@ -396,125 +398,131 @@ class _ComViewState extends State<ComView> {
             controls != null && space.maxWidth < (widget.showBack ? 440 : 366) + (current?.isAdmin == true ? 50 : 0);
         final inset = wide ? (space.maxWidth * .046).clamp(24.0, 98.0) : 16.0;
         final maxWidth = past || ranks || match != null ? 1120.0 : (space.maxHeight * 1.4).clamp(900.0, 1660.0);
-        return SingleChildScrollView(
-          padding: EdgeInsets.symmetric(
-            horizontal: inset,
-            vertical: tall
-                ? 38
-                : split
-                ? 6
-                : 18,
-          ),
-          child: Center(
-            child: ConstrainedBox(
-              constraints: BoxConstraints(maxWidth: maxWidth),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(
-                    children: [
-                      if (widget.showBack) const BackButton(),
-                      ServerAvatar(
-                        widget.groupId,
-                        'COM',
-                        icon: group?.icon,
-                        square: true,
-                        size: tall
-                            ? 62
-                            : wide
-                            ? 50
-                            : 42,
-                      ),
-                      const SizedBox(width: 11),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
+        final vertical = tall
+            ? 38.0
+            : split
+            ? 6.0
+            : 18.0;
+        return CustomScrollView(
+          slivers: [
+            SliverPadding(
+              padding: EdgeInsets.symmetric(
+                horizontal: math.max(inset, (space.maxWidth - maxWidth) / 2),
+                vertical: vertical,
+              ),
+              sliver: SliverMainAxisGroup(
+                slivers: [
+                  SliverToBoxAdapter(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
                           children: [
-                            Text(
+                            if (widget.showBack) const BackButton(),
+                            ServerAvatar(
+                              widget.groupId,
                               'COM',
-                              style: TextStyle(
-                                color: accent,
-                                fontSize: tall ? 32 : 24,
-                                height: 1.1,
-                                letterSpacing: 1.5,
-                                fontWeight: FontWeight.w900,
-                                fontStyle: FontStyle.italic,
+                              icon: group?.icon,
+                              square: true,
+                              size: tall
+                                  ? 62
+                                  : wide
+                                  ? 50
+                                  : 42,
+                            ),
+                            const SizedBox(width: 11),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'COM',
+                                    style: TextStyle(
+                                      color: accent,
+                                      fontSize: tall ? 32 : 24,
+                                      height: 1.1,
+                                      letterSpacing: 1.5,
+                                      fontWeight: FontWeight.w900,
+                                      fontStyle: FontStyle.italic,
+                                    ),
+                                  ),
+                                  if (controls == null || space.maxWidth > 410 || ranks || past)
+                                    Text(
+                                      past
+                                          ? strings.comHistory
+                                          : ranks
+                                          ? strings.comBoards
+                                          : strings.comMatchmaking,
+                                      style: tall ? _hint.copyWith(fontSize: 16) : _hint,
+                                    ),
+                                ],
                               ),
                             ),
-                            if (controls == null || space.maxWidth > 410 || ranks || past)
-                              Text(
-                                past
-                                    ? strings.comHistory
-                                    : ranks
-                                    ? strings.comBoards
-                                    : strings.comMatchmaking,
-                                style: tall ? _hint.copyWith(fontSize: 16) : _hint,
+                            if (!split && controls != null) controls,
+                            if (group != null)
+                              IconButton.filledTonal(
+                                style: wide ? IconButton.styleFrom(minimumSize: Size.square(tall ? 50 : 42)) : null,
+                                tooltip: strings.comInvite,
+                                icon: const Icon(Icons.person_add_alt),
+                                onPressed: () => showInvite(context, state, group),
                               ),
                           ],
                         ),
-                      ),
-                      if (!split && controls != null) controls,
-                      if (group != null)
-                        IconButton.filledTonal(
-                          style: wide ? IconButton.styleFrom(minimumSize: Size.square(tall ? 50 : 42)) : null,
-                          tooltip: strings.comInvite,
-                          icon: const Icon(Icons.person_add_alt),
-                          onPressed: () => showInvite(context, state, group),
-                        ),
-                    ],
-                  ),
-                  if (split) Align(alignment: Alignment.centerRight, child: controls),
-                  SizedBox(height: tall ? 34 : 18),
-                  if (error != null)
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(_errorText(error!), style: const TextStyle(color: danger)),
-                        ),
-                        TextButton(onPressed: _refresh, child: Text(strings.retry)),
+                        if (split) Align(alignment: Alignment.centerRight, child: controls),
+                        SizedBox(height: tall ? 34 : 18),
+                        if (error != null)
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(_errorText(error!), style: const TextStyle(color: danger)),
+                              ),
+                              TextButton(onPressed: _refresh, child: Text(strings.retry)),
+                            ],
+                          ),
+                        if (current == null && error == null) const Center(child: CircularProgressIndicator()),
+                        if (match != null)
+                          ..._game(match, matchChat)
+                        else if (current != null && selected != null) ...[
+                          if (past || ranks) ...[
+                            if (current.queued != null) _searching(current, selected),
+                          ] else ...[
+                            if (summary != null)
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 12),
+                                child: Text(summary!(strings), style: TextStyle(color: accent)),
+                              ),
+                            if (group != null) ..._party(context, current, group, selected, wide, tall),
+                            if (current.queued != null)
+                              _searching(current, selected)
+                            else
+                              _queueTransition(_modes(current, selected, wide, tall), selected.size, leaving: true),
+                            SizedBox(height: tall ? 18 : 10),
+                            Wrap(
+                              alignment: WrapAlignment.center,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              spacing: 18,
+                              runSpacing: 4,
+                              children: [
+                                _stat(Icons.sports_esports_outlined, strings.comLive('${current.liveMatches}')),
+                                _stat(
+                                  Icons.groups_outlined,
+                                  strings.comTotal('${current.queues.fold(0, (n, q) => n + q.waiting)}'),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ],
                       ],
                     ),
-                  if (current == null && error == null) const Center(child: CircularProgressIndicator()),
-                  if (match != null)
-                    ..._game(match, matchChat)
-                  else if (current != null && selected != null) ...[
-                    if (past) ...[
-                      if (current.queued != null) _searching(current, selected),
-                      _history(),
-                    ] else if (ranks) ...[
-                      if (current.queued != null) _searching(current, selected),
-                      _Leaderboard(state.api, widget.groupId, state.user?.id, current.queues, _errorText),
-                    ] else ...[
-                      if (summary != null)
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 12),
-                          child: Text(summary!(strings), style: TextStyle(color: accent)),
-                        ),
-                      if (group != null) ..._party(context, current, group, selected, wide, tall),
-                      if (current.queued != null)
-                        _searching(current, selected)
-                      else
-                        _queueTransition(_modes(current, selected, wide, tall), selected.size, leaving: true),
-                      SizedBox(height: tall ? 18 : 10),
-                      Wrap(
-                        alignment: WrapAlignment.center,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        spacing: 18,
-                        runSpacing: 4,
-                        children: [
-                          _stat(Icons.sports_esports_outlined, strings.comLive('${current.liveMatches}')),
-                          _stat(
-                            Icons.groups_outlined,
-                            strings.comTotal('${current.queues.fold(0, (n, q) => n + q.waiting)}'),
-                          ),
-                        ],
-                      ),
-                    ],
+                  ),
+                  if (match == null && current != null && selected != null) ...[
+                    if (past) _history(),
+                    if (ranks) _Leaderboard(state.api, widget.groupId, state.user?.id, current.queues, _errorText),
                   ],
                 ],
               ),
             ),
-          ),
+          ],
         );
       },
     );
@@ -552,28 +560,34 @@ class _ComViewState extends State<ComView> {
     final strings = context.l10n;
     return FutureBuilder<List<ComResult>>(
       future: history ??= state.api.comHistory(widget.groupId),
-      builder: (context, snapshot) => Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              Expanded(child: Text(strings.comHistory, style: _heading)),
-              IconButton(
-                tooltip: MaterialLocalizations.of(context).refreshIndicatorSemanticLabel,
-                icon: const Icon(Icons.refresh),
-                onPressed: () => setState(() => history = null),
+      builder: (context, snapshot) => SliverMainAxisGroup(
+        slivers: [
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: Row(
+                children: [
+                  Expanded(child: Text(strings.comHistory, style: _heading)),
+                  IconButton(
+                    tooltip: MaterialLocalizations.of(context).refreshIndicatorSemanticLabel,
+                    icon: const Icon(Icons.refresh),
+                    onPressed: () => setState(() => history = null),
+                  ),
+                ],
               ),
-            ],
+            ),
           ),
-          const SizedBox(height: 12),
           if (snapshot.hasError)
-            Text(_errorText(snapshot.error!))
+            SliverToBoxAdapter(child: Text(_errorText(snapshot.error!)))
           else if (!snapshot.hasData)
-            const LinearProgressIndicator()
+            const SliverToBoxAdapter(child: LinearProgressIndicator())
           else if (snapshot.data!.isEmpty)
-            _panel([Text(strings.comEmptyHistory, style: _hint)])
+            SliverToBoxAdapter(child: _panel([Text(strings.comEmptyHistory, style: _hint)]))
           else
-            for (final row in snapshot.data!) _historyEntry(row),
+            SliverList.builder(
+              itemCount: snapshot.requireData.length,
+              itemBuilder: (_, i) => _historyEntry(snapshot.requireData[i]),
+            ),
         ],
       ),
     );
@@ -656,19 +670,25 @@ class _ComViewState extends State<ComView> {
   List<User> _candidates(Group group, ComState current) {
     final exclude = {
       state.user?.id,
-      for (final p in [...current.party, ...current.pending]) p.id,
+      for (final p in current.party) p.id,
+      for (final p in current.pending) p.id,
+      for (final p in state.blocked) p.id,
     };
-    final users = group.members.where((p) => !exclude.contains(p.id) && !state.isBlocked(p.id)).toList();
-    int order(User p) => switch (state.statusOf(p)) {
-      'online' => 0,
-      'idle' => 1,
-      'dnd' => 2,
-      _ => 3,
-    };
-    users.sort(
-      (a, b) => order(a).compareTo(order(b)) != 0 ? order(a).compareTo(order(b)) : a.username.compareTo(b.username),
-    );
-    return users;
+    final buckets = List.generate(4, (_) => <User>[]);
+    for (final user in group.members) {
+      if (exclude.contains(user.id)) continue;
+      final index = switch (state.statusOf(user)) {
+        'online' => 0,
+        'idle' => 1,
+        'dnd' => 2,
+        _ => 3,
+      };
+      buckets[index].add(user);
+    }
+    for (final bucket in buckets) {
+      bucket.sort((a, b) => a.username.compareTo(b.username));
+    }
+    return [for (final bucket in buckets) ...bucket];
   }
 
   Future<void> _invite(BuildContext source, Group group, ComState current) async {

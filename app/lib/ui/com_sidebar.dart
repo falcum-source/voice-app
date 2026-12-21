@@ -30,6 +30,13 @@ class _ComFrame extends StatefulWidget {
 class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixin {
   late final _slide = AnimationController(vsync: this);
   late final _progress = _slide.drive(CurveTween(curve: Motion.resize));
+  late final _offset = _progress.drive(Tween(begin: const Offset(1, 0), end: Offset.zero));
+  late _MissionFeed _missions = _MissionFeed(widget.state, widget.groupId);
+  // An unrelated count, invite or heartbeat must not rebuild the collection.
+  late _ComMissions _collection = _ComMissions(_missions, () => _open(null));
+  // Opening a full panel can reuse the page underneath it. Drop the
+  // reference as soon as the parent updates or the layout changes.
+  ({BoxConstraints space, Widget child})? _background;
   _Panel? panel;
   bool _full(_Panel? p) => p == _Panel.profile || p == _Panel.admin || p == _Panel.missions;
   bool closing = false;
@@ -107,6 +114,7 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _background = null;
     _slide.duration = Motion.time(context, 280);
     _slide.reverseDuration = Motion.time(context, 224);
     if (_slide.duration == Duration.zero) {
@@ -118,6 +126,7 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
 
   @override
   void dispose() {
+    _missions.dispose();
     _slide.dispose();
     super.dispose();
   }
@@ -125,7 +134,21 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
   @override
   void didUpdateWidget(_ComFrame oldWidget) {
     super.didUpdateWidget(oldWidget);
+    _background = null;
     final current = widget.data;
+    final previousData = oldWidget.data;
+    final me = widget.state.user?.id;
+    final showingMissions = panel == _Panel.missions && !closing;
+    if (!_missions.current || oldWidget.state != widget.state || oldWidget.groupId != widget.groupId) {
+      _missions.dispose();
+      _missions = _MissionFeed(widget.state, widget.groupId);
+      _collection = _ComMissions(_missions, () => _open(null));
+      if (showingMissions) _missions.prepare();
+    } else if ((previousData?.match != null && current?.match == null) ||
+        _ratingsChanged(previousData?.queues, current?.queues) ||
+        (previousData != null && previousData.appearanceVersions[me] != current?.appearanceVersions[me])) {
+      _missions.invalidate(visible: showingMissions);
+    }
     if (current == null || current == oldWidget.data) return;
     if (panel == _Panel.notifications && !closing) _readInbox();
     final seen = _seen[widget.state] ??= {};
@@ -176,6 +199,7 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
       return;
     }
     closing = false;
+    if (next == _Panel.missions) _missions.prepare();
     if (!_slide.isCompleted) _slide.forward();
     if (_slide.isCompleted && panel != next && (_full(next) || _full(panel))) {
       _slide.forward(from: 0);
@@ -458,7 +482,17 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
         ? _button(_Panel.admin, Icons.admin_panel_settings_outlined, strings.comAdmin, 0)
         : null;
     final profile = _button(_Panel.profile, Icons.person_outline, strings.profile, 0);
-    final missions = _button(_Panel.missions, Icons.military_tech_outlined, strings.comMissions, 0);
+    final missions = MouseRegion(
+      onEnter: (_) {
+        if (panel != _Panel.missions) _missions.prepare();
+      },
+      child: Listener(
+        onPointerDown: (_) {
+          if (panel != _Panel.missions) _missions.prepare();
+        },
+        child: _button(_Panel.missions, Icons.military_tech_outlined, strings.comMissions, 0),
+      ),
+    );
     final notifications = _button(
       _Panel.notifications,
       Icons.notifications_none_rounded,
@@ -482,49 +516,64 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
         final floating = rail && panel == _Panel.chat;
         final bodyWidth = space.maxWidth - (rail ? 58 : 0);
         final sidebarWidth = math.min(bodyWidth, desktop && !full ? (floating ? 390.0 : 366.0) : bodyWidth);
-        // Clip the moving edge while keeping the message composer at its final width.
-        // On tab changes only the incoming panel stays mounted, with one live chat listener.
+        if (!full || _background?.space != space) {
+          _background = (
+            space: space,
+            child: widget.body(
+              rail
+                  ? null
+                  : Row(mainAxisSize: MainAxisSize.min, children: [profile, notifications, chat, missions, ?admin]),
+              () => _open(_Panel.chat, channel: matchId),
+              desktop && bodyWidth >= 720,
+            ),
+          );
+        }
+        // Slide a fixed-size layer. Resizing here laid out the drawer again
+        // on every tick, while all of the incoming and outgoing cards moved.
         final side = panel == null
             ? null
-            : SizeTransition(
-                axis: Axis.horizontal,
-                alignment: Alignment.topLeft,
-                sizeFactor: _progress,
+            : SlideTransition(
+                position: _offset,
                 child: IgnorePointer(
                   ignoring: closing,
                   child: ExcludeFocus(
                     excluding: closing,
                     child: SizedBox(
                       width: sidebarWidth,
-                      child: TweenAnimationBuilder<double>(
-                        key: ValueKey(panel),
-                        duration: Motion.time(context, 180),
-                        curve: Motion.resize,
-                        tween: Tween(begin: 0, end: 1),
-                        builder: (_, value, child) => Opacity(opacity: value, child: child),
-                        child: panel == _Panel.admin
-                            ? _ComAdmin(
-                                widget.state,
-                                widget.groupId,
-                                () => _open(null),
-                                paused: widget.data?.paused == true,
-                                setMatchmaking: widget.busy ? null : widget.setMatchmaking,
+                      child: RepaintBoundary(
+                        child: full
+                            ? AnimateAfterTransition(
+                                animation: _slide,
+                                child: panel == _Panel.admin
+                                    ? _ComAdmin(
+                                        widget.state,
+                                        widget.groupId,
+                                        () => _open(null),
+                                        paused: widget.data?.paused == true,
+                                        setMatchmaking: widget.busy ? null : widget.setMatchmaking,
+                                      )
+                                    : panel == _Panel.missions
+                                    ? _collection
+                                    : _ComProfile(
+                                        widget.state,
+                                        widget.groupId,
+                                        widget.data,
+                                        profileMode ?? widget.mode,
+                                        () => _open(null),
+                                        member: member,
+                                        key: ValueKey(member?.id),
+                                      ),
                               )
-                            : panel == _Panel.missions
-                            ? _ComMissions(widget.state, widget.groupId, widget.data, () => _open(null))
-                            : full
-                            ? _ComProfile(
-                                widget.state,
-                                widget.groupId,
-                                widget.data,
-                                profileMode ?? widget.mode,
-                                () => _open(null),
-                                member: member,
-                                key: ValueKey(member?.id),
-                              )
-                            : Padding(
-                                padding: EdgeInsets.all(floating ? 12 : 0),
-                                child: _sidebar(chats, floating: floating),
+                            : TweenAnimationBuilder<double>(
+                                key: ValueKey(panel),
+                                duration: Motion.time(context, 180),
+                                curve: Motion.resize,
+                                tween: Tween(begin: 0, end: 1),
+                                builder: (_, value, child) => Opacity(opacity: value, child: child),
+                                child: Padding(
+                                  padding: EdgeInsets.all(floating ? 12 : 0),
+                                  child: _sidebar(chats, floating: floating),
+                                ),
                               ),
                       ),
                     ),
@@ -550,15 +599,9 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
                           opacity: full ? ReverseAnimation(_progress) : kAlwaysCompleteAnimation,
                           child: ExcludeFocus(
                             excluding: side != null,
-                            child: widget.body(
-                              rail
-                                  ? null
-                                  : Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [profile, notifications, chat, missions, ?admin],
-                                    ),
-                              () => _open(_Panel.chat, channel: matchId),
-                              desktop && bodyWidth >= 720,
+                            child: TickerMode(
+                              enabled: !full,
+                              child: RepaintBoundary(child: _background!.child),
                             ),
                           ),
                         ),
@@ -576,7 +619,9 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
                               ),
                             ),
                           ),
-                          Align(alignment: Alignment.topRight, child: side),
+                          ClipRect(
+                            child: Align(alignment: Alignment.topRight, child: side),
+                          ),
                         ],
                       ],
                     ),

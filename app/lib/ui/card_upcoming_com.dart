@@ -50,6 +50,32 @@ const upcomingComCardStyles = <CardStyle>[
   ),
 ];
 
+/// The reward picker shows one frame of the real scene and rim. No banner
+/// overlay, frame clock or second pass through the artwork for a thumbnail.
+class ComCardThumbnail extends CustomPainter {
+  ComCardThumbnail(this.style);
+  final CardStyle style;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const phase = .12;
+    _Frame(
+      style.frame,
+      phase,
+      radius: 8,
+      glow: style.glow,
+      edge: style.edge,
+      decor: style.decor,
+      time: phase,
+      banner: Offset.zero & size,
+      layer: _Layer.both,
+    ).paint(canvas, size);
+  }
+
+  @override
+  bool shouldRepaint(ComCardThumbnail old) => style != old.style;
+}
+
 void _paintCom(Canvas canvas, Size size, CardDecor decor, double time, Rect? banner) {
   final w = size.width, h = size.height;
   final paint = Paint()..strokeCap = StrokeCap.round;

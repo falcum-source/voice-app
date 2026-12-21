@@ -68,6 +68,7 @@ export function createHosts({ db, cops, now, fail, transaction, complete, canClo
       user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
       game_id INTEGER NOT NULL, name TEXT NOT NULL
     );
+    CREATE INDEX IF NOT EXISTS com_game_account ON com_accounts(game_id);
     CREATE TABLE IF NOT EXISTS com_hosts (
       match_id TEXT PRIMARY KEY REFERENCES com_matches(id) ON DELETE CASCADE,
       host_id INTEGER UNIQUE, requested INTEGER, started INTEGER, last_poll INTEGER, scores TEXT
@@ -77,6 +78,8 @@ export function createHosts({ db, cops, now, fail, transaction, complete, canClo
       deadline INTEGER NOT NULL, seen TEXT NOT NULL, present TEXT, last_good INTEGER,
       unreliable INTEGER NOT NULL, full INTEGER NOT NULL
     );
+    CREATE INDEX IF NOT EXISTS com_attendance_due ON com_attendance(deadline) WHERE full=0;
+    CREATE INDEX IF NOT EXISTS com_host_poll ON com_hosts(last_poll) WHERE host_id IS NOT NULL;
     CREATE TABLE IF NOT EXISTS com_close (
       host_id INTEGER PRIMARY KEY, expires INTEGER NOT NULL
     );
@@ -108,6 +111,7 @@ export function createHosts({ db, cops, now, fail, transaction, complete, canClo
     const present = JSON.parse(row?.present ?? 'null');
     const fresh = row && row.last_good >= now() - 30_000;
     return {
+      full: Boolean(row?.full),
       seconds: row && !row.full ? Math.max(0, Math.ceil((row.deadline - now()) / 1000)) : null,
       joined: gameId => present && fresh ? present.includes(gameId) : null,
     };
@@ -221,6 +225,10 @@ export function createHosts({ db, cops, now, fail, transaction, complete, canClo
     update(id, host);
   }
 
+  const polled = db.prepare('UPDATE com_hosts SET last_poll=? WHERE match_id=?');
+  const expired = db.prepare('DELETE FROM com_close WHERE expires<=?');
+  const closing = db.prepare('SELECT host_id FROM com_close LIMIT 10');
+  const closed = db.prepare('DELETE FROM com_close WHERE host_id=?');
   let running = false;
   async function tick() {
     if (running || !api || db.isOpen === false) return;
@@ -233,7 +241,9 @@ export function createHosts({ db, cops, now, fail, transaction, complete, canClo
       }
       const rows = batch.all(now() - 5000);
       if (rows.length) {
-        for (const row of rows) db.prepare('UPDATE com_hosts SET last_poll=? WHERE match_id=?').run(now(), row.match_id);
+        transaction(() => {
+          for (const row of rows) polled.run(now(), row.match_id);
+        });
         // A transient poll failure must not block cleanup of other rooms.
         let hosts;
         try { hosts = await api.poll(rows.map(r => r.host_id)); }
@@ -246,11 +256,11 @@ export function createHosts({ db, cops, now, fail, transaction, complete, canClo
       // An unavailable or stale API cannot keep a lobby open indefinitely or
       // justify penalising players. Allow one polling interval for the last sample.
       for (const { match_id } of overdue.all(now() - 5000)) complete(match_id, null);
-      db.prepare('DELETE FROM com_close WHERE expires<=?').run(now());
-      for (const row of db.prepare('SELECT host_id FROM com_close LIMIT 10').all()) {
+      expired.run(now());
+      for (const row of closing.all()) {
         try { await api.close(row.host_id); } catch (e) { if (e.status !== 404) continue; }
         if (db.isOpen === false) return;
-        db.prepare('DELETE FROM com_close WHERE host_id=?').run(row.host_id);
+        closed.run(row.host_id);
       }
     } catch (e) {
       if (db.isOpen !== false) console.warn('COM auto-host update failed', e.status ?? 'unavailable');

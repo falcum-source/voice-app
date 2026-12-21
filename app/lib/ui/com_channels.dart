@@ -13,9 +13,11 @@ class _DirectoryState extends State<_Directory> {
   String filter = '';
   @override
   Widget build(BuildContext context) {
-    final found = widget.people
-        .where((p) => p.username.toLowerCase().contains(filter) || p.name.toLowerCase().contains(filter))
-        .toList();
+    final found = filter.isEmpty
+        ? widget.people
+        : widget.people
+              .where((p) => p.username.toLowerCase().contains(filter) || p.name.toLowerCase().contains(filter))
+              .toList();
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -82,88 +84,107 @@ class _LeaderboardState extends State<_Leaderboard> {
   });
 
   @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
-    children: [
-      Row(
-        children: [
-          Expanded(child: Text(context.l10n.comTop, style: _ComViewState._heading)),
-          IconButton(tooltip: context.l10n.comRefresh, icon: const Icon(Icons.refresh), onPressed: () => _load(mode)),
-        ],
+  Widget build(BuildContext context) => SliverMainAxisGroup(
+    slivers: [
+      SliverToBoxAdapter(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Expanded(child: Text(context.l10n.comTop, style: _ComViewState._heading)),
+                IconButton(
+                  tooltip: context.l10n.comRefresh,
+                  icon: const Icon(Icons.refresh),
+                  onPressed: () => _load(mode),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              children: [
+                for (final q in widget.modes)
+                  ChoiceChip(label: Text(q.mode), selected: mode == q.size, onSelected: (_) => _load(q.size)),
+              ],
+            ),
+            const SizedBox(height: 16),
+          ],
+        ),
       ),
-      const SizedBox(height: 6),
-      Wrap(
-        spacing: 8,
-        runSpacing: 4,
-        children: [
-          for (final q in widget.modes)
-            ChoiceChip(label: Text(q.mode), selected: mode == q.size, onSelected: (_) => _load(q.size)),
-        ],
-      ),
-      const SizedBox(height: 16),
       FutureBuilder<List<ComStanding>>(
         future: rows,
         builder: (context, snap) {
-          if (snap.connectionState != ConnectionState.done) return const Center(child: CircularProgressIndicator());
-          if (snap.hasError) return Text(widget.errorText(snap.error!), style: const TextStyle(color: danger));
-          if (snap.requireData.isEmpty) return Text(context.l10n.comEmptyBoard, style: _ComViewState._hint);
-          return Column(
-            children: [
-              for (final p in snap.requireData)
-                InkWell(
-                  onTap: () => openComProfile(context, User(p.id, p.username), mode: mode),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
-                    margin: const EdgeInsets.only(bottom: 5),
-                    decoration: BoxDecoration(
-                      color: p.id == widget.me ? cardColor : surfaceColor,
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    child: Row(
-                      children: [
-                        SizedBox(
-                          width: 40,
-                          child: Text(
-                            '#${p.place}',
-                            style: TextStyle(color: p.place <= 3 ? accent : mutedText, fontWeight: FontWeight.w700),
-                          ),
+          if (snap.connectionState != ConnectionState.done) {
+            return const SliverToBoxAdapter(child: Center(child: CircularProgressIndicator()));
+          }
+          if (snap.hasError) {
+            return SliverToBoxAdapter(
+              child: Text(widget.errorText(snap.error!), style: const TextStyle(color: danger)),
+            );
+          }
+          if (snap.requireData.isEmpty) {
+            return SliverToBoxAdapter(child: Text(context.l10n.comEmptyBoard, style: _ComViewState._hint));
+          }
+          return SliverList.builder(
+            itemCount: snap.requireData.length,
+            itemBuilder: (context, index) {
+              final p = snap.requireData[index];
+              return InkWell(
+                onTap: () => openComProfile(context, User(p.id, p.username), mode: mode),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
+                  margin: const EdgeInsets.only(bottom: 5),
+                  decoration: BoxDecoration(
+                    color: p.id == widget.me ? cardColor : surfaceColor,
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Row(
+                    children: [
+                      SizedBox(
+                        width: 40,
+                        child: Text(
+                          '#${p.place}',
+                          style: TextStyle(color: p.place <= 3 ? accent : mutedText, fontWeight: FontWeight.w700),
                         ),
-                        Avatar(p.username, size: 32),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                p.username,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(fontWeight: FontWeight.w700),
-                              ),
-                              Text(p.rank.title, style: _ComViewState._hint),
-                            ],
-                          ),
+                      ),
+                      Avatar(p.username, size: 32),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              p.username,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontWeight: FontWeight.w700),
+                            ),
+                            Text(p.rank.title, style: _ComViewState._hint),
+                          ],
                         ),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.end,
-                            children: [
-                              Text(
-                                context.l10n.comEloValue('${p.rank.rating}'),
-                                style: TextStyle(color: accent, fontWeight: FontWeight.w700),
-                              ),
-                              Text(
-                                context.l10n.comRecord('${p.rank.losses}', '${p.rank.wins}'),
-                                style: _ComViewState._hint,
-                              ),
-                            ],
-                          ),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          children: [
+                            Text(
+                              context.l10n.comEloValue('${p.rank.rating}'),
+                              style: TextStyle(color: accent, fontWeight: FontWeight.w700),
+                            ),
+                            Text(
+                              context.l10n.comRecord('${p.rank.losses}', '${p.rank.wins}'),
+                              style: _ComViewState._hint,
+                            ),
+                          ],
                         ),
-                      ],
-                    ),
+                      ),
+                    ],
                   ),
                 ),
-            ],
+              );
+            },
           );
         },
       ),

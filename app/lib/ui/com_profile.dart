@@ -208,7 +208,10 @@ class _ComProfileState extends State<_ComProfile> {
                   : q.placed
                   ? FutureBuilder<List<ComStanding>>(
                       key: ValueKey(q.size),
-                      future: places.putIfAbsent(q.size, () => widget.state.api.comLeaderboard(widget.groupId, q.size)),
+                      future: places.putIfAbsent(
+                        q.size,
+                        () => widget.state.api.comLeaderboard(widget.groupId, q.size, self: true),
+                      ),
                       builder: (_, snapshot) {
                         final row = snapshot.data?.where((r) => r.id == user.id).firstOrNull;
                         return _metric(s.comBoards, row == null ? '–' : '#${row.place}');

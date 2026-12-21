@@ -2627,6 +2627,7 @@ class Api {
 
   final _sidebar = _Poll<(List<GroupSummary>, String)>();
   final _server = _Poll<_GroupPage>();
+  final _com = _Poll<ComState>();
   final _friends = _Poll<(Friends, String)>();
   // The inbox already retains its raw response alongside the opened previews.
   // Keep the existing reuse for large inboxes too, until a trim or sign-out.
@@ -2635,6 +2636,7 @@ class Api {
   void trimPolls() {
     _sidebar.clear();
     _server.clear();
+    _com.clear();
     _friends.clear();
     _inbox.clear();
   }
@@ -3620,13 +3622,22 @@ class Api {
     return [for (final row in json['history'] as List) ComResult.fromJson(row as Map<String, dynamic>)];
   }
 
-  Future<List<ComStanding>> comLeaderboard(String groupId, int size) async {
-    final json = await _send('GET', '/api/groups/$groupId/com/ranks/$size');
+  Future<List<ComStanding>> comLeaderboard(String groupId, int size, {bool self = false}) async {
+    final json = await _send('GET', '/api/groups/$groupId/com/ranks/$size${self ? '?self=1' : ''}');
     return [for (final row in json['leaders'] as List) ComStanding.fromJson(row as Map<String, dynamic>)];
   }
 
-  Future<ComState> matchmaking(String groupId, [Map<String, dynamic>? action]) async =>
-      ComState.fromJson(await _send(action == null ? 'GET' : 'POST', '/api/groups/$groupId/com', action));
+  Future<ComState> matchmaking(String groupId, [Map<String, dynamic>? action]) async {
+    final path = '/api/groups/$groupId/com';
+    if (action != null) return ComState.fromJson(await _send('POST', path, action));
+    // Keep only an idle lobby. Active rooms include private details, and
+    // countdowns and offers must always use the latest server deadline.
+    return _poll(
+      _com, path, (json, _) => ComState.fromJson(json),
+      reusable: (s) => s.match == null && s.offer == null && s.queued == null && s.cooldown == 0 &&
+          s.result == null && s.roomNotice == null && s.invites.isEmpty,
+    );
+  }
 
   Future<Group> group(String id) async =>
       Group.fromJson((await _send('GET', '/api/groups/$id'))['group'] as Map<String, dynamic>);

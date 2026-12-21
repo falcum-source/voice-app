@@ -1,10 +1,96 @@
 part of 'com_view.dart';
 
-class _ComMissions extends StatefulWidget {
-  const _ComMissions(this.state, this.groupId, this.data, this.close);
+// One feed per open COM view. A hover, press, reopen and refresh share an
+// outstanding read. Keep reward writes alive if the drawer closes mid-request.
+class _MissionFeed extends ChangeNotifier {
+  _MissionFeed(this.state, this.groupId) : _session = _scope(state);
   final AppState state;
   final String groupId;
-  final ComState? data;
+  final Object _session;
+  static Object _scope(AppState state) => (state.api.baseUrl, state.api.token, state.user?.id);
+  bool get current => _session == _scope(state);
+
+  ComMissions? data;
+  bool failed = false, reading = false;
+  String? pending;
+  bool get writing => pending != null;
+  bool _disposed = false, _reload = false;
+  DateTime? _updated;
+  bool get busy => writing || reading;
+
+  void prepare() {
+    final at = _updated;
+    if (at == null || DateTime.now().difference(at).abs() >= const Duration(seconds: 4)) refresh();
+  }
+
+  void invalidate({required bool visible}) {
+    _updated = null;
+    if (!visible) data = null;
+    if (busy) {
+      _reload = true;
+    } else if (visible) {
+      refresh();
+    }
+  }
+
+  void refresh() => unawaited(_request());
+
+  Future<void> _request([ComReward? reward]) async {
+    if (_disposed || !current || busy) return;
+    reading = reward == null;
+    pending = reward?.id;
+    failed = false;
+    notifyListeners();
+    try {
+      final result = await state.api.comMissions(
+        groupId,
+        reward == null ? null : {'action': reward.claimed ? 'equip' : 'claim', 'reward': reward.id},
+      );
+      if (!current) return;
+      if (reward != null) {
+        if (result.profile case final profile?) {
+          state.profileCards.myLook = ProfileLook.fromJson(profile);
+        }
+        if (!reward.claimed) unawaited(state.loadShop());
+      }
+      if (!_reload) {
+        data = result;
+        _updated = DateTime.now();
+      }
+    } catch (_) {
+      if (reward != null) {
+        _updated = null;
+        rethrow;
+      }
+      // Hover, pointer down and release can all precede one open. A fast
+      // failure should show Retry instead of starting another two requests.
+      _updated = DateTime.now();
+      failed = true;
+      data = null;
+    } finally {
+      reading = false;
+      pending = null;
+      if (!_disposed && current) {
+        if (_reload) {
+          _reload = false;
+          refresh();
+        } else {
+          notifyListeners();
+        }
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
+  }
+}
+
+class _ComMissions extends StatefulWidget {
+  _ComMissions(this.feed, this.close) : super(key: ObjectKey(feed));
+  final _MissionFeed feed;
   final VoidCallback close;
 
   @override
@@ -12,64 +98,34 @@ class _ComMissions extends StatefulWidget {
 }
 
 class _ComMissionsState extends State<_ComMissions> {
-  late Future<ComMissions> load = _fetch();
-  String? selected;
-  bool busy = false, reloadPending = false;
-  Future<ComMissions> _fetch() => widget.state.api.comMissions(widget.groupId);
+  // Keep the card being claimed in view if the player reopens mid-write.
+  late final selected = ValueNotifier<String?>(widget.feed.pending);
+  bool get busy => widget.feed.busy;
+  String _name(ComReward reward) => cardStyleOf(reward.id).name;
 
   @override
-  void didUpdateWidget(_ComMissions oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if ((oldWidget.data?.match != null && widget.data?.match == null) ||
-        _ratingsChanged(oldWidget.data?.queues, widget.data?.queues)) {
-      if (busy) {
-        reloadPending = true;
-      } else {
-        load = _fetch();
-      }
-    }
+  void dispose() {
+    selected.dispose();
+    super.dispose();
   }
-
-  String _name(ComReward reward) => cardStyleOf(reward.id).name;
 
   Future<void> _act(ComReward reward) async {
     if (busy) return;
-    final s = context.l10n;
-    final state = widget.state;
-    final api = state.api;
-    final session = api.token;
-    setState(() {
-      busy = true;
-      selected = reward.id;
-    });
+    selected.value = reward.id;
     try {
-      final updated = await api.comMissions(widget.groupId, {
-        'action': reward.claimed ? 'equip' : 'claim',
-        'reward': reward.id,
-      });
-      if (state.api.token != session) return;
-      if (updated.profile case final profile?) {
-        state.profileCards.myLook = ProfileLook.fromJson(profile);
-      }
-      if (!reward.claimed) unawaited(state.loadShop());
-      if (mounted) load = Future.value(updated);
+      await widget.feed._request(reward);
     } catch (_) {
-      if (mounted) showError(context, s.comMissionUpdateError);
-    } finally {
-      if (mounted) {
-        setState(() {
-          busy = false;
-          if (reloadPending) load = _fetch();
-          reloadPending = false;
-        });
-      }
+      if (mounted && widget.feed.current) showError(context, context.l10n.comMissionUpdateError);
     }
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      ListenableBuilder(listenable: widget.feed, builder: (context, _) => _panel(context));
+
+  Widget _panel(BuildContext context) {
     final s = context.l10n;
-    void refresh() => setState(() => load = _fetch());
+    final refresh = widget.feed.refresh;
     return Material(
       color: panelColor,
       child: LayoutBuilder(
@@ -95,11 +151,10 @@ class _ComMissionsState extends State<_ComMissions> {
                 ),
               ),
               Expanded(
-                child: FutureBuilder<ComMissions>(
-                  future: load,
-                  builder: (context, snap) {
-                    final data = snap.data;
-                    if (snap.hasError) {
+                child: Builder(
+                  builder: (context) {
+                    final data = widget.feed.data;
+                    if (widget.feed.failed) {
                       return Center(
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
@@ -113,30 +168,37 @@ class _ComMissionsState extends State<_ComMissions> {
                     if (data == null) {
                       return const Center(child: CircularProgressIndicator());
                     }
-                    final current = data.rewards.where((r) => r.id == selected).firstOrNull ?? data.featured;
-                    final collection = _collection(data, current);
+                    final collection = SliverToBoxAdapter(
+                      child: ValueListenableBuilder(
+                        valueListenable: selected,
+                        builder: (_, id, _) =>
+                            _collection(data, data.rewards.where((r) => r.id == id).firstOrNull ?? data.featured),
+                      ),
+                    );
                     final objectives = _objectives(data);
-                    return SingleChildScrollView(
+                    final pad = math.max(inset, (space.maxWidth - (wide ? 1480 : 680)) / 2);
+                    return CustomScrollView(
                       primary: false,
-                      padding: EdgeInsets.fromLTRB(inset, wide ? 16 : 4, inset, 36),
-                      child: Center(
-                        child: ConstrainedBox(
-                          constraints: BoxConstraints(maxWidth: wide ? 1480 : 680),
-                          child: wide
-                              ? Row(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Expanded(flex: 11, child: collection),
-                                    const SizedBox(width: 28),
-                                    Expanded(flex: 10, child: objectives),
+                      slivers: [
+                        SliverPadding(
+                          padding: EdgeInsets.fromLTRB(pad, wide ? 16 : 4, pad, 36),
+                          sliver: wide
+                              ? SliverCrossAxisGroup(
+                                  slivers: [
+                                    SliverCrossAxisExpanded(flex: 11, sliver: collection),
+                                    const SliverConstrainedCrossAxis(maxExtent: 28, sliver: SliverToBoxAdapter()),
+                                    SliverCrossAxisExpanded(flex: 10, sliver: objectives),
                                   ],
                                 )
-                              : Column(
-                                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                                  children: [collection, const SizedBox(height: 24), objectives],
+                              : SliverMainAxisGroup(
+                                  slivers: [
+                                    collection,
+                                    const SliverToBoxAdapter(child: SizedBox(height: 24)),
+                                    objectives,
+                                  ],
                                 ),
                         ),
-                      ),
+                      ],
                     );
                   },
                 ),
@@ -157,7 +219,8 @@ class _ComMissionsState extends State<_ComMissions> {
   );
 
   Widget _bar(double value, {double height = 5}) => TweenAnimationBuilder<double>(
-    tween: Tween(begin: 0, end: value.clamp(0, 1).toDouble()),
+    // Show the real values on first paint. Only animate changes to progress.
+    tween: Tween(end: value.clamp(0, 1).toDouble()),
     duration: Motion.time(context, 480),
     curve: Motion.resize,
     builder: (_, progress, _) => LinearProgressIndicator(
@@ -167,6 +230,11 @@ class _ComMissionsState extends State<_ComMissions> {
       value: progress,
       borderRadius: BorderRadius.circular(8),
     ),
+  );
+
+  static Widget _previewTransition(Widget child, Animation<double> animation) => FadeTransition(
+    opacity: animation,
+    child: AnimateAfterTransition(animation: animation, child: child),
   );
 
   Widget _collection(ComMissions data, ComReward current) {
@@ -217,6 +285,7 @@ class _ComMissionsState extends State<_ComMissions> {
                 padding: const EdgeInsets.fromLTRB(20, 24, 20, 8),
                 child: AnimatedSwitcher(
                   duration: Motion.time(context, 240),
+                  transitionBuilder: _previewTransition,
                   switchInCurve: Motion.resize,
                   switchOutCurve: Motion.resize,
                   child: CardOnMyProfile(
@@ -300,18 +369,14 @@ class _ComMissionsState extends State<_ComMissions> {
             side: BorderSide(color: active ? accent : lineColor, width: active ? 2 : 1),
           ),
           child: InkWell(
-            onTap: busy ? null : () => setState(() => selected = reward.id),
+            onTap: widget.feed.writing || active ? null : () => selected.value = reward.id,
             child: AspectRatio(
               aspectRatio: 1.24,
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  StyledCard(
-                    style: cardStyleOf(reward.id),
-                    banner: panelColor,
-                    radius: 8,
-                    blur: false,
-                    child: const CardEffectOver(keepScene: true, child: SizedBox.expand()),
+                  RepaintBoundary(
+                    child: CustomPaint(painter: ComCardThumbnail(cardStyleOf(reward.id)), isComplex: true),
                   ),
                   if (!active && !unlocked) const ColoredBox(color: Colors.black26),
                   Align(
@@ -338,18 +403,22 @@ class _ComMissionsState extends State<_ComMissions> {
 
   Widget _objectives(ComMissions data) {
     final s = context.l10n;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+    return DecoratedSliver(
       decoration: _box,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 12),
-            child: Text(s.comMissionsHelp(data.xpPerTier), style: _label),
-          ),
-          for (final m in data.missions) ...[const Divider(height: 1), _mission(m)],
-        ],
+      sliver: SliverPadding(
+        padding: const EdgeInsets.symmetric(horizontal: 17, vertical: 7),
+        sliver: SliverList.builder(
+          itemCount: data.missions.length + 1,
+          itemBuilder: (_, i) => i == 0
+              ? Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  child: Text(s.comMissionsHelp(data.xpPerTier), style: _label),
+                )
+              : Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [const Divider(height: 1), _mission(data.missions[i - 1])],
+                ),
+        ),
       ),
     );
   }

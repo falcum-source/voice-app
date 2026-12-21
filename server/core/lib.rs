@@ -1,4 +1,5 @@
 //! Synchronous Rust functions used by the Node server via WebAssembly.
+mod com;
 mod counters;
 mod growth;
 mod media;

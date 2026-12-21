@@ -55,6 +55,50 @@ void main() {
     expect(validators, [null, '"v1"', '"v1"', null, null]);
   });
 
+  test('COM revalidates idle polls per server, group and session and never reuses live state', () async {
+    final api = Api('https://test.invalid', token: 'first');
+    final validators = <String?>[];
+    final client = MockClient((req) async {
+      validators.add(req.headers['if-none-match']);
+      if (req.method == 'POST') {
+        expect(jsonDecode(req.body), {'action': 'pulse'});
+        return ok({'queued': 5});
+      }
+      return switch (validators.length) {
+        2 => unchanged(),
+        3 => ok({'queued': 1}),
+        4 => ok({
+          'roomNotice': {'id': 'private', 'size': 2},
+        }),
+        5 => ok({
+          'invites': [person],
+        }),
+        6 => ok({
+          'result': {'outcome': 'win', 'size': 5},
+        }),
+        8 => http.Response('{}', 403),
+        _ => ok({'liveMatches': 2}),
+      };
+    });
+    await http.runWithClient(() async {
+      final initial = await api.matchmaking('one');
+      expect(await api.matchmaking('one'), same(initial));
+      expect((await api.matchmaking('one')).queued, 1);
+      expect((await api.matchmaking('one')).roomNotice?.id, 'private');
+      expect((await api.matchmaking('one')).invites.single.id, 'u');
+      expect((await api.matchmaking('one')).result?.outcome, 'win');
+      expect((await api.matchmaking('one')).liveMatches, 2);
+      await expectLater(api.matchmaking('one'), throwsA(isA<ApiException>()));
+      await api.matchmaking('two');
+      api.token = 'second';
+      await api.matchmaking('two');
+      api.baseUrl = 'https://other.invalid';
+      await api.matchmaking('two');
+      expect((await api.matchmaking('two', {'action': 'pulse'})).queued, 5);
+    }, () => client);
+    expect(validators, [null, '"one"', '"one"', null, null, null, null, '"one"', null, null, null, null]);
+  });
+
   test('a validated server reuses members but restores local moves and read markers', () async {
     final api = Api('https://test.invalid', token: 'first');
     final validators = <String?>[];

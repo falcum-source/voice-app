@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:destinova/api.dart';
@@ -93,6 +94,9 @@ class _Api extends Api {
   bool pending = false, paused = false;
   final claims = <String>{};
   String? equipped, viewed;
+  int missionReads = 0;
+  bool failMissions = false;
+  Completer<void>? readGate, writeGate;
 
   @override
   Future<ComMemberStats> comProfile(String groupId, String id) async {
@@ -110,6 +114,13 @@ class _Api extends Api {
 
   @override
   Future<ComMissions> comMissions(String groupId, [Map<String, dynamic>? action]) async {
+    if (action == null) {
+      missionReads++;
+      if (readGate != null) await readGate!.future;
+      if (failMissions) throw ApiException.unreachable();
+    } else if (writeGate != null) {
+      await writeGate!.future;
+    }
     if (action?['action'] == 'claim') claims.add(action!['reward'] as String);
     if (action?['action'] == 'equip') equipped = action!['reward'] as String;
     const values = {
@@ -299,7 +310,7 @@ class _Api extends Api {
   }
 
   @override
-  Future<List<ComStanding>> comLeaderboard(String groupId, int size) async => [
+  Future<List<ComStanding>> comLeaderboard(String groupId, int size, {bool self = false}) async => [
     if (rated)
       ComStanding.fromJson({
         ..._me,
@@ -417,6 +428,29 @@ class _Api extends Api {
   }
 }
 
+class _LongLists extends _Api {
+  @override
+  Future<List<ComStanding>> comLeaderboard(String groupId, int size, {bool self = false}) async => [
+    for (int i = 1; i <= 101; i++)
+      ComStanding.fromJson({
+        'id': 'user$i',
+        'username': 'Player$i',
+        'place': i,
+        'size': size,
+        'rating': 1600 - i,
+        'title': 'Legend',
+        'wins': 5,
+        'losses': 1,
+      }),
+  ];
+
+  @override
+  Future<List<ComResult>> comHistory(String groupId) async => [
+    for (int i = 1; i <= 50; i++)
+      ComResult.fromJson({'size': 2, 'map': 'Arena $i', 'outcome': 'win', 'rating': 1500 - i, 'delta': 1}),
+  ];
+}
+
 Future<void> _open(
   WidgetTester tester,
   _Api api,
@@ -480,6 +514,134 @@ void main() {
     await tester.pump(const Duration(milliseconds: 560));
   }
 
+  testWidgets('Missions shares a pending read, pauses art during the slide and refreshes on rating changes', (
+    tester,
+  ) async {
+    final api = _Api()..readGate = Completer<void>();
+    await _open(tester, api, const Size(1540, 1020));
+    expect(api.missionReads, 0);
+    final gesture = await tester.startGesture(tester.getCenter(find.byTooltip('Missions')));
+    expect(api.missionReads, 1);
+    await gesture.up();
+    await tester.pump();
+    expect(api.missionReads, 1);
+    api.readGate!.complete();
+    await tester.pump(const Duration(milliseconds: 60));
+    await tester.pump();
+    final preview = find.byWidgetPredicate((w) => w is StyledCard && w.style.id == 'com-tide');
+    final tiles = find.byWidgetPredicate((w) => w is CustomPaint && w.painter is ComCardThumbnail);
+    expect(tiles, findsNWidgets(5));
+    expect(TickerMode.valuesOf(tester.element(preview)).enabled, isFalse);
+    await step(tester);
+    expect(TickerMode.valuesOf(tester.element(preview)).enabled, isTrue);
+    await tester.tap(find.byTooltip('Close'));
+    await step(tester);
+    await tester.tap(find.byTooltip('Missions'));
+    await tester.pump();
+    expect(find.text('Moonwake'), findsOneWidget);
+    expect(api.missionReads, 1);
+    await step(tester);
+    final original = tester.widget(tiles.first);
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pump();
+    expect(tester.widget(tiles.first), same(original));
+    expect(api.missionReads, 1);
+    api.rated = true;
+    await tester.pump(const Duration(seconds: 4));
+    await step(tester);
+    expect(api.missionReads, 2);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Missions retries a failed prefetch and keeps a pending claim across close and reopen', (tester) async {
+    final api = _Api()..failMissions = true;
+    await _open(tester, api, const Size(1350, 960));
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer();
+    await mouse.moveTo(tester.getCenter(find.byTooltip('Missions')));
+    await tester.pump();
+    expect(api.missionReads, 1);
+    await mouse.removePointer();
+    await tester.tap(find.byTooltip('Missions'));
+    await step(tester);
+    expect(api.missionReads, 1);
+    api.failMissions = false;
+    await tester.tap(find.text('Retry'));
+    await step(tester);
+    expect(api.missionReads, 2);
+    api.writeGate = Completer<void>();
+    await tester.tap(find.text('Claim'));
+    await tester.pump();
+    await tester.tap(find.byTooltip('Close'));
+    await step(tester);
+    await tester.tap(find.byTooltip('Missions'));
+    await step(tester);
+    expect(api.claims, isEmpty);
+    expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Claim')).onPressed, isNull);
+    api.writeGate!.complete();
+    await step(tester);
+    expect(find.text('Equip'), findsOneWidget);
+    expect(api.missionReads, 2);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Missions coalesces changes during a read and drops the previous session', (tester) async {
+    final api = _Api()..readGate = Completer<void>();
+    await _open(tester, api, const Size(1400, 980));
+    await tester.tap(find.byTooltip('Missions'));
+    await step(tester);
+    api.rated = true;
+    await tester.pump(const Duration(seconds: 4));
+    await step(tester);
+    expect(api.missionReads, 1);
+    api.readGate!.complete();
+    await step(tester);
+    expect(api.missionReads, 2);
+    expect(find.text('Moonwake'), findsOneWidget);
+    api.token = 'new session';
+    api.readGate = Completer<void>();
+    await tester.pump(const Duration(seconds: 4));
+    await step(tester);
+    expect(api.missionReads, 3);
+    expect(find.text('Moonwake'), findsNothing);
+    api.readGate!.complete();
+    await step(tester);
+    expect(find.text('Moonwake'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Missions leaves queue heartbeats and new matches active', (tester) async {
+    final api = _Api()..queued = 1;
+    await _open(tester, api, const Size(320, 740));
+    await tester.tap(find.byTooltip('Missions'));
+    await step(tester);
+    await tester.pump(const Duration(seconds: 4));
+    await step(tester);
+    expect(api.calls.last, {'action': 'pulse'});
+    expect(api.missionReads, 1);
+    api.queued = null;
+    api.match = _match;
+    await tester.pump(const Duration(seconds: 4));
+    await step(tester);
+    expect(find.text('Moonwake'), findsNothing);
+    expect(find.text('Missions'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final (kind, first, last) in [('com-ranks', '#1', '#101'), ('com-history', 'Arena 1', 'Arena 50')]) {
+    testWidgets('$kind builds visible rows and can scroll to the last entry', (tester) async {
+      await _open(tester, _LongLists(), const Size(320, 640), kind: kind);
+      expect(find.textContaining(first), findsWidgets);
+      final end = find.textContaining(last);
+      expect(end, findsNothing);
+      final list = find.descendant(of: find.byType(CustomScrollView), matching: find.byType(Scrollable)).first;
+      await tester.scrollUntilVisible(end, 420, scrollable: list);
+      await tester.pumpAndSettle();
+      expect(end.hitTestable(), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   for (final phone in [false, true]) {
     final size = phone ? const Size(320, 740) : const Size(1540, 1020);
     testWidgets('Missions previews and equips owned card styles on $size', (tester) async {
@@ -487,10 +649,15 @@ void main() {
       await _open(tester, api, size);
       await tester.tap(find.byTooltip('Missions'));
       await step(tester);
-      expect(find.text('Longest win streak'), findsOneWidget);
-      expect(find.text('Peak Elo in any queue'), findsOneWidget);
       expect(find.text('Moonwake'), findsOneWidget);
-      await tester.ensureVisible(find.text('Claim'));
+      final list = find.descendant(of: find.byType(CustomScrollView).last, matching: find.byType(Scrollable)).first;
+      if (phone) expect(find.text('Peak Elo in any queue'), findsNothing);
+      for (final title in ['Longest win streak', 'Peak Elo in any queue']) {
+        await tester.scrollUntilVisible(find.text(title), 260, scrollable: list);
+        expect(find.text(title), findsOneWidget);
+      }
+      await tester.scrollUntilVisible(find.text('Claim').hitTestable(), -260, scrollable: list);
+      await tester.pump();
       await tester.tap(find.text('Claim'));
       await step(tester);
       expect(api.claims, {'com-tide'});
@@ -501,6 +668,7 @@ void main() {
       expect(find.text('Equipped'), findsOneWidget);
       final last = find.byTooltip('Preview Golden Eclipse');
       await tester.ensureVisible(last);
+      await tester.pump();
       await tester.tap(last);
       await step(tester);
       expect(find.text('Golden Eclipse'), findsOneWidget);
@@ -1187,6 +1355,14 @@ void main() {
     await tester.pump();
     await tester.pump();
     expect(find.text('Notifications'), findsNothing);
+    await tester.tap(find.byTooltip('Missions'));
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('Moonwake').hitTestable(), findsOneWidget);
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('Moonwake'), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

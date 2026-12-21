@@ -29,6 +29,7 @@ export function createReady({ db, now, fail, activate, discard }) {
       match_id TEXT PRIMARY KEY REFERENCES com_matches(id) ON DELETE CASCADE,
       deadline INTEGER NOT NULL, options TEXT, chosen TEXT
     );
+    CREATE INDEX IF NOT EXISTS com_ready_due ON com_ready(deadline) WHERE chosen IS NULL;
     CREATE TABLE IF NOT EXISTS com_ballots (
       match_id TEXT REFERENCES com_ready(match_id) ON DELETE CASCADE,
       user_id TEXT REFERENCES users(id) ON DELETE CASCADE, choice TEXT,

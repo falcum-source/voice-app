@@ -228,7 +228,7 @@ class _ComAdminState extends State<_ComAdmin> {
           (u) =>
               !removed.contains(u.id) &&
               (owner || u.id != group.ownerId && u.id != widget.state.user?.id) &&
-              (u.username.toLowerCase().contains(search) || u.name.toLowerCase().contains(search)),
+              (search.isEmpty || u.username.toLowerCase().contains(search) || u.name.toLowerCase().contains(search)),
         )
         .toList();
     // Let the owner controls scroll with the members when a keyboard
