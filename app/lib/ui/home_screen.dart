@@ -3643,7 +3643,7 @@ Future<void> showInvite(BuildContext context, AppState state, Group group) async
   var code = group.inviteCode;
   var pending = group.pendingInvite;
   final canManage = group.can(ServerPermission.manageServer);
-  final enoughMembers = group.members.length >= 100;
+  final canRequestLink = group.members.length >= 100 || state.hasSupporter;
   final me = state.user?.id ?? '';
   final inServer = {for (final m in group.members) m.id};
   // Your recent DMs and group chats (newest first), less 1:1 DMs with someone already in the server.
@@ -3775,7 +3775,7 @@ Future<void> showInvite(BuildContext context, AppState state, Group group) async
             ),
           if (canManage || state.admin)
             TextButton(
-              onPressed: !state.admin && (!enoughMembers || pending != null) ? null : () async {
+              onPressed: !state.admin && (!canRequestLink || pending != null) ? null : () async {
                 final direct = state.admin;
                 final typed = await askText(
                   context,
@@ -3807,8 +3807,8 @@ Future<void> showInvite(BuildContext context, AppState state, Group group) async
               child: Text(
                 state.admin ? 'Custom link'
                     : pending != null ? 'Custom link · $pending pending review'
-                    : enoughMembers ? 'Request custom link'
-                    : 'Custom link · ${group.members.length}/100 members',
+                    : canRequestLink ? 'Request custom link'
+                    : 'Custom link · ${group.members.length}/100 members${state.shop?.supporterPrice == null ? '' : ' or Supporter'}',
               ),
             ),
           FilledButton(onPressed: () => Navigator.pop(context), child: const Text('Done')),

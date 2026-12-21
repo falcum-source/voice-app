@@ -12,7 +12,7 @@ void main() {
     bool stripe = false,
     bool paypalEnabled = true,
     bool failStripe = false,
-    bool member = false,
+    String? plan,
   }) async {
     prepared.clear();
     opened.clear();
@@ -26,9 +26,10 @@ void main() {
                 MaterialPageRoute<bool>(
                   builder: (_) => ShopCheckoutPage(
                     shop: ShopInfo.fromJson({'paypal': paypalEnabled, 'stripe': stripe, 'stripeTest': !paypalEnabled}),
-                    what: member ? 'Membership' : 'Glow pack',
-                    styles: member ? const [] : const ['gold', 'neon', 'holo', 'ember', 'aurora'],
-                    price: member ? 399 : 299,
+                    what: plan ?? 'Glow pack',
+                    styles: plan != null ? const [] : const ['gold', 'neon', 'holo', 'ember', 'aurora'],
+                    perks: plan == 'Supporter' ? const ['Shop cards'] : const ['1440p streaming'],
+                    price: plan == 'Streamer' ? 399 : 299,
                     prepare: (paypal) async {
                       prepared.add(paypal);
                       if (!paypal && failStripe) throw ApiException(503, 'Card payments are currently unavailable.');
@@ -102,13 +103,25 @@ void main() {
     expect(find.text('Buy'), findsOneWidget);
   });
 
-  testWidgets('Stripe alone shows test mode and the one-time membership terms', (tester) async {
-    await showShop(tester, stripe: true, paypalEnabled: false, member: true);
+  testWidgets('Stripe alone shows test mode and the one-time Streamer terms', (tester) async {
+    await showShop(tester, stripe: true, paypalEnabled: false, plan: 'Streamer');
+    expect(find.text('Streamer'), findsOneWidget);
+    expect(find.text('1440p streaming'), findsOneWidget);
+    expect(find.text('Shop cards'), findsNothing);
     expect(prepared, [false]);
     expect(find.text('PayPal'), findsNothing);
     expect(find.textContaining('No automatic renewal'), findsOneWidget);
     expect(find.textContaining('Stripe test mode'), findsOneWidget);
     expect(find.text('€3.99'), findsOneWidget);
     expect(opened, isEmpty);
+  });
+
+  testWidgets('Supporter checkout shows the card perks and its own price', (tester) async {
+    await showShop(tester, plan: 'Supporter');
+    expect(find.text('Supporter'), findsOneWidget);
+    expect(find.text('Shop cards'), findsOneWidget);
+    expect(find.text('1440p streaming'), findsNothing);
+    expect(find.textContaining('No automatic renewal'), findsOneWidget);
+    expect(find.text('€2.99'), findsOneWidget);
   });
 }

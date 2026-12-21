@@ -63,7 +63,7 @@ class _AdminsScreenState extends State<AdminsScreen> {
             title: 'Launch the shop for everyone?',
             message:
                 'Everyone sees the shop straight away. $keep keep every style they can use now and 1440p streaming. '
-                'Non-testers get the 7-day free trial, then buy styles or the membership. '
+                'Non-testers get a 7-day free trial, then choose cards or a plan. '
                 'The app review accounts still don’t see the shop.\n\nOnly do this once the stores have approved the '
                 'in-app purchases.',
             action: 'Launch',
@@ -136,13 +136,13 @@ class _AdminsScreenState extends State<AdminsScreen> {
   };
 
   Future<void> _giveMembership() async {
-    final name = await askText(context, title: 'Give a membership', label: 'Their name (like name#1234)', action: 'Next');
+    final name = await askText(context, title: 'Give Streamer', label: 'Their name (like name#1234)', action: 'Next');
     if (name == null || !mounted) return;
     final choices = [for (final d in (members?['days'] as List?) ?? const [30, 90, 365, 0]) (d as num).toInt()];
     final days = await showDialog<int>(
       context: context,
       builder: (context) => SimpleDialog(
-        title: Text('Membership for $name'),
+        title: Text('Streamer for $name'),
         children: [
           for (final d in choices)
             SimpleDialogOption(onPressed: () => Navigator.pop(context, d), child: Text(_length(d))),
@@ -160,7 +160,7 @@ class _AdminsScreenState extends State<AdminsScreen> {
 
   Future<void> _endMembership(Map<String, dynamic> person) async {
     final name = person['username'] as String;
-    if (!await confirm(context, title: 'End $name’s membership?', message: 'The membership you gave ends now. One they paid for stays.', action: 'End')) {
+    if (!await confirm(context, title: 'End $name’s Streamer gift?', message: 'Their gift ends now. Any paid Streamer access stays.', action: 'End')) {
       return;
     }
     try {
@@ -217,7 +217,7 @@ class _AdminsScreenState extends State<AdminsScreen> {
 
   Future<void> _removeSupporter(Map<String, dynamic> person) async {
     final name = person['username'] as String;
-    if (!await confirm(context, title: 'Take the badge from $name?', message: '$name won’t be a supporter anymore.', action: 'Remove')) {
+    if (!await confirm(context, title: 'Remove the badge you gave $name?', message: 'An active Supporter subscription still includes the badge.', action: 'Remove')) {
       return;
     }
     try {
@@ -261,9 +261,9 @@ class _AdminsScreenState extends State<AdminsScreen> {
       if (owner) (Icons.admin_panel_settings_outlined, 'Admin', 'Statistics, moderation and crash reports', _add),
       if (owner && d.containsKey('developers')) (Icons.code_rounded, 'Developer', 'The Developer badge', _addDeveloper),
       if (d.containsKey('testers')) (Icons.science_outlined, 'Tester', 'The Tester badge, and every style', _addTester),
-      if (d.containsKey('supporters')) (Icons.favorite_outline_rounded, 'Supporter', 'The Supporter badge', _addSupporter),
+      if (d.containsKey('supporters')) (Icons.favorite_outline_rounded, 'Supporter badge', 'Badge only', _addSupporter),
       if (members != null)
-        (Icons.card_membership_outlined, 'Membership', 'Without paying: no watermark, every style, 1440p', _giveMembership),
+        (Icons.card_membership_outlined, 'Streamer', '1440p streaming and no watermark', _giveMembership),
     ];
     final pick = await showModalBottomSheet<Future<void> Function()>(
       context: context,
@@ -391,8 +391,8 @@ class _AdminsScreenState extends State<AdminsScreen> {
                     const Padding(
                       padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
                       child: Text(
-                        'Supporters: people who support Destinova. Any admin can give or take the Supporter badge; '
-                        'it shows on their profile card straight away, and they can hide it in Settings → Profile.',
+                        'Admins can give or remove a Supporter badge. The badge appears on the profile card right away '
+                        'and can be hidden in Your account. Giving a badge leaves subscription benefits unchanged.',
                         style: TextStyle(color: mutedText),
                       ),
                     ),
@@ -449,9 +449,8 @@ class _AdminsScreenState extends State<AdminsScreen> {
                     const Padding(
                       padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
                       child: Text(
-                        'Memberships: give someone the membership without paying, while payments aren’t open '
-                        'everywhere. It works like a bought one: every paid style, 1440p streaming, and no “Powered by '
-                        'Destinova” on their streams and replays. Any admin can give or end one.',
+                        'Streamer gifts include 1440p streaming and remove “Powered by Destinova” from streams and replays. '
+                        'Any admin can give or end a gift.',
                         style: TextStyle(color: mutedText),
                       ),
                     ),
@@ -475,7 +474,7 @@ class _AdminsScreenState extends State<AdminsScreen> {
                       ),
                     ListTile(
                       leading: const Icon(Icons.add),
-                      title: const Text('Give membership'),
+                      title: const Text('Give Streamer'),
                       onTap: _giveMembership,
                     ),
                   ],

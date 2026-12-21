@@ -46,7 +46,7 @@ import { createSizeAlerts } from './size-alerts.mjs';
 import { aloneWatch } from './alone.mjs';
 import { togetherWatch } from './together.mjs';
 import { createShop, createShopLaunch, BETA_FEATURE } from './shop.mjs';
-import { createFeatures, FEATURES, STRIPE_CHECKOUT } from './features.mjs';
+import { createFeatures, FEATURES, STRIPE_CHECKOUT, SUPPORTER_SUBSCRIPTION } from './features.mjs';
 import { createReleases } from './releases.mjs';
 import { createGrowth } from './growth.mjs';
 import { createGameActivity } from './game-activity.mjs';
@@ -444,7 +444,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     lookCyclesDue: db.prepare('SELECT id FROM users WHERE look_cycle_minutes IS NOT NULL AND look_cycle_next <= ? LIMIT 200'),
     profileSavesOldestFirst: db.prepare('SELECT id FROM profile_saves WHERE user_id = ? ORDER BY created_at, id'),
     avatarOf: db.prepare('SELECT image FROM avatars WHERE user_id = ?'),
-    profileOf: db.prepare('SELECT bio, banner_color, card_style, email, site_admin, app_tester, supporter, developer, badges, created_at FROM users WHERE id = ?'),
+    profileOf: db.prepare('SELECT id, bio, banner_color, card_style, email, site_admin, app_tester, supporter, developer, badges, created_at FROM users WHERE id = ?'),
     setBadges: db.prepare('UPDATE users SET badges = ? WHERE id = ?'),
     setCardStyle: db.prepare('UPDATE users SET card_style = ? WHERE id = ?'),
     setProfile: db.prepare('UPDATE users SET bio = ?, banner_color = ? WHERE id = ?'),
@@ -1232,6 +1232,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     isReviewer, ...shopOptions, launch: shopLaunch, countTesters: moderation.countTesters,
     // The beta testers' free cards (see shop.mjs) are behind a feature switch (`features`, made just below).
     stripeOn: user => features.on(user).includes(STRIPE_CHECKOUT),
+    supporterOn: user => features.on(user).includes(SUPPORTER_SUBSCRIPTION),
     betaOn: user => features.on(user).includes(BETA_FEATURE) });
   shop.routes(app, { auth, route, limiter, transaction });
 
@@ -2757,8 +2758,8 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     const row = q.profileOf.get(userId) ?? {};
     const bannerAt = q.bannerAt.get(userId)?.updated_at;
     const badges = shownBadges(row);
-    // A style they may no longer use (a trial that ended, a membership that ran out) shows as the plain card.
-    const cardStyle = row.card_style && shop.cardStyleAllowed({ ...row, id: userId }, row.card_style)
+    // A style they may no longer use after a trial or Supporter expires shows as the plain card.
+    const cardStyle = row.card_style && shop.cardStyleAllowed(row, row.card_style)
       && (!viewer || viewer.id === userId || shop.cardStyleVisibleTo(viewer, row.card_style, userId)) ? row.card_style : null;
     return { ...(row.bio && { bio: row.bio }), ...(row.banner_color != null && { bannerColor: row.banner_color }),
       ...(bannerAt && { banner: bannerAt.toString(36) }), ...(cardStyle && { cardStyle }),
@@ -2766,19 +2767,20 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
   }
   // Badges on the profile card: 'admin' for Destinova's admins (the owners and those they made admins; not a server's
   // admins) and 'tester' for the app's testers (everyone who joined during enrollment, and whoever an admin adds in
-  // Settings → Admins), 'supporter' for those an admin gave it and 'developer' for those an owner gave it (Settings →
-  // Admins; each is turned on when given). Each
-  // shows only once they turn it on (PUT /api/me/badges), and only while they still are one.
+  // Settings → Admins), 'supporter' for subscribers or those an admin gave it and 'developer' for those an owner
+  // gave it. Subscribing makes the badge available, leaving its visibility up to the subscriber.
   const heldBadges = row => [...(moderation.isAdmin(row) ? ['admin'] : []), ...(moderation.isDeveloper(row) ? ['developer'] : []),
     ...(moderation.isTester(row) ? ['tester'] : []),
-    ...(moderation.isSupporter(row) ? ['supporter'] : [])];
-  const shownBadges = row => {
+    ...(moderation.isSupporter(row) || shop.supporterUntil(row.id) ? ['supporter'] : [])];
+  const shownBadges = (row, held) => {
+    if (!row.badges) return [];
     const chosen = String(row.badges ?? '').split(',');
-    return heldBadges(row).filter(b => chosen.includes(b));
+    return (held ?? heldBadges(row)).filter(b => chosen.includes(b));
   };
   const badgesOf = userId => {
     const row = q.profileOf.get(userId) ?? {};
-    return { available: heldBadges(row), shown: shownBadges(row) };
+    const available = heldBadges(row);
+    return { available, shown: shownBadges(row, available) };
   };
   // Which of your badges show: { badges: ['admin', 'tester'] } (any you don't hold are left out).
   app.put('/api/me/badges', auth, limiter(120, 3600e3, req => req.user.id), route(req => {
@@ -3160,8 +3162,9 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     await Promise.all(rooms.map(room => liveKit.removeAll(voiceRoom(room.id))));
   }));
 
-  function checkInviteSize(group) {
-    if (q.memberCount.get(group.id).n < 100) fail(403, 'Custom link requests require 100 members.');
+  function checkInviteSize(group, requesterId) {
+    if (q.memberCount.get(group.id).n < 100 && !shop.supporterUntil(requesterId))
+      fail(403, 'Custom link requests require 100 members or an active Supporter subscription.');
   }
 
   function customCode(value) {
@@ -3182,7 +3185,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
 
   app.post('/api/groups/:groupId/invite-request', auth, route(req => {
     const group = allowedGroup(req, 'manage_server');
-    checkInviteSize(group);
+    checkInviteSize(group, req.user.id);
     const code = customCode(req.body?.code);
     if (q.pendingInvite.get(group.id)) fail(409, 'A custom link is already awaiting review.');
     if (q.codeTaken.get(code)) fail(409, 'That link is already taken.');
@@ -3206,7 +3209,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     if (!request) fail(404, 'That request is no longer pending.');
     const group = q.group.get(request.group_id);
     if (req.body?.approve === true) {
-      checkInviteSize(group);
+      checkInviteSize(group, request.user_id);
       if (!powers(group, request.user_id).perms.has('manage_server')) fail(409, 'The requester can no longer manage this server.');
       return setCustomInvite(group, req, request.code);
     }
@@ -6364,7 +6367,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
   legalRoutes(app, legal);
   // Public product information only. The account shop and payments keep their own access checks.
   app.get('/shop', (_req, res) => res.set('Cache-Control', 'no-store')
-    .send(shopPage(shop.catalog.view(), shop.catalog.now(), legal.email)));
+    .send(shopPage(shop.catalog.view(), shop.catalog.now(), legal.email, features.everyone(SUPPORTER_SUBSCRIPTION))));
 
   // ---------- Invite and friend links open the apps (Android App Links, iPhone Universal Links; see app-links.mjs) ----------
   // The Android build leaves its signing key's fingerprint next to the APK it publishes (downloads/, see build.yml).

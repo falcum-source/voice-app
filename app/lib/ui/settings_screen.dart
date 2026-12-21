@@ -1937,6 +1937,20 @@ class _ProfileState extends State<_Profile> {
 
   /// The badges you can show on your card (Destinova admin, app tester) and the ones you show; null while loading.
   ({List<String> available, List<String> shown})? badges;
+  late bool _hadSupporter;
+
+  // The shop can open on top of this page from the card customiser.
+  void _shopChanged() {
+    if (_owner.hasSupporter == _hadSupporter || _owner.api.token != _session) return;
+    _hadSupporter = _owner.hasSupporter;
+    _refreshBadges();
+  }
+
+  void _refreshBadges() {
+    _owner.api.myBadges().then((mine) {
+      if (mounted && _owner.api.token == _session) setState(() => badges = mine);
+    }, onError: (Object _) {});
+  }
 
   /// The bio and colour saves, one after another, so they reach the server in the order they were made.
   Future<void> _saves = Future.value();
@@ -1954,12 +1968,15 @@ class _ProfileState extends State<_Profile> {
     _started = true;
     _owner = AppScope.of(context);
     _session = _owner.api.token;
+    _hadSupporter = _owner.hasSupporter;
+    _owner.addListener(_shopChanged);
     bio.addListener(() => setState(() {}));
     _load();
   }
 
   @override
   void dispose() {
+    _owner.removeListener(_shopChanged);
     bio.dispose();
     super.dispose();
   }
@@ -1979,9 +1996,7 @@ class _ProfileState extends State<_Profile> {
       _savedColor = loaded.bannerColor;
       bio.text = loaded.bio;
       // The badges section only shows once this answers (a server from before badges has none to give).
-      state.api.myBadges().then((mine) {
-        if (mounted) setState(() => badges = mine);
-      }, onError: (Object _) {});
+      _refreshBadges();
     } catch (e) {
       if (mounted) setState(() => loadError = e.toString());
     }

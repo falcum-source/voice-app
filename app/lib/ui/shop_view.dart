@@ -1,6 +1,5 @@
 // The shop (Settings → Shop): profile card styles to buy one at a time or in bundles of 5, seasonal cards to claim for
-// free while their season lasts, and the membership (every paid style and 1440p streaming). New accounts get everything
-// for their first 7 days; the app's testers keep everything.
+// free while their season lasts, Supporter for cards and community perks, and Streamer for streaming extras.
 //
 // Hidden for now: the server only shows it to Destinova's admins (and the app review accounts). An admin picks whom
 // they see it as (themselves, a new account in its trial, one whose trial is over) to try how it all works. On the
@@ -12,11 +11,13 @@ import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../api.dart';
+import '../features.dart';
 import '../mobile_store.dart';
 import '../main.dart' show AppScope;
 import 'beta_cards_view.dart' show BetaCardsBanner;
 import 'card_styles.dart';
-import 'settings_screen.dart' show SettingsPage, SettingsSection;
+import 'profile_card.dart' show supporterBadgeColor;
+import 'settings_screen.dart' show AccountSettings, SettingsControl, SettingsPage, SettingsSection;
 import 'theme.dart';
 
 /// A price in euro cents as people read it: €0.99.
@@ -76,6 +77,7 @@ class _ShopScreenState extends State<ShopScreen> {
         for (final s in shop.styles) ?s.apple,
         for (final b in shop.bundles) ?b.apple,
         ?shop.membershipApple,
+        ?shop.supporterApple,
       };
       try {
         final found = await MobileStore.prices(ids);
@@ -105,9 +107,12 @@ class _ShopScreenState extends State<ShopScreen> {
   Future<void> _do(Future<ShopInfo?> Function() call, {String? done}) async {
     if (busy) return;
     final state = AppScope.of(context);
+    final session = state.api.token;
     setState(() => busy = true);
     try {
-      state.setShop(await call());
+      final result = await call();
+      if (state.api.token != session) return;
+      state.setShop(result);
       if (mounted && done != null) showMessage(context, done);
     } catch (e) {
       if (mounted) showError(context, e);
@@ -129,7 +134,16 @@ class _ShopScreenState extends State<ShopScreen> {
       final opened = await Navigator.push<bool>(context, MaterialPageRoute<bool>(
         builder: (_) => ShopCheckoutPage(
           shop: shop,
-          what: kind == 'membership' ? 'Membership' : what,
+          what: switch (kind) {
+            'membership' => 'Streamer',
+            'supporter' => 'Supporter',
+            _ => what,
+          },
+          perks: switch (kind) {
+            'membership' => shop.membershipPerks,
+            'supporter' => shop.supporterPerks,
+            _ => const [],
+          },
           styles: styles ?? [?item],
           price: price,
           prepare: (paypal) async {
@@ -159,6 +173,7 @@ class _ShopScreenState extends State<ShopScreen> {
         final current = state.shop;
         final received = switch (kind) {
           'membership' => current?.memberUntil != null,
+          'supporter' => current?.supporterUntil != null,
           'bundle' => current?.bundles.any((b) => b.id == item && b.owned) == true,
           _ => current?.styles.any((s) => s.id == item && s.state == 'owned') == true,
         };
@@ -222,6 +237,7 @@ class _ShopScreenState extends State<ShopScreen> {
         }
         final checkout = _desktopCheckout && (shop.stripe || shop.paypal);
         final unavailable = !_native(shop) && !checkout && !shop.test;
+        final supporter = shop.supporterUntil != null;
         final seasonal = shop.styles.where((s) => s.seasonName != null && s.state != 'gone').toList();
         final paid = shop.styles.where((s) => s.price != null).toList();
         return [
@@ -241,55 +257,14 @@ class _ShopScreenState extends State<ShopScreen> {
               trailing: TextButton(onPressed: busy ? null : () => state.loadShop(), child: const Text('Refresh')),
             ),
           if (shop.admin) _adminTools(shop),
-          SettingsSection('Membership', [
-            ListTile(
-              leading: const Icon(Icons.workspace_premium_rounded, color: Color(0xFFFFC857)),
-              title: Text(_native(shop) ? 'Monthly membership' : 'Membership · 30 days', style: const TextStyle(fontWeight: FontWeight.w600)),
-              subtitle: Text(shop.membershipPerks.join(' · ')),
-              trailing: shop.memberUntil != null
-                  ? Text(shop.memberUntil!.year >= 2100 ? 'No end' : 'Until ${_date(shop.memberUntil!)}', style: const TextStyle(color: mutedText))
-                  : FilledButton(
-                      onPressed: busy || unavailable || _missing(shop, shop.membershipApple)
-                          ? null
-                          : () => _buy(shop, 'a month of membership', shop.membershipPrice, 'membership',
-                              shop.membershipApple),
-                      child: Text('Join · ${_price(shop, shop.membershipApple, shop.membershipPrice)}'),
-                    ),
+          if (shop.supporterPrice != null)
+            ValueListenableBuilder(
+              valueListenable: Features.keys,
+              builder: (context, _, _) => supporter || Features.on('supporter-subscription')
+                  ? _plan(shop, unavailable, supporter: true)
+                  : const SizedBox.shrink(),
             ),
-            const Padding(
-              padding: EdgeInsets.fromLTRB(16, 0, 16, 12),
-              child: Text(
-                'Streams from the iPhone show “Powered by Destinova” for 12 seconds every 5 minutes, and so do replays '
-                'saved while streaming. A member’s don’t.',
-                style: TextStyle(color: mutedText, fontSize: 13),
-              ),
-            ),
-            // What Apple (and buyers) need to know about a subscription before buying it.
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-              child: Wrap(
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  Text(
-                    !_native(shop)
-                        ? 'One payment for 30 days. Does not renew automatically. '
-                        : 'Renews monthly until you cancel'
-                          '${MobileStore.play ? ' in Google Play' : ' in your Apple ID settings, at least 24 hours before renewal'}. ',
-                    style: const TextStyle(color: mutedText, fontSize: 12),
-                  ),
-                  _link('Terms of use', '/terms'),
-                  const Text(' · ', style: TextStyle(color: mutedText, fontSize: 12)),
-                  _link('Privacy policy', '/privacy'),
-                  if (_native(shop) && shop.memberUntil != null) ...[
-                    const Text(' · ', style: TextStyle(color: mutedText, fontSize: 12)),
-                    _link('Manage subscription', MobileStore.play
-                        ? 'https://play.google.com/store/account/subscriptions'
-                        : 'https://apps.apple.com/account/subscriptions'),
-                  ],
-                ],
-              ),
-            ),
-          ]),
+          _plan(shop, unavailable, supporter: false),
           // One section per season (the owner sets them in Settings → Admin → Cards).
           for (final season in {for (final s in seasonal) (s.seasonName, s.until)})
             SettingsSection(_seasonTitle(season.$1, season.$2), [
@@ -319,8 +294,8 @@ class _ShopScreenState extends State<ShopScreen> {
                     Row(
                       children: [
                         Expanded(child: Text(b.name, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15))),
-                        if (b.owned)
-                          const Text('Yours', style: TextStyle(color: mutedText))
+                        if (b.owned || supporter)
+                          Text(b.owned ? 'Yours' : 'Included', style: const TextStyle(color: mutedText))
                         else
                           FilledButton(
                             onPressed: busy || unavailable || _missing(shop, b.apple)
@@ -330,7 +305,7 @@ class _ShopScreenState extends State<ShopScreen> {
                           ),
                       ],
                     ),
-                    if (b.shopUntil != null && !b.owned)
+                    if (b.shopUntil != null && !b.owned && !supporter)
                       Text(
                         'In the shop until ${_date(b.shopUntil!)}',
                         style: const TextStyle(color: mutedText, fontSize: 12),
@@ -341,7 +316,7 @@ class _ShopScreenState extends State<ShopScreen> {
                 ),
               ),
           ]),
-          SettingsSection(_native(shop) ? 'Styles' : _stylesTitle(shop, paid), [
+          SettingsSection(_native(shop) || supporter ? 'Styles' : _stylesTitle(shop, paid), [
             Padding(
               padding: const EdgeInsets.all(14),
               child: Wrap(
@@ -351,8 +326,10 @@ class _ShopScreenState extends State<ShopScreen> {
                   for (final s in paid)
                     _item(
                       s.id,
-                      s.state == 'owned' ? 'Yours' : s.usable && !checkout && !_native(shop) ? 'Included' : _price(shop, s.apple, s.price!),
-                      s.state == 'owned' || busy || unavailable || _missing(shop, s.apple)
+                      s.state == 'owned' ? 'Yours'
+                          : supporter || (s.usable && !checkout && !_native(shop)) ? 'Included'
+                          : _price(shop, s.apple, s.price!),
+                      s.state == 'owned' || supporter || busy || unavailable || _missing(shop, s.apple)
                           ? null
                           : () => _buy(shop, cardStyleOf(s.id).name, s.price!, 'style', s.apple, item: s.id),
                       note: s.shopUntil != null && s.state != 'owned' ? 'Until ${_date(s.shopUntil!)}' : null,
@@ -373,6 +350,80 @@ class _ShopScreenState extends State<ShopScreen> {
     );
   }
 
+  Widget _plan(ShopInfo shop, bool unavailable, {required bool supporter}) {
+    final native = _native(shop);
+    final kind = supporter ? 'supporter' : 'membership';
+    final name = supporter ? 'Supporter' : 'Streamer';
+    final product = supporter ? shop.supporterApple : shop.membershipApple;
+    final price = supporter ? shop.supporterPrice! : shop.membershipPrice;
+    final until = supporter ? shop.supporterUntil : shop.memberUntil;
+    final perks = supporter ? shop.supporterPerks : shop.membershipPerks;
+    final what = '30 days of $name';
+    return SettingsSection(name, [
+      SettingsControl(
+        leading: supporter
+            ? const Icon(Icons.favorite_rounded, color: supporterBadgeColor)
+            : const Icon(Icons.workspace_premium_rounded, color: Color(0xFFFFC857)),
+        title: Text(
+          until != null ? '$name · active' : native ? '$name · monthly' : '$name · 30 days',
+          style: const TextStyle(fontWeight: FontWeight.w600),
+        ),
+        subtitle: Text(perks.join('\n')),
+        control: (_) => until != null
+            ? Text(until.year >= 2100 ? 'No end' : 'Until ${_date(until)}', style: const TextStyle(color: mutedText))
+            : FilledButton(
+                onPressed: busy || unavailable || _missing(shop, product) || _pending == what
+                    ? null
+                    : () => _buy(shop, what, price, kind, product),
+                child: Text('${native ? 'Subscribe' : 'Join'} · ${_price(shop, product, price)}'),
+              ),
+      ),
+      if (supporter && until != null)
+        ListTile(
+          leading: const Icon(Icons.badge_outlined),
+          title: const Text('Profile card and badges'),
+          subtitle: const Text('Choose a card and turn on your Supporter badge.'),
+          trailing: const Icon(Icons.chevron_right_rounded),
+          onTap: () => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const AccountSettings())),
+        ),
+      if (!supporter)
+        const Padding(
+          padding: EdgeInsets.fromLTRB(16, 0, 16, 12),
+          child: Text(
+            'Without Streamer, iPhone streams show the watermark for 12 seconds every 5 minutes. '
+            'Replays saved during those streams show it too.',
+            style: TextStyle(color: mutedText, fontSize: 13),
+          ),
+        ),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+        child: Wrap(
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(
+              until != null
+                  ? 'Phone subscriptions renew monthly until cancelled in the store. Web and Windows purchases do not renew. '
+                  : !native
+                      ? 'One payment for 30 days. Does not renew automatically. '
+                      : 'Renews monthly until you cancel'
+                        '${MobileStore.play ? ' in Google Play' : ' in your Apple ID settings, at least 24 hours before renewal'}. ',
+              style: const TextStyle(color: mutedText, fontSize: 12),
+            ),
+            _link('Terms of use', '/terms'),
+            const Text(' · ', style: TextStyle(color: mutedText, fontSize: 12)),
+            _link('Privacy policy', '/privacy'),
+            if (native && until != null) ...[
+              const Text(' · ', style: TextStyle(color: mutedText, fontSize: 12)),
+              _link('Manage subscription', MobileStore.play
+                  ? 'https://play.google.com/store/account/subscriptions'
+                  : 'https://apps.apple.com/account/subscriptions'),
+            ],
+          ],
+        ),
+      ),
+    ]);
+  }
+
   Widget _status(ShopInfo shop) {
     final (icon, title, line) = switch (shop.status) {
       'trial' => (
@@ -380,23 +431,35 @@ class _ShopScreenState extends State<ShopScreen> {
         'Free trial: ${_left(shop.trialUntil!)} left',
         'Every style and 1440p streaming are yours until ${_date(shop.trialUntil!)}. Keep what you like after.',
       ),
+      'supporter' => (
+        Icons.favorite_rounded,
+        'You’re a Supporter',
+        'Use every shop card until ${_date(shop.supporterUntil!)}. Cards you buy or claim stay yours.',
+      ),
+      'member' when shop.supporterUntil != null => (
+        Icons.favorite_rounded,
+        'Supporter and Streamer are active',
+        'Shop cards ${_until(shop.supporterUntil!)}. Streaming extras ${_until(shop.memberUntil!)}.',
+      ),
       'member' => (
         Icons.workspace_premium_rounded,
-        'You\'re a member',
-        'Every paid style, 1440p streaming and no “Powered by Destinova”, ${_until(shop.memberUntil!)}.',
+        'Streamer is active',
+        '1440p streaming and watermark-free streams and replays ${_until(shop.memberUntil!)}.',
       ),
       'basic' => (
         Icons.lock_outline_rounded,
         'Your free trial is over',
-        'Buy a style or bundle, or become a member for every paid style and 1440p.',
+        'Buy a card or bundle to keep it, or choose a plan below.',
       ),
       _ => (
         Icons.verified_rounded,
-        'Everything is yours',
-        'As one of Destinova\'s testers you keep every style from before the shop opened, and 1440p streaming.',
+        shop.admin ? 'Admin access' : 'Tester access',
+        shop.admin
+            ? 'You can use all card styles and stream at 1440p.'
+            : 'You keep the card styles from the shop launch and 1440p streaming.',
       ),
     };
-    return SettingsSection('Your styles', [
+    return SettingsSection('Your shop access', [
       ListTile(
         leading: Icon(icon, color: accent),
         title: Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
@@ -421,7 +484,7 @@ class _ShopScreenState extends State<ShopScreen> {
 
   Widget _adminTools(ShopInfo shop) {
     final api = AppScope.of(context).api;
-    return SettingsSection('Admin · only you see the shop for now', [
+    return SettingsSection('Admin · shop preview', [
       Padding(
         padding: const EdgeInsets.all(14),
         child: Column(
@@ -449,15 +512,20 @@ class _ShopScreenState extends State<ShopScreen> {
                     onPressed: busy ? null : () => _do(api.testResetShop, done: 'Test purchases and claims forgotten.'),
                     child: const Text('Forget my test purchases'),
                   ),
-                  if (shop.memberUntil != null)
+                  if (shop.supporterUntil != null)
                     OutlinedButton(
-                      onPressed: busy ? null : () => _do(api.testEndMembership, done: 'Membership ended.'),
-                      child: const Text('End membership now'),
+                      onPressed: busy ? null : () => _do(api.testEndSupporter, done: 'Test Supporter ended.'),
+                      child: const Text('End test Supporter'),
+                    ),
+                  if (shop.memberUntil != null && shop.memberUntil!.year < 2100)
+                    OutlinedButton(
+                      onPressed: busy ? null : () => _do(api.testEndMembership, done: 'Test Streamer ended.'),
+                      child: const Text('End test Streamer'),
                     ),
                 ],
               ),
               const SizedBox(height: 6),
-              const Text('Test site: buying is pretend, nothing is paid.', style: TextStyle(color: mutedText, fontSize: 12)),
+              const Text('Test purchases and resets leave real purchases and gifts unchanged.', style: TextStyle(color: mutedText, fontSize: 12)),
             ],
           ],
         ),
@@ -533,6 +601,7 @@ class ShopCheckoutPage extends StatefulWidget {
     super.key,
     required this.shop,
     required this.what,
+    required this.perks,
     required this.styles,
     required this.price,
     required this.prepare,
@@ -541,6 +610,7 @@ class ShopCheckoutPage extends StatefulWidget {
 
   final ShopInfo shop;
   final String what;
+  final List<String> perks;
   final List<String> styles;
   final int price;
   final Future<Uri> Function(bool paypal) prepare;
@@ -673,7 +743,7 @@ class _ShopCheckoutPageState extends State<ShopCheckoutPage> {
           ),
           const SizedBox(height: 18),
           if (styles.isEmpty)
-            for (final perk in widget.shop.membershipPerks)
+            for (final perk in widget.perks)
               Padding(
                 padding: const EdgeInsets.only(bottom: 8),
                 child: Row(

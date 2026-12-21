@@ -89,11 +89,12 @@ export function playBilling({ db, play, now, fail, q, itemFor, isAdmin, testMode
       fail(403, 'This Google Play purchase cannot be used here.');
     const line = recurring ? data.lineItems?.[0] : data.productLineItem?.[0];
     const what = itemFor(line?.productId);
-    if (!what || recurring !== (what.kind === 'membership')) fail(400, 'Unknown Play product.');
+    if (!what || recurring !== (what.kind === 'membership' || what.kind === 'supporter')) fail(400, 'Unknown Play product.');
     const source = sandbox ? 'google-test' : 'google';
     const ref = digest(token);
     const before = q.byRef.get(source, ref);
     if (before && before.user_id !== id) fail(403, 'Wrong account.');
+    if (before?.kind && before.kind !== what.kind) fail(400, 'Google Play product changed.');
     const until = recurring ? Date.parse(line.expiryTime) : null;
     const state = recurring ? data.subscriptionState : data.purchaseStateContext?.purchaseState;
     const active = recurring ? ['SUBSCRIPTION_STATE_ACTIVE', 'SUBSCRIPTION_STATE_IN_GRACE_PERIOD',

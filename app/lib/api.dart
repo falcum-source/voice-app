@@ -3145,7 +3145,7 @@ class Api {
     return url;
   }
 
-  /// A pretend purchase (test site only): [kind] 'style', 'bundle' or 'membership'.
+  /// A pretend purchase (test site only): [kind] 'style', 'bundle', 'supporter' or 'membership'.
   Future<ShopInfo?> testBuy(String kind, [String? item]) async =>
       ShopInfo.maybe(await _send('POST', '/api/shop/test-buy', {'kind': kind, 'item': ?item}));
 
@@ -3156,8 +3156,9 @@ class Api {
     return result;
   }
 
-  /// Test site: ends your test membership now.
+  /// Test site: end either simulated plan independently.
   Future<ShopInfo?> testEndMembership() async => ShopInfo.maybe(await _send('POST', '/api/shop/test-end-membership'));
+  Future<ShopInfo?> testEndSupporter() async => ShopInfo.maybe(await _send('POST', '/api/shop/test-end-supporter'));
 
   /// Test site: forgets your test purchases and claims.
   Future<ShopInfo?> testResetShop() async => ShopInfo.maybe(await _send('POST', '/api/shop/test-reset'));
@@ -4918,7 +4919,7 @@ class RemovedPicture {
 }
 
 /// A style in the shop: 'free', 'owned', 'for-sale', a seasonal card's 'claimable', 'claimed' or 'gone' (its season is
-/// over), and whether you may use it now ([usable]: a trial or a membership opens paid ones too).
+/// over), and whether you may use it now ([usable]: a trial or Supporter opens shop cards too).
 class ShopStyle {
   const ShopStyle({
     required this.id,
@@ -4981,7 +4982,7 @@ class ShopBundle {
 }
 
 /// The shop as it stands for you (GET /api/shop). [status]: 'open' (nothing is held back: a tester), 'trial', 'member'
-/// or 'basic'.
+/// 'supporter' or 'basic'.
 class ShopInfo {
   const ShopInfo({
     required this.test,
@@ -4995,6 +4996,10 @@ class ShopInfo {
     required this.status,
     required this.trialUntil,
     required this.memberUntil,
+    this.supporterUntil,
+    this.supporterPrice,
+    this.supporterApple,
+    this.supporterPerks = const [],
     required this.stream1440,
     this.noWatermark = false,
     required this.styles,
@@ -5016,6 +5021,10 @@ class ShopInfo {
   final String status;
   final DateTime? trialUntil;
   final DateTime? memberUntil;
+  final DateTime? supporterUntil;
+  final int? supporterPrice;
+  final String? supporterApple;
+  final List<String> supporterPerks;
   final bool stream1440;
   final bool noWatermark; // a member: no "Powered by Destinova" on what they stream and record
   final List<ShopStyle> styles;
@@ -5029,6 +5038,7 @@ class ShopInfo {
   factory ShopInfo.fromJson(Map<String, dynamic> j) {
     DateTime? at(Object? v) => v is num ? DateTime.fromMillisecondsSinceEpoch(v.toInt()) : null;
     final membership = j['membership'] as Map<String, dynamic>? ?? const {};
+    final supporter = j['supporter'] as Map<String, dynamic>? ?? const {};
     return ShopInfo(
       test: j['test'] == true,
       playAccount: j['playAccount'] as String?,
@@ -5041,6 +5051,10 @@ class ShopInfo {
       status: j['status'] as String? ?? 'open',
       trialUntil: at(j['trialUntil']),
       memberUntil: at(j['memberUntil']),
+      supporterUntil: at(j['supporterUntil']),
+      supporterPrice: (supporter['price'] as num?)?.toInt(),
+      supporterApple: supporter['apple'] as String?,
+      supporterPerks: [for (final p in (supporter['perks'] as List?) ?? const []) p as String],
       stream1440: j['stream1440'] != false,
       noWatermark: j['noWatermark'] == true,
       styles: [for (final s in (j['styles'] as List?) ?? const []) ShopStyle.fromJson(s as Map<String, dynamic>)],
@@ -5205,7 +5219,7 @@ class Profile {
   final List<AppSeen>? apps;
 
   /// The badges they chose to show: 'admin' (one of Destinova's admins), 'developer' (given by an owner), 'tester'
-  /// (one of the app's testers) and 'supporter' (given by an admin).
+  /// (one of the app's testers) and 'supporter' (subscribed or given by an admin).
   final List<String> badges;
   final DateTime joinedAt;
 

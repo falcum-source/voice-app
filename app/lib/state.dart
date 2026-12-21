@@ -614,6 +614,21 @@ class AppState extends ChangeNotifier {
   /// Destinova's admins for now, and then nothing is held back (every style, 1440p).
   ShopInfo? shop;
 
+  // Subscribers can request links even if the shop closes. The server rechecks at submission and approval.
+  DateTime? _supporterUntil;
+  Timer? _supporterRefresh;
+  bool get hasSupporter => _supporterUntil?.isAfter(DateTime.now()) == true;
+
+  void _updateSupporter(DateTime? until) {
+    _supporterUntil = until;
+    _supporterRefresh?.cancel();
+    if (until == null || !hasSupporter) return;
+    // Browser timers cannot handle a whole month in one go.
+    final remaining = until.difference(DateTime.now());
+    const limit = Duration(days: 20);
+    _supporterRefresh = Timer(remaining > limit ? limit : remaining + const Duration(seconds: 1), loadShop);
+  }
+
   /// A member (bought or given by an admin): no "Powered by Destinova" on what they stream and record (stream_out.dart).
   bool noWatermark = false;
 
@@ -625,7 +640,7 @@ class AppState extends ChangeNotifier {
     final session = api.token;
     try {
       final json = await api.shopJson();
-      if (session != api.token) return;
+      if (session != api.token || _disposed) return;
       _takeShop(json);
     } catch (_) {
       return;
@@ -648,6 +663,8 @@ class AppState extends ChangeNotifier {
   /// Puts in GET /api/shop's answer (or one like it).
   void _takeShop(Map<String, dynamic> json) {
     shop = ShopInfo.maybe(json);
+    final until = json['supporterUntil'];
+    _updateSupporter(until is num ? DateTime.fromMillisecondsSinceEpoch(until.toInt()) : null);
     noWatermark = json['noWatermark'] == true;
     CardAccess.take(json['cards']);
     BetaClaims.take(json['beta']);
@@ -690,6 +707,7 @@ class AppState extends ChangeNotifier {
   /// Puts in what the shop says now (after a claim, a purchase...).
   void setShop(ShopInfo? info) {
     shop = info;
+    _updateSupporter(info?.supporterUntil);
     if (info != null) noWatermark = info.noWatermark;
     notifyListeners();
   }
@@ -1395,6 +1413,7 @@ class AppState extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _supporterRefresh?.cancel();
     activityWatch.dispose();
     _storyExpiry?.cancel();
     _screenAdminRequest++;
@@ -1584,6 +1603,7 @@ class AppState extends ChangeNotifier {
     _cardsSent = null;
     voice.setScreenAdmin(admin);
     shop = null;
+    _updateSupporter(null);
     noWatermark = false;
     _stopPolls();
     dms = [];

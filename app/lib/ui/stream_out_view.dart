@@ -59,7 +59,7 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
     super.initState();
     unawaited(out.load().then((_) => _fill()));
     if (isIOS) unawaited(out.refreshExport());
-    // Whether you're a member now (an admin may have given you a membership since you signed in).
+    // Check whether an admin has given you Streamer since sign-in.
     if (isIOS) {
       WidgetsBinding.instance.addPostFrameCallback((_) async {
         if (!mounted) return;
@@ -293,7 +293,7 @@ class _StreamOutScreenState extends State<StreamOutScreen> {
                   ? 'Replay only recordings don’t show “Powered by Destinova”.'
                   : 'Your stream shows “Powered by Destinova” for 12 seconds every 5 minutes. Replays and recordings made '
                     'while streaming show it too: they’re saved from the stream’s own video, so the phone doesn’t '
-                    'have to encode twice. Replay only recordings never show it, and the membership takes it away '
+                    'have to encode twice. Replay only recordings never show it, and Streamer takes it away '
                     'everywhere.'),
             if (enabled && !isIOS) const Text('Videos are saved in your Gallery, in Movies/Destinova.'),
           ]),

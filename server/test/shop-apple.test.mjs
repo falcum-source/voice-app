@@ -105,6 +105,20 @@ test('purchases from the iPhone, a renewal, a refund, and a purchase made for an
   await notice(member({ transactionId: '3002', revocationDate: Date.now() }));
   shop = (await call('GET', '/api/shop', t)).body;
   assert.equal(shop.status, 'basic');
+  // Supporter renews independently. Old notices and restored refunded receipts cannot undo the latest payment.
+  const supporter = over => member({ productId: 'supporter_monthly', transactionId: '5001', originalTransactionId: '5000', ...over });
+  const subscribe = async over => (await call('POST', '/api/shop/apple', t, { transactions: [jws(supporter(over))] })).body;
+  assert.equal((await subscribe({ expiresDate: null })).recorded, false);
+  assert.equal((await subscribe()).supporterUntil, month);
+  const renewal = { transactionId: '5002', expiresDate: month + 30 * 864e5 };
+  await notice(supporter(renewal));
+  await notice(supporter({ revocationDate: Date.now() }));
+  shop = (await call('GET', '/api/shop', t)).body;
+  assert.equal(shop.supporterUntil, renewal.expiresDate);
+  assert.equal(shop.memberUntil, null);
+  assert.equal(shop.noWatermark, false);
+  await notice(supporter({ ...renewal, revocationDate: Date.now() }));
+  assert.equal((await subscribe(renewal)).supporterUntil, null);
   // A refunded style goes too.
   await notice(tx({ revocationDate: Date.now() }));
   shop = (await call('GET', '/api/shop', t)).body;

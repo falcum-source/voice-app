@@ -8,9 +8,9 @@ section + section { border-top: 1px solid var(--line); }
 .card strong { margin-left: auto; color: var(--accent); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .swatch { flex: 0 0 48px; height: 34px; border-radius: 8px; border: 1px solid #ffffff40;
           background: linear-gradient(130deg, var(--colors)); }
-#membership .card { background: linear-gradient(115deg, #c9f5690e, transparent), var(--panel); }
-#membership ul { padding-left: 20px; margin-bottom: 0; }
-#membership li::marker, #refunds a { color: var(--accent); }
+.plan .card { background: linear-gradient(115deg, #c9f5690e, transparent), var(--panel); }
+.plan ul { padding-left: 20px; margin-bottom: 0; }
+.plan li::marker, #refunds a { color: var(--accent); }
 #refunds p { max-width: 76ch; color: var(--muted); }
 @media (max-width: 374px) {
   header nav a.link[href="/features"] { display: none; }
