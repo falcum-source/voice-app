@@ -24,6 +24,7 @@ import 'package:pasteboard/pasteboard.dart';
 import 'package:permission_handler/permission_handler.dart' show Permission, PermissionActions, PermissionStatusGetters;
 import 'package:url_launcher/url_launcher.dart';
 
+import '../l10n/language.dart';
 import '../desktop.dart';
 import '../api.dart';
 import '../markdown.dart';
@@ -380,12 +381,12 @@ class _ChatActions extends StatelessWidget {
     listenable: Listenable.merge([state, state.voice]),
     builder: (context, _) {
       final pins = IconButton(
-        tooltip: 'Pinned messages',
+        tooltip: context.l10n.pinnedMessages,
         icon: const Icon(Icons.push_pin_outlined),
         onPressed: () => showPins(context, state, chat),
       );
       final search = IconButton(
-        tooltip: 'Search messages',
+        tooltip: context.l10n.searchMessages,
         icon: const Icon(Icons.search),
         onPressed: () => showMessageSearch(context, state, chat),
       );
@@ -399,7 +400,7 @@ class _ChatActions extends StatelessWidget {
           children: [
             primary,
             PopupMenuButton<VoidCallback>(
-              tooltip: 'More chat options',
+              tooltip: context.l10n.moreChat,
               icon: const Icon(Icons.more_vert),
               onSelected: (action) {
                 if (context.mounted) action();
@@ -526,7 +527,7 @@ class _PinsDialogState extends State<_PinsDialog> {
   Widget build(BuildContext context) {
     final list = pins;
     return AlertDialog(
-      title: const Row(children: [Icon(Icons.push_pin_outlined), SizedBox(width: 8), Text('Pinned messages')]),
+      title: Row(children: [const Icon(Icons.push_pin_outlined), const SizedBox(width: 8), Text(context.l10n.pinnedMessages)]),
       content: SizedBox(
         width: 440,
         child: error != null
@@ -560,7 +561,7 @@ class _PinsDialogState extends State<_PinsDialog> {
                       overflow: TextOverflow.ellipsis,
                     ),
                     trailing: _canUnpin
-                        ? IconButton(tooltip: 'Unpin', icon: const Icon(Icons.close, size: 18), onPressed: () => _unpin(m))
+                        ? IconButton(tooltip: context.l10n.unpin, icon: const Icon(Icons.close, size: 18), onPressed: () => _unpin(m))
                         : null,
                   );
                 },
@@ -2710,14 +2711,14 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                 ),
               action(
                 Icons.undo_rounded,
-                'Reply',
+                context.l10n.reply,
                 count == 1 && !_pickBusy ? _replyPicked : null,
                 why: count == 1 ? null : 'A reply answers one message',
               ),
-              action(Icons.redo_rounded, 'Forward', _pickBusy ? null : () => unawaited(_forwardPicked())),
+              action(Icons.redo_rounded, context.l10n.forward, _pickBusy ? null : () => unawaited(_forwardPicked())),
               action(
                 Icons.delete_outline_rounded,
-                'Delete',
+                context.l10n.delete,
                 _pickBusy ? null : () => unawaited(_deletePicked()),
                 color: danger,
               ),
@@ -2875,16 +2876,17 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     }
   }
 
-  /// Translates [message] into this device's language and shows it under the message (see translate.dart).
+  /// Translates [message] into the selected language (by default the device language) and shows it under the message (see translate.dart).
   Future<void> _translate(ChatMessage message) async {
     final id = message.id, text = message.text;
     chat.translations.value = {...chat.translations.value, id: (text, null)};
     try {
-      final translation = await chat.api.translate(text, translateTarget());
+      final target = AppLanguage.instance.value?.languageCode ?? translateTarget();
+      final translation = await chat.api.translate(text, target);
       if (chat.translations.value[id]?.$1 != text) return; // hidden, or edited, meanwhile
       if (translation.same) {
         chat.translations.value = {...chat.translations.value}..remove(id);
-        if (mounted) showMessage(context, 'It’s already in ${languageName(translateTarget())}.');
+        if (mounted) showMessage(context, context.l10n.alreadyIn(languageName(target)));
         return;
       }
       chat.translations.value = {...chat.translations.value, id: (text, translation)};
@@ -3017,7 +3019,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       context,
       title: 'Delete this message?',
       message: '“${message.text}” goes away for everyone in #${chat.channelName}.',
-      action: 'Delete',
+      action: context.l10n.delete,
     );
     if (!ok || !_stillHere(source)) return;
     try {
@@ -4092,8 +4094,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           ),
           child: Text(
             editing != null && !editing!.failed
-                ? (input.text.trim().isEmpty && editing!.attachmentPreview.isEmpty ? 'Delete' : 'Save')
-                : (wait > Duration.zero ? _waitLabel(wait) : 'Send'),
+                ? (input.text.trim().isEmpty && editing!.attachmentPreview.isEmpty ? context.l10n.delete : context.l10n.save)
+                : (wait > Duration.zero ? _waitLabel(wait) : context.l10n.send),
           ),
         ),
       ),
@@ -4335,8 +4337,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                               tooltip: compact
                                   ? 'Pictures, files, emojis and GIFs'
                                   : chat.isServer
-                                  ? 'Send pictures, videos, files or a poll'
-                                  : 'Send pictures, videos or files',
+                                  ? context.l10n.attachPoll
+                                  : context.l10n.attach,
                               onPressed: (editing == null || compact) && !preparing && !_savingEdit
                                   ? () => unawaited(_attachMenu(button, compact: compact))
                                   : null,
@@ -4376,11 +4378,11 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                                   hintMaxLines: 1,
                                   hintText:
                                       _mutedHint ??
-                                      'Message ${switch (chat.kind) {
+                                      context.l10n.messageTo('${switch (chat.kind) {
                                         'dm' => '@',
                                         'group' => '',
                                         _ => '#',
-                                      }}${chat.channelName}',
+                                      }}${chat.channelName}'),
                                   filled: true,
                                   fillColor: surfaceColor,
                                   contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
@@ -4413,7 +4415,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                                 if (_touchDevice)
                                   _RoundButton(
                                     icon: _panel == null ? Icons.sentiment_satisfied_alt_outlined : Icons.keyboard_outlined,
-                                    tooltip: _panel == null ? 'Emojis and GIFs' : 'Keyboard',
+                                    tooltip: _panel == null ? context.l10n.emojiGif : context.l10n.keyboard,
                                     onPressed: _panel == null ? () => _openPanel('emoji') : _backToKeyboard,
                                   )
                                 else
@@ -4532,9 +4534,9 @@ class _NewMessagesLine extends StatelessWidget {
     child: Row(
       children: [
         Expanded(child: Container(height: 1, color: danger.withValues(alpha: .7))),
-        const Padding(
-          padding: EdgeInsets.symmetric(horizontal: 8),
-          child: Text('New messages', style: TextStyle(fontSize: 12, color: danger, fontWeight: FontWeight.w700)),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          child: Text(context.l10n.newMessages, style: const TextStyle(fontSize: 12, color: danger, fontWeight: FontWeight.w700)),
         ),
         Expanded(child: Container(height: 1, color: danger.withValues(alpha: .7))),
       ],
@@ -4880,7 +4882,7 @@ class _Notice extends StatelessWidget {
           if (onReply != null) ...[
             const SizedBox(width: 4),
             IconButton(
-              tooltip: 'Reply',
+              tooltip: context.l10n.reply,
               onPressed: onReply,
               icon: const Icon(Icons.reply_rounded, size: 18),
               color: mutedText,
@@ -5537,14 +5539,14 @@ class _MessageRowState extends State<_MessageRow> {
                 if (!m.deleted)
                   _ToolButton(
                     Icons.sentiment_satisfied_outlined,
-                    'React',
+                    context.l10n.react,
                     () => widget.onHold(m, bubbleKey, reactOnly: true),
                   ),
-                if (widget.onEdit != null) _ToolButton(Icons.edit_outlined, 'Edit', widget.onEdit!),
-                if (!m.deleted) _ToolButton(Icons.undo_rounded, 'Reply', widget.onReply),
-                if (!m.deleted) _ToolButton(Icons.redo_rounded, 'Forward', widget.onForward),
-                _ToolButton(Icons.delete_outline_rounded, 'Delete', widget.onDelete),
-                if (!m.mine && !m.deleted && m.kind == null) _ToolButton(Icons.flag_outlined, 'Report', widget.onReport),
+                if (widget.onEdit != null) _ToolButton(Icons.edit_outlined, context.l10n.edit, widget.onEdit!),
+                if (!m.deleted) _ToolButton(Icons.undo_rounded, context.l10n.reply, widget.onReply),
+                if (!m.deleted) _ToolButton(Icons.redo_rounded, context.l10n.forward, widget.onForward),
+                _ToolButton(Icons.delete_outline_rounded, context.l10n.delete, widget.onDelete),
+                if (!m.mine && !m.deleted && m.kind == null) _ToolButton(Icons.flag_outlined, context.l10n.report, widget.onReport),
               ],
             ),
           ),
@@ -5823,7 +5825,7 @@ class _MessageRowState extends State<_MessageRow> {
               ),
             ListTile(
               leading: const Icon(Icons.delete_outline, color: danger),
-              title: const Text('Delete', style: TextStyle(color: danger)),
+              title: Text(context.l10n.delete, style: const TextStyle(color: danger)),
               onTap: () => Navigator.pop(context, 'discard'),
             ),
           ],
@@ -5908,7 +5910,7 @@ class _TranslationNote extends StatelessWidget {
                 const SizedBox(width: 5),
                 Flexible(
                   child: Text(
-                    t == null ? 'Translating…' : 'Translated from ${languageName(t.from)}',
+                    t == null ? context.l10n.translating : context.l10n.translatedFrom(languageName(t.from)),
                     overflow: TextOverflow.ellipsis,
                     style: small,
                   ),
@@ -5993,8 +5995,8 @@ class _Bubble extends StatelessWidget {
           borderRadius: const BorderRadius.all(r),
           border: Border.all(color: Colors.white24),
         ),
-        child: const Text(
-          'Message deleted',
+        child: Text(
+          context.l10n.messageDeleted,
           style: TextStyle(color: mutedText, fontStyle: FontStyle.italic),
         ),
       );
@@ -6349,7 +6351,7 @@ class _ReplyQuote extends StatelessWidget {
     const ink = Colors.white;
     final chat = this.chat;
     final id = reply.id;
-    final quote = _quote(ink);
+    final quote = _quote(context, ink);
     if (chat == null || id == null || reply.deleted) return quote;
     return MouseRegion(
       cursor: SystemMouseCursors.click,
@@ -6361,7 +6363,7 @@ class _ReplyQuote extends StatelessWidget {
     );
   }
 
-  Widget _quote(Color ink) {
+  Widget _quote(BuildContext context, Color ink) {
     return Container(
       margin: const EdgeInsets.only(bottom: 6),
       padding: const EdgeInsets.fromLTRB(8, 4, 8, 4),
@@ -6375,7 +6377,7 @@ class _ReplyQuote extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           MemberName(
-            reply.username == null ? 'Reply' : (reply.mine ? 'You' : reply.username!),
+            reply.username == null ? context.l10n.reply : (reply.mine ? context.l10n.you : reply.username!),
             fontOf: reply.username,
             group: group,
             userId: group?.memberByUsername(reply.username)?.id ?? '',
@@ -6385,7 +6387,7 @@ class _ReplyQuote extends StatelessWidget {
           Text.rich(
             TextSpan(
               children: reply.deleted
-                  ? [const TextSpan(text: 'Message deleted')]
+                  ? [TextSpan(text: context.l10n.messageDeleted)]
                   : withCustomEmojis(plainMarkdown(reply.text, keepEmojis: true), group, 16),
             ),
             maxLines: 2,
@@ -6900,28 +6902,46 @@ final _emojiPattern = RegExp(
 List<String> emojisIn(String text) => [for (final m in _emojiPattern.allMatches(text)) m[0]!];
 
 enum _HoldAction {
-  reply('Reply', Icons.undo_rounded),
-  forward('Forward', Icons.redo_rounded),
-  select('Select', Icons.check_circle_outline_rounded),
-  copy('Copy', Icons.copy_rounded),
-  copyLink('Copy link', Icons.link_rounded),
-  translate('Translate', Icons.translate_rounded),
-  hideTranslation('Show original', Icons.translate_rounded),
-  copyGif('Copy GIF', Icons.gif_box_outlined),
-  copyPicture('Copy image', Icons.image_outlined),
-  saveMedia('Download', Icons.download_rounded),
-  favouriteGif('Favourite GIF', Icons.star_border_rounded),
-  gifEmoji('Add as emoji', Icons.add_reaction_outlined),
-  pin('Pin', Icons.push_pin_outlined),
-  markUnread('Mark unread', Icons.mark_chat_unread_outlined),
-  unpin('Unpin', Icons.push_pin),
-  edit('Edit', Icons.edit_outlined),
-  delete('Delete', Icons.delete_outline),
-  report('Report', Icons.flag_outlined);
+  reply(Icons.undo_rounded),
+  forward(Icons.redo_rounded),
+  select(Icons.check_circle_outline_rounded),
+  copy(Icons.copy_rounded),
+  copyLink(Icons.link_rounded),
+  translate(Icons.translate_rounded),
+  hideTranslation(Icons.translate_rounded),
+  copyGif(Icons.gif_box_outlined),
+  copyPicture(Icons.image_outlined),
+  saveMedia(Icons.download_rounded),
+  favouriteGif(Icons.star_border_rounded),
+  gifEmoji(Icons.add_reaction_outlined),
+  pin(Icons.push_pin_outlined),
+  markUnread(Icons.mark_chat_unread_outlined),
+  unpin(Icons.push_pin),
+  edit(Icons.edit_outlined),
+  delete(Icons.delete_outline),
+  report(Icons.flag_outlined);
 
-  const _HoldAction(this._label, this.icon);
-  final String _label;
-  String get label => this == saveMedia ? saveMediaLabel : _label;
+  const _HoldAction(this.icon);
+  String label(AppLocalizations strings) => switch (this) {
+    _HoldAction.reply => strings.reply,
+    _HoldAction.forward => strings.forward,
+    _HoldAction.select => strings.select,
+    _HoldAction.copy => strings.copy,
+    _HoldAction.copyLink => strings.copyLink,
+    _HoldAction.translate => strings.translate,
+    _HoldAction.hideTranslation => strings.showOriginal,
+    _HoldAction.copyGif => strings.copyGif,
+    _HoldAction.copyPicture => strings.copyImage,
+    _HoldAction.saveMedia => savesToPhotos ? strings.save : strings.download,
+    _HoldAction.favouriteGif => strings.favoriteGif,
+    _HoldAction.gifEmoji => strings.asEmoji,
+    _HoldAction.pin => strings.pin,
+    _HoldAction.markUnread => strings.markUnread,
+    _HoldAction.unpin => strings.unpin,
+    _HoldAction.edit => strings.edit,
+    _HoldAction.delete => strings.delete,
+    _HoldAction.report => strings.report,
+  };
   final IconData icon;
 }
 
@@ -7144,7 +7164,7 @@ class _HoldLayer extends StatelessWidget {
                                   children: [
                                     Expanded(
                                       child: Text(
-                                        a.label,
+                                        a.label(context.l10n),
                                         style: TextStyle(
                                           fontSize: 15.5,
                                           color: a == _HoldAction.delete || a == _HoldAction.report

@@ -12,6 +12,12 @@ If another push starts a newer build, stop checking immediately. Leave the new r
 
 Codex implements, reviews and tests requested changes, reconciles current main, pushes finished changes promptly to main and verifies its own automatic checks and test deployment only while its build is current. Stop there. Report the exact commit, automatic run and any failures or missing coverage. Codex must not manually initiate builds, dispatch workflows, rerun jobs, upload builds, publish releases or deploy to live. Existing production runs may be monitored read-only for feature inclusion and regressions when the owner asks. Do not retry or intervene. Claude handles future live builds at the owner's request. This Codex-only rule takes precedence over the release and manual dispatch instructions below for Codex. It does not restrict Claude or disable automatic main builds.
 
+## Translate every new or changed feature
+
+- Include all user-facing text for each feature or fix in the same change in English, Brazilian Portuguese, Turkish, French, Dutch, German, Spanish and Italian. This includes errors, empty states, tooltips, accessibility labels, dialogs and platform-specific paths. Check every surface touched, including messages assembled outside widgets. Keep user content, identifiers, protocol values and device names unchanged.
+- For Flutter, add matching keys to all eight `app/lib/l10n/app_*.arb` catalogs (`pt` is Brazilian Portuguese). Use `context.l10n` from `l10n/language.dart`, with named placeholders in complete messages. Run `flutter gen-l10n` in `app`. Never edit generated output.
+- Before pushing, run `node --test tests/translations.test.mjs` from the root, plus `flutter test test/language_test.dart` in `app`. The automated check catches missing entries, placeholders and common hard-coded UI literals. Review other text manually, including text from helpers and server responses. Check narrow layouts for longer translations.
+
 ## Required delivery workflow
 
 - **Finished means integrated into main/test.** After a requested feature or fix is implemented, reviewed and tested, fetch current `main`, reconcile concurrent changes, run the relevant checks (including the server test suite as described below), and push the verified changes to `main` promptly. Do not wait for a separate instruction to push to main. Do not force-push main. An explicit user instruction to keep work isolated or test a separate branch overrides this default.

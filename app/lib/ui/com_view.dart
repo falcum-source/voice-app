@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
 import '../com.dart';
+import '../l10n/language.dart';
 import '../state.dart';
 import '../visible_timer.dart';
 import 'dialogs.dart';
@@ -25,7 +26,7 @@ class _ComViewState extends State<ComView> {
   late final VisibleTimer timer;
   ComState? data;
   Object? error;
-  String? summary;
+  String Function(AppLocalizations)? summary;
   bool busy = false, polling = false;
   int revision = 0;
   DateTime? deadline;
@@ -67,20 +68,50 @@ class _ComViewState extends State<ComView> {
       final before = old.queues.firstWhere((q) => q.size == ended.size);
       final after = next.queues.firstWhere((q) => q.size == ended.size);
       final delta = after.rating - before.rating;
-      summary = delta == 0
-          ? 'Match closed · No rank change'
-          : '${after.mode} · ${delta > 0 ? "Victory  +" : "Defeat  "}$delta · ${after.title}  ${after.rating}';
+      summary = (strings) {
+        if (delta == 0) return strings.comClosed;
+        final result = delta > 0 ? '${strings.comVictory}  +' : '${strings.comDefeat}  ';
+        return '${after.mode} · $result$delta · ${after.title}  ${after.rating}';
+      };
       state.profileCards.invalidate();
     } else if (next.queued != null || next.match != null) {
       summary = null;
     } else if (old?.queued != null && !busy) {
-      summary = 'Search ended. Join again when you’re ready.';
+      summary = (strings) => strings.comEnded;
     }
     deadline = next.secondsLeft == null ? null : DateTime.now().add(Duration(seconds: next.secondsLeft!));
     setState(() {
       data = next;
       error = null;
     });
+  }
+
+  // Match known API messages without altering protocol values or custom text.
+  String _errorText(Object error) {
+    if (error is! ApiException) return error.toString();
+    final strings = context.l10n;
+    if (error.connectionFailed) return strings.connectionError;
+    return switch (error.message) {
+      'COM is unavailable here.' => strings.comUnavailable,
+      'You’re muted in this server.' => strings.comMuted,
+      'Choose 5v5, 2v2 or 1v1.' => strings.comMode,
+      'Leave your current queue or finish the match first.' => strings.comFinish,
+      'Only your party leader can start a search.' => strings.comOnlyLeader,
+      'Your party is too large for this queue.' => strings.comLarge,
+      'A party member is unavailable.' => strings.comMember,
+      'A match already started.' => strings.comStarted,
+      'This match has ended.' => strings.comOver,
+      'Only the captains can do that.' => strings.comCaptains,
+      'Only the host can share the room once.' => strings.comOnlyHost,
+      'Choose a match result.' => strings.comPick,
+      'Leave the queue or finish the match before changing parties.' => strings.comBeforeChange,
+      'Choose another player.' => strings.comOther,
+      'That player isn’t available for a party.' => strings.comUnavailablePlayer,
+      'A party holds up to five players.' => strings.comCapacity,
+      'Cancel a pending invitation first.' => strings.comCancelPending,
+      'That invitation has expired.' => strings.comExpired,
+      _ => error.message,
+    };
   }
 
   Future<void> _act(
@@ -107,7 +138,7 @@ class _ComViewState extends State<ComView> {
       });
       if (mounted) _apply(next);
     } catch (e) {
-      if (mounted) showError(context, e);
+      if (mounted) showError(context, _errorText(e));
     } finally {
       if (mounted) setState(() => busy = false);
     }
@@ -128,37 +159,37 @@ class _ComViewState extends State<ComView> {
       builder: (context) => DisposeWith(
         [name, pass],
         child: AlertDialog(
-          title: const Text('Share your custom game'),
+          title: Text(context.l10n.comShare),
           scrollable: true,
           content: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Text('Create the room in Critical Ops first. Only these two teams will see the details.'),
+              Text(context.l10n.comShareHint),
               const SizedBox(height: 16),
               TextField(
                 controller: name,
                 autofocus: true,
                 maxLength: 40,
                 textInputAction: TextInputAction.next,
-                decoration: const InputDecoration(labelText: 'Room name or code'),
+                decoration: InputDecoration(labelText: context.l10n.comCode),
               ),
               TextField(
                 controller: pass,
                 maxLength: 32,
                 autocorrect: false,
-                decoration: const InputDecoration(labelText: 'Room password (optional)'),
+                decoration: InputDecoration(labelText: context.l10n.comPassword),
               ),
             ],
           ),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+            TextButton(onPressed: () => Navigator.pop(context), child: Text(context.l10n.cancel)),
             ValueListenableBuilder(
               valueListenable: name,
               builder: (_, value, _) => FilledButton(
                 onPressed: value.text.trim().isEmpty
                     ? null
                     : () => Navigator.pop(context, (value.text.trim(), pass.text.trim())),
-                child: const Text('Share room'),
+                child: Text(context.l10n.comShareRoom),
               ),
             ),
           ],
@@ -207,13 +238,13 @@ class _ComViewState extends State<ComView> {
                             fontStyle: FontStyle.italic,
                           ),
                         ),
-                        const Text('Critical Ops Matchmaking', style: TextStyle(color: mutedText, fontSize: 13)),
+                        Text(context.l10n.comMatchmaking, style: const TextStyle(color: mutedText, fontSize: 13)),
                       ],
                     ),
                   ),
                   if (group != null)
                     IconButton.filledTonal(
-                      tooltip: 'Invite people to COM',
+                      tooltip: context.l10n.comInvite,
                       icon: const Icon(Icons.person_add_alt),
                       onPressed: () => showInvite(context, state, group),
                     ),
@@ -224,9 +255,9 @@ class _ComViewState extends State<ComView> {
                 Row(
                   children: [
                     Expanded(
-                      child: Text(error.toString(), style: const TextStyle(color: danger)),
+                      child: Text(_errorText(error!), style: const TextStyle(color: danger)),
                     ),
-                    TextButton(onPressed: _refresh, child: const Text('Retry')),
+                    TextButton(onPressed: _refresh, child: Text(context.l10n.retry)),
                   ],
                 ),
               if (current == null && error == null) const Center(child: CircularProgressIndicator()),
@@ -236,7 +267,7 @@ class _ComViewState extends State<ComView> {
                 if (summary != null)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 14),
-                    child: Text(summary!, style: TextStyle(color: accent)),
+                    child: Text(summary!(context.l10n), style: TextStyle(color: accent)),
                   ),
                 if (searching != null) _searching(current, searching),
                 if (group != null) ..._party(current, group),
@@ -246,8 +277,8 @@ class _ComViewState extends State<ComView> {
                     alignment: WrapAlignment.spaceBetween,
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
-                      const Text('Find a match', style: _heading),
-                      Text('$total queued', style: _hint),
+                      Text(context.l10n.comFind, style: _heading),
+                      Text(context.l10n.comQueued('$total'), style: _hint),
                     ],
                   ),
                   const SizedBox(height: 12),
@@ -268,12 +299,9 @@ class _ComViewState extends State<ComView> {
                     },
                   ),
                   const SizedBox(height: 16),
-                  const Text(
-                    'Each mode has its own COM Elo. Both captains confirm the result before your profile rank changes.',
-                    style: _hint,
-                  ),
+                  Text(context.l10n.comElo, style: _hint),
                 ] else
-                  Text('$total queued across all modes', style: _hint),
+                  Text(context.l10n.comTotal('$total'), style: _hint),
               ],
             ],
           ),
@@ -311,7 +339,7 @@ class _ComViewState extends State<ComView> {
         builder: (context, update) {
           final found = candidates.where((p) => p.username.toLowerCase().contains(filter)).toList();
           return AlertDialog(
-            title: const Text('Invite to party'),
+            title: Text(context.l10n.comInviteParty),
             insetPadding: const EdgeInsets.all(14),
             content: SizedBox(
               width: 350,
@@ -319,19 +347,13 @@ class _ComViewState extends State<ComView> {
               child: Column(
                 children: [
                   TextField(
-                    decoration: const InputDecoration(hintText: 'Search COM members', prefixIcon: Icon(Icons.search)),
+                    decoration: InputDecoration(hintText: context.l10n.comSearch, prefixIcon: const Icon(Icons.search)),
                     onChanged: (value) => update(() => filter = value.trim().toLowerCase()),
                   ),
                   const SizedBox(height: 8),
                   Expanded(
                     child: found.isEmpty
-                        ? Center(
-                            child: Text(
-                              candidates.isEmpty
-                                  ? 'Invite a friend to COM first using the button next to the logo.'
-                                  : 'No matching members.',
-                            ),
-                          )
+                        ? Center(child: Text(candidates.isEmpty ? context.l10n.comFirst : context.l10n.comNone))
                         : ListView.builder(
                             itemCount: found.length,
                             itemBuilder: (_, i) {
@@ -349,7 +371,7 @@ class _ComViewState extends State<ComView> {
                 ],
               ),
             ),
-            actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('Close'))],
+            actions: [TextButton(onPressed: () => Navigator.pop(context), child: Text(context.l10n.close))],
           );
         },
       ),
@@ -365,18 +387,18 @@ class _ComViewState extends State<ComView> {
     return [
       for (final invite in current.invites)
         _panel([
-          Text('${invite.username} invited you to a party', style: const TextStyle(fontWeight: FontWeight.w600)),
+          Text(context.l10n.comInvitedYou(invite.username), style: const TextStyle(fontWeight: FontWeight.w600)),
           const SizedBox(height: 8),
           Wrap(
             spacing: 10,
             children: [
               FilledButton(
                 onPressed: busy ? null : () => _act('accept', other: invite.id),
-                child: const Text('Accept'),
+                child: Text(context.l10n.accept),
               ),
               TextButton(
                 onPressed: busy ? null : () => _act('decline', other: invite.id),
-                child: const Text('Decline'),
+                child: Text(context.l10n.decline),
               ),
             ],
           ),
@@ -386,19 +408,19 @@ class _ComViewState extends State<ComView> {
           children: [
             Expanded(
               child: Text(
-                'Party  ·  ${members.length}/5',
+                context.l10n.comParty('${members.length}'),
                 style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
               ),
             ),
             if (lead && !searching && members.length + current.pending.length < 5)
               TextButton.icon(
                 icon: const Icon(Icons.add, size: 18),
-                label: const Text('Invite'),
+                label: Text(context.l10n.comAdd),
                 onPressed: busy ? null : () => _invite(group, current),
               ),
             if (current.party.isNotEmpty && !searching)
               IconButton(
-                tooltip: lead ? 'Disband party' : 'Leave party',
+                tooltip: lead ? context.l10n.comDisband : context.l10n.comLeave,
                 icon: const Icon(Icons.logout, size: 19),
                 onPressed: busy ? null : () => _act('depart'),
               ),
@@ -416,40 +438,39 @@ class _ComViewState extends State<ComView> {
                   Avatar(p.username, size: 29),
                   const SizedBox(width: 7),
                   Flexible(
-                    child: Text(p.id == me?.id ? 'You' : shownName(p.username), overflow: TextOverflow.ellipsis),
+                    child: Text(
+                      p.id == me?.id ? context.l10n.you : shownName(p.username),
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
                   if (i == 0)
                     Padding(
                       padding: const EdgeInsets.only(left: 5),
-                      child: Icon(Icons.star_rounded, color: accent, size: 16, semanticLabel: 'Leader'),
+                      child: Icon(Icons.star_rounded, color: accent, size: 16, semanticLabel: context.l10n.comLeader),
                     ),
                 ],
               ),
           ],
         ),
         if (!lead && !searching)
-          const Padding(
-            padding: EdgeInsets.only(top: 10),
-            child: Text('Your party leader starts the search.', style: _hint),
+          Padding(
+            padding: const EdgeInsets.only(top: 10),
+            child: Text(context.l10n.comLeaderStarts, style: _hint),
           ),
         for (final p in current.pending)
           Row(
             children: [
               Expanded(
-                child: Text('Invited ${p.username}', style: _hint, overflow: TextOverflow.ellipsis),
+                child: Text(context.l10n.comInvited(p.username), style: _hint, overflow: TextOverflow.ellipsis),
               ),
               IconButton(
-                tooltip: 'Cancel invitation',
+                tooltip: context.l10n.comRevoke,
                 icon: const Icon(Icons.close, size: 17),
                 onPressed: busy ? null : () => _act('revoke', other: p.id),
               ),
             ],
           ),
-        if (current.pending.isNotEmpty)
-          const Text(
-            'Friends can accept in #matchmaking for two minutes. Starting a search cancels pending invites.',
-            style: _hint,
-          ),
+        if (current.pending.isNotEmpty) Text(context.l10n.comDuration, style: _hint),
       ]),
     ];
   }
@@ -484,7 +505,7 @@ class _ComViewState extends State<ComView> {
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
       ),
       onPressed: busy || tooMany || !_leader(current) ? null : () => _act('join', size: q.size),
-      child: Text(tooMany ? 'Party too big' : 'Join ${q.mode}'),
+      child: Text(tooMany ? context.l10n.comTooBig : context.l10n.comJoin(q.mode)),
     );
     return Container(
       clipBehavior: Clip.antiAlias,
@@ -523,7 +544,7 @@ class _ComViewState extends State<ComView> {
                         ),
                       ),
                     ),
-                    if (!wide) button,
+                    if (!wide) Flexible(child: button),
                   ],
                 ),
                 SizedBox(height: wide ? 16 : 4),
@@ -533,7 +554,7 @@ class _ComViewState extends State<ComView> {
                     const SizedBox(width: 5),
                     Expanded(
                       child: Text(
-                        '${q.title} · ${q.rating} Elo',
+                        context.l10n.comRating('${q.rating}', q.placed ? q.title : context.l10n.comUnranked),
                         style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
                       ),
                     ),
@@ -542,7 +563,7 @@ class _ComViewState extends State<ComView> {
                 SizedBox(height: wide ? 24 : 12),
                 _meter(q, tone),
                 const SizedBox(height: 6),
-                Text('${q.waiting} queued · ${q.size * 2} per match', style: _hint),
+                Text(context.l10n.comModeStats('${q.waiting}', '${q.size * 2}'), style: _hint),
                 if (wide) ...[const SizedBox(height: 12), button],
               ],
             ),
@@ -559,7 +580,7 @@ class _ComViewState extends State<ComView> {
         children: [
           Icon(Icons.radar, color: accent),
           const SizedBox(width: 8),
-          Expanded(child: Text('Searching ${q.mode}', style: _heading)),
+          Expanded(child: Text(context.l10n.comSearching(q.mode), style: _heading)),
           if (deadline != null) _Countdown(deadline!),
         ],
       ),
@@ -567,7 +588,7 @@ class _ComViewState extends State<ComView> {
       Semantics(
         liveRegion: true,
         child: Text(
-          '${q.waiting} in queue',
+          context.l10n.comCount('${q.waiting}'),
           style: TextStyle(color: accent, fontSize: 30, fontWeight: FontWeight.w800),
         ),
       ),
@@ -575,17 +596,17 @@ class _ComViewState extends State<ComView> {
       _meter(q, accent),
       const SizedBox(height: 8),
       Text(
-        needed > 0 ? '$needed more needed for ${q.size * 2} players' : 'Finding two balanced teams of ${q.size}',
+        needed > 0 ? context.l10n.comNeeded('$needed', '${q.size * 2}') : context.l10n.comBalanced('${q.size}'),
         style: _hint,
       ),
       const SizedBox(height: 12),
       Text(
-        current.range == null ? 'All Elo ratings open' : 'Search range  ±${current.range} Elo',
+        current.range == null ? context.l10n.comOpen : context.l10n.comRange('${current.range}'),
         style: const TextStyle(fontWeight: FontWeight.w700),
       ),
-      const Text('The range widens as you wait. Keep this channel open. Search stops after 5 minutes.', style: _hint),
+      Text(context.l10n.comRangeHint, style: _hint),
       const SizedBox(height: 14),
-      OutlinedButton(onPressed: busy ? null : () => _act('leave'), child: const Text('Leave queue')),
+      OutlinedButton(onPressed: busy ? null : () => _act('leave'), child: Text(context.l10n.comLeaveQueue)),
     ], tone: accent);
   }
 
@@ -593,12 +614,12 @@ class _ComViewState extends State<ComView> {
     final host = m.players.firstWhere((p) => p.captain && p.team == 'A');
     final mine = m.team == 'A' ? m.voteA : m.voteB;
     String result(String? v) => v == null
-        ? 'Pending'
+        ? context.l10n.comPending
         : v == 'void'
-        ? 'No contest'
-        : 'Team $v';
+        ? context.l10n.comVoid
+        : context.l10n.comTeam(v);
     return [
-      Text('${m.size}v${m.size} · You’re on Team ${m.team}', style: _heading),
+      Text(context.l10n.comOnTeam('${m.size}v${m.size}', m.team), style: _heading),
       const SizedBox(height: 12),
       ListenableBuilder(
         listenable: state.voice,
@@ -606,28 +627,25 @@ class _ComViewState extends State<ComView> {
           final connected = state.voice.connected && state.voice.roomId == m.roomId;
           return FilledButton.icon(
             icon: Icon(connected ? Icons.graphic_eq : Icons.headset_mic_outlined),
-            label: Text(connected ? 'In Team ${m.team} voice' : 'Join Team ${m.team} voice'),
+            label: Text(connected ? context.l10n.comInVoice(m.team) : context.l10n.comJoinVoice(m.team)),
             onPressed: connected || state.voice.connecting ? null : () => _voice(m),
           );
         },
       ),
       const SizedBox(height: 14),
       _panel([
-        const Text('Critical Ops room', style: TextStyle(fontWeight: FontWeight.w700)),
+        Text(context.l10n.comRoom, style: const TextStyle(fontWeight: FontWeight.w700)),
         const SizedBox(height: 6),
         if (m.lobby != null) ...[
-          const Text('Open Custom Games in Critical Ops and join this room.', style: _hint),
-          _copy('Room', m.lobby!),
-          if (m.password != null) _copy('Password', m.password!),
+          Text(context.l10n.comCustom, style: _hint),
+          _copy(m.lobby!),
+          if (m.password != null) _copy(m.password!, password: true),
         ] else if (m.host) ...[
-          const Text(
-            'You’re hosting. Create a private custom game for both teams, then share its details here.',
-            style: _hint,
-          ),
+          Text(context.l10n.comHost, style: _hint),
           const SizedBox(height: 12),
-          OutlinedButton(onPressed: busy ? null : () => _publish(m), child: const Text('Share room details')),
+          OutlinedButton(onPressed: busy ? null : () => _publish(m), child: Text(context.l10n.comShareDetails)),
         ] else
-          Text('Waiting for ${shownName(host.username)} to share the custom game.', style: _hint),
+          Text(context.l10n.comWait(shownName(host.username)), style: _hint),
       ]),
       LayoutBuilder(
         builder: (_, space) => space.maxWidth >= 450
@@ -648,27 +666,22 @@ class _ComViewState extends State<ComView> {
               : () async {
                   if (await confirm(
                     context,
-                    title: 'Cancel this match?',
-                    message: 'Both teams will leave the match. Ranks stay the same.',
-                    action: 'Cancel match',
+                    title: context.l10n.comCancelTitle,
+                    message: context.l10n.comCancelHint,
+                    action: context.l10n.comCancel,
                   )) {
                     await _act('cancel', game: m);
                   }
                 },
-          child: const Text('Cancel match'),
+          child: Text(context.l10n.comCancel),
         )
       else
         _panel([
-          const Text('Match result', style: TextStyle(fontWeight: FontWeight.w700)),
+          Text(context.l10n.comResult, style: const TextStyle(fontWeight: FontWeight.w700)),
           const SizedBox(height: 6),
-          Text('A captain · ${result(m.voteA)}     B captain · ${result(m.voteB)}', style: _hint),
+          Text(context.l10n.comVotes(result(m.voteA), result(m.voteB)), style: _hint),
           const SizedBox(height: 8),
-          Text(
-            m.voteA != null && m.voteB != null
-                ? 'Captains disagree. Check the result and correct your pick. Ranks stay unchanged until both agree.'
-                : 'Both captains must choose the same winner. Pick No contest for a draw or cancelled game.',
-            style: _hint,
-          ),
+          Text(m.voteA != null && m.voteB != null ? context.l10n.comDisagree : context.l10n.comChoose, style: _hint),
           if (m.captain) ...[
             const SizedBox(height: 12),
             Wrap(
@@ -689,7 +702,10 @@ class _ComViewState extends State<ComView> {
   }
 
   Widget _team(ComMatch m, String team) => _panel([
-    Text('Team $team${team == m.team ? "  ·  Your side" : ""}', style: const TextStyle(fontWeight: FontWeight.w700)),
+    Text(
+      team == m.team ? context.l10n.comMyTeam(team) : context.l10n.comTeam(team),
+      style: const TextStyle(fontWeight: FontWeight.w700),
+    ),
     const SizedBox(height: 6),
     for (final p in m.players.where((player) => player.team == team))
       Padding(
@@ -703,21 +719,21 @@ class _ComViewState extends State<ComView> {
                 style: TextStyle(color: p.id == state.user?.id ? accent : null),
               ),
             ),
-            if (p.captain) const Text('Captain', style: _hint),
+            if (p.captain) Text(context.l10n.comCaptain, style: _hint),
           ],
         ),
       ),
   ], tone: team == m.team ? accent : null);
 
-  Widget _copy(String label, String value) => Row(
+  Widget _copy(String value, {bool password = false}) => Row(
     children: [
-      Expanded(child: SelectableText('$label  ·  $value')),
+      Expanded(child: SelectableText('${password ? context.l10n.password : context.l10n.comRoomLabel}  ·  $value')),
       IconButton(
-        tooltip: 'Copy $label',
+        tooltip: password ? context.l10n.comCopyPass : context.l10n.comCopyRoom,
         icon: const Icon(Icons.copy_rounded, size: 18),
         onPressed: () async {
           await Clipboard.setData(ClipboardData(text: value));
-          if (mounted) showMessage(context, '$label copied');
+          if (mounted) showMessage(context, password ? context.l10n.comPassCopied : context.l10n.comRoomCopied);
         },
       ),
     ],

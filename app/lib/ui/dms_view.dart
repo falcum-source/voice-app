@@ -3,6 +3,7 @@
 import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
+import '../l10n/language.dart';
 import '../main.dart';
 import '../api.dart';
 import '../markdown.dart';
@@ -43,7 +44,7 @@ class _HomeSearchBar extends StatelessWidget {
   Widget build(BuildContext context) => ValueListenableBuilder(
     valueListenable: SearchShortcut.key,
     builder: (context, key, _) {
-      final tip = key == null ? 'Search' : 'Search (${key.label})';
+      final tip = key == null ? context.l10n.search : '${context.l10n.search} (${key.label})';
       return LayoutBuilder(
         builder: (context, box) {
           if (box.maxWidth < 96) {
@@ -57,7 +58,7 @@ class _HomeSearchBar extends StatelessWidget {
               child: InkWell(
                 borderRadius: BorderRadius.circular(8),
                 onTap: onOpen,
-                child: const SizedBox(
+                child: SizedBox(
                   height: 32,
                   child: Padding(
                     padding: EdgeInsets.symmetric(horizontal: 10),
@@ -67,7 +68,7 @@ class _HomeSearchBar extends StatelessWidget {
                         SizedBox(width: 6),
                         Expanded(
                           child: Text(
-                            'Search',
+                            context.l10n.search,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(color: mutedText, fontSize: 13),
@@ -158,9 +159,9 @@ class _HomeHeaderState extends State<_HomeHeader> with SingleTickerProviderState
       child: Row(
         children: [
           _giveWay(
-            const Padding(
-              padding: EdgeInsets.only(right: 12),
-              child: Text('Home', maxLines: 1, style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
+            Padding(
+              padding: const EdgeInsets.only(right: 12),
+              child: Text(context.l10n.home, maxLines: 1, style: TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
             ),
             Alignment.centerLeft,
           ),
@@ -176,7 +177,7 @@ class _HomeHeaderState extends State<_HomeHeader> with SingleTickerProviderState
           // already show them, and two would be too many.
           _giveWay(
             IconButton(
-              tooltip: 'Inbox: messages that tagged you',
+              tooltip: context.l10n.inboxHint,
               onPressed: () => showInbox(context, widget.state),
               icon: const Icon(Icons.alternate_email),
             ),
@@ -210,7 +211,7 @@ class HomeSidebar extends StatelessWidget {
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
               leading: Icon(Icons.people_alt_rounded, color: onFriends ? Colors.white : mutedText),
               title: Text(
-                'Friends',
+                context.l10n.friends,
                 style: TextStyle(fontWeight: FontWeight.w600, color: onFriends ? Colors.white : mutedText),
               ),
               trailing: requests == 0 ? null : Badge(label: Text('$requests')),
@@ -250,9 +251,9 @@ class DmList extends StatelessWidget {
               padding: const EdgeInsets.fromLTRB(8, 4, 0, 4),
               child: Row(
                 children: [
-                  const Expanded(child: Text('DIRECT MESSAGES', style: _section)),
+                  Expanded(child: Text(context.l10n.dmTitle, style: _section)),
                   IconButton(
-                    tooltip: 'New message or group chat',
+                    tooltip: context.l10n.newDm,
                     visualDensity: VisualDensity.compact,
                     icon: const Icon(Icons.add, size: 18, color: mutedText),
                     onPressed: () => newMessage(context, state),
@@ -261,10 +262,10 @@ class DmList extends StatelessWidget {
               ),
             ),
           if (dms.isEmpty)
-            const Padding(
-              padding: EdgeInsets.all(8),
+            Padding(
+              padding: const EdgeInsets.all(8),
               child: Text(
-                'Message a friend, or start a group chat with a few of them, with the + button.',
+                context.l10n.noDm,
                 style: TextStyle(color: mutedText, fontSize: 13),
               ),
             ),
@@ -276,14 +277,14 @@ class DmList extends StatelessWidget {
             ),
             for (final dm in state.dmRequests) DmTile(state, dm, onOpen: onOpen),
             if (pinned.isEmpty)
-              const Padding(padding: EdgeInsets.fromLTRB(8, 6, 0, 4), child: Text('MESSAGES', style: _section)),
+              Padding(padding: const EdgeInsets.fromLTRB(8, 6, 0, 4), child: Text(context.l10n.messagesTitle, style: _section)),
           ],
           // Pinned chats stay at the top (hold or right-click one to pin it).
           if (pinned.isNotEmpty) ...[
-            const Padding(padding: EdgeInsets.fromLTRB(8, 6, 0, 4), child: Text('PINNED', style: _section)),
+            Padding(padding: const EdgeInsets.fromLTRB(8, 6, 0, 4), child: Text(context.l10n.pinnedTitle, style: _section)),
             for (final dm in pinned) DmTile(state, dm, onOpen: onOpen),
             if (rest.isNotEmpty)
-              const Padding(padding: EdgeInsets.fromLTRB(8, 6, 0, 4), child: Text('MESSAGES', style: _section)),
+              Padding(padding: const EdgeInsets.fromLTRB(8, 6, 0, 4), child: Text(context.l10n.messagesTitle, style: _section)),
           ],
           for (final dm in rest) DmTile(state, dm, onOpen: onOpen),
         ],
@@ -635,10 +636,10 @@ class MessagesScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(
-      title: const Text('Messages'),
+      title: Text(context.l10n.messages),
       actions: [
         IconButton(
-          tooltip: 'New message or group chat',
+          tooltip: context.l10n.newDm,
           icon: const Icon(Icons.edit_square),
           onPressed: () => newMessage(context, state),
         ),
@@ -687,7 +688,7 @@ Future<void> newMessage(BuildContext context, AppState state) async {
             if (picked.contains(f.id) || (words.isEmpty ? !haveDm.contains(f.id) : matches(f))) f,
         ];
         return AlertDialog(
-          title: const Text('New message'),
+          title: Text(context.l10n.newMessage),
           content: SizedBox(
             width: 360,
             child: Column(
@@ -704,10 +705,10 @@ Future<void> newMessage(BuildContext context, AppState state) async {
                 TextField(
                   controller: search,
                   autofocus: true,
-                  decoration: const InputDecoration(
+                  decoration: InputDecoration(
                     isDense: true,
-                    prefixIcon: Icon(Icons.search, size: 20),
-                    hintText: 'Search your friends',
+                    prefixIcon: const Icon(Icons.search, size: 20),
+                    hintText: context.l10n.searchFriends,
                   ),
                   onChanged: (_) => setLocal(() {}),
                 ),
@@ -760,7 +761,7 @@ Future<void> newMessage(BuildContext context, AppState state) async {
             ),
           ),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+            TextButton(onPressed: () => Navigator.pop(context), child: Text(context.l10n.cancel)),
             FilledButton(
               onPressed: picked.isEmpty ? null : () => Navigator.pop(context, true),
               child: Text(picked.length > 1 ? 'Create group chat' : 'Message'),

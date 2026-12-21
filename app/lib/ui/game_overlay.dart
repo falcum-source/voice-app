@@ -23,32 +23,43 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../avatars.dart';
 import '../desktop.dart';
+import '../l10n/language.dart';
 import '../voice.dart';
 import 'phone_chat_box.dart';
 import 'theme.dart';
 import 'window_active.dart';
 
 enum OverlayCorner {
-  topLeft('Top left'),
-  topRight('Top right'),
-  bottomLeft('Bottom left'),
-  bottomRight('Bottom right'),
+  topLeft,
+  topRight,
+  bottomLeft,
+  bottomRight,
 
   /// Wherever you dragged it ([GameOverlay.startMoving]).
-  custom('Your own spot');
+  custom;
 
-  const OverlayCorner(this.label);
-  final String label;
+  String label(AppLocalizations strings) => switch (this) {
+    topLeft => strings.topLeft,
+    topRight => strings.topRight,
+    bottomLeft => strings.bottomLeft,
+    bottomRight => strings.bottomRight,
+    custom => strings.yourSpot,
+  };
 }
 
 enum OverlaySize {
-  small('Small', .8),
-  normal('Normal', 1),
-  large('Large', 1.25);
+  small(.8),
+  normal(1),
+  large(1.25);
 
-  const OverlaySize(this.label, this.scale);
-  final String label;
+  const OverlaySize(this.scale);
   final double scale;
+
+  String label(AppLocalizations strings) => switch (this) {
+    small => strings.small,
+    normal => strings.normal,
+    large => strings.large,
+  };
 }
 
 @visibleForTesting

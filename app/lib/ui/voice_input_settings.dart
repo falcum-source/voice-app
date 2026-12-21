@@ -5,10 +5,12 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../l10n/language.dart';
 import '../audio_mode.dart' show onPhone;
 import '../desktop.dart';
 import '../voice.dart';
 import 'level_scale.dart';
+import 'mic_sound_settings.dart' show MicChoice;
 import 'message_search.dart' show SearchShortcut, DoubleTapReply;
 import 'settings_screen.dart' show SettingsSection;
 import 'theme.dart';
@@ -16,10 +18,10 @@ import 'theme.dart';
 /// Input mode (voice activity or push to talk), and with push to talk its key and release delay.
 Widget pushToTalkSection(BuildContext context, VoiceController voice) {
   final key = voice.talkKey;
-  return SettingsSection('Input mode', [
+  return SettingsSection(context.l10n.inputMode, [
     ListTile(
       leading: const Icon(Icons.record_voice_over_outlined),
-      title: const Text('Input mode'),
+      title: Text(context.l10n.inputMode),
       subtitle: Padding(
         padding: const EdgeInsets.only(top: 4),
         child: Column(
@@ -27,21 +29,17 @@ Widget pushToTalkSection(BuildContext context, VoiceController voice) {
           children: [
             Text(
               voice.pushToTalk
-                  ? 'Push to talk: friends only hear you while you hold your shortcut.'
-                  : 'Voice activity: friends hear you whenever you’re not muted.',
+                  ? context.l10n.pushHint
+                  : context.l10n.activityHint,
             ),
             const SizedBox(height: 10),
-            SegmentedButton<bool>(
-              showSelectedIcon: false,
-              segments: const [
-                ButtonSegment(value: false, label: Text('Voice activity')),
-                ButtonSegment(value: true, label: Text('Push to talk')),
-              ],
-              selected: {voice.pushToTalk},
-              onSelectionChanged: (picked) async {
-                await voice.setPushToTalk(on: picked.first);
+            MicChoice<bool>(
+              labels: {false: context.l10n.voiceActivity, true: context.l10n.pushToTalk},
+              value: voice.pushToTalk,
+              onChanged: (picked) async {
+                await voice.setPushToTalk(on: picked);
                 // Push to talk needs a key: ask for one straight away.
-                if (picked.first && voice.talkKey == null && context.mounted) await _recordKey(context, voice);
+                if (picked && voice.talkKey == null && context.mounted) await _recordKey(context, voice);
               },
             ),
           ],
@@ -51,26 +49,23 @@ Widget pushToTalkSection(BuildContext context, VoiceController voice) {
     if (voice.pushToTalk) ...[
       ListTile(
         leading: const Icon(Icons.keyboard_outlined),
-        title: const Text('Shortcut'),
+        title: Text(context.l10n.shortcut),
         subtitle: Text(
           VoiceController.talkKeyWorksInBackground
-              ? 'Hold it to talk. Works while a game is in front too.'
+              ? context.l10n.holdGame
               : kIsWeb
-              ? 'Hold it to talk. Only works while this tab is in front: a browser can’t hear keys pressed in a game. '
-                    'Use the Windows app for that.'
-              : 'Hold it to talk while the app is in front.',
+              ? context.l10n.holdWeb
+              : context.l10n.holdApp,
         ),
-        trailing: OutlinedButton(onPressed: () => _recordKey(context, voice), child: Text(key?.name ?? 'Set a key')),
+        trailing: OutlinedButton(onPressed: () => _recordKey(context, voice), child: Text(key?.name ?? context.l10n.setKey)),
         isThreeLine: kIsWeb,
       ),
       AppSwitchTile(
         value: voice.talkReleaseDelay,
         onChanged: (on) => voice.setPushToTalk(releaseDelay: on),
         secondary: const Icon(Icons.timer_outlined),
-        title: const Text('Release delay'),
-        subtitle: const Text(
-          'Keeps sending for a fifth of a second after you let go, so your last word isn’t cut off.',
-        ),
+        title: Text(context.l10n.releaseDelay),
+        subtitle: Text(context.l10n.releaseHint),
       ),
     ],
   ]);
@@ -103,17 +98,17 @@ Widget toggleKeysSection(BuildContext context, VoiceController voice) {
     final key = deafen ? voice.deafenKey : voice.muteKey;
     return ListTile(
       leading: Icon(deafen ? Icons.headset_off_outlined : Icons.mic_off_outlined),
-      title: Text(deafen ? 'Deafen' : 'Mute'),
+      title: Text(deafen ? context.l10n.deafen : context.l10n.mute),
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           OutlinedButton(
             onPressed: () => _recordToggleKey(context, voice, deafen: deafen),
-            child: Text(key?.label ?? 'Set a key'),
+            child: Text(key?.label ?? context.l10n.setKey),
           ),
           if (key != null)
             IconButton(
-              tooltip: 'Remove shortcut',
+              tooltip: context.l10n.removeShortcut,
               onPressed: () => voice.setToggleKey(deafen: deafen, key: null),
               icon: const Icon(Icons.close),
             ),
@@ -122,18 +117,16 @@ Widget toggleKeysSection(BuildContext context, VoiceController voice) {
     );
   }
 
-  return SettingsSection('Mute and deafen', [
+  return SettingsSection(context.l10n.muteKeys, [
     ListTile(
       leading: const Icon(Icons.keyboard_outlined),
-      title: const Text('Mute and deafen shortcuts'),
+      title: Text(context.l10n.muteShortcuts),
       subtitle: Text(
         VoiceController.talkKeyWorksInBackground
-            ? 'Press one to turn it on or off. Works while a game is in front too. A key with Ctrl, Shift or Alt '
-                  'held is best, so it doesn’t get in the way of typing.'
+            ? context.l10n.muteDesktop
             : kIsWeb
-            ? 'Press one to turn it on or off. Only works while this tab is in front: a browser can’t hear keys '
-                  'pressed in a game. Use the Windows app for that.'
-            : 'Press one to turn it on or off while the app is in front.',
+            ? context.l10n.muteWeb
+            : context.l10n.muteForeground,
       ),
     ),
     tile(deafen: false),
@@ -148,8 +141,8 @@ Widget gameChatKeyTile(BuildContext context, VoiceController voice) => Listenabl
     final key = voice.chatKey;
     return ListTile(
       leading: const Icon(Icons.chat_bubble_outline_rounded),
-      title: const Text('Messages over a game'),
-      subtitle: const Text('Opens your messages in a small box over the game you’re playing. Press it again to close.'),
+      title: Text(context.l10n.messagesOverlay),
+      subtitle: Text(context.l10n.messagesOverlayHint),
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -174,11 +167,11 @@ Widget gameChatKeyTile(BuildContext context, VoiceController voice) => Listenabl
               }
               await voice.setChatKey(picked);
             },
-            child: Text(key?.label ?? 'Set a key'),
+            child: Text(key?.label ?? context.l10n.setKey),
           ),
           if (key != null)
             IconButton(
-              tooltip: 'Remove shortcut',
+              tooltip: context.l10n.removeShortcut,
               onPressed: () => voice.setChatKey(null),
               icon: const Icon(Icons.close),
             ),
@@ -190,13 +183,13 @@ Widget gameChatKeyTile(BuildContext context, VoiceController voice) => Listenabl
 
 /// The shortcut that opens the search (Ctrl+F unless changed): messages in the open chat, or "@" and a name to
 /// message someone. Only while the app is in front.
-Widget searchKeySection(BuildContext context, VoiceController voice) => SettingsSection('Search', [
+Widget searchKeySection(BuildContext context, VoiceController voice) => SettingsSection(context.l10n.search, [
   ValueListenableBuilder<ToggleKey?>(
     valueListenable: SearchShortcut.key,
     builder: (context, key, _) => ListTile(
       leading: const Icon(Icons.search),
-      title: const Text('Search'),
-      subtitle: const Text('Searches the open chat, or type @ and a name to message someone.'),
+      title: Text(context.l10n.search),
+      subtitle: Text(context.l10n.searchKeys),
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -213,17 +206,17 @@ Widget searchKeySection(BuildContext context, VoiceController voice) => Settings
                 voice.pickingKey = false;
               }
             },
-            child: Text(key?.label ?? 'Set a key'),
+            child: Text(key?.label ?? context.l10n.setKey),
           ),
           if (key != null)
             IconButton(
-              tooltip: 'Remove shortcut',
+              tooltip: context.l10n.removeShortcut,
               onPressed: () => SearchShortcut.set(null),
               icon: const Icon(Icons.close),
             )
           else
             IconButton(
-              tooltip: 'Back to Ctrl+F',
+              tooltip: context.l10n.resetShortcut,
               onPressed: () => SearchShortcut.set(SearchShortcut.standard),
               icon: const Icon(Icons.restart_alt),
             ),
@@ -235,16 +228,16 @@ Widget searchKeySection(BuildContext context, VoiceController voice) => Settings
 
 /// Double-clicking (PC) or double-tapping (phone) a message replies to it: shown here so people know, with a switch
 /// to turn it off.
-Widget doubleTapReplySection() => SettingsSection('Messages', [
+Widget doubleTapReplySection(BuildContext context) => SettingsSection(context.l10n.messages, [
   ValueListenableBuilder<bool>(
     valueListenable: DoubleTapReply.on,
     builder: (context, on, _) => AppSwitchTile(
       value: on,
       onChanged: DoubleTapReply.set,
       secondary: const Icon(Icons.undo_rounded),
-      title: Text(onPhone ? 'Double tap to reply' : 'Double click to reply'),
+      title: Text(onPhone ? context.l10n.tapReply : context.l10n.clickReply),
       subtitle: Text(
-        onPhone ? 'Double-tap a message to reply to it.' : 'Double-click a message to reply to it.',
+        onPhone ? context.l10n.tapReplyHint : context.l10n.clickReplyHint,
       ),
     ),
   ),
@@ -312,7 +305,7 @@ class _PressAKey extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: const Text('Press a key'),
+    title: Text(context.l10n.pressKey),
     content: Focus(
       autofocus: true,
       // In the Windows app the key is caught by Windows itself, so this only listens elsewhere.
@@ -337,11 +330,11 @@ class _PressAKey extends StatelessWidget {
       child: Text(
         combo
             ? (mouseToo
-                  ? 'Press the key (with Ctrl, Shift or Alt if you like) or mouse button. Esc cancels.'
-                  : 'Press the key, with Ctrl, Shift or Alt if you like. Esc cancels.')
+                  ? context.l10n.pressMouseCombo
+                  : context.l10n.pressCombo)
             : mouseToo
-            ? 'Press the key or mouse button to hold while you talk. Esc cancels.'
-            : 'Press the key to hold while you talk. Esc cancels.',
+            ? context.l10n.pressMouse
+            : context.l10n.pressTalk,
         style: const TextStyle(color: mutedText),
       ),
     ),
@@ -417,17 +410,14 @@ class _WindowsMicLevelTileState extends State<WindowsMicLevelTile> {
     final percent = (value * 100).round();
     return ListTile(
       leading: const Icon(Icons.mic_none_rounded),
-      title: Text(_read ? 'Microphone level: $percent%' : 'Microphone level'),
+      title: Text(_read ? '${context.l10n.micLevel}: $percent%' : context.l10n.micLevel),
       subtitle: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
             level == null && _read
-                ? 'Couldn’t read this microphone’s level from Windows, so this only turns you up in Destinova '
-                      '(100–500%). The limiter keeps loud sounds from distorting.'
-                : 'How loud friends hear you. Up to 100% this is your microphone’s level in Windows, so other apps '
-                      'use it too. Above 100% it turns you up in Destinova only, and the limiter keeps loud sounds '
-                      'from distorting.',
+                ? context.l10n.micWindowsError
+                : context.l10n.micWindows,
           ),
           if (_read)
             Slider(
@@ -485,11 +475,8 @@ class _WindowsDuckingTileState extends State<WindowsDuckingTile> {
       value: setting == 3,
       onChanged: _set,
       secondary: const Icon(Icons.volume_up_outlined),
-      title: const Text('Keep other sounds at full volume'),
-      subtitle: const Text(
-        'Stops Windows turning your game and music down when you join voice. This changes Windows’ own setting '
-        '(Sound, Communications), so it applies to other call apps too. Takes effect from your next call.',
-      ),
+      title: Text(context.l10n.keepVolume),
+      subtitle: Text(context.l10n.keepVolumeHint),
       isThreeLine: true,
     );
   }

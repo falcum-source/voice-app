@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../l10n/language.dart';
 import '../audio_mode.dart';
 import '../phone_audio.dart';
 import 'theme.dart';
@@ -111,7 +112,7 @@ class _PhoneAudioSheetState extends State<_PhoneAudioSheet> {
         height: 160,
         child: Center(
           child: failed
-              ? const Text('Couldn’t read this phone’s audio devices.', style: TextStyle(color: mutedText))
+              ? Text(context.l10n.devicesError, style: TextStyle(color: mutedText))
               : const SizedBox.square(dimension: 24, child: CircularProgressIndicator(strokeWidth: 2)),
         ),
       );
@@ -130,16 +131,16 @@ class _PhoneAudioSheetState extends State<_PhoneAudioSheet> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             if (showOutput) ...[
-              _heading('SOUND PLAYS ON'),
-              if (c.now != null) _note('Now: ${c.now!.name}'),
+              _heading(context.l10n.soundOn),
+              if (c.now != null) _note(context.l10n.nowPlaying(c.now!.name)),
               if (c.outputNote != null) _note(c.outputNote!),
               if (c.canChooseOutput) ...[
                 if (output != null && !outputListed)
-                  _note('${output.name} is unavailable. Choose Automatic to clear this preference.'),
+                  _note(context.l10n.deviceUnavailable(output.name)),
                 _option(
                   icon: Icons.auto_awesome_rounded,
-                  title: 'Automatic',
-                  subtitle: 'Headphones or Bluetooth when connected, otherwise the speaker',
+                  title: context.l10n.autoDevice,
+                  subtitle: context.l10n.autoSpeaker,
                   picked: output == null,
                   onTap: () => _do(() => audio.setOutput(null)),
                 ),
@@ -154,27 +155,27 @@ class _PhoneAudioSheetState extends State<_PhoneAudioSheet> {
               if (c.systemPicker)
                 ListTile(
                   leading: const Icon(Icons.airplay_rounded),
-                  title: const Text('Other devices…'),
-                  subtitle: const Text('AirPlay, Bluetooth and the iPhone itself, in Apple’s list'),
+                  title: Text(context.l10n.otherDevices),
+                  subtitle: Text(context.l10n.appleDevices),
                   onTap: () async {
                     final opened = await audio.showSystemPicker();
                     if (!opened && context.mounted) {
-                      showMessage(context, 'Apple’s device list couldn’t be opened here.');
+                      showMessage(context, context.l10n.appleDeviceError);
                     }
                   },
                 ),
             ],
             if (showOutput && showInput) const Divider(height: 20),
             if (showInput) ...[
-              _heading('MICROPHONE'),
-              if (c.inputNow != null) _note('Now: ${c.inputNow!.name}'),
+              _heading(context.l10n.micUpper),
+              if (c.inputNow != null) _note(context.l10n.nowPlaying(c.inputNow!.name)),
               if (c.inputNote != null) _note(c.inputNote!),
               if (input != null && listedInput == null)
-                _note('${input.name} is unavailable. Choose Automatic to clear this preference.'),
+                _note(context.l10n.deviceUnavailable(input.name)),
               _option(
                 icon: Icons.auto_awesome_rounded,
-                title: 'Automatic',
-                subtitle: 'The headset’s microphone when there is one, otherwise the phone’s',
+                title: context.l10n.autoDevice,
+                subtitle: context.l10n.autoMic,
                 picked: input == null,
                 onTap: () => _do(() => audio.setInput(null)),
               ),
@@ -185,7 +186,7 @@ class _PhoneAudioSheetState extends State<_PhoneAudioSheet> {
                   picked: d == listedInput,
                   onTap: () => _do(() => audio.setInput(d)),
                 ),
-              if (c.inputs.isEmpty) _note('No other microphones right now.'),
+              if (c.inputs.isEmpty) _note(context.l10n.noOtherMic),
             ],
           ],
         ),
@@ -208,15 +209,15 @@ class PhoneAudioTiles extends StatelessWidget {
         children: [
           ListTile(
             leading: Icon(phoneAudioIcon(audio.output?.kind ?? audio.nowKind)),
-            title: const Text('Speaker or headphones'),
-            subtitle: Text(audio.output?.name ?? 'Automatic'),
+            title: Text(context.l10n.speaker),
+            subtitle: Text(audio.output?.name ?? context.l10n.autoDevice),
             trailing: const Icon(Icons.chevron_right_rounded),
             onTap: () => unawaited(showPhoneAudioSheet(context)),
           ),
           ListTile(
             leading: const Icon(Icons.mic_none_rounded),
-            title: const Text('Microphone'),
-            subtitle: Text(audio.input?.name ?? 'Automatic'),
+            title: Text(context.l10n.microphone),
+            subtitle: Text(audio.input?.name ?? context.l10n.autoDevice),
             trailing: const Icon(Icons.chevron_right_rounded),
             onTap: () => unawaited(showPhoneAudioSheet(context)),
           ),
@@ -233,15 +234,14 @@ Future<void> askBluetoothMic(BuildContext context, PhoneAudioDevice mic) async {
   final headset = await showAppDialog<bool>(
     context: context,
     builder: (context) => AlertDialog(
-      title: const Text('Which microphone?'),
+      title: Text(context.l10n.whichMic),
       content: Text(
-        '${mic.name} is connected. Using its microphone switches it to call quality: you sound muffled and quieter, '
-        'and everything you hear sounds worse too${isIOS ? ', and your game is turned down' : ''}.\n\n'
-        'The phone’s microphone keeps full sound on your headset. You can change this later with the microphone button.',
+        '${context.l10n.bluetoothMic(mic.name, isIOS ? context.l10n.gameLower : '')}\n\n'
+        '${context.l10n.phoneMicHint}',
       ),
       actions: [
-        TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('Headset microphone')),
-        FilledButton(onPressed: () => Navigator.pop(context, false), child: const Text('Phone microphone')),
+        TextButton(onPressed: () => Navigator.pop(context, true), child: Text(context.l10n.headsetMic)),
+        FilledButton(onPressed: () => Navigator.pop(context, false), child: Text(context.l10n.phoneMic)),
       ],
     ),
   );

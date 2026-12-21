@@ -11,6 +11,7 @@ import 'package:flutter/services.dart' show FilteringTextInputFormatter, MaxLeng
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../l10n/language.dart';
 import '../activity.dart';
 import '../api.dart';
 import '../audio_mode.dart';
@@ -60,6 +61,7 @@ import 'glass_window.dart';
 import 'message_search.dart' show SearchResults;
 import 'recorder_stub.dart' if (dart.library.io) 'recorder_screen.dart';
 import 'small_picture.dart';
+import 'language_picker.dart';
 import 'theme.dart';
 import 'tutorial.dart';
 import 'voice_input_settings.dart';
@@ -74,71 +76,73 @@ class SettingsScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final state = AppScope.of(context);
+    final strings = context.l10n;
     void open(Widget page) => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => page));
     return SettingsPage(
-      title: 'Settings',
+      title: strings.settings,
       children: [
-        SettingsSection('Account settings', [
-          SettingsNavRow(icon: Icons.person_outline, title: 'Your account', onTap: () => open(const AccountSettings())),
-          SettingsNavRow(icon: Icons.mic_none_outlined, title: 'Voice & audio', onTap: () {
+        SettingsSection(strings.accountSettings, [
+          const LanguagePicker(),
+          SettingsNavRow(icon: Icons.person_outline, title: strings.yourAccount, onTap: () => open(const AccountSettings())),
+          SettingsNavRow(icon: Icons.mic_none_outlined, title: strings.voiceAudio, onTap: () {
             unawaited(state.refreshScreenAdmin());
             open(const VoiceSettings());
           }),
-          SettingsNavRow(icon: Icons.keyboard_outlined, title: 'Shortcuts', onTap: () => open(const ShortcutSettings())),
-          SettingsNavRow(icon: Icons.shield_outlined, title: 'Privacy & Security', onTap: () => open(const SafetySettings())),
+          SettingsNavRow(icon: Icons.keyboard_outlined, title: strings.shortcuts, onTap: () => open(const ShortcutSettings())),
+          SettingsNavRow(icon: Icons.shield_outlined, title: strings.privacySecurity, onTap: () => open(const SafetySettings())),
           // Only shows for those the server shows the shop to (Destinova's admins, for now).
           if (state.shop != null)
-            SettingsNavRow(icon: Icons.storefront_outlined, title: 'Shop', onTap: () => open(const ShopScreen())),
+            SettingsNavRow(icon: Icons.storefront_outlined, title: strings.shop, onTap: () => open(const ShopScreen())),
         ]),
         if (state.admin)
-          SettingsSection('Admin', [
-            SettingsNavRow(icon: Icons.insights_rounded, title: 'Statistics', onTap: () => open(const StatsScreen())),
-            SettingsNavRow(icon: Icons.gavel_rounded, title: 'Moderation', onTap: () => open(const ModerationScreen())),
-            SettingsNavRow(icon: Icons.bug_report_outlined, title: 'Crash reports', onTap: () => open(const CrashReportsScreen())),
-            SettingsNavRow(icon: Icons.admin_panel_settings_outlined, title: 'Admins', onTap: () => open(const AdminsScreen())),
+          SettingsSection(strings.admin, [
+            SettingsNavRow(icon: Icons.insights_rounded, title: strings.statistics, onTap: () => open(const StatsScreen())),
+            SettingsNavRow(icon: Icons.gavel_rounded, title: strings.moderation, onTap: () => open(const ModerationScreen())),
+            SettingsNavRow(icon: Icons.bug_report_outlined, title: strings.crashReports, onTap: () => open(const CrashReportsScreen())),
+            SettingsNavRow(icon: Icons.admin_panel_settings_outlined, title: strings.admins, onTap: () => open(const AdminsScreen())),
             // Held live releases: every admin sees them, only the owners release them to everyone (releases_view.dart).
-            SettingsNavRow(icon: Icons.new_releases_outlined, title: 'Releases', onTap: () => open(const ReleasesScreen())),
+            SettingsNavRow(icon: Icons.new_releases_outlined, title: strings.releases, onTap: () => open(const ReleasesScreen())),
             // Only the owners (ADMIN_EMAILS on the server) switch features on (see feature_switches_view.dart).
             if (state.api.owner)
               SettingsNavRow(
                 icon: Icons.toggle_on_outlined,
-                title: 'Feature switches',
+                title: strings.featureSwitches,
                 onTap: () => open(const FeatureSwitchesScreen()),
               ),
             // Every card style, hidden ones too: the owners manage them (free, paid, seasonal, hidden, bundles), admins
             // look (card_catalog_view.dart).
-            SettingsNavRow(icon: Icons.style_outlined, title: 'Cards', onTap: () => open(const CardCatalogScreen())),
+            SettingsNavRow(icon: Icons.style_outlined, title: strings.cards, onTap: () => open(const CardCatalogScreen())),
           ]),
-        SettingsSection('App settings', [
-          SettingsNavRow(icon: Icons.palette_outlined, title: 'Appearance', onTap: () => open(const AppearanceSettings())),
+        SettingsSection(strings.appSettings, [
+          SettingsNavRow(icon: Icons.palette_outlined, title: strings.appearance, onTap: () => open(const AppearanceSettings())),
           SettingsNavRow(
             icon: Icons.accessibility_new_rounded,
-            title: 'Accessibility',
+            title: strings.accessibility,
             onTap: () => open(const AccessibilitySettings()),
           ),
           SettingsNavRow(
             icon: Icons.notifications_none_rounded,
-            title: 'Notifications',
+            title: strings.notifications,
             onTap: () => open(const NotificationSettings()),
           ),
-          SettingsNavRow(icon: Icons.speed_rounded, title: 'Performance', onTap: () => open(const PerformanceScreen())),
+          SettingsNavRow(icon: Icons.speed_rounded, title: strings.performance, onTap: () => open(const PerformanceScreen())),
           if (StreamOut.available)
             SettingsNavRow(
               icon: Icons.sensors_rounded,
-              title: 'Streaming & replays',
+              title: strings.streamsReplays,
               onTap: () => open(const StreamOutScreen()),
             ),
           if (Desktop.available)
             SettingsNavRow(
               icon: Icons.videocam_outlined,
-              title: 'Screen recorder',
+              title: strings.screenRecorder,
               onTap: () => open(const RecorderScreen()),
             ),
           // On Windows, Your phone includes AirPlay alongside direct Wi-Fi and USB connections.
           if (PhoneLink.canSend || PhoneLink.canShow)
             SettingsNavRow(
               icon: PhoneLink.canShow ? Icons.smartphone_rounded : Icons.desktop_windows_outlined,
-              title: PhoneLink.canShow ? 'Your phone' : 'Connect to PC',
+              title: PhoneLink.canShow ? strings.yourPhone : strings.connectPc,
               onTap: () => open(const PhoneLinkScreen()),
             ),
           if (canStartWithWindows) const _StartWithWindowsTile(),
@@ -152,7 +156,7 @@ class SettingsScreen extends StatelessWidget {
         // Which build this is, to tell us when something's wrong (selectable, to copy).
         Center(
           child: SelectableText(
-            '$appName ${appVersion.isEmpty ? 'dev' : appVersion} · ${kIsWeb ? 'website' : isAndroid ? 'Android' : isIOS ? 'iOS' : defaultTargetPlatform.name}',
+            '$appName ${appVersion.isEmpty ? 'dev' : appVersion} · ${kIsWeb ? strings.website : isAndroid ? 'Android' : isIOS ? 'iOS' : defaultTargetPlatform.name}',
             style: const TextStyle(color: mutedText, fontSize: 12),
           ),
         ),
@@ -161,7 +165,7 @@ class SettingsScreen extends StatelessWidget {
           Center(
             child: TextButton(
               onPressed: () => showCrashReport(context, report, justHappened: false),
-              child: const Text('Last crash report', style: TextStyle(fontSize: 12)),
+              child: Text(strings.lastCrash, style: const TextStyle(fontSize: 12)),
             ),
           ),
       ],
@@ -182,14 +186,14 @@ class _StartWithWindowsTileState extends State<_StartWithWindowsTile> {
   @override
   Widget build(BuildContext context) => AppSwitchTile(
     secondary: const Icon(Icons.power_settings_new_rounded),
-    title: Text('Open $appName when Windows starts'),
-    subtitle: const Text('Opens the app when you sign in to your PC.'),
+    title: Text(context.l10n.openOnStartup(appName)),
+    subtitle: Text(context.l10n.startupHint),
     value: on,
     onChanged: (value) {
       if (setStartWithWindows(value)) {
         setState(() => on = value);
       } else {
-        showError(context, 'Windows didn’t allow this. Try again, or turn it on in Task Manager → Startup apps.');
+        showError(context, context.l10n.deniedStartup);
       }
     },
   );
@@ -221,7 +225,7 @@ class _RunAsAdminTileState extends State<_RunAsAdminTile> {
     if (await Desktop.setRunAsAdmin(on)) {
       await _load();
     } else if (mounted) {
-      showError(context, 'Windows didn’t allow this. Try again.');
+      showError(context, context.l10n.deniedWindows);
     }
   }
 
@@ -233,17 +237,16 @@ class _RunAsAdminTileState extends State<_RunAsAdminTile> {
     final pending = state.on == state.now
         ? ''
         : state.on
-        ? ' Not running as administrator yet.'
-        : ' Still running as administrator until you quit $appName and open it again.';
+        ? ' ${context.l10n.adminNotYet}'
+        : ' ${context.l10n.adminUntilRestart(appName)}';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         AppSwitchTile(
           secondary: const Icon(Icons.admin_panel_settings_outlined),
-          title: Text('Run $appName as administrator'),
+          title: Text(context.l10n.asAdmin(appName)),
           subtitle: Text(
-            'For push to talk and shortcuts in games that run as administrator. Windows asks for permission each '
-            'time $appName opens, and files can’t be dragged into it.$pending',
+            '${context.l10n.adminHint(appName)}$pending',
           ),
           isThreeLine: true,
           value: state.on,
@@ -258,7 +261,7 @@ class _RunAsAdminTileState extends State<_RunAsAdminTile> {
                 await WebRtcLibrary.restart();
               },
               icon: const Icon(Icons.restart_alt_rounded),
-              label: const Text('Restart now as administrator'),
+              label: Text(context.l10n.restartAdmin),
             ),
           ),
       ],
@@ -275,23 +278,22 @@ class _GameOverlaySection extends StatelessWidget {
     final overlay = GameOverlay.instance;
     return ListenableBuilder(
       listenable: overlay,
-      builder: (context, _) => SettingsSection('In-game overlay', [
+      builder: (context, _) => SettingsSection(context.l10n.overlay, [
         gameChatKeyTile(context, AppScope.of(context).voice),
         AppSwitchTile(
           value: overlay.on,
           onChanged: overlay.setOn,
           secondary: const Icon(Icons.layers_outlined),
-          title: const Text('Show who’s in the call over games'),
-          subtitle: const Text(
-            'In a corner of the screen, with who’s talking. Works with games in borderless or windowed mode, not '
-            'exclusive full screen. It doesn’t show in your shared screen.',
+          title: Text(context.l10n.overlayPeople),
+          subtitle: Text(
+            context.l10n.overlayPeopleHint,
           ),
           isThreeLine: true,
         ),
         if (overlay.on) ...[
           ListTile(
             leading: const Icon(Icons.picture_in_picture_alt_outlined),
-            title: const Text('Corner'),
+            title: Text(context.l10n.corner),
             trailing: DropdownButton<OverlayCorner>(
               borderRadius: BorderRadius.circular(10),
               dropdownColor: dialogColor.withValues(alpha: 1),
@@ -300,7 +302,7 @@ class _GameOverlaySection extends StatelessWidget {
               underline: const SizedBox.shrink(),
               items: [
                 for (final c in OverlayCorner.values)
-                  if (!overlay.asWindow || c != OverlayCorner.custom) DropdownMenuItem(value: c, child: Text(c.label)),
+                  if (!overlay.asWindow || c != OverlayCorner.custom) DropdownMenuItem(value: c, child: Text(c.label(context.l10n))),
               ],
               onChanged: (c) {
                 if (c == null) return;
@@ -312,10 +314,10 @@ class _GameOverlaySection extends StatelessWidget {
           if (!overlay.asWindow) const _OverlayPlaceTile(),
           ListTile(
             leading: const Icon(Icons.format_size_rounded),
-            title: const Text('Size'),
+            title: Text(context.l10n.size),
             trailing: SegmentedButton<OverlaySize>(
               showSelectedIcon: false,
-              segments: [for (final z in OverlaySize.values) ButtonSegment(value: z, label: Text(z.label))],
+              segments: [for (final z in OverlaySize.values) ButtonSegment(value: z, label: Text(z.label(context.l10n)))],
               selected: {overlay.size},
               onSelectionChanged: (picked) => overlay.setSize(picked.first),
             ),
@@ -323,7 +325,7 @@ class _GameOverlaySection extends StatelessWidget {
           if (!overlay.asWindow)
             ListTile(
               leading: const Icon(Icons.opacity_rounded),
-              title: const Text('Opacity'),
+              title: Text(context.l10n.opacity),
               subtitle: Slider(
                 value: overlay.opacity.clamp(.3, 1),
                 min: .3,
@@ -336,24 +338,23 @@ class _GameOverlaySection extends StatelessWidget {
             value: overlay.onlyTalking,
             onChanged: overlay.setOnlyTalking,
             secondary: const Icon(Icons.record_voice_over_outlined),
-            title: const Text('Only show who’s talking'),
+            title: Text(context.l10n.speakingOnly),
           ),
           if (!overlay.asWindow)
             AppSwitchTile(
               value: overlay.onlyFullScreen,
               onChanged: overlay.setOnlyFullScreen,
               secondary: const Icon(Icons.fullscreen_rounded),
-              title: const Text('Only over full screen games'),
-              subtitle: const Text('Off: over any other app too, while you’re in a call.'),
+              title: Text(context.l10n.onlyGames),
+              subtitle: Text(context.l10n.allApps),
             ),
           AppSwitchTile(
             value: overlay.asWindow,
             onChanged: overlay.setAsWindow,
             secondary: const Icon(Icons.videocam_outlined),
-            title: const Text('Show as a window (for recording)'),
-            subtitle: const Text(
-              'A normal window instead of over your game, so OBS can record it with Window Capture. It stays open '
-              'through the call.',
+            title: Text(context.l10n.asWindow),
+            subtitle: Text(
+              context.l10n.windowHint,
             ),
             isThreeLine: true,
           ),
@@ -362,8 +363,8 @@ class _GameOverlaySection extends StatelessWidget {
               value: overlay.greenBackground,
               onChanged: overlay.setGreenBackground,
               secondary: const Icon(Icons.format_color_fill_rounded),
-              title: const Text('Green background'),
-              subtitle: const Text('Remove it in OBS with a Chroma Key filter, so only the people show.'),
+              title: Text(context.l10n.greenBg),
+              subtitle: Text(context.l10n.greenHint),
             ),
         ],
       ]),
@@ -394,15 +395,15 @@ class _OverlayPlaceTileState extends State<_OverlayPlaceTile> {
       listenable: overlay,
       builder: (context, _) => ListTile(
         leading: const Icon(Icons.open_with_rounded),
-        title: const Text('Place it exactly'),
+        title: Text(context.l10n.placeOverlay),
         subtitle: Text(
           overlay.moving
-              ? 'Drag the overlay anywhere on your screen, then press Done.'
-              : 'Drag it to any spot on your screen instead of a corner.',
+              ? context.l10n.dragOverlay
+              : context.l10n.dragAnywhere,
         ),
         trailing: overlay.moving
-            ? FilledButton(onPressed: overlay.stopMoving, child: const Text('Done'))
-            : OutlinedButton(onPressed: overlay.startMoving, child: const Text('Move')),
+            ? FilledButton(onPressed: overlay.stopMoving, child: Text(context.l10n.done))
+            : OutlinedButton(onPressed: overlay.startMoving, child: Text(context.l10n.move)),
       ),
     );
   }
@@ -421,8 +422,8 @@ class _GameOverlayTile extends StatelessWidget {
         value: overlay.on,
         onChanged: overlay.setOn,
         secondary: const Icon(Icons.layers_outlined),
-        title: const Text('In-game overlay'),
-        subtitle: const Text('Who’s in the call, over your game. Corner, size and more: Voice & audio.'),
+        title: Text(context.l10n.overlay),
+        subtitle: Text(context.l10n.overlayHint),
       ),
     );
   }
@@ -441,8 +442,8 @@ class _CloseToTrayTileState extends State<_CloseToTrayTile> {
   @override
   Widget build(BuildContext context) => AppSwitchTile(
     secondary: const Icon(Icons.move_to_inbox_outlined),
-    title: const Text('Close to the system tray'),
-    subtitle: Text('The close button keeps $appName running in the tray. Quit from its icon there.'),
+    title: Text(context.l10n.closeTray),
+    subtitle: Text(context.l10n.trayHint(appName)),
     value: on,
     onChanged: (value) {
       setState(() => on = value);
@@ -459,34 +460,34 @@ class AccountSettings extends StatelessWidget {
   Widget build(BuildContext context) {
     final state = AppScope.of(context);
     return SettingsPage(
-      title: 'Your account',
+      title: context.l10n.yourAccount,
       children: [
-        const SettingsSection('Profile', [_Profile()]),
-        const SettingsSection('Your emojis', [MyEmojisList()]),
-        SettingsSection('Sign-in', [
-          ListTile(leading: const Icon(Icons.mail_outline), title: const Text('Email'), subtitle: Text(state.user?.email ?? '')),
+        SettingsSection(context.l10n.profile, [_Profile()]),
+        SettingsSection(context.l10n.yourEmojis, [MyEmojisList()]),
+        SettingsSection(context.l10n.signInSection, [
+          ListTile(leading: const Icon(Icons.mail_outline), title: Text(context.l10n.email), subtitle: Text(state.user?.email ?? '')),
           if (state.canChangeServer)
-            ListTile(leading: const Icon(Icons.dns_outlined), title: const Text('Server'), subtitle: Text(state.server)),
+            ListTile(leading: const Icon(Icons.dns_outlined), title: Text(context.l10n.server), subtitle: Text(state.server)),
           ListTile(
             leading: const Icon(Icons.devices),
-            title: const Text('Sign out everywhere'),
-            subtitle: const Text('Ends all sessions, including this one. Your encrypted message history is kept.'),
+            title: Text(context.l10n.everywhere),
+            subtitle: Text(context.l10n.signOutHint),
             onTap: () => _signOutEverywhere(context),
           ),
           ListTile(
             leading: const Icon(Icons.logout),
-            title: const Text('Sign out'),
+            title: Text(context.l10n.signOut),
             onTap: () async {
               Navigator.popUntil(context, (route) => route.isFirst);
               await state.signOut();
             },
           ),
         ]),
-        SettingsSection('Danger zone', [
+        SettingsSection(context.l10n.dangerZone, [
           ListTile(
             leading: const Icon(Icons.delete_forever_outlined, color: danger),
-            title: const Text('Delete account', style: TextStyle(color: danger)),
-            subtitle: const Text('Removes your account, and deletes the servers you own.'),
+            title: Text(context.l10n.deleteAccount, style: const TextStyle(color: danger)),
+            subtitle: Text(context.l10n.deleteHint),
             onTap: () => _deleteAccount(context),
           ),
         ]),
@@ -498,9 +499,9 @@ class AccountSettings extends StatelessWidget {
     final state = AppScope.of(context);
     final password = await askText(
       context,
-      title: 'Sign out everywhere',
-      label: 'Password',
-      action: 'Sign out everywhere',
+      title: context.l10n.everywhere,
+      label: context.l10n.password,
+      action: context.l10n.everywhere,
       obscure: true,
     );
     if (password == null || password.isEmpty) return;
@@ -516,19 +517,18 @@ class AccountSettings extends StatelessWidget {
     final state = AppScope.of(context);
     if (!await confirm(
       context,
-      title: 'Delete your account?',
-      message: 'Your account is closed at once and deleted for good after 7 days, with the servers you own. Changed '
-          'your mind? Sign in before then and everything comes back as it was.',
-      action: 'Continue',
+      title: context.l10n.deleteQuestion,
+      message: context.l10n.deleteWarning,
+      action: context.l10n.continueAction,
     )) {
       return;
     }
     if (!context.mounted) return;
     final password = await askText(
       context,
-      title: 'Enter your password',
-      label: 'Password',
-      action: 'Delete account',
+      title: context.l10n.enterPassword,
+      label: context.l10n.password,
+      action: context.l10n.deleteAccount,
       obscure: true,
     );
     if (password == null) return;
@@ -539,9 +539,9 @@ class AccountSettings extends StatelessWidget {
         if (e.status != 428 || !context.mounted) rethrow;
         final factor = await askText(
           context,
-          title: 'Two-factor sign-in',
-          label: 'Authenticator or recovery code',
-          action: 'Delete account',
+          title: context.l10n.twoFactor,
+          label: context.l10n.factorLabel,
+          action: context.l10n.deleteAccount,
           obscure: true,
           autofillHints: const [AutofillHints.oneTimeCode],
         );
@@ -552,7 +552,7 @@ class AccountSettings extends StatelessWidget {
     } on ApiException catch (e) {
       if (context.mounted) showError(context, e);
     } catch (_) {
-      if (context.mounted) showError(context, 'Something went wrong. Check your connection and try again.');
+      if (context.mounted) showError(context, context.l10n.connectionError);
     }
   }
 }
@@ -565,12 +565,12 @@ class ShortcutSettings extends StatelessWidget {
   Widget build(BuildContext context) {
     final state = AppScope.of(context);
     return SettingsPage(
-      title: 'Shortcuts',
+      title: context.l10n.shortcuts,
       builder: () => [
         if (!onPhone) toggleKeysSection(context, state.voice),
-        if (GameOverlay.available) SettingsSection('In-game', [gameChatKeyTile(context, state.voice)]),
+        if (GameOverlay.available) SettingsSection(context.l10n.inGameSettings, [gameChatKeyTile(context, state.voice)]),
         if (!onPhone) searchKeySection(context, state.voice),
-        doubleTapReplySection(),
+        doubleTapReplySection(context),
       ],
     );
   }
@@ -583,18 +583,18 @@ class AccessibilitySettings extends StatelessWidget {
   Widget build(BuildContext context) {
     final state = AppScope.of(context);
     return SettingsPage(
-      title: 'Accessibility',
+      title: context.l10n.accessibility,
       builder: () => [
         SettingsSection('Critical Ops', [
           AppSwitchTile(
             title: const Text('/search'),
-            subtitle: const Text('Look up a player privately from any chat.'),
+            subtitle: Text(context.l10n.playerLookup),
             value: state.copsEnabled('search'),
             onChanged: (on) => state.setCopsEnabled('search', on),
           ),
           AppSwitchTile(
             title: const Text('/crosshair'),
-            subtitle: const Text('Share crosshair codes and see previews in chat.'),
+            subtitle: Text(context.l10n.crosshair),
             value: state.copsEnabled('crosshair'),
             onChanged: (on) => state.setCopsEnabled('crosshair', on),
           ),
@@ -613,7 +613,7 @@ class VoiceSettings extends StatelessWidget {
     final state = AppScope.of(context);
     // Built again on every change (a list made once would keep showing the settings as they were when it opened).
     return SettingsPage(
-      title: 'Voice & audio',
+      title: context.l10n.voiceAudio,
       builder: () => _items(context, state),
     );
   }
@@ -621,34 +621,33 @@ class VoiceSettings extends StatelessWidget {
   List<Widget> _items(BuildContext context, AppState state) {
     final processing = state.voice.processing;
     return [
-        SettingsSection('Joining', [
+        SettingsSection(context.l10n.joining, [
           AppSwitchTile(
             value: state.askBeforeJoining,
             onChanged: state.setAskBeforeJoining,
             secondary: const Icon(Icons.help_outline_rounded),
-            title: const Text('Ask before joining a voice room'),
-            subtitle: const Text('Shows “Join …?” when you tap a voice room.'),
+            title: Text(context.l10n.askToJoin),
+            subtitle: Text(context.l10n.askToJoinHint),
           ),
         ]),
         // Game audio mode only does anything in the phone apps, so the PC app and website don't show it.
         if (isPhone)
-          SettingsSection('Your game', [
+          SettingsSection(context.l10n.yourGame, [
             AppSwitchTile(
               value: state.gameAudio,
               onChanged: (on) async {
                 await state.setGameAudio(on);
-                if (context.mounted && isAndroid) showMessage(context, 'Close and reopen the app for this to take effect.');
+                if (context.mounted && isAndroid) showMessage(context, context.l10n.reopenApp);
                 if (context.mounted && isIOS && state.voice.connected) {
-                  showMessage(context, 'Takes effect the next time you join a room.');
+                  showMessage(context, context.l10n.nextRoom);
                 }
               },
               secondary: const Icon(Icons.sports_esports_outlined),
-              title: const Text('Game audio mode'),
+              title: Text(context.l10n.gameAudio),
               subtitle: Text(
                 isIOS
-                    ? 'With headphones, your game’s sound keeps playing at full volume while you’re in voice. Without '
-                          'them, voice works like a normal call, with the iPhone’s echo and noise removal.'
-                    : 'Your game’s sound keeps playing at full volume while you’re in voice. Use headphones, or friends may hear your game.',
+                    ? context.l10n.iosGameAudio
+                    : context.l10n.androidGameAudio,
               ),
               isThreeLine: true,
             ),
@@ -671,14 +670,14 @@ class VoiceSettings extends StatelessWidget {
               ),
           ]),
         // Windows turns other apps' sound down in calls; the PC app can stop it (WindowsDuckingTile).
-        if (Desktop.available) const SettingsSection('Other sounds', [WindowsDuckingTile()]),
+        if (Desktop.available) SettingsSection(context.l10n.otherSounds, [WindowsDuckingTile()]),
         // Who's in the call, over the game (game_overlay.dart).
         if (GameOverlay.available) const _GameOverlaySection(),
         // The phone apps choose the speaker, earpiece, headset and microphone their own way (phone_audio.dart).
-        if (isPhone) const SettingsSection('Devices', [PhoneAudioTiles()]),
+        if (isPhone) SettingsSection(context.l10n.devices, [PhoneAudioTiles()]),
         // PCs and PC browsers choose devices by name. (A phone's browser lists none to choose from.)
         if (!onPhone)
-          SettingsSection('Devices', [
+          SettingsSection(context.l10n.devices, [
             _DeviceTile(input: true, state: state),
             _DeviceTile(input: false, state: state),
             // Phones use the front camera, with a switch button on your picture in the call.
@@ -686,18 +685,17 @@ class VoiceSettings extends StatelessWidget {
           ]),
         // A browser can't play voices louder than they come, so only the apps have this.
         if (!kIsWeb)
-          SettingsSection('Voices', [
+          SettingsSection(context.l10n.voices, [
             ListTile(
               leading: const Icon(Icons.volume_up_outlined),
-              title: Text('Voice volume: ${(state.voice.voiceVolume * 100).round()}%'),
+              title: Text(context.l10n.voiceVolume((state.voice.voiceVolume * 100).round().toString())),
               subtitle: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
                     isPhone
-                        ? 'How loud everyone in voice plays. Voices share your phone’s media volume with your game, so '
-                              'turn them up if the game drowns them out.'
-                        : 'How loud everyone in voice plays. Right-click someone in voice to change just them.',
+                        ? context.l10n.voicePhoneHint
+                        : context.l10n.voiceDesktopHint,
                   ),
                   Slider(
                     value: state.voice.voiceVolume,
@@ -715,14 +713,14 @@ class VoiceSettings extends StatelessWidget {
         if (VoiceController.canShareScreen)
           ListenableBuilder(
             listenable: state.voice,
-            builder: (context, _) => SettingsSection('Screen sharing', [
+            builder: (context, _) => SettingsSection(context.l10n.screenSharing, [
               AppSwitchTile(
                 secondary: const Icon(Icons.volume_up_outlined),
-                title: const Text('Share sound'),
+                title: Text(context.l10n.shareSound),
                 subtitle: Text(
                   isPhone
-                      ? "Your screen's sound goes out with it."
-                      : "Your screen's sound goes out with it. You can also choose this each time you go live.",
+                      ? context.l10n.sharePhone
+                      : context.l10n.shareDesktop,
                 ),
                 value: state.voice.shareScreenSound,
                 onChanged: state.voice.setShareScreenSound,
@@ -730,31 +728,31 @@ class VoiceSettings extends StatelessWidget {
               if (Desktop.available && isTestApp)
                 AppSwitchTile(
                   secondary: const Icon(Icons.tune_rounded),
-                  title: const Text('Sharpen shared screens'),
-                  subtitle: const Text('Makes text and edges clearer on screens and windows. Uses extra CPU while sharing.'),
+                  title: Text(context.l10n.sharpen),
+                  subtitle: Text(context.l10n.sharpenHint),
                   value: state.voice.sharpenScreen,
                   onChanged: state.voice.setSharpenScreen,
                 ),
               if (Desktop.available && isTestApp && state.voice.sharpenScreen)
                 AppSwitchTile(
                   secondary: const Icon(Icons.blur_on_rounded),
-                  title: const Text('Gentle sharpening'),
-                  subtitle: const Text('Halves the sharpening strength for softer edges in games.'),
+                  title: Text(context.l10n.gentleSharpen),
+                  subtitle: Text(context.l10n.gentleHint),
                   value: state.voice.gentleSharpen,
                   onChanged: state.voice.setGentleSharpen,
                 ),
               if (VoiceController.choosesWhatToShare) ListTile(
                 leading: const Icon(Icons.screen_share_outlined),
-                title: const Text('Quality'),
+                title: Text(context.l10n.quality),
                 subtitle: Padding(
                   padding: const EdgeInsets.only(top: 4),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        '${state.voice.screenQuality.hint} '
-                        '${state.voice.uploadHint(state.voice.screenQuality)} '
-                        'Changes take effect the next time you share.',
+                        '${state.voice.screenQuality.hint(context.l10n)} '
+                        '${state.voice.uploadHint(state.voice.screenQuality, strings: context.l10n)} '
+                        '${context.l10n.nextShare}',
                       ),
                       const SizedBox(height: 10),
                       SegmentedButton<ScreenQuality>(
@@ -777,7 +775,7 @@ class VoiceSettings extends StatelessWidget {
               ),
             ]),
           ),
-        SettingsSection('Microphone', [
+        SettingsSection(context.l10n.microphone, [
           // The Windows app: one 0–500% slider, Windows' own level up to 100% and the app's boost above (the other
           // platforms have the boost alone, below).
           if (Desktop.available)
@@ -790,24 +788,24 @@ class VoiceSettings extends StatelessWidget {
             ListTile(
               titleAlignment: ListTileTitleAlignment.top,
               leading: const Icon(Icons.graphic_eq),
-              title: const Text('Noise suppression'),
+              title: Text(context.l10n.noiseSuppression),
               subtitle: Padding(
                 padding: const EdgeInsets.only(top: 4),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(switch (processing.noiseStrength) {
-                      0 when isIOS => 'Apple can still reduce noise in call mode and when using a Bluetooth microphone.',
-                      0 when appMicrophone => 'After a brief startup check, noise removal is up to your device.',
-                      0 => 'Friends hear what the microphone picks up.',
-                      1 => 'Reduces steady noise such as fans and hiss.',
-                      3 when isPhone => 'Filters taps and button clicks. Try Normal if soft words get cut off.',
-                      3 => 'Filters loud typing and clicks. Try Normal if soft words get cut off.',
-                      _ => 'Reduces fans, hiss and typing while keeping speech clear.',
+                      0 when isIOS => context.l10n.appleNoise,
+                      0 when appMicrophone => context.l10n.appNoiseOff,
+                      0 => context.l10n.webNoiseOff,
+                      1 => context.l10n.lightHint,
+                      3 when isPhone => context.l10n.phoneStrongHint,
+                      3 => context.l10n.strongHint,
+                      _ => context.l10n.normalHint,
                     }),
                     const SizedBox(height: 10),
                     MicChoice<int>(
-                      labels: const {0: 'Off', 1: 'Light', 2: 'Normal', 3: 'Strong'},
+                      labels: {0: context.l10n.off, 1: context.l10n.light, 2: context.l10n.normal, 3: context.l10n.strong},
                       value: processing.noiseStrength,
                       onChanged: (v) => state.setMicProcessing(processing.copyWith(noiseStrength: v)),
                     ),
@@ -821,44 +819,37 @@ class VoiceSettings extends StatelessWidget {
               value: processing.noiseSuppression,
               onChanged: (on) => state.setMicProcessing(processing.copyWith(noiseStrength: on ? 2 : 0)),
               secondary: const Icon(Icons.graphic_eq),
-              title: const Text('Noise suppression'),
-              subtitle: const Text(
-                'Filters out background noise like fans, keyboards, hiss and hum. The app’s voice engine only offers it '
-                'on or off; the website and the other apps also have strengths.',
-              ),
+              title: Text(context.l10n.noiseSuppression),
+              subtitle: Text(context.l10n.basicNoise),
             ),
           // iPhone: Apple's Voice Isolation, for calls without headphones (call mode).
           if (isIOS) const _IphoneMicModeTile(),
-          if (!Desktop.available) micBoostTile(state, processing),
+          if (!Desktop.available) micBoostTile(context, state, processing),
           // The Windows app: a switch. Elsewhere it follows whether you use headphones (VoiceController.checkHeadphones).
           if (Desktop.available)
             AppSwitchTile(
               value: state.voice.windowsEcho,
               onChanged: state.setWindowsEcho,
               secondary: const Icon(Icons.surround_sound_outlined),
-              title: const Text('Echo cancellation'),
-              subtitle: const Text(
-                'Stops friends hearing themselves back through your speakers or loud headphones. Turn off only with a '
-                'headset that keeps sound in.',
-              ),
+              title: Text(context.l10n.echo),
+              subtitle: Text(context.l10n.echoWindows),
             )
           else
             ListTile(
               leading: const Icon(Icons.surround_sound_outlined),
-              title: const Text('Echo cancellation'),
+              title: Text(context.l10n.echo),
               subtitle: Text(
                 iphoneCallProcessing
-                    ? 'Apple handles echo cancellation in call mode and when using a Bluetooth microphone.'
-                    : 'Echo cancellation follows your audio device. '
-                '${processing.echoCancellation ? 'On now.' : 'Off now (headphones).'}',
+                    ? context.l10n.echoApple
+                    : processing.echoCancellation ? context.l10n.echoOn : context.l10n.echoOff,
               ),
             ),
-          ...autoVolumeTiles(state, processing),
-          if (appMicrophone) micSoundsTile(state),
-          if (appMicrophone) recommendedMicTile(state),
+          ...autoVolumeTiles(context, state, processing),
+          if (appMicrophone) micSoundsTile(context, state),
+          if (appMicrophone) recommendedMicTile(context, state),
         ]),
-        equaliserSection(state, processing),
-        compressorSection(state, processing),
+        equaliserSection(context, state, processing),
+        compressorSection(context, state, processing),
       ];
   }
 }
@@ -871,15 +862,15 @@ class AppearanceSettings extends StatelessWidget {
   Widget build(BuildContext context) {
     final look = Appearance.instance;
     return SettingsPage(
-      title: 'Appearance',
+      title: context.l10n.appearance,
       children: [
-        SettingsSection('Preview', [const _Preview()]),
-        SettingsSection('Seasonal theme', [
+        SettingsSection(context.l10n.preview, [const _Preview()]),
+        SettingsSection(context.l10n.seasonTheme, [
           for (final theme in [null, ...seasonalThemes])
             ListTile(
               leading: Icon(theme?.icon ?? Icons.block, color: theme?.accent),
-              title: Text(theme?.name ?? 'None'),
-              subtitle: Text(theme?.description ?? 'The usual look.'),
+              title: Text(theme?.name ?? context.l10n.none),
+              subtitle: Text(theme?.description ?? context.l10n.usualLook),
               selected: look.season == theme?.id,
               trailing: look.season == theme?.id ? Icon(Icons.check, color: accent) : null,
               onTap: () {
@@ -890,7 +881,7 @@ class AppearanceSettings extends StatelessWidget {
         ]),
         // Phones only: how many results the search shows before you pick a kind.
         if (isPhone)
-          SettingsSection('Search', [
+          SettingsSection(context.l10n.search, [
             ValueListenableBuilder<int>(
               valueListenable: SearchResults.count,
               builder: (context, count, _) => Padding(
@@ -918,10 +909,10 @@ class AppearanceSettings extends StatelessWidget {
               ),
             ),
           ]),
-        SettingsSection('Snow and sounds', [
+        SettingsSection(context.l10n.snowSounds, [
           SettingsControl(
             leading: const Icon(Icons.music_note_outlined),
-            title: const Text('Sounds'),
+            title: Text(context.l10n.sounds),
             subtitle: const Text('The chimes for voice, messages and pings. Seasonal ones work with any look.'),
             control: (stacked) => DropdownButton<String>(
               isExpanded: stacked,
@@ -953,7 +944,7 @@ class AppearanceSettings extends StatelessWidget {
                 }
               },
               secondary: const Icon(Icons.ac_unit),
-              title: const Text('Falling snow'),
+              title: Text(context.l10n.fallingSnow),
               subtitle: const Text(
                 'Light snow drifting over the app. It keeps the app redrawing, which uses more CPU, GPU and battery; '
                 'pick how much under Snow settings. Works with or without a seasonal theme.',
@@ -961,7 +952,7 @@ class AppearanceSettings extends StatelessWidget {
             ),
           if (look.snowing) const _SnowSettings(),
         ]),
-        SettingsSection('Accent colour', [
+        SettingsSection(context.l10n.accent, [
           Padding(
             padding: const EdgeInsets.all(16),
             child: Wrap(
@@ -974,8 +965,8 @@ class AppearanceSettings extends StatelessWidget {
             ),
           ),
         ]),
-        SettingsSection('Mentions and replies', [const _HighlightSettings()]),
-        SettingsSection('Text size', [
+        SettingsSection(context.l10n.mentions, [const _HighlightSettings()]),
+        SettingsSection(context.l10n.textSize, [
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
             child: Row(
@@ -1010,15 +1001,15 @@ class AppearanceSettings extends StatelessWidget {
             ),
           ),
         ]),
-        const SettingsSection('Font', [_AppFontSettings()]),
-        if (CursorStyle.available) const SettingsSection('Cursor', [CursorSettings()]),
-        SettingsSection('Effects', [
+        SettingsSection(context.l10n.font, [_AppFontSettings()]),
+        if (CursorStyle.available) SettingsSection(context.l10n.cursor, [CursorSettings()]),
+        SettingsSection(context.l10n.effects, [
           if (canSeeThrough)
             AppSwitchTile(
               value: look.seeThrough,
               onChanged: look.setSeeThroughWindow,
               secondary: const Icon(Icons.window_outlined),
-              title: const Text('See-through window'),
+              title: Text(context.l10n.seeThrough),
               subtitle: Text(
                 'See your desktop through the app. Choose a glass style and adjust how much shows through.',
               ),
@@ -1119,7 +1110,7 @@ class AppearanceSettings extends StatelessWidget {
                   Row(
                     children: [
                       const SizedBox(width: 38),
-                      const Text('None', style: TextStyle(fontSize: 12, color: mutedText)),
+                      Text(context.l10n.none, style: TextStyle(fontSize: 12, color: mutedText)),
                       Expanded(
                         child: Slider(value: look.glassDarkness, divisions: 20, onChanged: look.setGlassDarkness),
                       ),
@@ -1133,7 +1124,7 @@ class AppearanceSettings extends StatelessWidget {
             value: look.frosted,
             onChanged: look.setFrosted,
             secondary: const Icon(Icons.blur_on),
-            title: const Text('Frosted glass'),
+            title: Text(context.l10n.glass),
             subtitle: Text(
               canSeeThrough && look.seeThrough
                   ? 'Adds a soft glow of your accent colour behind the glass.'
@@ -1146,7 +1137,7 @@ class AppearanceSettings extends StatelessWidget {
             value: look.effectsOnlyInFront,
             onChanged: look.setEffectsOnlyInFront,
             secondary: const Icon(Icons.pause_rounded),
-            title: const Text('Only move while you’re in the app'),
+            title: Text(context.l10n.activeMotion),
             subtitle: Text(
               isPhone
                   ? 'Snow, moving profile cards and sliding role names stop as soon as you leave the app, '
@@ -1160,7 +1151,7 @@ class AppearanceSettings extends StatelessWidget {
             value: look.alwaysAnimate,
             onChanged: look.setAlwaysAnimate,
             secondary: const Icon(Icons.gif_box_outlined),
-            title: const Text('Keep profile pictures moving'),
+            title: Text(context.l10n.movingPictures),
             subtitle: Text(
               isPhone
                   ? 'Moving profile pictures play all the time, not just in someone’s profile. Uses a little more '
@@ -1386,11 +1377,11 @@ class _DeviceTile extends StatelessWidget {
   final bool camera;
   final AppState state;
 
-  String get _title => camera
-      ? 'Camera'
+  String _title(BuildContext context) => camera
+      ? context.l10n.camera
       : input
-      ? 'Microphone'
-      : 'Speakers or headphones';
+      ? context.l10n.microphone
+      : context.l10n.speakers;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -1403,9 +1394,9 @@ class _DeviceTile extends StatelessWidget {
             ? Icons.mic_none_outlined
             : Icons.headphones_outlined,
       ),
-      title: Text(_title),
+      title: Text(_title(context)),
       subtitle: Text(
-        (camera ? state.cameraDeviceName : state.audioDeviceName(input: input)) ?? 'System default',
+        (camera ? state.cameraDeviceName : state.audioDeviceName(input: input)) ?? context.l10n.systemDefault,
         overflow: TextOverflow.ellipsis,
       ),
       trailing: const Icon(Icons.chevron_right, color: mutedText),
@@ -1423,7 +1414,7 @@ class _DeviceTile extends StatelessWidget {
     final picked = await showAppDialog<(MediaDevice?,)>(
       context: context,
       builder: (context) => SimpleDialog(
-        title: Text(_title),
+        title: Text(_title(context)),
         children: [
           FutureBuilder(
             future: devices,
@@ -1446,18 +1437,17 @@ class _DeviceTile extends StatelessWidget {
               return Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  option(null, 'System default'),
-                  for (final d in found) option(d, d.label.isEmpty ? 'Unnamed device' : d.label),
+                  option(null, context.l10n.systemDefault),
+                  for (final d in found) option(d, d.label.isEmpty ? context.l10n.unnamedDevice : d.label),
                   if (found.isEmpty)
                     Padding(
                       padding: const EdgeInsets.fromLTRB(24, 8, 24, 8),
                       child: Text(
                         camera
-                            ? 'No cameras found. Plug one in, or allow this site to use your camera.'
+                            ? context.l10n.noCamera
                             : input
-                            ? 'No microphones found. Plug one in, or allow this site to use your microphone.'
-                            : 'This browser can’t choose where sound plays. Change it in your computer’s sound settings, '
-                                  'or use Chrome or Edge.',
+                            ? context.l10n.noMic
+                            : context.l10n.noOutput,
                         style: const TextStyle(color: mutedText),
                       ),
                     ),
@@ -1482,18 +1472,18 @@ class SafetySettings extends StatelessWidget {
   Widget build(BuildContext context) {
     final state = AppScope.of(context);
     return SettingsPage(
-      title: 'Privacy & Security',
+      title: context.l10n.privacySecurity,
       // A builder, so the list changes as soon as someone is unblocked.
       builder: () => [
         if (state.user != null && !RegExp(r'@(review\.invalid|guest\.test)$', caseSensitive: false).hasMatch(state.user!.email ?? ''))
-          SettingsSection('Account security', [TwoFactorTile(api: state.api, account: state.user!.username)]),
-        const SettingsSection('Who can message you', [_DmMode()]),
+          SettingsSection(context.l10n.accountSecurity, [TwoFactorTile(api: state.api, account: state.user!.username)]),
+        SettingsSection(context.l10n.whoMessages, [_DmMode()]),
         // Only the Windows app can see which game or app is running (activity.dart); every app says when you share
         // your screen.
         if (!Desktop.available)
-          SettingsSection('Activity', [_streamingSwitch(state), _LiveChannels(state.api), _SpotifyLink(state.api)])
+          SettingsSection(context.l10n.activity, [_streamingSwitch(state), _LiveChannels(state.api), _SpotifyLink(state.api)])
         else
-          SettingsSection('Activity', [
+          SettingsSection(context.l10n.activity, [
             _streamingSwitch(state),
             _LiveChannels(state.api),
             _SpotifyLink(state.api),
@@ -1501,7 +1491,7 @@ class SafetySettings extends StatelessWidget {
               value: state.shareActivity,
               onChanged: state.setShareActivity,
               secondary: const Icon(Icons.sports_esports_outlined),
-              title: const Text('Show what you’re doing'),
+              title: Text(context.l10n.showActivity),
               subtitle: const Text('Shows the game you have open, or an app you added, on your profile card.'),
             ),
             for (final app in state.activityApps)
@@ -1534,16 +1524,16 @@ class SafetySettings extends StatelessWidget {
               ),
             ListTile(
               leading: const Icon(Icons.add_rounded),
-              title: const Text('Add an app'),
+              title: Text(context.l10n.addApp),
               subtitle: const Text('Pick one that’s open now. It shows on your profile card while it runs.'),
               onTap: () => _addActivityApp(context, state),
             ),
           ]),
-        SettingsSection('Blocked people', [
+        SettingsSection(context.l10n.blocked, [
           if (state.blocked.isEmpty)
-            const ListTile(
-              leading: Icon(Icons.block),
-              title: Text('No one'),
+            ListTile(
+              leading: const Icon(Icons.block),
+              title: Text(context.l10n.noOne),
               subtitle: Text('People you block can’t send you friend requests, and you won’t hear them in voice.'),
             ),
           for (final person in state.blocked)
@@ -1558,11 +1548,11 @@ class SafetySettings extends StatelessWidget {
               ),
             ),
         ]),
-        SettingsSection('Restricted people', [
+        SettingsSection(context.l10n.restricted, [
           if (state.restricted.isEmpty)
-            const ListTile(
-              leading: Icon(Icons.visibility_off_outlined),
-              title: Text('No one'),
+            ListTile(
+              leading: const Icon(Icons.visibility_off_outlined),
+              title: Text(context.l10n.noOne),
               subtitle: Text(
                 'People you restrict can still message you, but it comes here without a notification. They can’t '
                 'see when you’re online, what you’re doing, or when you’ve read their messages, and aren’t told.',
@@ -1608,10 +1598,10 @@ class SafetySettings extends StatelessWidget {
             ),
         ]),
         const _MyReports(),
-        SettingsSection('Your data', [
+        SettingsSection(context.l10n.yourData, [
           ListTile(
             leading: const Icon(Icons.download_outlined),
-            title: const Text('Download your data'),
+            title: Text(context.l10n.downloadData),
             subtitle: const Text('Everything the server has about you, as a file.'),
             onTap: () async {
               try {
@@ -1623,7 +1613,7 @@ class SafetySettings extends StatelessWidget {
           ),
           ListTile(
             leading: const Icon(Icons.lock_outline),
-            title: const Text('End-to-end encryption'),
+            title: Text(context.l10n.encryption),
             subtitle: const Text(
               'Direct messages and group chats are encrypted on your device: only the people in them can read them. '
               'Server channels aren’t. A chat shows a lock once it’s encrypted.',
@@ -1631,18 +1621,18 @@ class SafetySettings extends StatelessWidget {
           ),
           ListTile(
             leading: const Icon(Icons.privacy_tip_outlined),
-            title: const Text('Privacy policy'),
+            title: Text(context.l10n.privacyPolicy),
             onTap: () => launchUrl(state.api.page('/privacy'), mode: LaunchMode.externalApplication),
           ),
           ListTile(
             leading: const Icon(Icons.gavel_outlined),
-            title: const Text('Terms of use'),
+            title: Text(context.l10n.terms),
             onTap: () => launchUrl(state.api.page('/terms'), mode: LaunchMode.externalApplication),
           ),
           ListTile(
             leading: const Icon(Icons.school_outlined),
-            title: const Text('Welcome tour and guidelines'),
-            subtitle: const Text('How Destinova works, and the community guidelines.'),
+            title: Text(context.l10n.welcomeTour),
+            subtitle: Text(context.l10n.welcomeTourHint),
             onTap: () => showTutorial(context),
           ),
         ]),
@@ -3722,17 +3712,14 @@ class _IphoneMicModeTileState extends State<_IphoneMicModeTile> with WidgetsBind
   Widget build(BuildContext context) {
     if (_checked && _modes == null) return const SizedBox.shrink(); // before iOS 15
     final mode = switch (_modes?.preferred) {
-      'voiceIsolation' => 'On',
-      'wideSpectrum' => 'Off (Wide Spectrum)',
-      _ => 'Off (Standard)',
+      'voiceIsolation' => context.l10n.on,
+      'wideSpectrum' => context.l10n.wideSpectrum,
+      _ => context.l10n.offStandard,
     };
     return ListTile(
       leading: const Icon(Icons.record_voice_over_outlined),
-      title: Text('Apple’s Voice Isolation: $mode'),
-      subtitle: const Text(
-        'Apple’s own noise removal: also takes out taps, clicks and fingers on the screen. Works in calls without '
-        'headphones. Tap during a call and pick Voice Isolation.',
-      ),
+      title: Text(context.l10n.voiceIsolation(mode)),
+      subtitle: Text(context.l10n.isolationHint),
       isThreeLine: true,
       trailing: const Icon(Icons.chevron_right),
       onTap: () async {
@@ -3759,29 +3746,29 @@ class _NoiseRemovalChoice extends StatelessWidget {
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
       const SizedBox(height: 16),
-      Text('Noise removal', style: Theme.of(context).textTheme.titleSmall),
+      Text(context.l10n.noiseRemoval, style: Theme.of(context).textTheme.titleSmall),
       const SizedBox(height: 4),
       Text(switch (processing.noiseEngine) {
-        1 when isIOS => 'Uses the least processing power. A good choice if your device runs hot.',
-        1 => 'Uses the least processing power and adds the least delay.',
+        1 when isIOS => context.l10n.fastIos,
+        1 => context.l10n.fastHint,
         2 => isIOS
-            ? 'Balances clarity and noise reduction, including calls on speaker.'
-            : 'Reduces noise while you speak. Uses Speed during the first 36 MB download.',
+            ? context.l10n.standardIos
+            : context.l10n.standardHint,
         _ => isIOS
-            ? 'Uses less power than Standard and adds a little delay.'
-            : 'Uses less power than Standard. Uses Speed during the first 8 MB download.',
+            ? context.l10n.lighterIos
+            : context.l10n.lighterHint,
       }),
       const SizedBox(height: 10),
       MicChoice<int>(
-        labels: const {2: 'Standard', 0: 'Lighter', 1: 'Speed'},
+        labels: {2: context.l10n.standard, 0: context.l10n.lighter, 1: context.l10n.speed},
         value: processing.noiseEngine,
         onChanged: (v) => state.setMicProcessing(processing.copyWith(noiseEngine: v)),
       ),
       if (processing.noiseEngine != 1) ...[
         const SizedBox(height: 8),
         Text(isPhone
-            ? 'If your device warms up or struggles to keep up, the app temporarily uses Speed. Your choice stays saved.'
-            : 'If your device struggles to keep up, the app temporarily uses Speed to keep speech smooth.'),
+            ? context.l10n.fallbackPhone
+            : context.l10n.fallbackDesktop),
       ],
     ],
   );

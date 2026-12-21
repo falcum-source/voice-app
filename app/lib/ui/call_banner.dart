@@ -1,6 +1,7 @@
 // "… is calling": shown on top of every screen while someone calls you in a DM or group chat, with Answer and Decline.
 import 'package:material_ui/material_ui.dart';
 
+import '../l10n/language.dart';
 import '../api.dart';
 import '../state.dart';
 import 'theme.dart';
@@ -180,12 +181,12 @@ class _CallCard extends StatelessWidget {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Text(
-                        '${shownName(call.fromName)} is calling…',
+                        context.l10n.incoming(shownName(call.fromName)),
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
                       ),
                       Text(
-                        call.isGroup ? call.title : 'Direct call',
+                        call.isGroup ? call.title : context.l10n.directCall,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(color: mutedText, fontSize: 13),
                       ),
@@ -196,7 +197,7 @@ class _CallCard extends StatelessWidget {
                 _RoundAction(
                   icon: Icons.call_end,
                   color: danger,
-                  label: 'Decline',
+                  label: context.l10n.decline,
                   onTap: () => state.declineCall(call),
                 ),
                 const SizedBox(width: 8),
@@ -204,7 +205,7 @@ class _CallCard extends StatelessWidget {
                   icon: Icons.call,
                   color: speakingGreen,
                   iconColor: Colors.black,
-                  label: 'Answer',
+                  label: context.l10n.answer,
                   onTap: () => state.answerCall(call).then((_) {
                     if (context.mounted && state.voice.error != null) showError(context, state.voice.error!);
                   }),

@@ -3,6 +3,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../l10n/language.dart';
 import '../api.dart';
 import '../state.dart';
 import 'app_links.dart';
@@ -74,7 +75,7 @@ class _FriendsViewState extends State<FriendsView> {
         padding: const EdgeInsets.all(16),
         children: [
           if (widget.showHeader) ...[
-            Text('Friends', style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800)),
+            Text(context.l10n.friends, style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800)),
             const SizedBox(height: 16),
           ],
           Container(
@@ -83,35 +84,39 @@ class _FriendsViewState extends State<FriendsView> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                const Text('ADD A FRIEND', style: _sectionStyle),
+                Text(context.l10n.addFriend, style: _sectionStyle),
                 const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: username,
-                        autocorrect: false,
-                        textInputAction: TextInputAction.send,
-                        decoration: const InputDecoration(
-                          labelText: 'Their name and number',
-                          hintText: 'ana#4821',
-                          prefixIcon: Icon(Icons.tag),
-                        ),
-                        onSubmitted: (_) => send(),
+                LayoutBuilder(
+                  builder: (context, box) {
+                    final input = TextField(
+                      controller: username,
+                      autocorrect: false,
+                      textInputAction: TextInputAction.send,
+                      decoration: InputDecoration(
+                        labelText: context.l10n.friendName,
+                        hintText: 'ana#4821',
+                        prefixIcon: const Icon(Icons.tag),
                       ),
-                    ),
-                    const SizedBox(width: 10),
-                    FilledButton(
+                      onSubmitted: (_) => send(),
+                    );
+                    final button = FilledButton(
                       onPressed: sending ? null : send,
                       child: sending
                           ? const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2))
-                          : const Text('Send request'),
-                    ),
-                  ],
+                          : Text(context.l10n.sendRequest),
+                    );
+                    if (box.maxWidth < MediaQuery.textScalerOf(context).scale(440)) {
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [input, const SizedBox(height: 10), button],
+                      );
+                    }
+                    return Row(children: [Expanded(child: input), const SizedBox(width: 10), button]);
+                  },
                 ),
                 const SizedBox(height: 12),
-                const Text(
-                  'Your # number is on your profile card (tap your picture).',
+                Text(
+                  context.l10n.findNumber,
                   style: TextStyle(color: mutedText, fontSize: 13),
                 ),
                 const SizedBox(height: 4),
@@ -123,7 +128,7 @@ class _FriendsViewState extends State<FriendsView> {
                     padding: const EdgeInsets.symmetric(vertical: 6),
                     child: Row(
                       children: [
-                        const Expanded(child: Text('OR SEND YOUR FRIEND LINK', style: _sectionStyle)),
+                        Expanded(child: Text(context.l10n.friendLink, style: _sectionStyle)),
                         AnimatedRotation(
                           turns: linkOpen ? .5 : 0,
                           duration: Motion.time(context, 150),
@@ -138,8 +143,8 @@ class _FriendsViewState extends State<FriendsView> {
                   child: !linkOpen ? null : Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      const Text(
-                        'Anyone who opens it can send you a friend request in one tap.',
+                      Text(
+                        context.l10n.friendLinkHint,
                         style: TextStyle(color: mutedText, fontSize: 13),
                       ),
                       const SizedBox(height: 10),
@@ -152,19 +157,19 @@ class _FriendsViewState extends State<FriendsView> {
           ),
           if (f.incoming.isNotEmpty) ...[
             const SizedBox(height: 24),
-            Text('FRIEND REQUESTS — ${f.incoming.length}', style: _sectionStyle),
+            Text(context.l10n.friendRequests(f.incoming.length.toString()), style: _sectionStyle),
             const SizedBox(height: 4),
             for (final u in f.incoming)
               ListTile(
                 contentPadding: const EdgeInsets.symmetric(horizontal: 4),
                 leading: Avatar(u.username),
                 title: Text(u.name),
-                subtitle: const Text('Wants to be friends', style: TextStyle(color: mutedText)),
+                subtitle: Text(context.l10n.wantsFriend, style: const TextStyle(color: mutedText)),
                 trailing: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     IconButton.filledTonal(
-                      tooltip: 'Accept',
+                      tooltip: context.l10n.accept,
                       icon: Icon(Icons.check, color: accent),
                       onPressed: () => run(() async {
                         await state.acceptFriend(u.id);
@@ -173,7 +178,7 @@ class _FriendsViewState extends State<FriendsView> {
                     ),
                     const SizedBox(width: 6),
                     IconButton.filledTonal(
-                      tooltip: 'Decline',
+                      tooltip: context.l10n.decline,
                       icon: const Icon(Icons.close, color: danger),
                       onPressed: () => run(() => state.removeFriend(u.id)),
                     ),
@@ -184,25 +189,25 @@ class _FriendsViewState extends State<FriendsView> {
           ],
           if (f.outgoing.isNotEmpty) ...[
             const SizedBox(height: 24),
-            Text('SENT — ${f.outgoing.length}', style: _sectionStyle),
+            Text(context.l10n.sentRequests(f.outgoing.length.toString()), style: _sectionStyle),
             const SizedBox(height: 4),
             for (final u in f.outgoing)
               ListTile(
                 contentPadding: const EdgeInsets.symmetric(horizontal: 4),
                 leading: Avatar(u.username),
                 title: Text(u.name),
-                subtitle: const Text('Waiting for them to accept', style: TextStyle(color: mutedText)),
-                trailing: TextButton(onPressed: () => run(() => state.removeFriend(u.id)), child: const Text('Cancel')),
+                subtitle: Text(context.l10n.pendingFriend, style: const TextStyle(color: mutedText)),
+                trailing: TextButton(onPressed: () => run(() => state.removeFriend(u.id)), child: Text(context.l10n.cancel)),
                 onTap: () => personMenu(context, state, u),
               ),
           ],
           const SizedBox(height: 24),
-          Text('ALL FRIENDS — ${f.friends.length}', style: _sectionStyle),
+          Text(context.l10n.allFriends(f.friends.length.toString()), style: _sectionStyle),
           const SizedBox(height: 4),
           if (f.friends.isEmpty)
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 12, horizontal: 4),
-              child: Text('No friends yet. Add someone by their name and number above.', style: TextStyle(color: mutedText)),
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 4),
+              child: Text(context.l10n.noFriends, style: const TextStyle(color: mutedText)),
             ),
           for (final u in f.friends)
             ListTile(
@@ -214,7 +219,7 @@ class _FriendsViewState extends State<FriendsView> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   IconButton(
-                    tooltip: 'Message',
+                    tooltip: context.l10n.message,
                     icon: const Icon(Icons.chat_bubble_outline_rounded),
                     onPressed: () => run(() async {
                       await state.messageUser(u.id);
@@ -228,12 +233,12 @@ class _FriendsViewState extends State<FriendsView> {
                     }),
                   ),
                   IconButton(
-                    tooltip: 'Add to a server',
+                    tooltip: context.l10n.addToServer,
                     icon: const Icon(Icons.group_add_outlined),
                     onPressed: () => addToGroup(context, state, u),
                   ),
                   IconButton(
-                    tooltip: 'More',
+                    tooltip: context.l10n.more,
                     icon: const Icon(Icons.more_vert),
                     onPressed: () => friendMenu(context, state, u),
                   ),
@@ -292,12 +297,12 @@ Future<void> friendMenu(BuildContext context, AppState state, User friend) async
           const Divider(height: 1),
           ListTile(
             leading: const Icon(Icons.group_add_outlined),
-            title: const Text('Add to a server'),
+            title: Text(context.l10n.addToServer),
             onTap: () => Navigator.pop(context, 'group'),
           ),
           ListTile(
             leading: const Icon(Icons.person_remove_outlined, color: danger),
-            title: const Text('Remove friend', style: TextStyle(color: danger)),
+            title: Text(context.l10n.removeFriend, style: const TextStyle(color: danger)),
             onTap: () => Navigator.pop(context, 'remove'),
           ),
           ListTile(
@@ -356,7 +361,7 @@ class FriendsScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('Friends')),
+    appBar: AppBar(title: Text(context.l10n.friends)),
     body: ListenableBuilder(listenable: state, builder: (context, _) => FriendsView(state, showHeader: false)),
   );
 }

@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../l10n/language.dart';
 import '../page_title.dart';
 import 'app_logo.dart';
 import 'theme.dart';
@@ -85,7 +86,7 @@ class _DownloadBarState extends State<DownloadBar> {
                     children: [
                       Flexible(
                         child: Text(
-                          narrow ? 'Get the Destinova app' : 'Get Destinova for Windows, Android and iOS',
+                          narrow ? context.l10n.getApp : context.l10n.getPlatforms,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
                         ),
@@ -98,13 +99,13 @@ class _DownloadBarState extends State<DownloadBar> {
                           minimumSize: const Size(0, 30),
                         ),
                         onPressed: widget.onOpen,
-                        child: const Text('Download'),
+                        child: Text(context.l10n.download),
                       ),
                     ],
                   ),
                 ),
                 IconButton(
-                  tooltip: 'Close',
+                  tooltip: context.l10n.close,
                   icon: const Icon(Icons.close, size: 20, color: mutedText),
                   onPressed: widget.onClose,
                 ),

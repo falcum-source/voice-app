@@ -10,10 +10,10 @@ import '../pictures.dart';
 import 'theme.dart';
 
 /// What the button says: on a phone they go into its photos, elsewhere they're downloaded.
-String get saveMediaLabel =>
-    !kIsWeb && (defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS)
-    ? 'Save'
-    : 'Download';
+bool get savesToPhotos =>
+    !kIsWeb && (defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS);
+
+String get saveMediaLabel => savesToPhotos ? 'Save' : 'Download';
 
 /// Saves [parts] (pictures and videos that have arrived), saying how it went.
 Future<void> downloadMedia(BuildContext context, Api api, List<ChatPicture> parts) async {

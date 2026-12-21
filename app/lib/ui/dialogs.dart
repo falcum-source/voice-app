@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../l10n/language.dart';
 import '../api.dart';
 import '../state.dart';
 import 'password_field.dart';
@@ -72,7 +73,7 @@ Future<String?> askText(
                 onSubmitted: (_) => done(),
               ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+          TextButton(onPressed: () => Navigator.pop(context), child: Text(context.l10n.cancel)),
           ValueListenableBuilder(
             valueListenable: field,
             builder: (_, _, _) => FilledButton(
@@ -93,7 +94,7 @@ Future<bool> confirm(BuildContext context, {required String title, required Stri
       title: Text(title),
       content: Text(message),
       actions: [
-        TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+        TextButton(onPressed: () => Navigator.pop(context, false), child: Text(context.l10n.cancel)),
         FilledButton(
           style: FilledButton.styleFrom(backgroundColor: danger),
           onPressed: () => Navigator.pop(context, true),
@@ -118,21 +119,21 @@ Future<bool> confirmJoinVoice(BuildContext context, AppState state, String roomN
     context: context,
     builder: (context) => StatefulBuilder(
       builder: (context, setLocal) => AlertDialog(
-        title: Text('Join $roomName?'),
+        title: Text(context.l10n.joinRoom(roomName)),
         content: SizedBox(
           width: 320,
           child: CheckboxListTile(
             value: dontAsk,
             onChanged: (on) => setLocal(() => dontAsk = on ?? false),
-            title: const Text('Don’t ask again'),
-            subtitle: const Text('You can turn this back on in Voice & audio settings.'),
+            title: Text(context.l10n.dontAsk),
+            subtitle: Text(context.l10n.askAgainHint),
             controlAffinity: ListTileControlAffinity.leading,
             contentPadding: EdgeInsets.zero,
           ),
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Join')),
+          TextButton(onPressed: () => Navigator.pop(context, false), child: Text(context.l10n.cancel)),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(context.l10n.join)),
         ],
       ),
     ),

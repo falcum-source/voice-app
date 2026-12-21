@@ -3,17 +3,34 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../l10n/language.dart';
 import '../api.dart';
 import '../main.dart';
 import 'app_logo.dart';
 import 'dialogs.dart';
 import 'password_field.dart';
+import 'language_picker.dart';
 import 'theme.dart';
 
 /// Which step of signing in the screen shows.
 enum _Step { signIn, signUp, verify, forgot, reset }
 
 enum _Request { submit, resend, guest }
+
+// Resolve status text at display time so changing language preserves the
+// current form and the server response, including any errors.
+typedef _AuthText = String Function(AppLocalizations);
+
+_AuthText _serverText(String message) => (strings) => switch (message) {
+  'Wrong email/username or password.' => strings.wrongLogin,
+  'There is already an account with that email. Sign in, or reset your password.' => strings.accountExists,
+  'That code has expired. Ask for a new one.' => strings.expiredCode,
+  'That code isn’t right.' => strings.wrongCode,
+  'Enter your authenticator code or recovery code.' => strings.needFactor,
+  'We couldn’t send the email. Check the address and try again.' => strings.sendMailError,
+  'Enter a valid email address.' => strings.invalidEmail,
+  _ => message,
+};
 
 class AuthScreen extends StatefulWidget {
   const AuthScreen({super.key});
@@ -37,8 +54,8 @@ class _AuthScreenState extends State<AuthScreen> {
       : Text(label);
 
   bool agreed = false;
-  String? error;
-  String? notice;
+  _AuthText? error;
+  _AuthText? notice;
   final login = TextEditingController();
   final email = TextEditingController();
   final username = TextEditingController();
@@ -74,7 +91,7 @@ class _AuthScreenState extends State<AuthScreen> {
   /// Joins as a guest: asks only for a name.
   Future<void> joinAsGuest() async {
     if (busy) return;
-    final name = await askText(context, title: 'Join as guest', label: 'Name', action: 'Join');
+    final name = await askText(context, title: context.l10n.joinGuest, label: context.l10n.name, action: context.l10n.join);
     if (name == null || !mounted || busy) return;
     final state = AppScope.of(context);
     setState(() {
@@ -84,9 +101,9 @@ class _AuthScreenState extends State<AuthScreen> {
     try {
       await state.joinAsGuest(name);
     } on ApiException catch (e) {
-      if (mounted) _showError(e.message);
+      if (mounted) _showError(_serverText(e.message));
     } catch (_) {
-      if (mounted) _showError('Something went wrong. Check your connection and the server address, then try again.');
+      if (mounted) _showError((strings) => strings.authError);
     } finally {
       if (mounted) setState(() => _request = null);
     }
@@ -97,8 +114,8 @@ class _AuthScreenState extends State<AuthScreen> {
     super.didChangeDependencies();
     final state = AppScope.of(context);
     _askGuests(state.server);
-    if (state.signInNote != null) {
-      notice = state.signInNote;
+    if (state.signInNote case final note?) {
+      notice = _serverText(note);
       state.signInNote = null;
     }
   }
@@ -124,7 +141,7 @@ class _AuthScreenState extends State<AuthScreen> {
       ..onTap = () => launchUrl(AppScope.of(context).api.page(path), mode: LaunchMode.externalApplication),
   );
 
-  void go(_Step next, {String? message}) {
+  void go(_Step next, {_AuthText? message}) {
     // Keep the sign-up password through verification, and the new password through a code resend.
     // Never carry it into a different form.
     if (next != step && next != _Step.verify && step != _Step.verify) password.clear();
@@ -139,7 +156,7 @@ class _AuthScreenState extends State<AuthScreen> {
     if (next == _Step.verify || next == _Step.reset) _codeFocus.requestFocus();
   }
 
-  void _showError(String message) {
+  void _showError(_AuthText message) {
     setState(() => error = message);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final target = _errorKey.currentContext;
@@ -148,30 +165,30 @@ class _AuthScreenState extends State<AuthScreen> {
   }
 
   // Match the server before spending an email or a code attempt on an incomplete form.
-  String? _validate(_Step action) {
+  _AuthText? _validate(_Step action) {
     if (action == _Step.signIn) {
-      if (login.text.trim().isEmpty) return 'Enter your email or username.';
-      if (password.text.isEmpty) return 'Enter your password.';
+      if (login.text.trim().isEmpty) return (strings) => strings.needLogin;
+      if (password.text.isEmpty) return (strings) => strings.needPassword;
     }
     if (action == _Step.signUp || action == _Step.forgot) {
       final address = email.text.trim();
       if (address.length > 254 || !RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(address)) {
-        return 'Enter a valid email address.';
+        return (strings) => strings.invalidEmail;
       }
     }
     if (action == _Step.signUp && !RegExp(r'^[A-Za-z0-9_.]{2,24}$').hasMatch(username.text.trim())) {
-      return 'Use 2 to 24 letters, numbers, dots or underscores for your name.';
+      return (strings) => strings.invalidName;
     }
     if ((action == _Step.verify || action == _Step.reset) && code.text.length != 6) {
-      return 'Enter all 6 digits of the code.';
+      return (strings) => strings.invalidCode;
     }
     if ((action == _Step.signUp || action == _Step.reset) && (password.text.length < 8 || password.text.length > 200)) {
-      return 'Use 8 to 200 characters for your password.';
+      return (strings) => strings.invalidPassword;
     }
     if (needsFactor && (action == _Step.signIn || action == _Step.reset) && factor.text.trim().isEmpty) {
-      return 'Enter your authenticator code or recovery code.';
+      return (strings) => strings.needFactor;
     }
-    if (action == _Step.signUp && !agreed) return 'Please agree to the terms of use to create an account.';
+    if (action == _Step.signUp && !agreed) return (strings) => strings.needTerms;
     return null;
   }
 
@@ -180,7 +197,7 @@ class _AuthScreenState extends State<AuthScreen> {
     if (busy) return;
     final state = AppScope.of(context);
     if (state.server.isEmpty) {
-      _showError('Set the server address first (tap “Server” below).');
+      _showError((strings) => strings.setServer);
       return;
     }
     // A resend repeats the request without taking the person back to the previous form.
@@ -201,13 +218,13 @@ class _AuthScreenState extends State<AuthScreen> {
         case _Step.signUp:
           final needsCode = await state.signUp(email.text.trim(), username.text.trim(), password.text);
           if (mounted && needsCode) {
-            go(_Step.verify, message: 'We emailed a 6-digit code to ${email.text.trim()}. Check your spam folder too.');
+            go(_Step.verify, message: (strings) => strings.verifySent(email.text.trim()));
           }
         case _Step.verify:
           await state.verifySignUp(email.text.trim(), code.text, password.text);
         case _Step.forgot:
           await state.api.forgotPassword(email.text.trim());
-          if (mounted) go(_Step.reset, message: 'If there’s an account for ${email.text.trim()}, we emailed it a 6-digit code.');
+          if (mounted) go(_Step.reset, message: (strings) => strings.resetSent(email.text.trim()));
         case _Step.reset:
           await state.resetPassword(email.text.trim(), code.text, password.text, factor: needsFactor ? factor.text.trim() : null);
       }
@@ -216,16 +233,16 @@ class _AuthScreenState extends State<AuthScreen> {
       if (e.status == 428 && (step == _Step.signIn || step == _Step.reset)) {
         setState(() {
           needsFactor = true;
-          notice = e.message;
+          notice = _serverText(e.message);
           factor.clear();
         });
         _factorFocus.requestFocus();
       } else {
-        _showError(e.message);
+        _showError(_serverText(e.message));
       }
     } catch (_) {
       // No answer from the server, or one that couldn't be read.
-      if (mounted) _showError('Something went wrong. Check your connection and the server address, then try again.');
+      if (mounted) _showError((strings) => strings.authError);
     } finally {
       if (mounted) setState(() => _request = null);
     }
@@ -247,7 +264,7 @@ class _AuthScreenState extends State<AuthScreen> {
             }
             return AlertDialog(
               scrollable: true,
-              title: const Text('Server'),
+              title: Text(context.l10n.server),
               content: TextField(
                 controller: field,
                 autofocus: true,
@@ -255,14 +272,14 @@ class _AuthScreenState extends State<AuthScreen> {
                 keyboardType: TextInputType.url,
                 onSubmitted: (_) => save(),
                 decoration: InputDecoration(
-                  labelText: 'Server address',
+                  labelText: context.l10n.serverAddress,
                   hintText: 'https://voice.example.com',
-                  errorText: clean == null && value.text.isNotEmpty ? 'Enter a valid server address.' : null,
+                  errorText: clean == null && value.text.isNotEmpty ? context.l10n.invalidServer : null,
                 ),
               ),
               actions: [
-                TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
-                FilledButton(onPressed: clean == null ? null : save, child: const Text('Save')),
+                TextButton(onPressed: () => Navigator.pop(context), child: Text(context.l10n.cancel)),
+                FilledButton(onPressed: clean == null ? null : save, child: Text(context.l10n.save)),
               ],
             );
           },
@@ -285,13 +302,14 @@ class _AuthScreenState extends State<AuthScreen> {
   @override
   Widget build(BuildContext context) {
     final state = AppScope.of(context);
+    final strings = context.l10n;
     final narrow = MediaQuery.sizeOf(context).width < 420;
     final (title, button) = switch (step) {
-      _Step.signIn => ('Welcome back', 'Sign in'),
-      _Step.signUp => ('Create your account', 'Create account'),
-      _Step.verify => ('Check your email', 'Finish'),
-      _Step.forgot => ('Forgot your password?', 'Email me a code'),
-      _Step.reset => ('Choose a new password', 'Save and sign in'),
+      _Step.signIn => (strings.welcomeBack, strings.signIn),
+      _Step.signUp => (strings.signUpTitle, strings.createAccount),
+      _Step.verify => (strings.checkEmail, strings.finish),
+      _Step.forgot => (strings.forgotTitle, strings.sendCode),
+      _Step.reset => (strings.choosePassword, strings.saveSignIn),
     };
     final codeField = TextField(
       key: const ValueKey('code'),
@@ -304,16 +322,16 @@ class _AuthScreenState extends State<AuthScreen> {
       inputFormatters: [FilteringTextInputFormatter.digitsOnly, LengthLimitingTextInputFormatter(6)],
       textAlign: TextAlign.center,
       style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w800, letterSpacing: 6),
-      decoration: const InputDecoration(labelText: '6-digit code'),
+      decoration: InputDecoration(labelText: strings.codeLabel),
       onSubmitted: step == _Step.verify ? (_) => submit() : null,
     );
     final passwordField = PasswordField(
       key: ValueKey(step),
       controller: password,
       readOnly: busy,
-      helperText: step == _Step.signIn ? null : 'Use 8 to 200 characters.',
+      helperText: step == _Step.signIn ? null : strings.passwordLength,
       autofillHints: [step == _Step.signIn ? AutofillHints.password : AutofillHints.newPassword],
-      label: step == _Step.reset ? 'New password' : 'Password',
+      label: step == _Step.reset ? strings.newPassword : strings.password,
       onSubmitted: (_) => submit(),
     );
     final emailField = TextField(
@@ -324,7 +342,7 @@ class _AuthScreenState extends State<AuthScreen> {
       keyboardType: TextInputType.emailAddress,
       textInputAction: step == _Step.forgot ? TextInputAction.done : TextInputAction.next,
       autofillHints: const [AutofillHints.email],
-      decoration: const InputDecoration(labelText: 'Email'),
+      decoration: InputDecoration(labelText: strings.email),
       onSubmitted: step == _Step.forgot ? (_) => submit() : null,
     );
 
@@ -354,10 +372,10 @@ class _AuthScreenState extends State<AuthScreen> {
                       ),
                       const SizedBox(height: 6),
                       Text(
-                        notice ??
+                        notice?.call(strings) ??
                             (step == _Step.forgot
-                                ? 'Enter your email and we’ll send you a code.'
-                                : 'Voice chat that doesn’t silence your game.'),
+                                ? strings.forgotHint
+                                : strings.tagline),
                         textAlign: TextAlign.center,
                         style: const TextStyle(color: mutedText),
                       ),
@@ -370,7 +388,7 @@ class _AuthScreenState extends State<AuthScreen> {
                             autocorrect: false,
                             textInputAction: TextInputAction.next,
                             autofillHints: const [AutofillHints.username],
-                            decoration: const InputDecoration(labelText: 'Email or name#number'),
+                            decoration: InputDecoration(labelText: strings.loginLabel),
                           ),
                           const SizedBox(height: 12),
                           passwordField,
@@ -384,9 +402,9 @@ class _AuthScreenState extends State<AuthScreen> {
                             autocorrect: false,
                             textInputAction: TextInputAction.next,
                             autofillHints: const [AutofillHints.newUsername],
-                            decoration: const InputDecoration(
-                              labelText: 'Name',
-                              helperText: 'Friends can add you by name and number, like Alex#4821.',
+                            decoration: InputDecoration(
+                              labelText: strings.name,
+                              helperText: strings.nameHint,
                               helperMaxLines: 5,
                             ),
                           ),
@@ -401,18 +419,10 @@ class _AuthScreenState extends State<AuthScreen> {
                               TextSpan(
                                 style: const TextStyle(fontSize: 13, color: mutedText),
                                 children: [
-                                  const TextSpan(
-                                    text:
-                                        'I’m 13 or older (with a parent’s permission if my country requires it) and '
-                                        'agree to the ',
-                                  ),
-                                  _link('terms of use', '/terms'),
-                                  const TextSpan(
-                                    text:
-                                        ', including the community rules: no harassment, hate, threats or sexual '
-                                        'content. I’ve read the ',
-                                  ),
-                                  _link('privacy policy', '/privacy'),
+                                  TextSpan(text: strings.ageConsent),
+                                  _link(strings.termsLink, '/terms'),
+                                  TextSpan(text: strings.rulesConsent),
+                                  _link(strings.privacyLink, '/privacy'),
                                   const TextSpan(text: '.'),
                                 ],
                               ),
@@ -426,8 +436,8 @@ class _AuthScreenState extends State<AuthScreen> {
                           const SizedBox(height: 12),
                           passwordField,
                           const SizedBox(height: 16),
-                          const Text(
-                            'Resetting your password signs you out on other devices. You won’t be able to read older encrypted messages.',
+                          Text(
+                            strings.resetWarning,
                             style: TextStyle(color: mutedText),
                           ),
                         ],
@@ -440,14 +450,14 @@ class _AuthScreenState extends State<AuthScreen> {
                           focusNode: _factorFocus,
                           readOnly: busy,
                           autofillHints: const [AutofillHints.oneTimeCode],
-                          label: 'Authenticator or recovery code',
-                          helperText: 'Using your recovery code turns off 2FA. Set it up again in Privacy & Security.',
+                          label: strings.factorLabel,
+                          helperText: strings.factorHint,
                           onSubmitted: (_) => submit(),
                         ),
                       ],
                       if (error != null) ...[
                         const SizedBox(height: 12),
-                        Semantics(key: _errorKey, liveRegion: true, child: Text(error!, style: const TextStyle(color: danger))),
+                        Semantics(key: _errorKey, liveRegion: true, child: Text(error!(strings), style: const TextStyle(color: danger))),
                       ],
                       const SizedBox(height: 20),
                       FilledButton(
@@ -460,51 +470,52 @@ class _AuthScreenState extends State<AuthScreen> {
                         OutlinedButton(
                           onPressed: busy ? null : joinAsGuest,
                           style: OutlinedButton.styleFrom(minimumSize: const Size(0, 44)),
-                          child: _actionLabel(_Request.guest, 'Join as guest (test site)', progress: 'Joining as guest'),
+                          child: _actionLabel(_Request.guest, strings.guestTest, progress: strings.guestProgress),
                         ),
                       ],
                       const SizedBox(height: 8),
                       ...switch (step) {
                         _Step.signIn => [
-                          TextButton(onPressed: busy ? null : () => go(_Step.signUp), child: const Text('New here? Create an account')),
+                          TextButton(onPressed: busy ? null : () => go(_Step.signUp), child: Text(strings.newHere)),
                           TextButton(
                             onPressed: busy ? null : () {
                               if (login.text.contains('@')) email.text = login.text.trim();
                               go(_Step.forgot);
                             },
-                            child: const Text('Forgot password?', style: TextStyle(color: mutedText)),
+                            child: Text(strings.forgotPassword, style: TextStyle(color: mutedText)),
                           ),
                         ],
                         _Step.signUp => [
-                          TextButton(onPressed: busy ? null : () => go(_Step.signIn), child: const Text('Have an account? Sign in')),
+                          TextButton(onPressed: busy ? null : () => go(_Step.signIn), child: Text(strings.hasAccount)),
                         ],
                         _Step.verify || _Step.reset => [
                           TextButton(
                             onPressed: busy ? null : () => submit(resend: true),
-                            child: _actionLabel(_Request.resend, 'Send a new code', progress: 'Sending a new code'),
+                            child: _actionLabel(_Request.resend, strings.resendCode, progress: strings.sendingCode),
                           ),
                           TextButton(
                             onPressed: busy ? null : () => go(step == _Step.verify ? _Step.signUp : _Step.forgot),
-                            child: const Text('Back', style: TextStyle(color: mutedText)),
+                            child: Text(strings.back, style: TextStyle(color: mutedText)),
                           ),
                         ],
-                        _Step.forgot => [TextButton(onPressed: busy ? null : () => go(_Step.signIn), child: const Text('Back to sign in'))],
+                        _Step.forgot => [TextButton(onPressed: busy ? null : () => go(_Step.signIn), child: Text(strings.backSignIn))],
                       },
                       Text.rich(
                         TextSpan(
                           style: const TextStyle(fontSize: 12, color: mutedText),
-                          children: [_link('Privacy policy', '/privacy'), const TextSpan(text: '  ·  '), _link('Terms of use', '/terms')],
+                          children: [_link(strings.privacyPolicy, '/privacy'), const TextSpan(text: '  ·  '), _link(strings.terms, '/terms')],
                         ),
                         textAlign: TextAlign.center,
                       ),
+                      const LanguagePicker(compact: true),
                       if (state.canChangeServer && (step == _Step.signIn || step == _Step.signUp))
                         TextButton.icon(
                           onPressed: busy ? null : editServer,
                           icon: const Icon(Icons.dns_outlined, size: 16),
                           label: Text(
                             state.server.isEmpty
-                                ? 'Server: not set'
-                                : 'Server: ${Uri.tryParse(state.server)?.host ?? state.server}',
+                                ? strings.noServer
+                                : '${strings.server}: ${Uri.tryParse(state.server)?.host ?? state.server}',
                             style: const TextStyle(color: mutedText, fontSize: 12),
                           ),
                         ),

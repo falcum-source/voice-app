@@ -1,5 +1,6 @@
 import 'package:destinova/api.dart';
 import 'package:destinova/com.dart';
+import 'package:destinova/l10n/language.dart';
 import 'package:destinova/main.dart';
 import 'package:destinova/state.dart';
 import 'package:destinova/ui/com_view.dart';
@@ -70,7 +71,7 @@ class _Api extends Api {
   }
 }
 
-Future<void> _open(WidgetTester tester, _Api api, Size size) async {
+Future<void> _open(WidgetTester tester, _Api api, Size size, {Locale? locale}) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
@@ -97,6 +98,9 @@ Future<void> _open(WidgetTester tester, _Api api, Size size) async {
       state: state,
       child: MaterialApp(
         theme: buildTheme(),
+        locale: locale,
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLanguage.names.keys,
         home: Scaffold(body: ComView(state, 'com')),
       ),
     ),
@@ -105,6 +109,23 @@ Future<void> _open(WidgetTester tester, _Api api, Size size) async {
 }
 
 void main() {
+  for (final locale in AppLanguage.names.keys) {
+    testWidgets('phone matchmaking in $locale keeps queue actions intact', (tester) async {
+      final api = _Api();
+      await _open(tester, api, const Size(320, 720), locale: locale);
+      final strings = tester.element(find.byType(ComView)).l10n;
+      final join = find.text(strings.comJoin('5v5'));
+      await tester.ensureVisible(join);
+      await tester.tap(join);
+      await tester.pumpAndSettle();
+      expect(api.calls.last, {'action': 'join', 'size': 5});
+      expect(find.text(strings.comSearching('5v5')), findsOneWidget);
+      expect(find.text(strings.comCount('1')), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(seconds: 3));
+    });
+  }
+
   testWidgets('phone shows live search count, widening range, remaining time and leave', (tester) async {
     final api = _Api();
     await _open(tester, api, const Size(320, 720));

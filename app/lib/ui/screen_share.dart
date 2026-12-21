@@ -17,6 +17,7 @@ import '../api.dart' show shownName;
 import '../audio_mode.dart' show isIOS, onPhone;
 import '../desktop.dart';
 import '../hevc_extension.dart';
+import '../l10n/language.dart';
 import '../main.dart' show AppScope;
 import '../memory_trim.dart';
 import '../page_title.dart' show setPageFullScreen;
@@ -573,7 +574,8 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
             ),
           const SizedBox(height: 6),
           Text(
-            '${_quality.hint} ${widget.voice.uploadHint(_quality, limit: widget.voice.screenLimitIfLive)}'
+            '${_quality.hint(context.l10n)} '
+            '${widget.voice.uploadHint(_quality, limit: widget.voice.screenLimitIfLive, strings: context.l10n)}'
             '${_sizeNote()}',
             style: const TextStyle(color: mutedText, fontSize: 12),
           ),

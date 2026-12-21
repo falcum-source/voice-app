@@ -17,6 +17,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../api.dart';
 import '../browser_pictures.dart';
 import '../desktop.dart';
+import '../l10n/language.dart';
 import '../pictures.dart';
 import '../profile_cards.dart';
 import '../state.dart';
@@ -1002,7 +1003,7 @@ class _ProfileCardState extends State<_ProfileCard> {
                     if (isMe) ...[_statusPicker(), const SizedBox(height: 12)],
                     if (p.comRanks.isNotEmpty) ...[
                       _box([
-                        Text('COM RANKS', style: _sectionStyle),
+                        Text(context.l10n.comRanks, style: _sectionStyle),
                         const SizedBox(height: 4),
                         for (final rank in p.comRanks)
                           Padding(
@@ -1012,8 +1013,11 @@ class _ProfileCardState extends State<_ProfileCard> {
                               const SizedBox(width: 6),
                               Text(rank.mode, style: const TextStyle(fontWeight: FontWeight.w700)),
                               const SizedBox(width: 12),
-                              Expanded(child: Text(rank.title, style: TextStyle(color: rank.placed ? null : _muted))),
-                              if (rank.placed) Text('${rank.rating}  ·  ${rank.record}', style: TextStyle(fontSize: 12, color: _muted)),
+                              Expanded(child: Text(rank.placed ? rank.title : context.l10n.comUnranked, style: TextStyle(color: rank.placed ? null : _muted))),
+                              if (rank.placed) Text(
+                                '${rank.rating}  ·  ${context.l10n.comRecord('${rank.losses}', '${rank.wins}')}',
+                                style: TextStyle(fontSize: 12, color: _muted),
+                              ),
                             ]),
                           ),
                       ]),

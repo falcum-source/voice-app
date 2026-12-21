@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../l10n/language.dart';
 import 'motion.dart';
 
 /// A password box with an eye button that shows or hides what was typed.
@@ -7,7 +8,7 @@ class PasswordField extends StatefulWidget {
   const PasswordField({
     super.key,
     required this.controller,
-    this.label = 'Password',
+    this.label,
     this.autofillHints,
     this.autofocus = false,
     this.focusNode,
@@ -17,7 +18,7 @@ class PasswordField extends StatefulWidget {
   });
 
   final TextEditingController controller;
-  final String label;
+  final String? label;
   final Iterable<String>? autofillHints;
   final bool autofocus;
   final FocusNode? focusNode;
@@ -46,11 +47,13 @@ class _PasswordFieldState extends State<PasswordField> {
     focusNode: widget.focusNode,
     autofillHints: widget.autofillHints,
     decoration: InputDecoration(
-      labelText: widget.label,
+      labelText: widget.label ?? context.l10n.password,
       helperText: widget.helperText,
       helperMaxLines: isCode ? 6 : 3,
       suffixIcon: IconButton(
-        tooltip: isCode ? (hidden ? 'Show code' : 'Hide code') : (hidden ? 'Show password' : 'Hide password'),
+        tooltip: isCode
+            ? (hidden ? context.l10n.showCode : context.l10n.hideCode)
+            : (hidden ? context.l10n.showPassword : context.l10n.hidePassword),
         icon: MotionIcon(hidden ? Icons.visibility_outlined : Icons.visibility_off_outlined),
         onPressed: () => setState(() => hidden = !hidden),
       ),

@@ -5,6 +5,7 @@ import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../l10n/language.dart';
 import '../api.dart';
 import '../audio_mode.dart';
 import '../phone_audio.dart' show PhoneAudio;
@@ -44,7 +45,7 @@ Future<void> _watchTogether(BuildContext context, AppState state) async {
           'The first person to load a YouTube link controls playback. Stay in the call to keep watching.',
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('Cancel')),
+          TextButton(onPressed: () => Navigator.pop(dialog), child: Text(context.l10n.cancel)),
           TextButton(
             onPressed: () async {
               Navigator.pop(dialog);
@@ -215,7 +216,7 @@ class _VoiceViewState extends State<VoiceView> {
               : filled
               ? CallDock(
                   voice,
-                  title: voice.roomName ?? 'Call',
+                  title: voice.roomName ?? context.l10n.call,
                   stream: docked == null || docked.isYou ? null : docked,
                   closeLabel: 'Back to the call',
                   closeIcon: Icons.close_fullscreen_rounded,
@@ -377,7 +378,7 @@ class _VoiceViewState extends State<VoiceView> {
                     const SizedBox(width: 16),
                     _RoundButton(
                       icon: Icons.fullscreen_rounded,
-                      label: 'Full screen',
+                      label: context.l10n.fullScreen,
                       onTap: () => openScreen(context, voice, docked),
                     ),
                     const SizedBox(width: 16),
@@ -519,10 +520,10 @@ class CallControls extends StatelessWidget {
         builder: (context, toggle) => _RoundButton(
           icon: voice.micLive ? Icons.mic : Icons.mic_off,
           label: voice.serverMuted
-              ? 'Muted by a moderator'
+              ? context.l10n.modMute
               : voice.micLive
-              ? 'Mute'
-              : 'Unmute',
+              ? context.l10n.mute
+              : context.l10n.unmute,
           active: !(voice.micLive),
           onTap: voice.toggleMic,
           onHold: toggle,
@@ -533,7 +534,7 @@ class CallControls extends StatelessWidget {
         input: false,
         builder: (context, toggle) => _RoundButton(
           icon: voice.deafened ? Icons.headset_off : Icons.headset,
-          label: voice.deafened ? 'Undeafen' : 'Deafen',
+          label: voice.deafened ? context.l10n.undeafen : context.l10n.deafen,
           active: voice.deafened,
           onTap: voice.toggleDeafen,
           onHold: toggle,
@@ -555,7 +556,7 @@ class CallControls extends StatelessWidget {
       gap,
       _RoundButton(
         icon: Icons.call_end,
-        label: 'Leave',
+        label: context.l10n.leave,
         color: danger,
         // On phones the voice page closes by itself once you've left.
         onTap: voice.leave,
@@ -576,10 +577,10 @@ class _ShareButton extends StatelessWidget {
     small: small,
     icon: voice.sharingScreen ? Icons.stop_screen_share_rounded : Icons.screen_share_rounded,
     label: !voice.sharingScreen
-        ? 'Share your screen'
+        ? context.l10n.shareScreen
         : VoiceController.choosesWhatToShare
-        ? 'Stop or change your stream'
-        : 'Stop sharing',
+        ? context.l10n.changeStream
+        : context.l10n.stopShare,
     active: voice.sharingScreen,
     // This button's own context: the menu opens from it.
     onTap: () => toggleScreenShare(context, voice),
@@ -597,10 +598,10 @@ class _CameraButton extends StatelessWidget {
     small: small,
     icon: voice.cameraOn ? Icons.videocam_rounded : Icons.videocam_off_rounded,
     label: voice.serverMuted
-        ? 'Muted by a moderator: no camera'
+        ? context.l10n.modCamera
         : voice.cameraOn
-        ? 'Turn camera off'
-        : 'Turn camera on',
+        ? context.l10n.cameraOff
+        : context.l10n.cameraOn,
     active: voice.cameraOn,
     onTap: () => toggleCamera(context, voice),
   );
@@ -617,7 +618,7 @@ class _AudioRouteButton extends StatelessWidget {
     builder: (context, _) => _RoundButton(
       small: small,
       icon: phoneAudioIcon(PhoneAudio.instance.nowKind ?? PhoneAudio.instance.output?.kind),
-      label: 'Speaker, headphones and microphone',
+      label: context.l10n.audioRoutes,
       onTap: () => unawaited(showPhoneAudioSheet(context)),
     ),
   );
@@ -811,7 +812,7 @@ class _ConnectionSignalState extends State<ConnectionSignal> {
       _ => Icons.signal_cellular_connected_no_internet_0_bar,
     };
     return Tooltip(
-      message: waiting ? 'Connecting…' : '${_connectionWords(level)}${ping == null ? '' : ' · ping $ping ms'}',
+      message: waiting ? context.l10n.connecting : '${_connectionWords(level)}${ping == null ? '' : ' · ping $ping ms'}',
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -848,12 +849,12 @@ class VoiceStatusCard extends StatelessWidget {
     final voice = state.voice;
     final waiting = voice.connecting || voice.reconnecting;
     final status = voice.connecting
-        ? 'Connecting…'
+        ? context.l10n.connecting
         : voice.reconnecting
-        ? 'Reconnecting…'
+        ? context.l10n.reconnecting
         : voice.dmCall
-        ? 'In a call'
-        : 'In voice';
+        ? context.l10n.inCall
+        : context.l10n.inVoice;
     return Material(
       color: railColor,
       child: InkWell(
@@ -919,19 +920,19 @@ class VoiceStatusCard extends StatelessWidget {
                 // The menu to stop or change the stream opens from this button.
                 Builder(
                   builder: (context) => IconButton(
-                    tooltip: VoiceController.choosesWhatToShare ? 'Stop or change your stream' : 'Stop streaming',
+                    tooltip: VoiceController.choosesWhatToShare ? context.l10n.changeStream : context.l10n.stopStream,
                     onPressed: () => toggleScreenShare(context, voice),
                     icon: const Icon(Icons.stop_screen_share_outlined, color: danger),
                   ),
                 )
               else if (VoiceController.canShareScreen && voice.connected)
                 IconButton(
-                  tooltip: 'Start streaming',
+                  tooltip: context.l10n.startStream,
                   onPressed: () => toggleScreenShare(context, voice),
                   icon: const Icon(Icons.screen_share_outlined),
                 ),
               IconButton(
-                tooltip: 'Leave voice',
+                tooltip: context.l10n.leaveVoice,
                 onPressed: voice.leave,
                 icon: const Icon(Icons.call_end, color: danger),
               ),
@@ -1191,9 +1192,9 @@ Future<void> showStreamHealth(BuildContext context, VoiceController voice) => sh
               voice.setScreenShare(false);
             },
             style: TextButton.styleFrom(foregroundColor: danger),
-            child: const Text('Stop streaming'),
+            child: Text(context.l10n.stopStream),
           ),
-          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Close')),
+          TextButton(onPressed: () => Navigator.pop(context), child: Text(context.l10n.close)),
         ],
       );
     },
@@ -1396,7 +1397,7 @@ class DmCallPanel extends StatelessWidget {
                 children: [
                   if (voice.connecting || voice.reconnecting)
                     Text(
-                      voice.connecting ? 'Connecting…' : 'Reconnecting…',
+                      voice.connecting ? context.l10n.connecting : context.l10n.reconnecting,
                       style: const TextStyle(color: Colors.amber, fontWeight: FontWeight.w600),
                     )
                   else ...[
@@ -1436,10 +1437,10 @@ class DmCallPanel extends StatelessWidget {
                         small: true,
                         icon: voice.micLive ? Icons.mic : Icons.mic_off,
                         label: voice.serverMuted
-                            ? 'Muted by a moderator'
+                            ? context.l10n.modMute
                             : voice.micLive
-                            ? 'Mute'
-                            : 'Unmute',
+                            ? context.l10n.mute
+                            : context.l10n.unmute,
                         active: !(voice.micLive),
                         onTap: voice.toggleMic,
                         onHold: toggle,
@@ -1451,7 +1452,7 @@ class DmCallPanel extends StatelessWidget {
                       builder: (context, toggle) => _RoundButton(
                         small: true,
                         icon: voice.deafened ? Icons.headset_off : Icons.headset,
-                        label: voice.deafened ? 'Undeafen' : 'Deafen',
+                        label: voice.deafened ? context.l10n.undeafen : context.l10n.deafen,
                         active: voice.deafened,
                         onTap: voice.toggleDeafen,
                         onHold: toggle,
@@ -1476,7 +1477,7 @@ class DmCallPanel extends StatelessWidget {
                     _RoundButton(
                       small: true,
                       icon: Icons.call_end,
-                      label: 'Hang up',
+                      label: context.l10n.hangUp,
                       color: danger,
                       onTap: voice.leave,
                     ),
@@ -1499,7 +1500,7 @@ class DmCallPanel extends StatelessWidget {
                       _RoundButton(
                         small: true,
                         icon: Icons.fullscreen_rounded,
-                        label: 'Full screen',
+                        label: context.l10n.fullScreen,
                         onTap: () => openScreen(context, voice, docked),
                       ),
                       const SizedBox(width: 12),
@@ -1521,7 +1522,7 @@ class DmCallPanel extends StatelessWidget {
                   if (context.mounted && state.voice.error != null) showError(context, state.voice.error!);
                 }),
                 icon: const Icon(Icons.call),
-                label: const Text('Join call'),
+                label: Text(context.l10n.joinCall),
               ),
     ]);
     Widget layout(BuildContext context, Widget? controls) {
@@ -1574,7 +1575,7 @@ class DmCallPanel extends StatelessWidget {
             // (as in full screen); its close button puts the panel back.
             ? CallDock(
                 voice,
-                title: 'Call',
+                title: context.l10n.call,
                 stream: docked == null || docked.isYou ? null : docked,
                 closeLabel: 'Back to the call panel',
                 closeIcon: Icons.close_fullscreen_rounded,
@@ -1751,9 +1752,9 @@ class GameAudioChip extends StatelessWidget {
   const GameAudioChip({super.key});
   @override
   Widget build(BuildContext context) {
-    const chip = Chip(
+    final chip = Chip(
       avatar: Icon(Icons.sports_esports, size: 16),
-      label: Text('Game audio on'),
+      label: Text(context.l10n.inGame),
       visualDensity: VisualDensity.compact,
     );
     if (!isIOS) return chip;

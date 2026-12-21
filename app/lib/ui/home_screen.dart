@@ -9,6 +9,7 @@ import 'package:flutter/rendering.dart' show RenderProxyBox;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../l10n/language.dart';
 import '../api.dart';
 import '../audio_mode.dart';
 import '../banners.dart' show bannerAspect;
@@ -520,7 +521,7 @@ class GroupRail extends StatelessWidget {
           // below). Once the Friends page has shown a request it stops counting here; the Friends row still shows it.
           _RailItem(
             selected: state.showFriends,
-            tooltip: 'Home: friends and direct messages (right-click to mark as read)',
+            tooltip: context.l10n.homeHint,
             onTap: state.openHome,
             onMenu: (at) => showMarkReadMenu(context, state, at),
             child: _WithCount(
@@ -574,7 +575,7 @@ class GroupRail extends StatelessWidget {
               child: SnowLedge(
                 radius: 24,
                 child: IconButton.filledTonal(
-                  tooltip: 'Create or join a server',
+                  tooltip: context.l10n.createJoinServer,
                   iconSize: 26,
                   style: IconButton.styleFrom(fixedSize: const Size(48, 48)),
                   onPressed: () => showAddGroup(context, state),
@@ -1563,7 +1564,7 @@ class GroupList extends StatelessWidget {
               backgroundColor: cardColor,
               child: Icon(Icons.people_alt_rounded, color: accent),
             ),
-            title: const Text('Friends'),
+            title: Text(context.l10n.friends),
             trailing: state.friends.incoming.isEmpty
                 ? null
                 : Badge(label: Text('${state.friends.incoming.length} new')),
@@ -1579,8 +1580,8 @@ class GroupList extends StatelessWidget {
             backgroundColor: cardColor,
             child: Icon(Icons.chat_bubble_rounded, color: accent),
           ),
-          title: const Text('Messages'),
-          subtitle: const Text('DMs and group chats', style: TextStyle(color: mutedText, fontSize: 12)),
+          title: Text(context.l10n.messages),
+          subtitle: Text(context.l10n.dmGroups, style: const TextStyle(color: mutedText, fontSize: 12)),
           trailing: state.dmUnread == 0 ? null : Badge(label: Text('${state.dmUnread}')),
           onTap: () {
             onPicked?.call();
@@ -1593,18 +1594,18 @@ class GroupList extends StatelessWidget {
             backgroundColor: cardColor,
             child: Icon(Icons.alternate_email, color: accent),
           ),
-          title: const Text('Inbox'),
-          subtitle: const Text('Messages that tagged you', style: TextStyle(color: mutedText, fontSize: 12)),
+          title: Text(context.l10n.inbox),
+          subtitle: Text(context.l10n.tagged, style: const TextStyle(color: mutedText, fontSize: 12)),
           // No count: each server below already shows its own.
           onTap: () {
             onPicked?.call();
             unawaited(showInbox(context, state));
           },
         ),
-        const Padding(
-          padding: EdgeInsets.fromLTRB(20, 12, 20, 8),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 8),
           child: Text(
-            'YOUR SERVERS',
+            context.l10n.yourServers,
             style: TextStyle(color: mutedText, fontWeight: FontWeight.w700, fontSize: 12, letterSpacing: .8),
           ),
         ),
@@ -1660,7 +1661,7 @@ class GroupList extends StatelessWidget {
               backgroundColor: cardColor,
               child: Icon(Icons.add, color: accent),
             ),
-            title: const Text('Create or join a server'),
+            title: Text(context.l10n.createJoinServer),
             onTap: () {
               onPicked?.call();
               showAddGroup(context, state);
@@ -3825,7 +3826,7 @@ Future<void> showAddGroup(BuildContext context, AppState state) async {
   if (!context.mounted || choice == null) return;
   try {
     if (choice == 'join') {
-      final code = await askText(context, title: 'Join a server', label: 'Invite link or code', action: 'Join');
+      final code = await askText(context, title: context.l10n.joinServer, label: context.l10n.inviteCode, action: context.l10n.join);
       if (code != null) {
         // A pasted link asks first ("Join …?"); a code on its own joins straight away.
         final link = appLinkOf(code, state.api);
@@ -3845,7 +3846,7 @@ Future<void> showAddGroup(BuildContext context, AppState state) async {
       final done = await state.importDiscordServer(link);
       if (context.mounted) showMessage(context, done);
     } else {
-      final name = await askText(context, title: 'Create a server', label: 'Server name', action: 'Create');
+      final name = await askText(context, title: context.l10n.createServer, label: context.l10n.serverName, action: context.l10n.create);
       if (name != null) await state.createGroup(name);
     }
   } catch (e) {
@@ -3870,20 +3871,20 @@ class _AddServerDialog extends StatelessWidget {
           children: [
             Row(
               children: [
-                const Expanded(
-                  child: Text('Add a server', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800)),
+                Expanded(
+                  child: Text(context.l10n.addServer, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800)),
                 ),
                 IconButton(
-                  tooltip: 'Close',
+                  tooltip: context.l10n.close,
                   onPressed: () => Navigator.pop(context),
                   icon: const Icon(Icons.close, color: mutedText),
                 ),
               ],
             ),
-            const Padding(
-              padding: EdgeInsets.only(right: 8, bottom: 20),
+            Padding(
+              padding: const EdgeInsets.only(right: 8, bottom: 20),
               child: Text(
-                'Use text channels to chat and voice rooms to talk with friends.',
+                context.l10n.serverIntro,
                 style: TextStyle(color: mutedText, height: 1.35),
               ),
             ),
@@ -3893,22 +3894,22 @@ class _AddServerDialog extends StatelessWidget {
                 children: [
                   _AddServerChoice(
                     icon: Icons.add_rounded,
-                    title: 'Create my own',
-                    text: 'Start a new server and invite your friends.',
+                    title: context.l10n.createOwn,
+                    text: context.l10n.startServer,
                     onTap: () => Navigator.pop(context, 'create'),
                   ),
                   const SizedBox(height: 10),
                   _AddServerChoice(
                     icon: Icons.link_rounded,
-                    title: 'Join a server',
-                    text: 'Use an invite link or code.',
+                    title: context.l10n.joinServer,
+                    text: context.l10n.useInvite,
                     onTap: () => Navigator.pop(context, 'join'),
                   ),
                   const SizedBox(height: 10),
                   _AddServerChoice(
                     icon: Icons.download_rounded,
-                    title: 'Import from Discord',
-                    text: 'Copy channels and roles from a server template.',
+                    title: context.l10n.importDiscord,
+                    text: context.l10n.copyTemplate,
                     onTap: () => Navigator.pop(context, 'discord'),
                   ),
                 ],
@@ -4271,17 +4272,17 @@ class NoGroupView extends StatelessWidget {
             const Icon(Icons.groups_2_outlined, size: 64, color: mutedText),
             const SizedBox(height: 16),
             Text(
-              state.reconnecting ? 'Waiting for a connection' : hasServers ? 'Choose a server' : 'No servers yet',
+              state.reconnecting ? context.l10n.waiting : hasServers ? context.l10n.chooseServer : context.l10n.noServers,
               style: Theme.of(context).textTheme.titleLarge,
               textAlign: TextAlign.center,
             ),
             const SizedBox(height: 8),
             Text(
               state.reconnecting
-                  ? 'Your servers will appear when you’re back online.'
+                  ? context.l10n.onlineAgain
                   : hasServers
-                  ? 'Pick a server from the list to see its channels and voice rooms.'
-                  : 'Create a server for your friends, or join one with an invite link or code.',
+                  ? context.l10n.pickServer
+                  : context.l10n.createHint,
               textAlign: TextAlign.center,
               style: const TextStyle(color: mutedText, height: 1.4),
             ),
@@ -4291,7 +4292,7 @@ class NoGroupView extends StatelessWidget {
                 onPressed: () => showAddGroup(context, state),
                 style: FilledButton.styleFrom(minimumSize: const Size(0, 44), padding: const EdgeInsets.all(12)),
                 icon: const Icon(Icons.add),
-                label: const Text('Create or join a server', textAlign: TextAlign.center),
+                label: Text(context.l10n.createJoinServer, textAlign: TextAlign.center),
               ),
           ],
         ),
@@ -4383,7 +4384,7 @@ class UserBar extends StatelessWidget {
               // Press your picture or name for your profile card, where you choose your status.
               Expanded(
                 child: Tooltip(
-                  message: 'Your profile and status',
+                  message: context.l10n.yourProfile,
                   child: InkWell(
                     borderRadius: BorderRadius.circular(8),
                     onTapDown: state.user == null
@@ -4428,9 +4429,9 @@ class UserBar extends StatelessWidget {
                                 else
                                   Text(
                                     voice.connected
-                                        ? 'In voice'
+                                        ? context.l10n.inVoice
                                         : isPhone && state.gameAudio
-                                        ? 'Game audio on'
+                                        ? context.l10n.inGame
                                         : statusLook(status).$2,
                                     overflow: TextOverflow.ellipsis,
                                     style: const TextStyle(fontSize: 11, color: mutedText),
@@ -4454,17 +4455,17 @@ class UserBar extends StatelessWidget {
                       onSecondaryTap: toggle,
                       child: IconButton(
                         tooltip: voice.serverMuted
-                            ? 'Muted by a moderator'
+                            ? context.l10n.modMute
                             : voice.micLive
-                            ? 'Mute'
-                            : 'Unmute',
+                            ? context.l10n.mute
+                            : context.l10n.unmute,
                         onPressed: voice.toggleMic,
                         onLongPress: toggle,
                         icon: MotionIcon(voice.micLive ? Icons.mic : Icons.mic_off, color: voice.micLive ? null : danger),
                       ),
                     ),
                     // Phones choose their microphone and speaker in a sheet, by holding the button.
-                    if (!onPhone) DeviceMenu.arrow(input: true, toggle: toggle),
+                    if (!onPhone) DeviceMenu.arrow(context, input: true, toggle: toggle),
                   ],
                 ),
               ),
@@ -4476,7 +4477,7 @@ class UserBar extends StatelessWidget {
                     GestureDetector(
                       onSecondaryTap: toggle,
                       child: IconButton(
-                        tooltip: voice.deafened ? 'Undeafen' : 'Deafen',
+                        tooltip: voice.deafened ? context.l10n.undeafen : context.l10n.deafen,
                         onPressed: voice.toggleDeafen,
                         onLongPress: toggle,
                         icon: MotionIcon(
@@ -4485,12 +4486,12 @@ class UserBar extends StatelessWidget {
                         ),
                       ),
                     ),
-                    if (!onPhone) DeviceMenu.arrow(input: false, toggle: toggle),
+                    if (!onPhone) DeviceMenu.arrow(context, input: false, toggle: toggle),
                   ],
                 ),
               ),
               IconButton(
-                tooltip: 'Settings',
+                tooltip: context.l10n.settings,
                 onPressed: () => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const SettingsScreen())),
                 icon: const Icon(Icons.settings),
               ),

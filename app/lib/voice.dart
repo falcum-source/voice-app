@@ -35,6 +35,7 @@ import 'core/core.dart';
 import 'desktop.dart';
 import 'device_heat.dart';
 import 'headphones.dart';
+import 'l10n/language.dart' show AppLocalizations, englishStrings;
 import 'mic_chain.dart';
 import 'mic_publication.dart';
 import 'noise_filter.dart';
@@ -647,13 +648,18 @@ class WebMicOptions extends AudioCaptureOptions {
 /// game is in front), else a Flutter logical key id (heard only while the app or site is in front).
 /// How sharp and smooth your shared screen goes out. Higher needs a faster upload (see [VoiceController.uploadHint]).
 enum ScreenQuality {
-  p720fps30('720p, 30 fps', 'For slower internet.', 1280, 720, 30, 3000),
-  p1080fps60('1080p, 60 fps', 'Smooth and sharp.', 1920, 1080, 60, 12000),
-  p1440fps60('1440p, 60 fps', 'The sharpest.', 2560, 1440, 60, 16000);
+  p720fps30('720p, 30 fps', 1280, 720, 30, 3000),
+  p1080fps60('1080p, 60 fps', 1920, 1080, 60, 12000),
+  p1440fps60('1440p, 60 fps', 2560, 1440, 60, 16000);
 
-  const ScreenQuality(this.label, this.hint, this.width, this.height, this.fps, this.kbps);
+  const ScreenQuality(this.label, this.width, this.height, this.fps, this.kbps);
   final String label;
-  final String hint;
+  String hint(AppLocalizations strings) => switch (this) {
+    p720fps30 => strings.slowInternet,
+    p1080fps60 => strings.smooth,
+    p1440fps60 => strings.sharpest,
+  };
+
   final int width;
   final int height;
   final int fps;
@@ -2855,11 +2861,10 @@ class VoiceController extends ChangeNotifier {
 
   /// AV1 and H.265 normally send just the full picture on Windows.
   /// H.264 can send smaller copies when viewers need them.
-  String uploadHint(ScreenQuality quality, {ScreenLimit limit = ScreenLimit.none}) {
+  String uploadHint(ScreenQuality quality, {ScreenLimit limit = ScreenLimit.none, AppLocalizations? strings}) {
     final full = limit.capKbps(quality.kbps) ~/ 1000;
     final extra = quality.copyKbps.fold(0, (a, k) => a + k) / 1000;
-    return 'Up to $full Mbit/s for the full picture. '
-        '${Desktop.available ? 'Smaller H.264 copies' : 'Smaller copies'} can add up to $extra Mbit/s.';
+    return (strings ?? englishStrings).uploadSpeed(Desktop.available ? 'H.264 ' : '', extra, '$full');
   }
 
   static const _testApp = bool.fromEnvironment('TEST_APP');

@@ -18,6 +18,7 @@ import 'freeze_watch.dart';
 import 'graphics_cache.dart';
 import 'incoming_links.dart';
 import 'idle.dart';
+import 'l10n/language.dart';
 import 'sounds.dart';
 import 'start_time.dart';
 import 'start_with_windows.dart';
@@ -74,7 +75,7 @@ Future<void> main(List<String> args) async {
   await Future.wait<void>([
     if (kIsWeb) BrowserContextMenu.disableContextMenu(),
     setUpWindow(),
-    SharedPreferences.getInstance().then<void>((_) {}),
+    SharedPreferences.getInstance().then(AppLanguage.instance.load),
   ]);
   await Appearance.instance.load();
   // The Windows app's window and tray icon, and the website's tab icon, in the appearance's colours (app_logo.dart).
@@ -252,6 +253,9 @@ class UpdateScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) => _Restyle(
     builder: (_) => MaterialApp(
+      locale: AppLanguage.instance.value,
+      supportedLocales: AppLanguage.names.keys,
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
       debugShowCheckedModeBanner: false,
       theme: buildTheme(),
       themeAnimationCurve: Motion.resize,
@@ -375,10 +379,10 @@ class _LauncherBodyState extends State<_LauncherBody> {
                     if (!failed) LaunchWave(progress: installing ? 1 : progress),
                     const SizedBox(height: 10),
                     Text(
-                      continuing ? 'Opening $appName…' : failed ? 'Update failed'
-                        : installing ? 'Installing update…'
-                        : screen.update != null ? 'Downloading update ${screen.update!.version}'
-                        : screen.checking ? 'Checking for updates…' : 'Launching…',
+                      continuing ? context.l10n.openingApp(appName) : failed ? context.l10n.updateFailed
+                        : installing ? context.l10n.installUpdate
+                        : screen.update != null ? context.l10n.fetchUpdate(screen.update!.version)
+                        : screen.checking ? context.l10n.checkUpdates : context.l10n.launching,
                       textAlign: TextAlign.center,
                       style: const TextStyle(color: mutedText),
                     ),
@@ -389,9 +393,9 @@ class _LauncherBodyState extends State<_LauncherBody> {
                       ConstrainedBox(
                         constraints: const BoxConstraints(maxWidth: 380),
                         child: SelectableText(
-                          openFailed ? 'Copy this address into your browser to get the update.\n${screen.downloadPage}'
-                              : failed ? 'You can download the update from the website or keep using this version.'
-                              : 'This is taking longer than usual. You can try the website or open $appName now.',
+                          openFailed ? '${context.l10n.copyAddress}\n${screen.downloadPage}'
+                              : failed ? context.l10n.updateOptions
+                              : context.l10n.updateStuck(appName),
                           textAlign: TextAlign.center,
                         ),
                       ),
@@ -404,10 +408,10 @@ class _LauncherBodyState extends State<_LauncherBody> {
                           FilledButton.icon(
                             onPressed: _openWebsite,
                             icon: const Icon(Icons.open_in_new, size: 18),
-                            label: const Text('Open the download page'),
+                            label: Text(context.l10n.downloadPage),
                           ),
                           if (screen.onFailed != null)
-                            OutlinedButton(onPressed: _continue, child: const Text('Use this version for now')),
+                            OutlinedButton(onPressed: _continue, child: Text(context.l10n.keepVersion)),
                         ],
                       ),
                     ],
@@ -543,6 +547,9 @@ class DestinovaApp extends StatelessWidget {
       child: _Restyle(builder: (context) => MaterialApp(
         title: appName,
         navigatorKey: _navigator,
+        locale: AppLanguage.instance.value,
+        supportedLocales: AppLanguage.names.keys,
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
         debugShowCheckedModeBanner: false,
         theme: buildTheme(),
         themeAnimationCurve: Motion.resize,
@@ -589,16 +596,16 @@ class DestinovaApp extends StatelessWidget {
                         const AppLogo(size: 48),
                         const SizedBox(height: 20),
                         if (state.reconnecting) ...[
-                          Text(state.connectionHint ?? 'Can’t reach the server. We’ll keep trying.', textAlign: TextAlign.center),
+                          Text(state.connectionHint ?? context.l10n.unreachable, textAlign: TextAlign.center),
                           const SizedBox(height: 12),
                           FilledButton.icon(
                             onPressed: state.retryConnection,
                             icon: const Icon(Icons.refresh),
-                            label: const Text('Retry'),
+                            label: Text(context.l10n.retry),
                           ),
-                          TextButton(onPressed: state.signOut, child: const Text('Sign out')),
+                          TextButton(onPressed: state.signOut, child: Text(context.l10n.signOut)),
                         ] else
-                          const CircularProgressIndicator(semanticsLabel: 'Restoring your session'),
+                          CircularProgressIndicator(semanticsLabel: context.l10n.restoring),
                       ],
                     ),
                   ),
@@ -646,13 +653,18 @@ class _RestyleState extends State<_Restyle> {
   void initState() {
     super.initState();
     Appearance.instance.addListener(_changed);
+    AppLanguage.instance.addListener(_languageChanged);
   }
 
   @override
   void dispose() {
     Appearance.instance.removeListener(_changed);
+    AppLanguage.instance.removeListener(_languageChanged);
     super.dispose();
   }
+
+  // MaterialApp updates every route that depends on Localizations.
+  void _languageChanged() => setState(() {});
 
   void _changed() {
     setState(() {});
@@ -677,6 +689,9 @@ class GameChatApp extends StatelessWidget {
   Widget build(BuildContext context) => AppScope(
     state: state,
     child: _Restyle(builder: (context) => MaterialApp(
+      locale: AppLanguage.instance.value,
+      supportedLocales: AppLanguage.names.keys,
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
       debugShowCheckedModeBanner: false,
       theme: buildTheme(),
       themeAnimationCurve: Motion.resize,

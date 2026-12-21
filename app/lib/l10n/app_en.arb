@@ -1,0 +1,1077 @@
+{
+  "@@locale": "en",
+  "language": "Language",
+  "deviceLanguage": "Use device language",
+  "settings": "Settings",
+  "accountSettings": "Account settings",
+  "yourAccount": "Your account",
+  "voiceAudio": "Voice & audio",
+  "shortcuts": "Shortcuts",
+  "privacySecurity": "Privacy & Security",
+  "shop": "Shop",
+  "admin": "Admin",
+  "statistics": "Statistics",
+  "moderation": "Moderation",
+  "crashReports": "Crash reports",
+  "admins": "Admins",
+  "releases": "Releases",
+  "featureSwitches": "Feature switches",
+  "cards": "Cards",
+  "appSettings": "App settings",
+  "appearance": "Appearance",
+  "accessibility": "Accessibility",
+  "notifications": "Notifications",
+  "performance": "Performance",
+  "streamsReplays": "Streaming & replays",
+  "screenRecorder": "Screen recorder",
+  "yourPhone": "Your phone",
+  "connectPc": "Connect to PC",
+  "lastCrash": "Last crash report",
+  "website": "website",
+  "cancel": "Cancel",
+  "save": "Save",
+  "back": "Back",
+  "next": "Next",
+  "skip": "Skip",
+  "finish": "Finish",
+  "continueAction": "Continue",
+  "close": "Close",
+  "join": "Join",
+  "server": "Server",
+  "name": "Name",
+  "email": "Email",
+  "password": "Password",
+  "newPassword": "New password",
+  "showPassword": "Show password",
+  "hidePassword": "Hide password",
+  "showCode": "Show code",
+  "hideCode": "Hide code",
+  "welcomeBack": "Welcome back",
+  "signIn": "Sign in",
+  "signUpTitle": "Create your account",
+  "createAccount": "Create account",
+  "checkEmail": "Check your email",
+  "forgotTitle": "Forgot your password?",
+  "sendCode": "Email me a code",
+  "choosePassword": "Choose a new password",
+  "saveSignIn": "Save and sign in",
+  "codeLabel": "6-digit code",
+  "passwordLength": "Use 8 to 200 characters.",
+  "forgotHint": "Enter your email and we’ll send you a code.",
+  "tagline": "Voice chat that doesn’t silence your game.",
+  "loginLabel": "Email or name#number",
+  "nameHint": "Friends can add you by name and number, like Alex#4821.",
+  "newHere": "New here? Create an account",
+  "forgotPassword": "Forgot password?",
+  "hasAccount": "Have an account? Sign in",
+  "resendCode": "Send a new code",
+  "sendingCode": "Sending a new code",
+  "backSignIn": "Back to sign in",
+  "privacyPolicy": "Privacy policy",
+  "terms": "Terms of use",
+  "joinGuest": "Join as guest",
+  "guestTest": "Join as guest (test site)",
+  "guestProgress": "Joining as guest",
+  "serverAddress": "Server address",
+  "noServer": "Server: not set",
+  "invalidServer": "Enter a valid server address.",
+  "setServer": "Set the server address first (tap “Server” below).",
+  "authError": "Something went wrong. Check your connection and the server address, then try again.",
+  "needLogin": "Enter your email or username.",
+  "needPassword": "Enter your password.",
+  "invalidEmail": "Enter a valid email address.",
+  "invalidName": "Use 2 to 24 letters, numbers, dots or underscores for your name.",
+  "invalidCode": "Enter all 6 digits of the code.",
+  "invalidPassword": "Use 8 to 200 characters for your password.",
+  "needFactor": "Enter your authenticator code or recovery code.",
+  "factorLabel": "Authenticator or recovery code",
+  "factorHint": "Using your recovery code turns off 2FA. Set it up again in Privacy & Security.",
+  "needTerms": "Please agree to the terms of use to create an account.",
+  "verifySent": "We emailed a 6-digit code to {address}. Check your spam folder too.",
+  "@verifySent": {
+    "placeholders": {
+      "address": {
+        "type": "String"
+      }
+    }
+  },
+  "resetSent": "If there’s an account for {address}, we emailed it a 6-digit code.",
+  "@resetSent": {
+    "placeholders": {
+      "address": {
+        "type": "String"
+      }
+    }
+  },
+  "resetWarning": "Resetting your password signs you out on other devices. You won’t be able to read older encrypted messages.",
+  "ageConsent": "I’m 13 or older (with a parent’s permission if my country requires it) and agree to the ",
+  "termsLink": "terms of use",
+  "rulesConsent": ", including the community rules: no harassment, hate, threats or sexual content. I’ve read the ",
+  "privacyLink": "privacy policy",
+  "joining": "Joining",
+  "askToJoin": "Ask before joining a voice room",
+  "askToJoinHint": "Shows “Join …?” when you tap a voice room.",
+  "joinRoom": "Join {room}?",
+  "@joinRoom": {
+    "placeholders": {
+      "room": {
+        "type": "String"
+      }
+    }
+  },
+  "dontAsk": "Don’t ask again",
+  "askAgainHint": "You can turn this back on in Voice & audio settings.",
+  "yourGame": "Your game",
+  "gameAudio": "Game audio mode",
+  "reopenApp": "Close and reopen the app for this to take effect.",
+  "nextRoom": "Takes effect the next time you join a room.",
+  "androidGameAudio": "Keeps your game’s sound playing at full volume while you’re in voice. Use headphones, or friends may hear your game.",
+  "iosGameAudio": "With headphones, your game’s sound keeps playing at full volume while you’re in voice. Without them, voice works like a normal call, with the iPhone’s echo and noise removal.",
+  "devices": "Devices",
+  "voices": "Voices",
+  "voiceVolume": "Voice volume: {value}%",
+  "@voiceVolume": {
+    "placeholders": {
+      "value": {
+        "type": "String"
+      }
+    }
+  },
+  "otherSounds": "Other sounds",
+  "camera": "Camera",
+  "microphone": "Microphone",
+  "speakers": "Speakers or headphones",
+  "speaker": "Speaker or headphones",
+  "systemDefault": "System default",
+  "unnamedDevice": "Unnamed device",
+  "noMic": "No microphones found. Plug one in, or allow this site to use your microphone.",
+  "noCamera": "No cameras found. Plug one in, or allow this site to use your camera.",
+  "noOutput": "This browser can’t choose where sound plays. Change it in your computer’s sound settings, or use Chrome or Edge.",
+  "inputMode": "Input mode",
+  "voiceActivity": "Voice activity",
+  "pushToTalk": "Push to talk",
+  "pushHint": "Push to talk: friends only hear you while you hold your shortcut.",
+  "activityHint": "Voice activity: friends hear you whenever you’re not muted.",
+  "shortcut": "Shortcut",
+  "setKey": "Set a key",
+  "holdGame": "Hold it to talk. Works while a game is in front too.",
+  "holdWeb": "Hold it to talk. Only works while this tab is in front: a browser can’t hear keys pressed in a game. Use the Windows app for that.",
+  "holdApp": "Hold it to talk while the app is in front.",
+  "releaseDelay": "Release delay",
+  "releaseHint": "Keeps sending for a fifth of a second after you let go, so your last word isn’t cut off.",
+  "pressKey": "Press a key",
+  "pressTalk": "Press the key to hold while you talk. Esc cancels.",
+  "pressMouse": "Press the key or mouse button to hold while you talk. Esc cancels.",
+  "noiseSuppression": "Noise suppression",
+  "off": "Off",
+  "on": "On",
+  "light": "Light",
+  "normal": "Normal",
+  "strong": "Strong",
+  "appleNoise": "Apple can still reduce noise in call mode and when using a Bluetooth microphone.",
+  "appNoiseOff": "After a brief startup check, noise removal is up to your device.",
+  "webNoiseOff": "Friends hear what the microphone picks up.",
+  "lightHint": "Reduces steady noise such as fans and hiss.",
+  "strongHint": "Filters loud typing and clicks. Try Normal if soft words get cut off.",
+  "phoneStrongHint": "Filters taps and button clicks. Try Normal if soft words get cut off.",
+  "normalHint": "Reduces fans, hiss and typing while keeping speech clear.",
+  "noiseRemoval": "Noise removal",
+  "standard": "Standard",
+  "lighter": "Lighter",
+  "speed": "Speed",
+  "fastIos": "Uses the least processing power. A good choice if your device runs hot.",
+  "fastHint": "Uses the least processing power and adds the least delay.",
+  "standardIos": "Balances clarity and noise reduction, including calls on speaker.",
+  "standardHint": "Reduces noise while you speak. Uses Speed during the first 36 MB download.",
+  "lighterIos": "Uses less power than Standard and adds a little delay.",
+  "lighterHint": "Uses less power than Standard. Uses Speed during the first 8 MB download.",
+  "fallbackPhone": "If your device warms up or struggles to keep up, the app temporarily uses Speed. Your choice stays saved.",
+  "fallbackDesktop": "If your device struggles to keep up, the app temporarily uses Speed to keep speech smooth.",
+  "micLevel": "Microphone level",
+  "micBoost": "Raises a quiet mic. Turn off automatic volume for a fixed boost. A limiter protects loud sounds.",
+  "echo": "Echo cancellation",
+  "echoWindows": "Stops friends hearing themselves back through your speakers or loud headphones. Turn off only with a headset that keeps sound in.",
+  "echoApple": "Apple handles echo cancellation in call mode and when using a Bluetooth microphone.",
+  "echoOn": "Echo cancellation follows your audio device. On now.",
+  "echoOff": "Echo cancellation follows your audio device. Off now (headphones).",
+  "automaticVolume": "Automatic volume",
+  "needsNoise": "Turn on noise suppression to let the app detect your voice and adjust its volume.",
+  "autoApp": "Raises soft speech and softens loud peaks. Pauses won’t turn up background noise.",
+  "autoWeb": "Keeps your voice at a steady volume and turns down the room between words.",
+  "soft": "Soft",
+  "middle": "Middle",
+  "hard": "Hard",
+  "custom": "Custom",
+  "customHint": "Your own settings, below.",
+  "softGain": "Gentle adjustment for close microphones.",
+  "middleGain": "Recommended for most voices and microphones.",
+  "hardGain": "Extra help for very quiet voices or distant microphones.",
+  "loudness": "Loudness",
+  "loudnessHint": "How loud your voice is kept.",
+  "maxGain": "Most it turns you up",
+  "maxGainHint": "Lower it if your room’s noise comes up when you talk quietly.",
+  "gate": "Quiet below",
+  "gateApp": "Sounds below this level won’t raise the volume. Lower it if soft words are missed.",
+  "gateWeb": "Sound quieter than this is turned down further. Lower it if the ends of words get cut.",
+  "equaliser": "Equaliser",
+  "eqHint": "Shapes how your voice sounds. Middle reduces boom and adds a little clarity.",
+  "eqIos": "Shapes your voice in Game audio mode with headphones. In call mode Apple handles the sound.",
+  "softEq": "A touch less boom and a touch more clarity.",
+  "middleEq": "The standard settings: a little less boom, a little more clarity.",
+  "hardEq": "Much less boom and much clearer, crisper words.",
+  "low": "Low",
+  "mid": "Mid",
+  "high": "High",
+  "lowHint": "Below 200 Hz: boom and rumble. Turn it down if you sound muffled.",
+  "midHint": "Around 2.5 kHz: how clear your words are.",
+  "highHint": "Above 6 kHz: crispness. Turn it down if you sound sharp or hissy.",
+  "restoreEq": "Back to the standard settings",
+  "compressor": "Compressor",
+  "compHint": "Evens out loud and quiet words for a fuller, steadier voice. Off by default.",
+  "compIos": "Evens out loud and quiet words in Game audio mode with headphones. In call mode Apple handles the sound.",
+  "softComp": "Gentle (2:1): only your loudest words are evened out.",
+  "middleComp": "The standard settings (3:1).",
+  "hardComp": "Strong (5:1): a full, flat, radio-like voice.",
+  "compStarts": "Starts at",
+  "compStartsHint": "Sound louder than this is evened out. Lower means more of your voice is.",
+  "strength": "Strength",
+  "compStrength": "How much it evens out. 2:1 is gentle, 4:1 strong.",
+  "micSounds": "Mic opening sounds",
+  "auto": "Auto",
+  "full": "Full",
+  "soundsAuto": "Full join sound on all devices. On speakers, unmute and undeafen use shorter sounds.",
+  "soundsFull": "Always play the full sound. On speakers your mic waits for it to finish.",
+  "soundsOff": "Start listening for speech without playing a sound when you join, unmute or undeafen.",
+  "usingRecommended": "Recommended settings in use",
+  "restoreMic": "Restore recommended settings",
+  "recommendedHint": "Normal noise suppression and automatic volume are on.",
+  "restoreHint": "Resets mic effects, boost and opening sounds. Your devices and Custom sliders stay saved.",
+  "screenSharing": "Screen sharing",
+  "shareSound": "Share sound",
+  "sharePhone": "Your screen’s sound goes out with it.",
+  "shareDesktop": "Your screen’s sound goes out with it. You can also choose this each time you go live.",
+  "quality": "Quality",
+  "autoDevice": "Automatic",
+  "soundOn": "SOUND PLAYS ON",
+  "micUpper": "MICROPHONE",
+  "nowPlaying": "Now: {device}",
+  "@nowPlaying": {
+    "placeholders": {
+      "device": {
+        "type": "String"
+      }
+    }
+  },
+  "autoSpeaker": "Headphones or Bluetooth when connected, otherwise the speaker",
+  "autoMic": "The headset’s microphone when there is one, otherwise the phone’s",
+  "noOtherMic": "No other microphones right now.",
+  "otherDevices": "Other devices…",
+  "whichMic": "Which microphone?",
+  "headsetMic": "Headset microphone",
+  "phoneMic": "Phone microphone",
+  "micWindows": "How loud friends hear you. Up to 100% this is your microphone’s level in Windows, so other apps use it too. Above 100% it turns you up in Destinova only, and the limiter keeps loud sounds from distorting.",
+  "micWindowsError": "Couldn’t read this microphone’s level from Windows, so this only turns you up in Destinova (100–500%). The limiter keeps loud sounds from distorting.",
+  "voicePhoneHint": "How loud everyone in voice plays. Voices share your phone’s media volume with your game, so turn them up if the game drowns them out.",
+  "voiceDesktopHint": "How loud everyone in voice plays. Right-click someone in voice to change just them.",
+  "voiceSettings": "Voice settings",
+  "chooseMic": "Choose microphone",
+  "chooseSpeaker": "Choose speakers or headphones",
+  "noSelection": "This browser can’t choose where sound plays.",
+  "basicNoise": "Filters out background noise like fans, keyboards, hiss and hum. The app’s voice engine only offers it on or off; the website and the other apps also have strengths.",
+  "voiceIsolation": "Apple’s Voice Isolation: {mode}",
+  "@voiceIsolation": {
+    "placeholders": {
+      "mode": {
+        "type": "String"
+      }
+    }
+  },
+  "isolationHint": "Apple’s own noise removal: also takes out taps, clicks and fingers on the screen. Works in calls without headphones. Tap during a call and pick Voice Isolation.",
+  "wideSpectrum": "Off (Wide Spectrum)",
+  "offStandard": "Off (Standard)",
+  "keepVolume": "Keep other sounds at full volume",
+  "keepVolumeHint": "Stops Windows turning your game and music down when you join voice. This changes Windows’ own setting (Sound, Communications), so it applies to other call apps too. Takes effect from your next call.",
+  "home": "Home",
+  "search": "Search",
+  "friends": "Friends",
+  "messages": "Messages",
+  "inbox": "Inbox",
+  "tagged": "Messages that tagged you",
+  "inboxHint": "Inbox: messages that tagged you",
+  "homeHint": "Home: friends and direct messages (right-click to mark as read)",
+  "dmGroups": "DMs and group chats",
+  "yourServers": "YOUR SERVERS",
+  "dmTitle": "DIRECT MESSAGES",
+  "messagesTitle": "MESSAGES",
+  "pinnedTitle": "PINNED",
+  "newDm": "New message or group chat",
+  "newMessage": "New message",
+  "searchFriends": "Search your friends",
+  "noDm": "Message a friend, or start a group chat with a few of them, with the + button.",
+  "addFriend": "ADD A FRIEND",
+  "friendName": "Their name and number",
+  "sendRequest": "Send request",
+  "findNumber": "Your # number is on your profile card (tap your picture).",
+  "friendLink": "OR SEND YOUR FRIEND LINK",
+  "friendLinkHint": "Anyone who opens it can send you a friend request in one tap.",
+  "friendRequests": "FRIEND REQUESTS — {count}",
+  "@friendRequests": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "allFriends": "ALL FRIENDS — {count}",
+  "@allFriends": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "sentRequests": "SENT — {count}",
+  "@sentRequests": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "pendingFriend": "Waiting for them to accept",
+  "wantsFriend": "Wants to be friends",
+  "noFriends": "No friends yet. Add someone by their name and number above.",
+  "accept": "Accept",
+  "decline": "Decline",
+  "addToServer": "Add to a server",
+  "removeFriend": "Remove friend",
+  "message": "Message",
+  "more": "More",
+  "createJoinServer": "Create or join a server",
+  "createServer": "Create a server",
+  "joinServer": "Join a server",
+  "chooseServer": "Choose a server",
+  "noServers": "No servers yet",
+  "waiting": "Waiting for a connection",
+  "onlineAgain": "Your servers will appear when you’re back online.",
+  "pickServer": "Pick a server from the list to see its channels and voice rooms.",
+  "createHint": "Create a server for your friends, or join one with an invite link or code.",
+  "yourProfile": "Your profile and status",
+  "profile": "Profile",
+  "signOut": "Sign out",
+  "everywhere": "Sign out everywhere",
+  "signInSection": "Sign-in",
+  "yourEmojis": "Your emojis",
+  "dangerZone": "Danger zone",
+  "deleteAccount": "Delete account",
+  "mute": "Mute",
+  "unmute": "Unmute",
+  "deafen": "Deafen",
+  "undeafen": "Undeafen",
+  "modMute": "Muted by a moderator",
+  "modCamera": "Muted by a moderator: no camera",
+  "cameraOn": "Turn camera on",
+  "cameraOff": "Turn camera off",
+  "shareScreen": "Share your screen",
+  "stopShare": "Stop sharing",
+  "changeStream": "Stop or change your stream",
+  "stopStream": "Stop streaming",
+  "startStream": "Start streaming",
+  "audioRoutes": "Speaker, headphones and microphone",
+  "leave": "Leave",
+  "leaveVoice": "Leave voice",
+  "inVoice": "In voice",
+  "joinVoice": "Join voice",
+  "joinCall": "Join call",
+  "call": "Call",
+  "hangUp": "Hang up",
+  "answer": "Answer",
+  "directCall": "Direct call",
+  "incoming": "{caller} is calling…",
+  "@incoming": {
+    "placeholders": {
+      "caller": {
+        "type": "String"
+      }
+    }
+  },
+  "fullScreen": "Full screen",
+  "inGame": "Game audio on",
+  "invite": "Invite people",
+  "send": "Send",
+  "messageTo": "Message {target}",
+  "@messageTo": {
+    "placeholders": {
+      "target": {
+        "type": "String"
+      }
+    }
+  },
+  "reply": "Reply",
+  "forward": "Forward",
+  "edit": "Edit",
+  "delete": "Delete",
+  "select": "Select",
+  "report": "Report",
+  "copy": "Copy",
+  "copyLink": "Copy link",
+  "copyImage": "Copy image",
+  "copyGif": "Copy GIF",
+  "download": "Download",
+  "favoriteGif": "Favourite GIF",
+  "asEmoji": "Add as emoji",
+  "react": "React",
+  "translate": "Translate",
+  "translating": "Translating…",
+  "showOriginal": "Show original",
+  "markUnread": "Mark unread",
+  "pin": "Pin",
+  "unpin": "Unpin",
+  "pinnedMessages": "Pinned messages",
+  "searchMessages": "Search messages",
+  "moreChat": "More chat options",
+  "newMessages": "New messages",
+  "emojiGif": "Emojis and GIFs",
+  "keyboard": "Keyboard",
+  "attach": "Send pictures, videos or files",
+  "attachPoll": "Send pictures, videos, files or a poll",
+  "addServer": "Add a server",
+  "serverIntro": "Use text channels to chat and voice rooms to talk with friends.",
+  "createOwn": "Create my own",
+  "startServer": "Start a new server and invite your friends.",
+  "useInvite": "Use an invite link or code.",
+  "inviteCode": "Invite link or code",
+  "serverName": "Server name",
+  "create": "Create",
+  "importDiscord": "Import from Discord",
+  "copyTemplate": "Copy channels and roles from a server template.",
+  "retry": "Retry",
+  "restoring": "Restoring your session",
+  "unreachable": "Can’t reach the server. We’ll keep trying.",
+  "signOutHint": "Ends all sessions, including this one. Your encrypted message history is kept.",
+  "deleteHint": "Removes your account, and deletes the servers you own.",
+  "deleteQuestion": "Delete your account?",
+  "deleteWarning": "Your account is closed at once and deleted for good after 7 days, with the servers you own. Changed your mind? Sign in before then and everything comes back as it was.",
+  "enterPassword": "Enter your password",
+  "twoFactor": "Two-factor sign-in",
+  "connectionError": "Something went wrong. Check your connection and try again.",
+  "getApp": "Get the Destinova app",
+  "getPlatforms": "Get Destinova for Windows, Android and iOS",
+  "connecting": "Connecting…",
+  "reconnecting": "Reconnecting…",
+  "inCall": "In a call",
+  "you": "You",
+  "messageDeleted": "Message deleted",
+  "translatedFrom": "Translated from {source}",
+  "@translatedFrom": {
+    "placeholders": {
+      "source": {
+        "type": "String"
+      }
+    }
+  },
+  "alreadyIn": "It’s already in {language}.",
+  "@alreadyIn": {
+    "placeholders": {
+      "language": {
+        "type": "String"
+      }
+    }
+  },
+  "welcome": "Welcome to {app}",
+  "@welcome": {
+    "placeholders": {
+      "app": {
+        "type": "String"
+      }
+    }
+  },
+  "tourIntro": "Chat, talk and stream with your friends, all in one place.",
+  "tourMinute": "This quick tour shows you around. It takes about a minute.",
+  "tourServers": "Servers and channels",
+  "tourCreate": "Tap + in the server list to make your own server or join one with an invite link.",
+  "tourChannels": "Text channels are for messages, pictures, GIFs and polls.",
+  "tourRooms": "Voice rooms are for talking. Tap one to join, tap Leave to hang up.",
+  "tourVoice": "In a voice room",
+  "tourMute": "Mute your mic or deafen yourself with the buttons at the bottom.",
+  "tourShare": "Share your screen or a game, or turn on your camera.",
+  "tourMic": "Set your mic, noise suppression and sounds in Settings.",
+  "tourFriends": "Friends and messages",
+  "tourAdd": "Add friends by their username, or from their profile.",
+  "tourPrivate": "Direct messages are end-to-end encrypted: only you and them can read them.",
+  "tourCall": "Call a friend straight from your messages.",
+  "tourPersonal": "Make it yours",
+  "tourProfile": "Add a profile picture, a display name and a status.",
+  "tourColors": "Pick your colours and look in Settings.",
+  "tourAlerts": "Choose which notifications you get, per server and channel.",
+  "guidelines": "Community guidelines",
+  "rulesIntro": "To keep {app} a good place for everyone:",
+  "@rulesIntro": {
+    "placeholders": {
+      "app": {
+        "type": "String"
+      }
+    }
+  },
+  "beKind": "Be kind. No harassment, bullying, threats or sharing someone’s personal info.",
+  "noHate": "No hate speech, and no attacking people for who they are.",
+  "noAdult": "No sexual content, and never anything involving minors.",
+  "legalContent": "Nothing illegal, and nothing that isn’t yours to share.",
+  "noSpam": "No spam, scams, fake accounts, malware or phishing links.",
+  "reportIssues": "See something wrong? Report the message or person from its menu. We look at every report.",
+  "fullTerms": "Read the full terms of use",
+  "agreeRules": "I’ll follow these guidelines",
+  "letsGo": "Let’s go",
+  "wrongLogin": "Wrong email/username or password.",
+  "accountExists": "There is already an account with that email. Sign in, or reset your password.",
+  "expiredCode": "That code has expired. Ask for a new one.",
+  "wrongCode": "That code isn’t right.",
+  "sendMailError": "We couldn’t send the email. Check the address and try again.",
+  "preview": "Preview",
+  "seasonTheme": "Seasonal theme",
+  "none": "None",
+  "usualLook": "The usual look.",
+  "snowSounds": "Snow and sounds",
+  "sounds": "Sounds",
+  "fallingSnow": "Falling snow",
+  "accent": "Accent colour",
+  "mentions": "Mentions and replies",
+  "textSize": "Text size",
+  "font": "Font",
+  "cursor": "Cursor",
+  "effects": "Effects",
+  "seeThrough": "See-through window",
+  "glass": "Frosted glass",
+  "activeMotion": "Only move while you’re in the app",
+  "movingPictures": "Keep profile pictures moving",
+  "accountSecurity": "Account security",
+  "whoMessages": "Who can message you",
+  "activity": "Activity",
+  "showActivity": "Show what you’re doing",
+  "addApp": "Add an app",
+  "blocked": "Blocked people",
+  "restricted": "Restricted people",
+  "noOne": "No one",
+  "yourData": "Your data",
+  "downloadData": "Download your data",
+  "encryption": "End-to-end encryption",
+  "welcomeTour": "Welcome tour and guidelines",
+  "welcomeTourHint": "How Destinova works, and the community guidelines.",
+  "browserNotifications": "Browser notifications",
+  "deviceNotifications": "Device notifications",
+  "pushNotifications": "Push notifications",
+  "desktopNotifications": "Desktop notifications",
+  "openPhone": "Open phone settings",
+  "unreadBadge": "Unread badge",
+  "soundVolume": "Sound volume",
+  "ringtone": "Ringtone",
+  "voiceSounds": "Voice room sounds",
+  "pingReply": "Ping when I reply",
+  "onDevice": "On this device",
+  "alertKinds": "What tells you",
+  "replies": "Replies",
+  "voice": "Voice",
+  "mutedServers": "Muted servers",
+  "mutedChats": "Muted DMs and group chats",
+  "playerLookup": "Look up a player privately from any chat.",
+  "crosshair": "Share crosshair codes and see previews in chat.",
+  "deviceUnavailable": "{device} is unavailable. Choose Automatic to clear this preference.",
+  "@deviceUnavailable": {
+    "placeholders": {
+      "device": {
+        "type": "String"
+      }
+    }
+  },
+  "devicesError": "Couldn’t read this phone’s audio devices.",
+  "appleDevices": "AirPlay, Bluetooth and the iPhone itself, in Apple’s list",
+  "appleDeviceError": "Apple’s device list couldn’t be opened here.",
+  "bluetoothMic": "{device} is connected. Using its microphone switches it to call quality: you sound muffled and quieter, and everything you hear sounds worse too{game}.",
+  "@bluetoothMic": {
+    "placeholders": {
+      "device": {
+        "type": "String"
+      },
+      "game": {
+        "type": "String"
+      }
+    }
+  },
+  "gameLower": ", and your game is turned down",
+  "phoneMicHint": "The phone’s microphone keeps full sound on your headset. You can change this later with the microphone button.",
+  "openOnStartup": "Open {app} when Windows starts",
+  "@openOnStartup": {
+    "placeholders": {
+      "app": {
+        "type": "String"
+      }
+    }
+  },
+  "startupHint": "Opens the app when you sign in to your PC.",
+  "asAdmin": "Run {app} as administrator",
+  "@asAdmin": {
+    "placeholders": {
+      "app": {
+        "type": "String"
+      }
+    }
+  },
+  "adminHint": "For push to talk and shortcuts in games that run as administrator. Windows asks for permission each time {app} opens, and files can’t be dragged into it.",
+  "@adminHint": {
+    "placeholders": {
+      "app": {
+        "type": "String"
+      }
+    }
+  },
+  "closeTray": "Close to the system tray",
+  "trayHint": "The close button keeps {app} running in the tray. Quit from its icon there.",
+  "@trayHint": {
+    "placeholders": {
+      "app": {
+        "type": "String"
+      }
+    }
+  },
+  "overlay": "In-game overlay",
+  "overlayHint": "Who’s in the call, over your game. Corner, size and more: Voice & audio.",
+  "adminNotYet": "Not running as administrator yet.",
+  "adminUntilRestart": "Still running as administrator until you quit {app} and open it again.",
+  "@adminUntilRestart": {
+    "placeholders": {
+      "app": {
+        "type": "String"
+      }
+    }
+  },
+  "restartAdmin": "Restart now as administrator",
+  "deniedWindows": "Windows didn’t allow this. Try again.",
+  "deniedStartup": "Windows didn’t allow this. Try again, or turn it on in Task Manager → Startup apps.",
+  "inGameSettings": "In-game",
+  "messagesOverlay": "Messages over a game",
+  "messagesOverlayHint": "Opens your messages in a small box over the game you’re playing. Press it again to close.",
+  "muteKeys": "Mute and deafen",
+  "muteShortcuts": "Mute and deafen shortcuts",
+  "muteDesktop": "Press one to turn it on or off. Works while a game is in front too. A key with Ctrl, Shift or Alt held is best, so it doesn’t get in the way of typing.",
+  "muteWeb": "Press one to turn it on or off. Only works while this tab is in front: a browser can’t hear keys pressed in a game. Use the Windows app for that.",
+  "muteForeground": "Press one to turn it on or off while the app is in front.",
+  "removeShortcut": "Remove shortcut",
+  "searchKeys": "Searches the open chat, or type @ and a name to message someone.",
+  "resetShortcut": "Back to Ctrl+F",
+  "tapReply": "Double tap to reply",
+  "clickReply": "Double click to reply",
+  "tapReplyHint": "Double-tap a message to reply to it.",
+  "clickReplyHint": "Double-click a message to reply to it.",
+  "pressCombo": "Press the key, with Ctrl, Shift or Alt if you like. Esc cancels.",
+  "pressMouseCombo": "Press the key (with Ctrl, Shift or Alt if you like) or mouse button. Esc cancels.",
+  "overlayPeople": "Show who’s in the call over games",
+  "overlayPeopleHint": "In a corner of the screen, with who’s talking. Works with games in borderless or windowed mode, not exclusive full screen. It doesn’t show in your shared screen.",
+  "corner": "Corner",
+  "topLeft": "Top left",
+  "topRight": "Top right",
+  "bottomLeft": "Bottom left",
+  "bottomRight": "Bottom right",
+  "yourSpot": "Your own spot",
+  "size": "Size",
+  "small": "Small",
+  "large": "Large",
+  "opacity": "Opacity",
+  "speakingOnly": "Only show who’s talking",
+  "onlyGames": "Only over full screen games",
+  "allApps": "Off: over any other app too, while you’re in a call.",
+  "asWindow": "Show as a window (for recording)",
+  "windowHint": "A normal window instead of over your game, so OBS can record it with Window Capture. It stays open through the call.",
+  "greenBg": "Green background",
+  "greenHint": "Remove it in OBS with a Chroma Key filter, so only the people show.",
+  "placeOverlay": "Place it exactly",
+  "dragOverlay": "Drag the overlay anywhere on your screen, then press Done.",
+  "dragAnywhere": "Drag it to any spot on your screen instead of a corner.",
+  "done": "Done",
+  "move": "Move",
+  "sharpen": "Sharpen shared screens",
+  "sharpenHint": "Makes text and edges clearer on screens and windows. Uses extra CPU while sharing.",
+  "gentleSharpen": "Gentle sharpening",
+  "gentleHint": "Halves the sharpening strength for softer edges in games.",
+  "nextShare": "Changes take effect the next time you share.",
+  "slowInternet": "For slower internet.",
+  "smooth": "Smooth and sharp.",
+  "sharpest": "The sharpest.",
+  "uploadSpeed": "Up to {full} Mbit/s for the full picture. Smaller {codec}copies can add up to {extra} Mbit/s.",
+  "@uploadSpeed": {
+    "placeholders": {
+      "codec": {
+        "type": "String"
+      },
+      "extra": {
+        "type": "double",
+        "format": "decimalPattern"
+      },
+      "full": {
+        "type": "String"
+      }
+    }
+  },
+  "comClosed": "Match closed · No rank change",
+  "comVictory": "Victory",
+  "comDefeat": "Defeat",
+  "comEnded": "Search ended. Join again when you’re ready.",
+  "comShare": "Share your custom game",
+  "comShareHint": "Create the room in Critical Ops first. Only these two teams will see the details.",
+  "comCode": "Room name or code",
+  "comPassword": "Room password (optional)",
+  "comShareRoom": "Share room",
+  "comMatchmaking": "Critical Ops Matchmaking",
+  "comInvite": "Invite people to COM",
+  "comFind": "Find a match",
+  "comQueued": "{count} queued",
+  "@comQueued": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "comTotal": "{count} queued across all modes",
+  "@comTotal": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "comElo": "Each mode has its own COM Elo. Both captains confirm the result before your profile rank changes.",
+  "comInviteParty": "Invite to party",
+  "comSearch": "Search COM members",
+  "comFirst": "Invite a friend to COM first using the button next to the logo.",
+  "comNone": "No matching members.",
+  "comInvitedYou": "{name} invited you to a party",
+  "@comInvitedYou": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "comParty": "Party  ·  {count}/5",
+  "@comParty": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "comAdd": "Invite",
+  "comDisband": "Disband party",
+  "comLeave": "Leave party",
+  "comLeader": "Leader",
+  "comLeaderStarts": "Your party leader starts the search.",
+  "comInvited": "Invited {name}",
+  "@comInvited": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "comRevoke": "Cancel invitation",
+  "comDuration": "Friends can accept in #matchmaking for two minutes. Starting a search cancels pending invites.",
+  "comTooBig": "Party too big",
+  "comJoin": "Join {mode}",
+  "@comJoin": {
+    "placeholders": {
+      "mode": {
+        "type": "String"
+      }
+    }
+  },
+  "comModeStats": "{count} queued · {total} per match",
+  "@comModeStats": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      },
+      "total": {
+        "type": "String"
+      }
+    }
+  },
+  "comSearching": "Searching {mode}",
+  "@comSearching": {
+    "placeholders": {
+      "mode": {
+        "type": "String"
+      }
+    }
+  },
+  "comCount": "{count} in queue",
+  "@comCount": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "comNeeded": "{count} more needed for {total} players",
+  "@comNeeded": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      },
+      "total": {
+        "type": "String"
+      }
+    }
+  },
+  "comBalanced": "Finding two balanced teams of {size}",
+  "@comBalanced": {
+    "placeholders": {
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "comOpen": "All Elo ratings open",
+  "comRange": "Search range  ±{range} Elo",
+  "@comRange": {
+    "placeholders": {
+      "range": {
+        "type": "String"
+      }
+    }
+  },
+  "comRangeHint": "The range widens as you wait. Keep this channel open. Search stops after 5 minutes.",
+  "comLeaveQueue": "Leave queue",
+  "comPending": "Pending",
+  "comVoid": "No contest",
+  "comTeam": "Team {team}",
+  "@comTeam": {
+    "placeholders": {
+      "team": {
+        "type": "String"
+      }
+    }
+  },
+  "comMyTeam": "Team {team}  ·  Your side",
+  "@comMyTeam": {
+    "placeholders": {
+      "team": {
+        "type": "String"
+      }
+    }
+  },
+  "comOnTeam": "{mode} · You’re on Team {team}",
+  "@comOnTeam": {
+    "placeholders": {
+      "mode": {
+        "type": "String"
+      },
+      "team": {
+        "type": "String"
+      }
+    }
+  },
+  "comInVoice": "In Team {team} voice",
+  "@comInVoice": {
+    "placeholders": {
+      "team": {
+        "type": "String"
+      }
+    }
+  },
+  "comJoinVoice": "Join Team {team} voice",
+  "@comJoinVoice": {
+    "placeholders": {
+      "team": {
+        "type": "String"
+      }
+    }
+  },
+  "comRoom": "Critical Ops room",
+  "comCustom": "Open Custom Games in Critical Ops and join this room.",
+  "comRoomLabel": "Room",
+  "comHost": "You’re hosting. Create a private custom game for both teams, then share its details here.",
+  "comShareDetails": "Share room details",
+  "comWait": "Waiting for {name} to share the custom game.",
+  "@comWait": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "comCancelTitle": "Cancel this match?",
+  "comCancelHint": "Both teams will leave the match. Ranks stay the same.",
+  "comCancel": "Cancel match",
+  "comResult": "Match result",
+  "comVotes": "A captain · {a}     B captain · {b}",
+  "@comVotes": {
+    "placeholders": {
+      "a": {
+        "type": "String"
+      },
+      "b": {
+        "type": "String"
+      }
+    }
+  },
+  "comDisagree": "Captains disagree. Check the result and correct your pick. Ranks stay unchanged until both agree.",
+  "comChoose": "Both captains must choose the same winner. Pick No contest for a draw or cancelled game.",
+  "comCaptain": "Captain",
+  "comCopyRoom": "Copy Room",
+  "comCopyPass": "Copy Password",
+  "comRoomCopied": "Room copied",
+  "comPassCopied": "Password copied",
+  "comRanks": "COM RANKS",
+  "comUnranked": "Unranked",
+  "comRecord": "{wins}W · {losses}L",
+  "@comRecord": {
+    "placeholders": {
+      "losses": {
+        "type": "String"
+      },
+      "wins": {
+        "type": "String"
+      }
+    }
+  },
+  "comRating": "{title} · {rating} Elo",
+  "@comRating": {
+    "placeholders": {
+      "rating": {
+        "type": "String"
+      },
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "comUnavailable": "COM is unavailable here.",
+  "comMuted": "You’re muted in this server.",
+  "comMode": "Choose 5v5, 2v2 or 1v1.",
+  "comFinish": "Leave your current queue or finish the match first.",
+  "comOnlyLeader": "Only your party leader can start a search.",
+  "comLarge": "Your party is too large for this queue.",
+  "comMember": "A party member is unavailable.",
+  "comStarted": "A match already started.",
+  "comOver": "This match has ended.",
+  "comCaptains": "Only the captains can do that.",
+  "comOnlyHost": "Only the host can share the room once.",
+  "comPick": "Choose a match result.",
+  "comBeforeChange": "Leave the queue or finish the match before changing parties.",
+  "comOther": "Choose another player.",
+  "comUnavailablePlayer": "That player isn’t available for a party.",
+  "comCapacity": "A party holds up to five players.",
+  "comCancelPending": "Cancel a pending invitation first.",
+  "comExpired": "That invitation has expired.",
+  "openingApp": "Opening {app}…",
+  "@openingApp": {
+    "placeholders": {
+      "app": {
+        "type": "String"
+      }
+    }
+  },
+  "updateFailed": "Update failed",
+  "installUpdate": "Installing update…",
+  "fetchUpdate": "Downloading update {version}",
+  "@fetchUpdate": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "checkUpdates": "Checking for updates…",
+  "launching": "Launching…",
+  "copyAddress": "Copy this address into your browser to get the update.",
+  "updateOptions": "You can download the update from the website or keep using this version.",
+  "updateStuck": "This is taking longer than usual. You can try the website or open {app} now.",
+  "@updateStuck": {
+    "placeholders": {
+      "app": {
+        "type": "String"
+      }
+    }
+  },
+  "downloadPage": "Open the download page",
+  "keepVersion": "Use this version for now",
+  "alertDm": "Direct messages",
+  "alertGroup": "Group chats",
+  "alertMention": "@mentions",
+  "alertDmHint": "Someone sends you a message in a DM.",
+  "alertGroupHint": "A new message in a group chat you’re in.",
+  "alertMentionHint": "Someone @mentions you in a server.",
+  "alertReplyHint": "Someone replies to one of your messages in a server.",
+  "alertSound": "Sound",
+  "alertNotification": "Notification",
+  "alertSoundOn": "Sound on",
+  "alertSoundOff": "Sound off",
+  "alertNotificationOn": "Notification on",
+  "alertNotificationOff": "Notification off",
+  "alertWeb": "Pop-ups from your browser while this tab is in the background. Your browser asks first. Turn this off to get none at all here.",
+  "alertAndroid": "Receive message alerts even when Android stops the app. Background alerts hide message text.",
+  "alertBackground": "Show alerts while {app} runs in the background. If Android stops the app, you’ll see new messages when you reopen it.",
+  "@alertBackground": {
+    "placeholders": {
+      "app": {
+        "type": "String"
+      }
+    }
+  },
+  "alertPopups": "Pop-ups while {app} isn’t in front. Turn this off to get none at all on this device.",
+  "@alertPopups": {
+    "placeholders": {
+      "app": {
+        "type": "String"
+      }
+    }
+  },
+  "alertBlockedWeb": "Notifications are blocked. Allow them in your browser settings.",
+  "alertBlockedPhone": "Notifications are blocked. Allow them in your phone settings.",
+  "alertBlockedSystem": "Notifications are blocked. Allow them in system settings.",
+  "allowAlerts": "Allow notifications for {app} to receive alerts here.",
+  "@allowAlerts": {
+    "placeholders": {
+      "app": {
+        "type": "String"
+      }
+    }
+  },
+  "phoneSettingsHint": "Open your phone’s settings and select {app}.",
+  "@phoneSettingsHint": {
+    "placeholders": {
+      "app": {
+        "type": "String"
+      }
+    }
+  },
+  "bannerStyle": "{app} style",
+  "@bannerStyle": {
+    "placeholders": {
+      "app": {
+        "type": "String"
+      }
+    }
+  },
+  "bannerHint": "A card that slides down at the top of the screen, also over games in borderless or windowed mode. Click it to open the chat, drag it up to dismiss it. Off: Windows’ own notifications, kept in its notification centre.",
+  "badgeHint": "The taskbar button shows how many unread messages and mentions you have (muted servers don’t count), and flashes when one comes in. If it doesn’t show, turn on “Show badges on taskbar apps” in Windows Settings → Personalization → Taskbar → Taskbar behaviors.",
+  "lastTry": "Last try: {detail}",
+  "@lastTry": {
+    "placeholders": {
+      "detail": {
+        "type": "String"
+      }
+    }
+  },
+  "dndOn": "Do not disturb is on",
+  "dndHint": "No sounds or notifications until you change your status back.",
+  "volumeHint": "Make message, mention and call sounds softer. Plays one when you let go.",
+  "otherServerMessages": "Other server messages",
+  "otherServerHint": "Never make a sound or a notification: the channel just lights up.",
+  "pingHint": "Your replies in servers ping the person you answer. The @ in the reply bar changes it for one reply.",
+  "ringHint": "Rings while someone calls you in a DM or group chat, until you answer or decline. Once only while you’re in another call.",
+  "voiceSoundsHint": "A chime when someone comes into or leaves your voice room, a stream starts or ends, or someone starts or stops watching yours.",
+  "mutedServerHint": "Mute a server from its menu (the arrow next to its name): no sounds or notifications from it, even for @mentions.",
+  "mutedChatHint": "Hold or right-click a DM or group chat in the list to mute it: no sounds or notifications from it. Calls still ring.",
+  "alertSync": "Your choices and what you muted follow your account to all your devices. Whether this device shows notifications at all is set on each device."
+}

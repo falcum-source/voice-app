@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:livekit_client/livekit_client.dart' show MediaDevice;
 import 'package:material_ui/material_ui.dart';
 
+import '../l10n/language.dart';
 import '../audio_mode.dart';
 import '../main.dart' show AppScope;
 import 'phone_audio_sheet.dart';
@@ -22,8 +23,8 @@ class DeviceMenu extends StatefulWidget {
   final Widget Function(BuildContext context, VoidCallback? toggle) builder;
 
   /// The small arrow beside mute (or deafen) that opens it.
-  static Widget arrow({required bool input, required VoidCallback? toggle}) => Tooltip(
-    message: input ? 'Choose microphone' : 'Choose speakers or headphones',
+  static Widget arrow(BuildContext context, {required bool input, required VoidCallback? toggle}) => Tooltip(
+    message: input ? context.l10n.chooseMic : context.l10n.chooseSpeaker,
     child: InkWell(
       borderRadius: BorderRadius.circular(6),
       onTap: toggle,
@@ -90,7 +91,7 @@ class _DeviceMenuState extends State<DeviceMenu> {
               Padding(
                 padding: const EdgeInsets.fromLTRB(14, 8, 14, 4),
                 child: Text(
-                  input ? 'Microphone' : 'Speakers or headphones',
+                  input ? context.l10n.microphone : context.l10n.speakers,
                   style: const TextStyle(color: mutedText, fontSize: 12, fontWeight: FontWeight.w600),
                 ),
               ),
@@ -108,13 +109,13 @@ class _DeviceMenuState extends State<DeviceMenu> {
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      option(null, 'System default'),
-                      for (final d in found) option(d, d.label.isEmpty ? 'Unnamed device' : d.label),
+                      option(null, context.l10n.systemDefault),
+                      for (final d in found) option(d, d.label.isEmpty ? context.l10n.unnamedDevice : d.label),
                       if (found.isEmpty && !input)
-                        const Padding(
-                          padding: EdgeInsets.fromLTRB(14, 4, 14, 8),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(14, 4, 14, 8),
                           child: Text(
-                            'This browser can’t choose where sound plays.',
+                            context.l10n.noSelection,
                             style: TextStyle(color: mutedText, fontSize: 12),
                           ),
                         ),
@@ -127,7 +128,7 @@ class _DeviceMenuState extends State<DeviceMenu> {
                 leadingIcon: const Icon(Icons.settings_outlined, size: 18),
                 onPressed: () =>
                     Navigator.push(context, MaterialPageRoute<void>(builder: (_) => const SettingsScreen())),
-                child: const Text('Voice settings'),
+                child: Text(context.l10n.voiceSettings),
               ),
             ],
           ),

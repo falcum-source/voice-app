@@ -32,16 +32,7 @@ import 'sounds.dart';
 import 'ui/theme.dart' show Avatar, appName, isTestApp;
 
 /// What can tell you something: a message in a DM or a group chat, or in a server an @mention of you or a reply to you.
-enum AlertKind {
-  dm('Direct messages', 'Someone sends you a message in a DM.'),
-  groupChat('Group chats', 'A new message in a group chat you’re in.'),
-  mention('@mentions', 'Someone @mentions you in a server.'),
-  reply('Replies', 'Someone replies to one of your messages in a server.');
-
-  const AlertKind(this.label, this.description);
-  final String label;
-  final String description;
-}
+enum AlertKind { dm, groupChat, mention, reply }
 
 /// For one [AlertKind]: whether it plays a sound, and whether it shows a notification.
 class AlertChoice {

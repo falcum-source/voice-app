@@ -6,10 +6,27 @@ import 'package:permission_handler/permission_handler.dart' show openAppSettings
 
 import '../alerts.dart';
 import '../desktop.dart';
+import '../l10n/language.dart';
 import '../main.dart';
 import '../sounds.dart';
 import 'settings_screen.dart';
 import 'theme.dart';
+
+extension _AlertText on AlertKind {
+  String label(AppLocalizations strings) => switch (this) {
+    AlertKind.dm => strings.alertDm,
+    AlertKind.groupChat => strings.alertGroup,
+    AlertKind.mention => strings.alertMention,
+    AlertKind.reply => strings.replies,
+  };
+
+  String description(AppLocalizations strings) => switch (this) {
+    AlertKind.dm => strings.alertDmHint,
+    AlertKind.groupChat => strings.alertGroupHint,
+    AlertKind.mention => strings.alertMentionHint,
+    AlertKind.reply => strings.alertReplyHint,
+  };
+}
 
 class NotificationSettings extends StatefulWidget {
   const NotificationSettings({super.key});
@@ -39,26 +56,30 @@ class _NotificationSettingsState extends State<NotificationSettings> {
     return ListenableBuilder(
       listenable: alerts,
       builder: (context, _) => SettingsPage(
-        title: 'Notifications',
+        title: context.l10n.notifications,
         builder: () {
           // Worked out on each rebuild, so a server unmuted here leaves the list at once.
           final mutedServers = state.groups.where((g) => alerts.isMuted(g.id)).toList();
           final mutedChats = state.dms.where((d) => alerts.isMuted(d.id)).toList();
           return [
-          SettingsSection('On this device', [
+          SettingsSection(context.l10n.onDevice, [
             AppSwitchTile(
               value: alerts.notificationsOn,
               secondary: const Icon(Icons.notifications_active_outlined),
-              title: Text(kIsWeb ? 'Browser notifications' : (android ? 'Device notifications' : phone ? 'Push notifications' : 'Desktop notifications')),
+              title: Text(
+                kIsWeb ? context.l10n.browserNotifications
+                    : android ? context.l10n.deviceNotifications
+                    : phone ? context.l10n.pushNotifications
+                    : context.l10n.desktopNotifications,
+              ),
               subtitle: Text(
                 kIsWeb
-                    ? 'Pop-ups from your browser while this tab is in the background. Your browser asks first. '
-                          'Turn this off to get none at all here.'
+                    ? context.l10n.alertWeb
                     : android
                     ? state.push.active
-                        ? 'Receive message alerts even when Android stops the app. Background alerts hide message text.'
-                        : 'Show alerts while $appName runs in the background. If Android stops the app, you’ll see new messages when you reopen it.'
-                    : 'Pop-ups while $appName isn’t in front. Turn this off to get none at all on this device.',
+                        ? context.l10n.alertAndroid
+                        : context.l10n.alertBackground(appName)
+                    : context.l10n.alertPopups(appName),
               ),
               onChanged: (on) async {
                 await alerts.setNotifications(on);
@@ -67,10 +88,10 @@ class _NotificationSettingsState extends State<NotificationSettings> {
                   showError(
                     this.context,
                     kIsWeb
-                        ? 'Notifications are blocked. Allow them in your browser settings.'
+                        ? this.context.l10n.alertBlockedWeb
                         : phone
-                        ? 'Notifications are blocked. Allow them in your phone settings.'
-                        : 'Notifications are blocked. Allow them in system settings.',
+                        ? this.context.l10n.alertBlockedPhone
+                        : this.context.l10n.alertBlockedSystem,
                   );
                 }
               },
@@ -78,23 +99,21 @@ class _NotificationSettingsState extends State<NotificationSettings> {
             if (phone && alerts.notificationsBlocked)
               ListTile(
                 leading: const Icon(Icons.settings_outlined),
-                title: const Text('Open phone settings'),
-                subtitle: Text('Allow notifications for $appName to receive alerts here.'),
+                title: Text(context.l10n.openPhone),
+                subtitle: Text(context.l10n.allowAlerts(appName)),
                 trailing: const Icon(Icons.open_in_new),
                 onTap: () async {
                   final opened = await openAppSettings().catchError((Object _) => false);
-                  if (!opened && mounted) showError(this.context, 'Open your phone’s settings and select $appName.');
+                  if (!opened && mounted) showError(this.context, this.context.l10n.phoneSettingsHint(appName));
                 },
               ),
             if (Desktop.available && alerts.notificationsOn)
               AppSwitchTile(
                 value: alerts.ownBanners,
                 secondary: const Icon(Icons.vertical_align_top_rounded),
-                title: Text('$appName style'),
-                subtitle: const Text(
-                  'A card that slides down at the top of the screen, also over games in borderless or windowed mode. '
-                  'Click it to open the chat, drag it up to dismiss it. Off: Windows’ own notifications, kept in '
-                  'its notification centre.',
+                title: Text(context.l10n.bannerStyle(appName)),
+                subtitle: Text(
+                  context.l10n.bannerHint,
                 ),
                 isThreeLine: true,
                 onChanged: (on) async {
@@ -105,33 +124,32 @@ class _NotificationSettingsState extends State<NotificationSettings> {
             if (Desktop.available)
               ListTile(
                 leading: const Icon(Icons.circle_notifications_outlined),
-                title: const Text('Unread badge'),
+                title: Text(context.l10n.unreadBadge),
                 subtitle: Text(
-                  'The taskbar button shows how many unread messages and mentions you have (muted servers don’t '
-                  'count), and flashes when one comes in. If it doesn’t show, turn on “Show badges on taskbar apps” '
-                  'in Windows Settings → Personalization → Taskbar → Taskbar behaviors.'
-                  '${Desktop.badgeProblem == null ? '' : '\n\nLast try: ${Desktop.badgeProblem}'}',
+                  Desktop.badgeProblem == null
+                      ? context.l10n.badgeHint
+                      : '${context.l10n.badgeHint}\n\n${context.l10n.lastTry(Desktop.badgeProblem!)}',
                 ),
                 isThreeLine: true,
               ),
             if (state.user?.status == 'dnd')
-              const ListTile(
-                leading: Icon(Icons.do_not_disturb_on_outlined, color: danger),
-                title: Text('Do not disturb is on'),
-                subtitle: Text('No sounds or notifications until you change your status back.'),
+              ListTile(
+                leading: const Icon(Icons.do_not_disturb_on_outlined, color: danger),
+                title: Text(context.l10n.dndOn),
+                subtitle: Text(context.l10n.dndHint),
               ),
           ]),
-          SettingsSection('What tells you', [
+          SettingsSection(context.l10n.alertKinds, [
             for (final kind in AlertKind.values)
               ListTile(
                 leading: Icon(_icons[kind]),
-                title: Text(kind.label),
+                title: Text(kind.label(context.l10n)),
                 subtitle: Padding(
                   padding: const EdgeInsets.only(top: 2),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(kind.description),
+                      Text(kind.description(context.l10n)),
                       const SizedBox(height: 6),
                       Wrap(
                         spacing: 8,
@@ -139,7 +157,7 @@ class _NotificationSettingsState extends State<NotificationSettings> {
                         children: [
                           _AlertToggle(
                             kind: kind,
-                            label: 'Sound',
+                            sound: true,
                             onIcon: Icons.volume_up,
                             offIcon: Icons.volume_off_outlined,
                             on: alerts.choice(kind).sound,
@@ -155,7 +173,7 @@ class _NotificationSettingsState extends State<NotificationSettings> {
                           ),
                           _AlertToggle(
                             kind: kind,
-                            label: 'Notification',
+                            sound: false,
                             onIcon: Icons.notifications_active,
                             offIcon: Icons.notifications_off_outlined,
                             on: alerts.choice(kind).notify,
@@ -169,11 +187,11 @@ class _NotificationSettingsState extends State<NotificationSettings> {
               ),
             ListTile(
               leading: const Icon(Icons.volume_down_outlined),
-              title: const Text('Sound volume'),
+              title: Text(context.l10n.soundVolume),
               subtitle: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text('Make message, mention and call sounds softer. Plays one when you let go.'),
+                  Text(context.l10n.volumeHint),
                   Slider(
                     value: alerts.soundVolume,
                     min: .1,
@@ -191,19 +209,19 @@ class _NotificationSettingsState extends State<NotificationSettings> {
                 ],
               ),
             ),
-            const ListTile(
-              leading: Icon(Icons.tag),
-              title: Text('Other server messages'),
-              subtitle: Text('Never make a sound or a notification: the channel just lights up.'),
+            ListTile(
+              leading: const Icon(Icons.tag),
+              title: Text(context.l10n.otherServerMessages),
+              subtitle: Text(context.l10n.otherServerHint),
             ),
           ]),
-          SettingsSection('Replies', [
+          SettingsSection(context.l10n.replies, [
             AppSwitchTile(
               value: alerts.replyPing,
               secondary: const Icon(Icons.alternate_email),
-              title: const Text('Ping when I reply'),
-              subtitle: const Text(
-                'Your replies in servers ping the person you answer. The @ in the reply bar changes it for one reply.',
+              title: Text(context.l10n.pingReply),
+              subtitle: Text(
+                context.l10n.pingHint,
               ),
               onChanged: (on) {
                 alerts.setReplyPing(on);
@@ -211,14 +229,13 @@ class _NotificationSettingsState extends State<NotificationSettings> {
               },
             ),
           ]),
-          SettingsSection('Voice', [
+          SettingsSection(context.l10n.voice, [
             AppSwitchTile(
               value: Sounds.instance.ringSound,
               secondary: const Icon(Icons.ring_volume_outlined),
-              title: const Text('Ringtone'),
-              subtitle: const Text(
-                'Rings while someone calls you in a DM or group chat, until you answer or decline. Once only while '
-                'you’re in another call.',
+              title: Text(context.l10n.ringtone),
+              subtitle: Text(
+                context.l10n.ringHint,
               ),
               onChanged: (on) async {
                 await alerts.setRingSound(on);
@@ -229,10 +246,9 @@ class _NotificationSettingsState extends State<NotificationSettings> {
             AppSwitchTile(
               value: Sounds.instance.voiceSounds,
               secondary: const Icon(Icons.headset_mic_outlined),
-              title: const Text('Voice room sounds'),
-              subtitle: const Text(
-                'A chime when someone comes into or leaves your voice room, a stream starts or ends, or someone '
-                'starts or stops watching yours.',
+              title: Text(context.l10n.voiceSounds),
+              subtitle: Text(
+                context.l10n.voiceSoundsHint,
               ),
               onChanged: (on) async {
                 await alerts.setVoiceSounds(on);
@@ -240,42 +256,39 @@ class _NotificationSettingsState extends State<NotificationSettings> {
               },
             ),
           ]),
-          SettingsSection('Muted servers', [
+          SettingsSection(context.l10n.mutedServers, [
             if (mutedServers.isEmpty)
-              const ListTile(
-                leading: Icon(Icons.notifications_off_outlined),
-                title: Text('None'),
-                subtitle: Text('Mute a server from its menu (the arrow next to its name): no sounds or notifications '
-                    'from it, even for @mentions.'),
+              ListTile(
+                leading: const Icon(Icons.notifications_off_outlined),
+                title: Text(context.l10n.none),
+                subtitle: Text(context.l10n.mutedServerHint),
               ),
             for (final g in mutedServers)
               ListTile(
                 leading: const Icon(Icons.notifications_off_outlined),
                 title: Text(g.name),
-                trailing: TextButton(onPressed: () => alerts.setMuted(g.id, false), child: const Text('Unmute')),
+                trailing: TextButton(onPressed: () => alerts.setMuted(g.id, false), child: Text(context.l10n.unmute)),
               ),
           ]),
-          SettingsSection('Muted DMs and group chats', [
+          SettingsSection(context.l10n.mutedChats, [
             if (mutedChats.isEmpty)
-              const ListTile(
-                leading: Icon(Icons.notifications_off_outlined),
-                title: Text('None'),
-                subtitle: Text('Hold or right-click a DM or group chat in the list to mute it: no sounds or '
-                    'notifications from it. Calls still ring.'),
+              ListTile(
+                leading: const Icon(Icons.notifications_off_outlined),
+                title: Text(context.l10n.none),
+                subtitle: Text(context.l10n.mutedChatHint),
               ),
             for (final d in mutedChats)
               ListTile(
                 leading: const Icon(Icons.notifications_off_outlined),
                 title: Text(d.title),
-                trailing: TextButton(onPressed: () => alerts.setMuted(d.id, false), child: const Text('Unmute')),
+                trailing: TextButton(onPressed: () => alerts.setMuted(d.id, false), child: Text(context.l10n.unmute)),
               ),
           ]),
-          const Padding(
-            padding: EdgeInsets.fromLTRB(4, 0, 4, 16),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(4, 0, 4, 16),
             child: Text(
-              'Your choices and what you muted follow your account to all your devices. Whether this device shows '
-              'notifications at all is set on each device.',
-              style: TextStyle(color: mutedText, fontSize: 12),
+              context.l10n.alertSync,
+              style: const TextStyle(color: mutedText, fontSize: 12),
             ),
           ),
           ];
@@ -290,7 +303,7 @@ class _NotificationSettingsState extends State<NotificationSettings> {
 class _AlertToggle extends StatelessWidget {
   const _AlertToggle({
     required this.kind,
-    required this.label,
+    required this.sound,
     required this.onIcon,
     required this.offIcon,
     required this.on,
@@ -298,7 +311,7 @@ class _AlertToggle extends StatelessWidget {
   });
 
   final AlertKind kind;
-  final String label;
+  final bool sound;
   final IconData onIcon;
   final IconData offIcon;
   final bool on;
@@ -306,12 +319,17 @@ class _AlertToggle extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final strings = context.l10n;
+    final label = sound ? strings.alertSound : strings.alertNotification;
+    final status = sound
+        ? (on ? strings.alertSoundOn : strings.alertSoundOff)
+        : (on ? strings.alertNotificationOn : strings.alertNotificationOff);
     final scheme = Theme.of(context).colorScheme;
     final fg = on ? scheme.onPrimary : mutedText.withValues(alpha: .75);
     return Semantics(
       button: true,
       toggled: on,
-      label: '${kind.label}, ${label.toLowerCase()}',
+      label: '${kind.label(context.l10n)}, ${label.toLowerCase()}',
       onTap: () => onChanged(!on),
       excludeSemantics: true,
       child: Material(
@@ -329,7 +347,7 @@ class _AlertToggle extends StatelessWidget {
                 const SizedBox(width: 6),
                 Flexible(
                   child: Text(
-                    '$label ${on ? 'on' : 'off'}',
+                    status,
                     style: TextStyle(color: fg, fontWeight: on ? FontWeight.w600 : FontWeight.w500),
                   ),
                 ),

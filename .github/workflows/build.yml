@@ -180,6 +180,15 @@ jobs:
           echo "Version $v (build ${{ github.run_number }})"
       - uses: actions/setup-node@v4
         with: { node-version: 24, cache: npm, cache-dependency-path: server/package-lock.json }
+      - name: Check interface translations
+        working-directory: .
+        env:
+          TRANSLATION_BASE: ${{ github.event.before || github.event.pull_request.base.sha }}
+        run: |
+          if [ -n "$TRANSLATION_BASE" ]; then
+            git fetch --quiet --depth=1 origin "$TRANSLATION_BASE"
+          fi
+          node --test tests/translations.test.mjs
       - name: Verify the Rust modules and audio fallbacks
         env:
           RUSTUP_TOOLCHAIN: 1.90.0
@@ -204,6 +213,7 @@ jobs:
         with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true }
       - run: flutter pub get
       - run: flutter analyze
+      - run: flutter test --no-pub test/language_test.dart
       - run: bash native/test/run_gif.sh
       - name: Test the app core on native and web
         run: bash native/test/core.sh
