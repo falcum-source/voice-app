@@ -24,12 +24,15 @@ Future<_Sample> _sample(HttpClient client) async {
   final data = jsonDecode(await utf8.decoder.bind(response).join()) as Map;
   final profile = data['result'] as Map;
   final classes = (profile['members'] as List).cast<Map>();
-  final messages = classes.singleWhere((c) => c['class']['name'] == 'ChatMessage');
+  // The Flutter test cache can also contain LiveKit's two ChatMessage
+  // classes after the language tests load the app. Measure our models only.
+  final models = classes.where((c) => c['class']['library']?['uri'] == 'package:destinova/api.dart');
+  final messages = models.singleWhere((c) => c['class']['name'] == 'ChatMessage');
   return (
     heap: profile['memoryUsage']['heapUsage'] as int,
     messages: messages['instancesCurrent'] as int,
     bytes: messages['bytesCurrent'] as int,
-    users: classes
+    users: models
         .where((c) => c['class']['name'] == 'User')
         .fold<int>(0, (total, c) => total + (c['instancesCurrent'] as int)),
   );
