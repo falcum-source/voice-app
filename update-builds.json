@@ -6,17 +6,17 @@
     "held": true
   },
   "windows": {
-    "id": "1.0.2-windows-glass",
-    "version": "1.0.2",
-    "text": "## Added\n- The shop: card styles, card packs and membership, pay by card or PayPal\n- Manage someone's roles from their profile menu\n  Their roles show next to their name; hover a role to remove it\n- Servers with 100 members can ask for a custom invite link in Moderation\n- iPhones on your network show up in Your phone before they start sharing\n## Fixed\n- The see-through window keeps its glass after switching windows, sleep or screen changes\n  Clear is a bit lighter\n- AirPlay keeps working while you share your screen\n- Chat suggestions stay on the top match while you type, and typing on a profile card keeps the first letter\n- Long card names fit on one line\n## To test\n- The see-through window after sleep, alt-tab and plugging in a screen\n- Buying from the shop\n- Adding and removing roles from a profile",
-    "build": 2210,
+    "id": "1.0.3-windows-languages",
+    "version": "1.0.3",
+    "text": "## Added\n- Destinova is now in Portuguese, Turkish, French, Dutch, German, Spanish and Italian\n  Pick it in Settings → Accessibility\n- A new shop checkout with previews of what you're buying\n- Critical Ops commands are now under one switch in Settings → Accessibility\n## Fixed\n- Chat reconnects by itself after a Wi-Fi login page or a network change\n- If the app can't reach your account, it tries another way or offers the browser\n- The unmute sound plays in full on speakers again\n- A message stopped by the word filter can be edited and sent again\n- Unread DMs stay in the right order, profile picture and banner buttons line up\n## To test\n- Switching language\n- Buying something from the shop\n- Chat after switching Wi-Fi or waking the PC",
+    "build": 2248,
     "held": true
   },
   "android": {
-    "id": "0.1.41-android-faster-chat",
-    "version": "0.1.41",
-    "text": "## Added\n- Chats, mentions and message search load faster\n- Notifications from a server show the server's name\n## Fixed\n- Game sound from your screen share stops as soon as you stop sharing or leave the call\n- \"LIVE\" goes away as soon as someone leaves the call they were sharing in\n- Your look stays as you set it on each device, also after signing out\n- A watched story only greys its ring, not the picture or the name\n- Crosshair previews in chat are the size they have in the game\n## To test\n- Scrolling back in a busy chat and searching messages\n- Sharing your screen with Share sound on, switching between headphones and speaker\n- Stopping a share from the notification",
-    "build": 2188,
+    "id": "1.0.3-android-languages",
+    "version": "1.0.3",
+    "text": "## Added\n- Destinova is now in Portuguese, Turkish, French, Dutch, German, Spanish and Italian\n  Pick it in Settings → Accessibility\n- Manage someone's roles from their profile menu\n  Their roles show next to their name; tap a role to remove it\n- Servers with 100 members can ask for a custom invite link in Moderation\n- Critical Ops commands are now under one switch in Settings → Accessibility\n## Fixed\n- Your phone stays cooler in calls and while watching or sharing screens\n  Mic audio also keeps going through mute and reconnects\n- Chat reconnects by itself after a Wi-Fi login page or a network change\n- If the app can't reach your account, it tries another way or offers the browser\n- The unmute sound plays in full on speakers again\n- A message stopped by the word filter can be edited and sent again\n- Unread DMs stay in the right order, long card names fit on one line, profile effects use less battery\n## To test\n- Switching language\n- A long call and screen sharing: does the phone stay cooler?\n- Chat after switching between Wi-Fi and mobile data",
+    "build": 2248,
     "held": true
   },
   "ios": {
