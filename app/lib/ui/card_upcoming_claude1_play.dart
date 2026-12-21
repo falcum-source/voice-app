@@ -1323,17 +1323,43 @@ void _c1PlayPxIsland(Map<Color, Path> ink, double px, int x, int y, int wide) {
   }
 }
 
-void _c1PlayPixelquest(_C1 k) {
-  final (px, rows, lift) = _c1PlayPxGrid(k);
-  final ink = <Color, Path>{};
-  final paint = Paint()..isAntiAlias = false;
-  final c = k.canvas;
-  void flush() => _c1PlayPxFlush(k, ink, paint);
-  final ground = rows - 6;
+// Keep the checked sky and moon in their original draw order. Only the stars, clouds and foreground move.
+class _PixelSky {
+  static final _cache = <(double, int), _PixelSky>{};
+  final _sky = <MapEntry<Color, Path>>[];
+  final _moon = <MapEntry<Color, Path>>[];
 
-  // What is in the sky: the moon and the clouds. Drawn with the backdrop, and once more over the person's banner,
-  // where the sky itself is left out.
-  void aloft() {
+  factory _PixelSky(double px, int rows) {
+    final key = (px, rows);
+    final cached = _cache[key];
+    if (cached != null) return cached;
+    if (_cache.length >= 4) _cache.remove(_cache.keys.first);
+    return _cache[key] = _PixelSky._(px, rows);
+  }
+
+  _PixelSky._(double px, int rows) {
+    final ground = rows - 6;
+    final ink = <Color, Path>{};
+    void flush(List<MapEntry<Color, Path>> target) {
+      target.addAll(ink.entries);
+      ink.clear();
+    }
+
+    // The sky: flat bands, lighter towards the hills, a row of checks where two meet.
+    const bands = [Color(0xFF0C0A2A), Color(0xFF120E3A), Color(0xFF19124C), Color(0xFF21175E), Color(0xFF2E1E74), Color(0xFF4A2A8E), Color(0xFF7A3A9E), Color(0xFFB8508E)];
+    final edges = [0, 12, 28, (rows * .42).round(), (rows * .6).round(), ground - 30, ground - 20, ground - 12, rows];
+    for (var i = 0; i < bands.length; i++) {
+      _c1PlayPx(ink, px, bands[i], 0, edges[i] - (i == 0 ? 1 : 0), 80, edges[i + 1] - edges[i] + (i == 0 ? 1 : 0));
+    }
+    flush(_sky);
+    for (var i = 1; i < bands.length; i++) {
+      for (var x = 0; x < 80; x += 2) {
+        _c1PlayPx(ink, px, bands[i], x, edges[i] - 1);
+        _c1PlayPx(ink, px, bands[i - 1], x + 1, edges[i]);
+      }
+    }
+    flush(_sky);
+
     // The moon: a round of pixels with a shaded side and craters.
     const mx = 68, my = 10, mr = 6;
     for (var dy = -mr - 2; dy <= mr + 2; dy++) {
@@ -1344,7 +1370,7 @@ void _c1PlayPixelquest(_C1 k) {
       final rim = sqrt((mr + 1.5) * (mr + 1.5) - dy * dy).floor();
       _c1PlayPx(ink, px, _c1PlayPxInk['K']!, mx - rim, my + dy, rim * 2 + 1);
     }
-    flush();
+    flush(_moon);
     for (var dy = -mr; dy <= mr; dy++) {
       final half = sqrt((mr + .4) * (mr + .4) - dy * dy).floor();
       _c1PlayPx(ink, px, const Color(0xFFFFF2B8), mx - half, my + dy, half * 2 + 1);
@@ -1353,12 +1379,40 @@ void _c1PlayPixelquest(_C1 k) {
       final from = mx - shade + 5;
       if (from <= mx + half && dy > -3) _c1PlayPx(ink, px, const Color(0xFFD9C27A), max(from, mx - half), my + dy, mx + half - max(from, mx - half) + 1);
     }
-    flush();
+    flush(_moon);
     _c1PlayPx(ink, px, const Color(0xFFC4A860), mx - 3, my - 3, 2, 2);
     _c1PlayPx(ink, px, const Color(0xFFC4A860), mx + 1, my + 1, 2);
     _c1PlayPx(ink, px, const Color(0xFFC4A860), mx - 2, my + 3);
     _c1PlayPx(ink, px, const Color(0xFFFFFFFF), mx - 2, my - 5, 2);
-    flush();
+    flush(_moon);
+  }
+
+  void drawSky(Canvas canvas, Paint paint) {
+    for (final entry in _sky) {
+      canvas.drawPath(entry.value, paint..color = entry.key);
+    }
+  }
+
+  void drawMoon(Canvas canvas, Paint paint) {
+    for (final entry in _moon) {
+      canvas.drawPath(entry.value, paint..color = entry.key);
+    }
+  }
+}
+
+void _c1PlayPixelquest(_C1 k) {
+  final (px, rows, lift) = _c1PlayPxGrid(k);
+  final ink = <Color, Path>{};
+  final paint = Paint()..isAntiAlias = false;
+  final c = k.canvas;
+  void flush() => _c1PlayPxFlush(k, ink, paint);
+  final ground = rows - 6;
+
+  final staticArt = _PixelSky(px, rows);
+  // What is in the sky: the moon and the clouds. Drawn with the backdrop, and once more over the person's banner,
+  // where the sky itself is left out.
+  void aloft() {
+    staticArt.drawMoon(c, paint);
 
     // Clouds going by, the far ones slower.
     for (final (y, speed, phase) in const [(5, 1, .1), (22, 1, .62), (15, 2, .4)]) {
@@ -1372,20 +1426,7 @@ void _c1PlayPixelquest(_C1 k) {
   k.backdrop(() {
     c.save();
     c.translate(0, lift);
-    // The sky: flat bands, lighter towards the hills, a row of checks where two meet.
-    const bands = [Color(0xFF0C0A2A), Color(0xFF120E3A), Color(0xFF19124C), Color(0xFF21175E), Color(0xFF2E1E74), Color(0xFF4A2A8E), Color(0xFF7A3A9E), Color(0xFFB8508E)];
-    final edges = [0, 12, 28, (rows * .42).round(), (rows * .6).round(), ground - 30, ground - 20, ground - 12, rows];
-    for (var i = 0; i < bands.length; i++) {
-      _c1PlayPx(ink, px, bands[i], 0, edges[i] - (i == 0 ? 1 : 0), 80, edges[i + 1] - edges[i] + (i == 0 ? 1 : 0));
-    }
-    flush();
-    for (var i = 1; i < bands.length; i++) {
-      for (var x = 0; x < 80; x += 2) {
-        _c1PlayPx(ink, px, bands[i], x, edges[i] - 1);
-        _c1PlayPx(ink, px, bands[i - 1], x + 1, edges[i]);
-      }
-    }
-    flush();
+    staticArt.drawSky(c, paint);
 
     // Stars: dots and little crosses, each blinking in steps.
     final sky = Random(5);

@@ -96,6 +96,21 @@ class Glass extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final shape = BorderRadius.circular(radius);
+    final panel = Container(
+      padding: padding,
+      decoration: BoxDecoration(
+        borderRadius: shape,
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: blur
+              ? const [Color(0x38FFFFFF), Color(0x14FFFFFF)]
+              : const [Color(0xFF454548), Color(0xFF303033)],
+        ),
+        border: Border.all(color: const Color(0x33FFFFFF)),
+      ),
+      child: child,
+    );
     return DecoratedBox(
       decoration: BoxDecoration(
         borderRadius: shape,
@@ -105,25 +120,7 @@ class Glass extends StatelessWidget {
       ),
       child: ClipRRect(
         borderRadius: shape,
-        child: BackdropFilter(
-          enabled: blur,
-          filter: popupBlur(context, mobileSigma: 22),
-          child: Container(
-            padding: padding,
-            decoration: BoxDecoration(
-              borderRadius: shape,
-              gradient: LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: blur
-                    ? const [Color(0x38FFFFFF), Color(0x14FFFFFF)]
-                    : const [Color(0xFF454548), Color(0xFF303033)],
-              ),
-              border: Border.all(color: const Color(0x33FFFFFF)),
-            ),
-            child: child,
-          ),
-        ),
+        child: blur ? BackdropFilter(filter: popupBlur(context, mobileSigma: 22), child: panel) : panel,
       ),
     );
   }

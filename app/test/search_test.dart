@@ -146,7 +146,7 @@ void main() {
     final bar = find.ancestor(of: find.byTooltip('More emoji'), matching: find.byType(Glass));
     expect(bar, findsOneWidget);
     final icons = find.descendant(of: bar, matching: find.byType(ScaleTransition));
-    expect(tester.widgetList<ScaleTransition>(icons).where((w) => w.scale.isAnimating), isEmpty);
+    expect(icons, findsNothing);
     final lifted = find.descendant(of: find.byType(AnimateAfterTransition), matching: find.text('Hold this'));
     expect(TickerMode.valuesOf(tester.element(lifted)).enabled, isFalse);
     await _frames(tester, 5);
@@ -154,6 +154,8 @@ void main() {
     await tester.tapAt(const Offset(10, 10));
     await _frames(tester, 1);
     final original = find.descendant(of: find.byType(ChatView), matching: find.text('Hold this'));
+    // Lifting and restoring only change the scale and opacity around the original content.
+    expect(tester.widget(original), same(text));
     final opacity = find.ancestor(of: original, matching: find.byType(Opacity));
     expect(tester.widgetList<Opacity>(opacity).any((w) => w.opacity == 0), isTrue);
     // The original must already be visible on the first frame without the overlay.
@@ -162,6 +164,7 @@ void main() {
     }
     expect(find.text('Reply'), findsNothing);
     expect(find.text('Hold this').hitTestable(), findsOneWidget);
+    expect(tester.widget(original), same(text));
     expect(tester.widgetList<Opacity>(opacity).any((w) => w.opacity == 0), isFalse);
     await tester.longPress(find.text('Hold this'));
     await _frames(tester);

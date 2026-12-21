@@ -220,21 +220,20 @@ class _PullToClose extends StatefulWidget {
 }
 
 class _PullToCloseState extends State<_PullToClose> with SingleTickerProviderStateMixin {
-  late final AnimationController back = AnimationController(vsync: this, duration: const Duration(milliseconds: 220))
-    ..addListener(() => setState(() => pulled = from * (1 - Curves.easeOutCubic.transform(back.value))));
+  AnimationController? back;
   double pulled = 0, from = 0;
   bool closing = false;
 
   @override
   void dispose() {
-    back.dispose();
+    back?.dispose();
     super.dispose();
   }
 
   bool _scrolled(ScrollNotification n) {
     if (closing || n.depth != 0) return false;
     if (n is OverscrollNotification && n.dragDetails != null && n.overscroll < 0) {
-      back.stop();
+      back?.stop();
       setState(() => pulled -= n.overscroll);
     } else if (n is OverscrollNotification && n.dragDetails != null && n.overscroll > 0 && pulled > 0) {
       // Pushing back up while pulled, when the contents can't scroll (they fit): the card goes up.
@@ -254,11 +253,15 @@ class _PullToCloseState extends State<_PullToClose> with SingleTickerProviderSta
         setState(() => pulled = 0);
       } else {
         from = pulled;
-        back.forward(from: 0);
+        final controller = back ??= (AnimationController(vsync: this, duration: const Duration(milliseconds: 220))
+          ..addListener(_returnToTop));
+        controller.forward(from: 0);
       }
     }
     return false;
   }
+
+  void _returnToTop() => setState(() => pulled = from * (1 - Curves.easeOutCubic.transform(back!.value)));
 
   @override
   Widget build(BuildContext context) => NotificationListener<ScrollNotification>(

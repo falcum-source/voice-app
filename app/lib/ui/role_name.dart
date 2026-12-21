@@ -71,14 +71,15 @@ class RoleName extends StatelessWidget {
         style: color == null ? style : (style ?? const TextStyle()).copyWith(color: _rgb(color)),
       );
     }
+    final label = Text(
+      text,
+      overflow: overflow,
+      style: (style ?? const TextStyle()).copyWith(color: Colors.white),
+    );
     Widget paint(double shift) => ShaderMask(
       blendMode: BlendMode.srcIn,
       shaderCallback: (bounds) => roleGradient(color, color2, shift: shift).createShader(bounds),
-      child: Text(
-        text,
-        overflow: overflow,
-        style: (style ?? const TextStyle()).copyWith(color: Colors.white),
-      ),
+      child: label,
     );
     if (!animated) return paint(0);
     // Its own layer, so only the name is drawn again as it slides, not everything around it.
