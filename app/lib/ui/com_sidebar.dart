@@ -108,6 +108,7 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
   void didChangeDependencies() {
     super.didChangeDependencies();
     _slide.duration = Motion.time(context, 280);
+    _slide.reverseDuration = Motion.time(context, 224);
     if (_slide.duration == Duration.zero) {
       if (closing) panel = null;
       closing = false;
@@ -138,6 +139,10 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
       _shown(fresh);
     }
     seen.addAll(keys);
+    if (current.result?.showRecap == true && current.result?.matchId != oldWidget.data?.result?.matchId) {
+      // A scoreboard replaces the room, even with Profile or a chat open.
+      _open(null);
+    }
     final previous = oldWidget.data?.match?.chatId;
     if (panel == _Panel.admin && !current.isAdmin) _open(null);
     if (_full(panel) && current.match != null && oldWidget.data?.match?.id != current.match!.id) {

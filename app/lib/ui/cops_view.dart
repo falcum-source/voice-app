@@ -34,7 +34,8 @@ class _CopsDialog extends StatelessWidget {
 
 /// Shared by the private player lookup and the signed-in player's COM profile.
 class CopsPlayerDetails extends StatefulWidget {
-  const CopsPlayerDetails(this.state, this.name, {super.key});
+  const CopsPlayerDetails(this.state, this.name, {this.lifetimeOnly = false, super.key});
+  final bool lifetimeOnly;
   final AppState state;
   final String name;
   @override
@@ -70,13 +71,14 @@ class _CopsPlayerDetailsState extends State<CopsPlayerDetails> {
       if (p == null) {
         return const SizedBox(height: 120, child: Center(child: CircularProgressIndicator()));
       }
-      return _Profile(p);
+      return _Profile(p, lifetimeOnly: widget.lifetimeOnly);
     },
   );
 }
 
 class _Profile extends StatelessWidget {
-  const _Profile(this.p);
+  const _Profile(this.p, {required this.lifetimeOnly});
+  final bool lifetimeOnly;
   final CopsPlayer p;
 
   static String _ratio(int a, int b) => b == 0 ? '$a' : (a / b).toStringAsFixed(2);
@@ -117,6 +119,33 @@ class _Profile extends StatelessWidget {
         : '${n ?? 0}';
     final r = p.ranked;
     final t = p.total;
+    if (lifetimeOnly) {
+      String pair(String a, String b) => '${t[a] ?? '–'} / ${t[b] ?? '–'}';
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _Line(strings.comAccountLevel, '${p.level}'),
+          if (p.clanName case final clan?)
+            _Line(strings.comAccountClan, [clan, if (p.clanTag?.isNotEmpty == true) '[${p.clanTag}]'].join(' ')),
+          if (p.accountAge case final age?) _Line(strings.comAccountAge, _age(strings, age)),
+          if (p.banned)
+            Text(
+              p.bannedForGood || p.banDaysLeft == 0 ? strings.copsBanned : strings.copsBannedDays('${p.banDaysLeft}'),
+              style: const TextStyle(color: danger, fontWeight: FontWeight.w600),
+            ),
+          const Divider(height: 28),
+          Text(strings.comLifetime, style: const TextStyle(fontWeight: FontWeight.w700)),
+          const SizedBox(height: 8),
+          _Line(strings.copsKD, pair('kills', 'deaths')),
+          _Line(
+            strings.comKdRatio,
+            t['kills'] != null && (t['deaths'] ?? 0) > 0 ? _ratio(t['kills']!, t['deaths']!) : '–',
+          ),
+          _Line(strings.copsAssists, '${t['assists'] ?? '–'}'),
+          _Line(strings.copsRecord, pair('wins', 'losses')),
+        ],
+      );
+    }
     return SingleChildScrollView(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -178,13 +207,23 @@ class _Line extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 2),
+    padding: const EdgeInsets.symmetric(vertical: 4),
     child: Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Expanded(
+          flex: 4,
           child: Text(label, style: const TextStyle(color: mutedText)),
         ),
-        Flexible(child: Text(value, textAlign: TextAlign.end)),
+        const SizedBox(width: 8),
+        Expanded(
+          flex: 6,
+          child: Text(
+            value,
+            textAlign: TextAlign.end,
+            style: const TextStyle(fontWeight: FontWeight.w600, fontFeatures: [FontFeature.tabularFigures()]),
+          ),
+        ),
       ],
     ),
   );

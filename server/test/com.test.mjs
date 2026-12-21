@@ -5,7 +5,7 @@ import { createApp } from '../app.mjs';
 import { openDatabase } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
 import { createCops } from '../cops.mjs';
-import { readResult } from '../com-host.mjs';
+import { performanceElo, readResult } from '../com-host.mjs';
 
 // Scope each app’s background sweeps to its test and advance host polling without real delays.
 beforeEach(t => t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: Date.now() }));
@@ -258,6 +258,8 @@ for (const size of [1, 2, 5]) test(`${size}v${size} has match chat, team-only vo
     assert.deepEqual((await api(owner, path)).group.rooms, []);
   } else {
     assert.equal(games.filter(g => g.room.id === a.room.id).length, size);
+    assert.match(a.room.name, / · Coalition · /);
+    assert.match(b.room.name, / · The Breach · /);
     assert.equal(games.filter(g => g.room.id === b.room.id).length, size);
     assert.equal(a.players.length, 2 * size);
     assert.equal((await api(outsider, path)).group.rooms.length, 0);
@@ -296,6 +298,12 @@ for (const size of [1, 2, 5]) test(`${size}v${size} has match chat, team-only vo
     const { comRanks } = await api(outsider, 'users/' + u.user.id);
     assert.deepEqual(comRanks.map(q => q.size), [5, 2, 1]);
     const r = comRanks.find(q => q.size === size);
+    const recap = (await com(u)).result;
+    assert.equal(recap.matchId, a.id);
+    assert.equal(recap.scoreboard.length, size * 2);
+    assert.equal(recap.scoreboard.filter(p => p.team === team).length, size);
+    assert.equal(recap.scoreboard.some(p => p.kills != null), false);
+    assert.equal(recap.delta, team === 'A' ? 16 : -16);
     assert.equal(r.wins + r.losses, 1);
     assert.equal(r.rating, team === 'A' ? 1016 : 984);
     assert.ok(comRanks.filter(q => q.size !== size).every(r => r.title === 'Unranked'));
@@ -478,7 +486,10 @@ test('auto-host creates one private room, checks IDs, scores once without votes 
       const name = path.split('=')[1];
       return Response.json([{ basic_info: { user_id: name === 'First' ? 101 : 202, name } }]);
     }
-    if (path === 'status/servers') return Response.json({ 8: { name: 'EU', status: 'online' } });
+    if (path === 'status/servers') return Response.json({
+      1: { name: 'EU-FR-1', status: 'online' }, 4: { name: 'DE-1', status: 'offline' },
+      8: { name: 'EU-DE-2', status: 'online' },
+    });
     if (path === 'autohost/create') {
       const body = JSON.parse(opts.body);
       assert.equal(body.server_id, 8);
@@ -494,7 +505,7 @@ test('auto-host creates one private room, checks IDs, scores once without votes 
     assert.deepEqual(JSON.parse(opts.body), { id: 42, command: 'close' });
     return Response.json({ autohost: host });
   } });
-  const { api, fill, com, path } = await fixture(t, true, cops);
+  const { api, fill, com, path, start } = await fixture(t, true, cops);
   const [a, b, spectator] = await fill(3);
   assert.equal((await api(null, 'health')).comHosting, true);
   const identify = (user, name, status) => api(user, path + '/com/player', { name }, status);
@@ -516,8 +527,8 @@ test('auto-host creates one private room, checks IDs, scores once without votes 
   assert.equal((await com(spectator)).match, undefined);
   await com(a, { action: 'vote', matchId: match.id, vote: 'A' }, 409);
   await com(b, { action: 'lobby', matchId: match.id, lobby: 'other' }, 409);
-  final = { ended_at: 100, winning_team: 2, scores: [7, 13],
-    players: [{ user_id: 202, team: 1, kills: 7 }, { user_id: 101, team: 2, kills: 13, deaths: 7, assists: 0, damage_dealt: 1200 }] };
+  final = { ended_at: 100, winning_team: 2, rounds_played: 20, scores: [7, 13],
+    players: [{ user_id: 202, team: 1, kills: 7, deaths: 13, assists: 0, damage_dealt: 600 }, { user_id: 101, team: 2, kills: 13, deaths: 7, assists: 0, damage_dealt: 1200 }] };
   // No client has to keep pulsing for the worker to finish.
   t.mock.timers.tick(5000);
   await new Promise(resolve => setImmediate(resolve));
@@ -525,20 +536,68 @@ test('auto-host creates one private room, checks IDs, scores once without votes 
   await new Promise(resolve => setImmediate(resolve));
   const result = await com(a);
   assert.equal(result.match, undefined);
-  assert.deepEqual(result.result, { outcome: 'win', size: 1, kills: 13, deaths: 7, assists: 0, damage: 1200, scores: [7, 13] });
+  const { scoreboard, matchId, team, firstTeam, mode, performance, ...summary } = result.result;
+  assert.equal(matchId, active.id);
+  assert.equal(team, active.team);
+  assert.equal(firstTeam, team === 'A' ? 'B' : 'A');
+  assert.equal(mode, 'Elimination');
+  assert.equal(performance, 1);
+  assert.deepEqual(summary, { outcome: 'win', size: 1, kills: 13, deaths: 7, assists: 0, damage: 1200, rounds: 20, scores: [7, 13],
+    rating: 1017, delta: 17, map: 'Warehouse', ended: summary.ended });
+  assert.equal(scoreboard.length, 2);
+  assert.deepEqual(scoreboard.find(p => p.id === a.user.id), { id: a.user.id, username: 'Host#5678', gameName: 'First',
+    team, rating: 1017, delta: 17, kills: 13, deaths: 7, assists: 0, damage: 1200 });
+  assert.deepEqual(scoreboard.find(p => p.id === b.user.id), { id: b.user.id, username: b.user.username, gameName: 'Second',
+    team: firstTeam, rating: 983, delta: -17, kills: 7, deaths: 13, assists: 0, damage: 600 });
+  const publicGame = (await api(spectator, path + '/com/profiles/' + a.user.id)).history[0];
+  assert.equal(publicGame.scoreboard, undefined);
+  assert.equal(publicGame.rounds, 20);
+  assert.equal(publicGame.map, 'Warehouse');
   const track = await api(a, path + '/com/missions');
   assert.equal(track.missions.find(m => m.id === 'kills').value, 13);
   assert.equal(track.xp, 700);
-  assert.equal(result.queues[2].rating, 1016);
+  assert.equal(result.queues[2].rating, 1017);
   assert.equal((await com(b)).result.outcome, 'loss');
   assert.equal((await com(spectator)).result, null);
   assert.equal(calls.filter(p => p === 'autohost/create').length, 1);
   assert.equal(calls.filter(p => p === 'autohost/control').length, 1);
-  assert.equal((await com(a, join)).result, null);
+  await start();
+  assert.deepEqual((await com(a)).result, result.result);
+  const exit = { action: 'dismissResult', matchId };
+  assert.deepEqual((await com(a, { ...exit, matchId: 'stale' })).result, result.result);
+  assert.equal((await com(a, exit)).result, null);
+  assert.equal((await com(a)).result, null);
+  assert.equal((await com(b)).result.delta, -17);
+  assert.equal((await com(b, join)).result, null);
   const history = (await api(a, path + '/com/history')).history;
-  assert.deepEqual(history, [{...result.result, map:"Warehouse", ended: history[0].ended, rating: 1016, delta: 16}]);
+  assert.deepEqual(history, [summary]);
   assert.ok(history[0].ended > 0);
   assert.deepEqual((await api(spectator, path + '/com/history')).history, []);
+});
+
+test('performance compares the entire lobby and preserves the Elo pool and result sign', () => {
+  for (const size of [1,2,5]) {
+    const stats = new Map(Array.from({ length: 2 * size }, (_, i) =>
+      [i, { kills: i*4, damage: 100+i*300, deaths: 10-i, assists: i }]));
+    for (const base of [1,2,16,32]) {
+      const changes = performanceElo(stats, base);
+      assert.deepEqual(changes, performanceElo(new Map([...stats].reverse()), base));
+      assert.equal([...changes.values()].reduce((a,b) => a+b), 0);
+      assert.ok([...changes.values()].every(n => Number.isInteger(n) && Math.abs(n) <= 4 && Math.abs(n) < base));
+      if (base > 1) {
+        assert.ok(changes.get(0) < 0);
+        assert.ok(changes.get(2*size-1) > 0);
+      }
+    }
+  }
+  const same = { kills: 9, deaths: 5, damage: 850, assists: 2 };
+  const pair = other => performanceElo(new Map([[1,same],[2,other]]), 16);
+  assert.equal(pair({ ...same, deaths: null }), null);
+  assert.equal(pair(same).get(1), 0);
+  assert.equal(pair({ ...same, damage: null }).get(1), 0);
+  assert.ok(pair({ ...same, damage: 0 }).get(1) > 0);
+  assert.ok(pair({ ...same, assists: 0 }).get(1) > 0);
+  assert.ok(pair({ ...same, deaths: 0 }).get(1) < 0);
 });
 
 test('incomplete, duplicate, foreign or mixed rosters and missing winners never earn Elo', () => {
@@ -557,7 +616,7 @@ test('incomplete, duplicate, foreign or mixed rosters and missing winners never 
 test('a refused auto-host releases both teams without rating them or invoking a captain', async t => {
   const cops = createCops({ apiKey: 'cops_' + 'b'.repeat(48), fetchImpl: async url => {
     if (url.includes('profile?')) return Response.json([{ basic_info: { user_id: 1 + Number(url.endsWith('B')), name: url.at(-1) } }]);
-    if (url.endsWith('servers')) return Response.json({ 8: { status: 'online' } });
+    if (url.endsWith('servers')) return Response.json({ 8: { name: 'DE-1', status: 'online' } });
     return new Response(null, { status: 403 });
   } });
   const { api, fill, path, com, start } = await fixture(t, true, cops);

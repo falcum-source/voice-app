@@ -125,3 +125,24 @@ test('COM and profiles share the key limit, reserve room polls and respect Retry
   assert.deepEqual(await cops.hosting.poll([1]), []);
   assert.equal(calls, 122);
 });
+
+test('COM hosts on online German servers only, including after the server cache expires', async () => {
+  let time = 0, name = 'Frankfurt', online = true;
+  const rooms = [];
+  const cops = createCops({ apiKey: 'cops_' + 'c'.repeat(48), now: () => time, fetchImpl: async (url, opts) => {
+    if (url.endsWith('status/servers')) return Response.json({
+      1: { name: 'EU-FR-1', status: 'online' }, 2: { name: 'EU', status: 'online' },
+      3: { name: 'Denver', status: 'online' }, 4: { name, status: online ? 'online' : 'offline' },
+    });
+    rooms.push(JSON.parse(opts.body).server_id);
+    return Response.json({ autohost: { id: 8 } });
+  } });
+  for (name of ['DE1', 'EU-DE-1', 'Europe (Germany)', 'Frankfurt']) {
+    time += 61000;
+    await cops.hosting.createRoom({});
+  }
+  online = false;
+  time += 61000;
+  await assert.rejects(cops.hosting.createRoom({}), /No German server online/);
+  assert.deepEqual(rooms, [4, 4, 4, 4]);
+});

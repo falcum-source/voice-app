@@ -146,19 +146,32 @@ class _ReadyScreenState extends State<_ReadyScreen> {
                           mainAxisSize: MainAxisSize.min,
                           crossAxisAlignment: wide ? CrossAxisAlignment.center : CrossAxisAlignment.stretch,
                           children: [
-                            for (final m in offer.maps) ...[
-                              if (m != offer.maps.first) const SizedBox(width: 14, height: 9),
+                            for (final (index, m) in offer.maps.indexed) ...[
+                              if (index != 0) const SizedBox(width: 14, height: 9),
                               if (wide)
-                                Expanded(child: _map(m.name, m.votes, wide, disabled))
+                                Expanded(
+                                  child: _ComReveal(
+                                    index,
+                                    _map(m.name, m.votes, wide, disabled),
+                                    key: ValueKey(m.name),
+                                  ),
+                                )
                               else
-                                _map(m.name, m.votes, wide, disabled),
+                                _ComReveal(index, _map(m.name, m.votes, wide, disabled), key: ValueKey(m.name)),
                             ],
                           ],
                         ),
                         const SizedBox(height: 14),
                         Text(s.comMapHint, textAlign: TextAlign.center, style: _ComViewState._hint),
                       ] else if (offer.ready) ...[
-                        Icon(Icons.check_circle_rounded, color: accent, size: 38),
+                        TweenAnimationBuilder<double>(
+                          tween: Tween(begin: 0, end: 1),
+                          duration: Motion.time(context, 260),
+                          curve: Motion.resize,
+                          child: Icon(Icons.check_circle_rounded, color: accent, size: 38),
+                          builder: (_, t, child) =>
+                              Transform.scale(scale: .95 + .05 * t + .1 * math.sin(t * math.pi), child: child),
+                        ),
                         const SizedBox(height: 10),
                         Text(s.comReadyWait, textAlign: TextAlign.center, style: _ComViewState._hint),
                       ] else ...[
@@ -205,7 +218,8 @@ class _ReadyScreenState extends State<_ReadyScreen> {
   Widget _map(String name, int votes, bool wide, bool disabled) {
     final chosen = widget.offer.picked == name;
     final tone = chosen ? accent : mutedText;
-    final radius = BorderRadius.circular(16);
+    final inset = wide ? 12.0 : 9.0;
+    final radius = BorderRadius.circular(9 + inset);
     final text = Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: wide ? CrossAxisAlignment.center : CrossAxisAlignment.start,
@@ -224,32 +238,23 @@ class _ReadyScreenState extends State<_ReadyScreen> {
         ),
       ],
     );
-    return Semantics(
+    return _ComChoice(
       selected: chosen,
-      button: true,
-      child: MotionSurface(
-        color: chosen ? cardColor : panelColor,
-        shape: RoundedRectangleBorder(
-          borderRadius: radius,
-          side: BorderSide(color: chosen ? accent : lineColor, width: 1.5),
-        ),
-        child: InkWell(
-          borderRadius: radius,
-          onTap: disabled || chosen ? null : () => widget.act('pickMap', name),
-          child: Padding(
-            padding: EdgeInsets.all(wide ? 18 : 12),
-            child: Flex(
-              direction: wide ? Axis.vertical : Axis.horizontal,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                _mapPreview(name, width: wide ? double.infinity : 96),
-                const SizedBox(height: 16, width: 12),
-                if (wide) text else Expanded(child: text),
-                const SizedBox(height: 16, width: 8),
-                Icon(chosen ? Icons.check_circle_rounded : Icons.radio_button_unchecked, color: tone, size: 20),
-              ],
-            ),
-          ),
+      background: panelColor,
+      radius: radius,
+      onTap: disabled || chosen ? null : () => widget.act('pickMap', name),
+      child: Padding(
+        padding: EdgeInsets.all(inset),
+        child: Flex(
+          direction: wide ? Axis.vertical : Axis.horizontal,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _mapPreview(name, width: wide ? double.infinity : 96),
+            const SizedBox(height: 16, width: 12),
+            if (wide) text else Expanded(child: text),
+            const SizedBox(height: 16, width: 8),
+            MotionIcon(chosen ? Icons.check_circle_rounded : Icons.radio_button_unchecked, color: tone, size: 20),
+          ],
         ),
       ),
     );

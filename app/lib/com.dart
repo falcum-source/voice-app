@@ -156,9 +156,30 @@ class ComStanding {
   final ComRank rank;
 }
 
+class ComScoreRow {
+  ComScoreRow.fromJson(Map<String, dynamic> json)
+    : player = ComPlayer.fromJson(json),
+      kills = json['kills'] as int?,
+      deaths = json['deaths'] as int?,
+      assists = json['assists'] as int?,
+      damage = json['damage'] as int?,
+      delta = json['delta'] as int;
+  final ComPlayer player;
+  final int? kills, deaths, assists, damage;
+  final int delta;
+}
+
 class ComResult {
   ComResult.fromJson(Map<String, dynamic> json)
-    : size = json['size'] as int,
+    : matchId = json['matchId'] as String?,
+      map = json['map'] as String?,
+      mode = json['mode'] as String?,
+      team = json['team'] as String?,
+      firstTeam = json['firstTeam'] as String?,
+      performance = json['performance'] as int?,
+      _rounds = json['rounds'] as int?,
+      scoreboard = [for (final p in json['scoreboard'] as List? ?? const []) ComScoreRow.fromJson(p)],
+      size = json['size'] as int,
       outcome = json['outcome'] as String,
       ended = json['ended'] as int?,
       delta = json['delta'] as int?,
@@ -170,6 +191,25 @@ class ComResult {
       damage = json['damage'] as int?;
   final int size;
   final String outcome;
+  final String? matchId, map, mode, team, firstTeam;
+  final int? performance, _rounds;
+  // Older matches saved only the score. Never divide by zero or invent
+  // a round count for a host that supplied neither.
+  int get rounds => _rounds ?? (scores.length == 2 ? scores.first + scores.last : 0);
+
+  static String perRound(Iterable<ComResult> games, int? Function(ComResult) stat, int digits) {
+    var total = 0, played = 0;
+    for (final game in games) {
+      final value = stat(game);
+      if (value == null || game.rounds <= 0) continue;
+      total += value;
+      played += game.rounds;
+    }
+    return played == 0 ? '–' : (total / played).toStringAsFixed(digits);
+  }
+
+  final List<ComScoreRow> scoreboard;
+  bool get showRecap => matchId != null && outcome != 'failed';
   final List<int> scores;
   final int? kills, deaths, assists, damage, ended, delta, rating;
 }

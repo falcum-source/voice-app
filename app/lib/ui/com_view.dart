@@ -29,9 +29,23 @@ import 'window_active.dart' show windowShown;
 part 'com_admin.dart';
 part 'com_channels.dart';
 part 'com_missions.dart';
+part 'com_motion.dart';
 part 'com_profile.dart';
 part 'com_ready.dart';
+part 'com_recap.dart';
 part 'com_sidebar.dart';
+
+// COM's internal team IDs describe the assigned starting side, even when
+// the game swaps factions at halftime.
+String _sideName(AppLocalizations s, String team) => team == 'A' ? s.comSideCoalition : s.comSideBreach;
+
+String _sideLabel(AppLocalizations s, String team, String? mine) =>
+    team == mine ? s.comOwnSide(_sideName(s, team)) : _sideName(s, team);
+
+String? _roundStats(AppLocalizations s, ComResult r) {
+  if (r.rounds <= 0 || (r.damage == null && r.kills == null)) return null;
+  return s.comRoundStats(ComResult.perRound([r], (g) => g.damage, 1), ComResult.perRound([r], (g) => g.kills, 2));
+}
 
 // Only actual rating or record changes invalidate history. Waiting counts
 // update on every poll and must not keep reloading the graph.
@@ -134,38 +148,24 @@ class _ComViewState extends State<ComView> {
     if (cue == ComCue.cancelled && !next.paused) showMessage(context, context.l10n.comReadyCancelled);
     timer.shown = next.offer == null;
     offerTimer.shown = next.offer != null;
-    final ended = old?.match;
-    if (ended == null && _ratingsChanged(old?.queues, next.queues)) {
+    if ((old?.match != null && next.match == null) || _ratingsChanged(old?.queues, next.queues)) {
       history = null;
-      summary = null;
       state.profileCards.invalidate();
     }
-    if (old != null && ended != null && next.match == null) {
-      final before = old.queues.firstWhere((q) => q.size == ended.size);
-      final after = next.queues.firstWhere((q) => q.size == ended.size);
-      final delta = after.rating - before.rating;
-      summary = (strings) {
-        if (delta == 0) return strings.comClosed;
-        final result = delta > 0 ? '${strings.comVictory}  +' : '${strings.comDefeat}  ';
-        return '${after.mode} · $result$delta · ${after.title}  ${after.rating}';
-      };
-      history = null;
-      state.profileCards.invalidate();
-    } else if (next.queued != null || next.match != null || next.offer != null) {
+    if (next.queued != null || next.match != null || next.offer != null || next.result != null) {
       summary = null;
     } else if (old?.queued != null && !busy && !next.paused) {
       summary = (strings) => strings.comEnded;
     }
-    // A host failure belongs in Notifications, including when a poll jumps
-    // straight from searching to a failed room without ever seeing the match.
-    if (next.result?.outcome == 'failed') summary = null;
     joinDeadline = next.match?.joinSeconds == null
         ? null
         : DateTime.now().add(Duration(seconds: next.match!.joinSeconds!));
     timeout = next.cooldown == 0 ? null : DateTime.now().add(Duration(seconds: next.cooldown));
     deadline = next.secondsLeft == null ? null : DateTime.now().add(Duration(seconds: next.secondsLeft!));
     setState(() {
-      if (old == null && next.result != null) mode = next.result!.size;
+      if (next.result != null && (old == null || next.result!.matchId != old.result?.matchId)) {
+        mode = next.result!.size;
+      }
       if (next.queued != null) mode = next.queued!;
       if (next.party.length > mode && next.queued == null) mode = next.party.length <= 2 ? 2 : 5;
       data = next;
@@ -218,7 +218,7 @@ class _ComViewState extends State<ComView> {
     int? size,
     bool? enabled,
     ComMatch? game,
-    String? offerId,
+    String? matchId,
     Object? vote,
     String? lobby,
     String? password,
@@ -233,7 +233,7 @@ class _ComViewState extends State<ComView> {
         'other': ?other,
         'enabled': ?enabled,
         'size': ?size,
-        'matchId': ?(offerId ?? game?.id),
+        'matchId': ?(matchId ?? game?.id),
         'vote': ?vote,
         'lobby': ?lobby,
         'password': ?password,
@@ -355,7 +355,7 @@ class _ComViewState extends State<ComView> {
         offer,
         busy,
         error == null ? null : _errorText(error!),
-        (action, vote) => _act(action, offerId: offer.id, vote: vote),
+        (action, vote) => _act(action, matchId: offer.id, vote: vote),
         key: ValueKey((offer.id, offer.voting)),
       );
     }
@@ -379,6 +379,15 @@ class _ComViewState extends State<ComView> {
     final selected = current?.queues.where((q) => q.size == (current.queued ?? mode)).firstOrNull;
     final past = widget.kind == 'com-history';
     final ranks = widget.kind == 'com-ranks';
+    final recap = current?.result;
+    if (!past && !ranks && match == null && current?.queued == null && recap != null && recap.showRecap) {
+      return _ComRecap(
+        state,
+        recap,
+        busy ? null : () => _act('dismissResult', matchId: recap.matchId),
+        key: ValueKey(recap.matchId),
+      );
+    }
     // Leave the page background to Destinova, including its glass and seasonal effects.
     return LayoutBuilder(
       builder: (context, space) {
@@ -476,9 +485,7 @@ class _ComViewState extends State<ComView> {
                       if (current.queued != null) _searching(current, selected),
                       _Leaderboard(state.api, widget.groupId, state.user?.id, current.queues, _errorText),
                     ] else ...[
-                      if (current.result case final result? when result.outcome != 'failed')
-                        _result(result)
-                      else if (summary != null)
+                      if (summary != null)
                         Padding(
                           padding: const EdgeInsets.only(bottom: 12),
                           child: Text(summary!(strings), style: TextStyle(color: accent)),
@@ -566,13 +573,13 @@ class _ComViewState extends State<ComView> {
           else if (snapshot.data!.isEmpty)
             _panel([Text(strings.comEmptyHistory, style: _hint)])
           else
-            for (final row in snapshot.data!) _result(row, past: true),
+            for (final row in snapshot.data!) _historyEntry(row),
         ],
       ),
     );
   }
 
-  Widget _result(ComResult r, {bool past = false}) {
+  Widget _historyEntry(ComResult r) {
     final strings = context.l10n;
     final title = switch (r.outcome) {
       'reverted' => strings.comReverted,
@@ -595,10 +602,10 @@ class _ComViewState extends State<ComView> {
             style: _hint,
           ),
         Text(
-          ['${r.size}v${r.size}', title, if (r.scores.isNotEmpty) r.scores.join(' – ')].join('  ·  '),
+          ['${r.size}v${r.size}', title, if (r.scores.isNotEmpty) r.scores.join(' – '), ?r.map].join('  ·  '),
           style: const TextStyle(fontWeight: FontWeight.w700),
         ),
-        if (past && r.rating != null && r.delta != null)
+        if (r.rating != null && r.delta != null)
           Text(
             '${strings.comEloValue('${r.rating}')}   (${r.delta! > 0 ? '+' : ''}${r.delta})',
             style: TextStyle(
@@ -610,11 +617,17 @@ class _ComViewState extends State<ComView> {
               fontWeight: FontWeight.w700,
             ),
           ),
-        if (r.kills != null)
+        if ([r.kills, r.deaths, r.assists, r.damage].any((n) => n != null))
           Text(
-            strings.comGameStats('${r.kills}', '${r.deaths ?? '–'}', '${r.assists ?? '–'}', '${r.damage ?? '–'}'),
+            strings.comGameStats(
+              '${r.kills ?? '–'}',
+              '${r.deaths ?? '–'}',
+              '${r.assists ?? '–'}',
+              '${r.damage ?? '–'}',
+            ),
             style: _hint,
           ),
+        if (_roundStats(strings, r) case final line?) Text(line, style: _hint),
       ],
       tone: r.outcome == 'win'
           ? accent
@@ -812,7 +825,7 @@ class _ComViewState extends State<ComView> {
                 child: Align(alignment: Alignment.centerRight, child: _identity(current)),
               ),
             Tooltip(
-              message: current.autoHost ? '${strings.comAutoHint}\n${strings.comJoinRule}' : strings.comElo,
+              message: current.autoHost ? '${strings.comRatedHint}\n${strings.comJoinRule}' : strings.comElo,
               triggerMode: TooltipTriggerMode.tap,
               child: const Padding(
                 padding: EdgeInsets.all(8),
@@ -947,107 +960,97 @@ class _ComViewState extends State<ComView> {
     final radius = BorderRadius.circular(wide ? 10 : 15);
     final tone = chosen ? accent : mutedText;
     final title = q.placed ? q.title : strings.comUnranked;
-    return Semantics(
+    return _ComChoice(
       selected: chosen,
-      button: true,
-      child: MotionSurface(
-        color: chosen ? cardColor : surfaceColor,
-        shape: RoundedRectangleBorder(
-          borderRadius: radius,
-          side: BorderSide(color: chosen ? accent : lineColor, width: 1.4),
+      radius: radius,
+      onTap: busy || tooBig ? null : () => setState(() => mode = q.size),
+      child: Padding(
+        padding: EdgeInsets.all(
+          narrow
+              ? 9
+              : tall
+              ? 22
+              : 15,
         ),
-        child: InkWell(
-          borderRadius: radius,
-          onTap: busy || tooBig ? null : () => setState(() => mode = q.size),
-          child: Padding(
-            padding: EdgeInsets.all(
-              narrow
-                  ? 9
-                  : tall
-                  ? 22
-                  : 15,
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
               children: [
-                Row(
-                  children: [
-                    if (!narrow) ...[
-                      Icon(
-                        q.size == 5
-                            ? Icons.groups_rounded
-                            : q.size == 2
-                            ? Icons.group_rounded
-                            : Icons.person_rounded,
-                        color: tone,
-                        size: 23,
-                      ),
-                      const SizedBox(width: 8),
-                    ],
-                    Expanded(
-                      child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        alignment: Alignment.centerLeft,
-                        child: Text(
-                          q.mode,
-                          style: TextStyle(
-                            fontSize: narrow
-                                ? 20
-                                : tall
-                                ? 31
-                                : 23,
-                            height: 1.15,
-                            color: chosen ? accent : null,
-                            fontWeight: FontWeight.w800,
-                          ),
-                        ),
+                if (!narrow) ...[
+                  Icon(
+                    q.size == 5
+                        ? Icons.groups_rounded
+                        : q.size == 2
+                        ? Icons.group_rounded
+                        : Icons.person_rounded,
+                    color: tone,
+                    size: 23,
+                  ),
+                  const SizedBox(width: 8),
+                ],
+                Expanded(
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      q.mode,
+                      style: TextStyle(
+                        fontSize: narrow
+                            ? 20
+                            : tall
+                            ? 31
+                            : 23,
+                        height: 1.15,
+                        color: chosen ? accent : null,
+                        fontWeight: FontWeight.w800,
                       ),
                     ),
-                    Icon(
-                      tooBig
-                          ? Icons.lock_outline
-                          : chosen
-                          ? Icons.check_circle_rounded
-                          : Icons.radio_button_unchecked,
-                      color: chosen ? accent : Colors.white38,
-                      size: narrow ? 15 : 19,
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 9),
-                Text(
-                  narrow ? strings.comEloValue('${q.rating}') : strings.comRating('${q.rating}', title),
-                  style: TextStyle(
-                    fontSize: narrow
-                        ? 11
-                        : tall
-                        ? 16
-                        : 13,
-                    fontWeight: FontWeight.w600,
                   ),
                 ),
-                if (narrow) Text(title, style: const TextStyle(fontSize: 11, color: mutedText)),
-                const Spacer(),
-                const SizedBox(height: 16),
-                _meter(q, tone),
-                const SizedBox(height: 7),
-                Text(
+                MotionIcon(
                   tooBig
-                      ? strings.comTooBig
-                      : narrow
-                      ? strings.comQueued('${q.waiting}')
-                      : strings.comModeStats('${q.waiting}', '${q.size * 2}'),
-                  style: _hint.copyWith(
-                    fontSize: narrow
-                        ? 11
-                        : tall
-                        ? 15
-                        : 12,
-                  ),
+                      ? Icons.lock_outline
+                      : chosen
+                      ? Icons.check_circle_rounded
+                      : Icons.radio_button_unchecked,
+                  color: chosen ? accent : Colors.white38,
+                  size: narrow ? 15 : 19,
                 ),
               ],
             ),
-          ),
+            const SizedBox(height: 9),
+            Text(
+              narrow ? strings.comEloValue('${q.rating}') : strings.comRating('${q.rating}', title),
+              style: TextStyle(
+                fontSize: narrow
+                    ? 11
+                    : tall
+                    ? 16
+                    : 13,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            if (narrow) Text(title, style: const TextStyle(fontSize: 11, color: mutedText)),
+            const Spacer(),
+            const SizedBox(height: 16),
+            _meter(q, tone),
+            const SizedBox(height: 7),
+            Text(
+              tooBig
+                  ? strings.comTooBig
+                  : narrow
+                  ? strings.comQueued('${q.waiting}')
+                  : strings.comModeStats('${q.waiting}', '${q.size * 2}'),
+              style: _hint.copyWith(
+                fontSize: narrow
+                    ? 11
+                    : tall
+                    ? 15
+                    : 12,
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -1108,15 +1111,16 @@ class _ComViewState extends State<ComView> {
   }
 
   List<Widget> _game(ComMatch m, VoidCallback matchChat) {
+    final side = _sideName(context.l10n, m.team);
     final host = m.players.firstWhere((p) => p.captain && p.team == 'A');
     final mine = m.team == 'A' ? m.voteA : m.voteB;
     String result(String? v) => v == null
         ? context.l10n.comPending
         : v == 'void'
         ? context.l10n.comVoid
-        : context.l10n.comTeam(v);
+        : _sideName(context.l10n, v);
     return [
-      Text(context.l10n.comOnTeam('${m.size}v${m.size}', m.team), style: _heading),
+      Text(context.l10n.comStartingSide('${m.size}v${m.size}', side), style: _heading),
       const SizedBox(height: 12),
       if (m.map != null) ...[
         Row(
@@ -1150,7 +1154,7 @@ class _ComViewState extends State<ComView> {
             final connected = state.voice.connected && state.voice.roomId == m.roomId;
             return FilledButton.icon(
               icon: Icon(connected ? Icons.graphic_eq : Icons.headset_mic_outlined),
-              label: Text(connected ? context.l10n.comInVoice(m.team) : context.l10n.comJoinVoice(m.team)),
+              label: Text(connected ? context.l10n.comVoiceConnected(side) : context.l10n.comVoiceJoin(side)),
               onPressed: connected || state.voice.connecting ? null : () => _voice(m),
             );
           },
@@ -1232,7 +1236,7 @@ class _ComViewState extends State<ComView> {
               ),
               for (final (team, count) in [('A', ballot.a), ('B', ballot.b)])
                 Text(
-                  '${context.l10n.comTeam(team)}  $count/${ballot.needed}',
+                  '${_sideName(context.l10n, team)}  $count/${ballot.needed}',
                   style: TextStyle(color: count >= ballot.needed ? accent : mutedText, fontWeight: FontWeight.w700),
                 ),
             ],
@@ -1251,7 +1255,7 @@ class _ComViewState extends State<ComView> {
         _panel([
           Text(context.l10n.comResult, style: const TextStyle(fontWeight: FontWeight.w700)),
           const SizedBox(height: 6),
-          Text(context.l10n.comVotes(result(m.voteA), result(m.voteB)), style: _hint),
+          Text(context.l10n.comSideVotes(result(m.voteA), result(m.voteB)), style: _hint),
           const SizedBox(height: 8),
           Text(m.voteA != null && m.voteB != null ? context.l10n.comDisagree : context.l10n.comChoose, style: _hint),
           if (m.captain) ...[
@@ -1274,10 +1278,7 @@ class _ComViewState extends State<ComView> {
   }
 
   Widget _team(ComMatch m, String team) => _panel([
-    Text(
-      team == m.team ? context.l10n.comMyTeam(team) : context.l10n.comTeam(team),
-      style: const TextStyle(fontWeight: FontWeight.w700),
-    ),
+    Text(_sideLabel(context.l10n, team, m.team), style: const TextStyle(fontWeight: FontWeight.w700)),
     const SizedBox(height: 6),
     for (final p in m.players.where((player) => player.team == team))
       Builder(

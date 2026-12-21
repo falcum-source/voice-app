@@ -46,6 +46,46 @@ const _match = {
   'room': {'id': 'room', 'name': 'Team A'},
 };
 
+Map<String, dynamic> _finalBoard(int size, {bool won = true}) {
+  const handles = ['Scout', 'Nova', 'Ace', 'Zen', 'Blaze', 'Echo', 'Orion', 'Luna', 'Atlas', 'Iris'];
+  return {
+    'size': size,
+    'matchId': 'game',
+    'outcome': won ? 'win' : 'loss',
+    'map': size == 1 ? 'Warehouse' : 'Castello',
+    'mode': size == 1 ? 'Elimination' : 'Tournament',
+    'team': 'A',
+    'firstTeam': 'B',
+    'scores': won ? [8, 13] : [13, 8],
+    'rating': won ? 1216 : 1184,
+    'delta': won ? 16 : -16,
+    'performance': won ? 2 : -2,
+    'kills': 21,
+    'deaths': 12,
+    'assists': 7,
+    'damage': 2300,
+    'scoreboard': [
+      for (final (i, name) in handles.indexed)
+        if (i % 5 < size)
+          {
+            'id': i == 0
+                ? 'me'
+                : i == 5
+                ? 'other'
+                : 'p$i',
+            'username': '$name#1234',
+            'gameName': name,
+            'team': i < 5 ? 'A' : 'B',
+            'kills': 21 - i,
+            'deaths': 12 + i,
+            'assists': 7 - i % 6,
+            'damage': 2300 - 129 * i,
+            'delta': (i < 5) == won ? 16 : -16,
+          },
+    ],
+  };
+}
+
 class _Api extends Api {
   _Api() : super('http://test', token: 'test');
   final calls = <Map<String, dynamic>?>[];
@@ -232,6 +272,7 @@ class _Api extends Api {
         'rating': 1016,
         'delta': 16,
         'scores': [13, 8],
+        'map': 'Raid',
         'kills': 12,
         'deaths': 4,
         'assists': 1,
@@ -324,6 +365,8 @@ class _Api extends Api {
         pending = false;
       case 'inviteShown':
         shownInvite = true;
+      case 'dismissResult':
+        if (result?['matchId'] == action!['matchId']) result = null;
       case 'dismissRoomNotice':
         if (roomNotice?['id'] == action!['matchId']) roomNotice = null;
     }
@@ -579,6 +622,29 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  for (final reduced in [false, true]) {
+    testWidgets('map press returns to rest after cancellation, reduced motion = $reduced', (tester) async {
+      final platform = tester.binding.platformDispatcher;
+      platform.accessibilityFeaturesTestValue = FakeAccessibilityFeatures(disableAnimations: reduced);
+      addTearDown(platform.clearAccessibilityFeaturesTestValue);
+      final api = _Api()..offer = {..._offer, 'accepted': 2, 'ready': true, 'seconds': 15, 'maps': _maps};
+      await _open(tester, api, const Size(1400, 800));
+      final name = find.text('Overhaul');
+      final card = find.ancestor(of: name, matching: find.byType(AnimatedScale));
+      final rest = tester.getRect(card);
+      final gesture = await tester.startGesture(tester.getCenter(name));
+      await tester.pump(const Duration(milliseconds: 150));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(tester.widget<AnimatedScale>(card).scale, reduced ? 1 : .97);
+      expect(tester.getRect(card), rest);
+      await gesture.cancel();
+      await tester.pumpAndSettle();
+      expect(tester.widget<AnimatedScale>(card).scale, 1);
+      expect(api.calls.where((c) => c?['action'] == 'pickMap'), isEmpty);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   testWidgets('a mode tap selects it and Find a match queues only that mode', (tester) async {
     final api = _Api();
     await _open(tester, api, const Size(780, 690));
@@ -649,22 +715,62 @@ void main() {
     expect(find.text('No contest'), findsNothing);
     expect(find.text('3 – 5'), findsOneWidget);
     expect(find.text('Join Coalition in Critical Ops.'), findsOneWidget);
+    expect(find.text('1v1 · Start on Coalition'), findsOneWidget);
+    expect(find.text('Coalition  ·  Your side'), findsOneWidget);
+    expect(find.text('The Breach'), findsOneWidget);
     api.match = null;
-    api.result = {
-      'outcome': 'win',
-      'size': 1,
-      'kills': 7,
-      'deaths': 4,
-      'assists': 2,
-      'damage': 700,
-      'scores': [13, 8],
-    };
+    api.result = _finalBoard(1);
     await tester.pump(const Duration(seconds: 4));
     await tester.pumpAndSettle();
-    expect(find.textContaining('Victory'), findsOneWidget);
-    expect(find.textContaining('7 kills'), findsOneWidget);
+    expect(find.text('Victory'), findsOneWidget);
+    expect(find.text('13 – 8'), findsOneWidget);
+    expect(find.text('1200  →  1216'), findsOneWidget);
+    expect(find.text('+16 Elo'), findsOneWidget);
+    expect(find.text('Scoreboard'), findsOneWidget);
+    expect(find.text('109.5 damage / round · 1.00 kills / round'), findsOneWidget);
+    expect(find.text('21'), findsNWidgets(2));
+    expect(find.text('Find a match'), findsNothing);
+    await tester.tap(find.text('Exit to Play'));
+    await tester.pumpAndSettle();
+    expect(api.calls.whereType<Map>().last, {'action': 'dismissResult', 'matchId': 'game'});
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+    expect(find.text('Find a match'), findsOneWidget);
+    expect(find.text('Victory'), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  for (final width in [320.0, 1440.0]) {
+    testWidgets('5v5 recap restores both teams on a defeat with aligned stats at $width', (tester) async {
+      final api = _Api()..result = _finalBoard(5, won: false);
+      await _open(tester, api, Size(width, 800));
+      expect(find.text('Defeat'), findsOneWidget);
+      expect(find.text('8 – 13'), findsOneWidget);
+      expect(find.text('-16 Elo'), findsOneWidget);
+      expect(find.text('Match -14  ·  Performance -2'), findsOneWidget);
+      expect(find.text('Coalition  ·  Your side'), findsOneWidget);
+      expect(find.text('The Breach'), findsNWidgets(2));
+      expect(find.text('1200  →  1184'), findsOneWidget);
+      expect(find.text('-16'), findsNWidgets(5));
+      expect(find.text('+16'), findsNWidgets(5));
+      expect(find.text('You'), findsOneWidget);
+      expect(find.text('Exit to Play').hitTestable(), findsOneWidget);
+      final scout = find.text('Scout'), echo = find.text('Echo');
+      if (width > 1000) {
+        expect(tester.getCenter(scout).dy, closeTo(tester.getCenter(echo).dy, 2));
+      } else {
+        expect(tester.getCenter(scout).dx, closeTo(tester.getCenter(echo).dx, 12));
+      }
+      await tester.ensureVisible(echo);
+      await tester.tap(echo);
+      await tester.pumpAndSettle();
+      expect(api.viewed, 'other');
+      await tester.tap(find.byTooltip('Close'));
+      await tester.pumpAndSettle();
+      expect(find.text('Defeat'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
 
   testWidgets('all phone party circles share a center line, including empty seats', (tester) async {
     final api = _Api();
@@ -710,7 +816,7 @@ void main() {
   testWidgets('room details and result reference the current match', (tester) async {
     final api = _Api()..match = _match;
     await _open(tester, api, const Size(360, 800));
-    expect(find.text('Join Team A voice'), findsNothing);
+    expect(find.text('Join Coalition voice'), findsNothing);
     await tester.tap(find.text('Share room details'));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField).first, 'Friendly');
@@ -725,8 +831,8 @@ void main() {
     await tester.tap(find.text('Vote to close map'));
     await tester.pumpAndSettle();
     expect(api.calls.last, {'action': 'closeMap', 'matchId': 'game', 'vote': true});
-    expect(find.text('Team A  1/1'), findsOneWidget);
-    expect(find.text('Team B  0/1'), findsOneWidget);
+    expect(find.text('Coalition  1/1'), findsOneWidget);
+    expect(find.text('The Breach  0/1'), findsOneWidget);
     await tester.tap(find.text('Withdraw vote'));
     await tester.pumpAndSettle();
     expect(api.calls.last?['vote'], false);
@@ -915,6 +1021,8 @@ void main() {
   testWidgets('History shows scores, Elo change and no-shows on a narrow phone', (tester) async {
     await _open(tester, _Api(), const Size(320, 640), kind: 'com-history');
     expect(find.textContaining('13 – 8'), findsOneWidget);
+    expect(find.textContaining('Raid'), findsOneWidget);
+    expect(find.text('61.0 damage / round · 0.57 kills / round'), findsOneWidget);
     expect(find.textContaining('(+16)'), findsOneWidget);
     expect(find.textContaining('12 kills'), findsOneWidget);
     expect(find.textContaining('(-100)'), findsOneWidget);
@@ -947,7 +1055,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Vote to close map'), findsOneWidget);
     expect(find.textContaining('Until everyone has joined'), findsOneWidget);
-    expect(find.text('Join Team A voice'), findsNothing);
+    expect(find.text('Join Coalition voice'), findsNothing);
     await tester.tap(find.text('Match chat'));
     await tester.pumpAndSettle();
     expect(api.readChannels, contains('match1'));
@@ -959,7 +1067,13 @@ void main() {
     expect(api.sent, [('match1', 'Ready?')]);
     api.match = null;
     api.cooldown = 300;
-    api.result = {'size': 1, 'outcome': 'missed'};
+    api.result = {'size': 1, 'outcome': 'missed', 'matchId': 'game', 'delta': -100, 'rating': 900};
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+    expect(find.text('-100 Elo'), findsOneWidget);
+    expect(find.text('Scoreboard'), findsNothing);
+    await tester.tap(find.text('Exit to Play'));
+    await tester.pumpAndSettle();
     await tester.pump(const Duration(seconds: 4));
     await tester.pumpAndSettle();
     expect(find.text('Party queue timeout'), findsOneWidget);
@@ -1026,9 +1140,10 @@ void main() {
 
       await tester.tap(find.byTooltip('Close'));
       await tester.pump();
-      await tester.pump(step);
+      const exitStep = Duration(milliseconds: 56);
+      await tester.pump(exitStep);
       expect(left(), closeTo(last, 1));
-      await tester.pump(step);
+      await tester.pump(exitStep);
       expect(left(), closeTo(middle, 1));
       await tester.pumpAndSettle();
       expect(title, findsNothing);
@@ -1095,10 +1210,16 @@ void main() {
       expect(find.text('75.0%'), findsOneWidget);
       expect(find.text('#12'), findsOneWidget);
       expect(find.textContaining('13 – 8'), findsOneWidget);
+      expect(find.textContaining('13 – 8  ·  Raid'), findsOneWidget);
+      expect(find.text('61.0 damage / round · 0.57 kills / round'), findsOneWidget);
       expect(find.text('9.0'), findsOneWidget);
       expect(find.text('640.0'), findsOneWidget);
       expect(find.text('3.00'), findsOneWidget);
-      expect(find.textContaining('1670'), findsOneWidget);
+      expect(find.textContaining('1670'), findsNothing);
+      expect(find.textContaining('Ranked, season'), findsNothing);
+      expect(find.text('Lifetime stats'), findsOneWidget);
+      expect(tester.getTopRight(find.text('4321 / 3000')).dx, closeTo(tester.getTopRight(find.text('1570')).dx, 1));
+      expect(tester.getTopRight(find.text('187 / 145')).dx, closeTo(tester.getTopRight(find.text('78')).dx, 1));
       expect(find.textContaining('Elo change  +2'), findsOneWidget);
       expect(find.textContaining('12 kills'), findsOneWidget);
       expect(find.textContaining('6 kills · – deaths'), findsOneWidget);
@@ -1145,6 +1266,29 @@ void main() {
     expect(find.text('Elo history'), findsNothing);
     expect(find.text('Share room details'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  test('per-round stats weight by played rounds, prefer host counts and skip unknown samples', () {
+    ComResult game(Map<String, dynamic> stats) => ComResult.fromJson({'size': 1, 'outcome': 'loss', ...stats});
+    final old = game({
+      'scores': [4, 9],
+      'kills': 4,
+      'damage': 629,
+    });
+    final current = game({
+      'scores': [8, 9],
+      'rounds': 18,
+      'kills': 10,
+    });
+    final empty = game({
+      'scores': [0, 0],
+      'damage': 80,
+      'kills': 4,
+    });
+    expect(ComResult.perRound([old], (g) => g.kills, 2), '0.31');
+    expect(ComResult.perRound([old, current, empty], (g) => g.damage, 1), '48.4');
+    expect(ComResult.perRound([old, current, empty], (g) => g.kills, 2), '0.45');
+    expect(ComResult.perRound([empty], (g) => g.damage, 1), '–');
   });
 
   test('search sound plays only on confirmed joins, including a party leader starting the search', () async {

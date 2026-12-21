@@ -24,7 +24,41 @@ export function readResult(result, players) {
   const winner = sides.get(result.winning_team);
   if (!winner || sides.size !== 2 || new Set(sides.values()).size !== 2) return null;
   const scores = Array.isArray(result.scores) && result.scores.length === 2 ? result.scores.map(count) : [];
-  return { winner, stats, scores: scores.includes(null) ? [] : scores };
+  // The host can return zero- or one-based team numbers. Preserve its
+  // raw score order for history and identify the first side for the recap.
+  const first = sides.has(0) && sides.has(1) ? 0 : sides.has(1) && sides.has(2) ? 1 : null;
+  return { winner, stats, rounds: count(result.rounds_played), scores: scores.includes(null) ? [] : scores, firstTeam: sides.get(first) };
+}
+
+// Only verified host stats count. Compare within this match so the length
+// of the game doesn't reward farming. Never turn a win into a loss or
+// give out more points than we take away through the adjustment.
+export function performanceElo(stats, base) {
+  const players = [...stats.values()];
+  if (!players.length || players.some(p => p.kills == null || p.deaths == null)) return null;
+  const limit = Math.min(4, base - 1);
+  const changes = [...stats.keys()].map(id => ({ id, raw: 0 }));
+  let weight = 0;
+  for (const [field, points] of [['damage', 35], ['kills', 30], ['assists', 15], ['deaths', -20]]) {
+    const values = players.map(p => p[field]);
+    if (values.some(n => n == null)) continue;
+    const mean = values.reduce((a,b) => a+b, 0) / values.length;
+    if (!mean) continue;
+    const scale = Math.max(mean, Math.max(...values) - mean);
+    weight += Math.abs(points);
+    changes.forEach((c, i) => { c.raw += points * (values[i] - mean) / scale; });
+  }
+  // Round the whole lobby together. Use the same tie-break regardless of
+  // which order the host lists players in.
+  let remainder = 0;
+  for (const c of changes) {
+    c.raw = weight ? c.raw * limit / weight : 0;
+    c.value = Math.floor(c.raw);
+    remainder -= c.value;
+    c.fraction = c.raw - c.value;
+  }
+  changes.sort((a,b) => b.fraction - a.fraction || a.id - b.id);
+  return new Map(changes.map((c,i) => [c.id, c.value + Number(i < remainder)]));
 }
 
 export function createHosts({ db, cops, now, fail, transaction, complete, canClose }) {
@@ -61,6 +95,7 @@ export function createHosts({ db, cops, now, fail, transaction, complete, canClo
   const batch = db.prepare('SELECT * FROM com_hosts WHERE host_id IS NOT NULL AND (last_poll IS NULL OR last_poll<=?) ORDER BY last_poll LIMIT 10');
   const schedule = db.prepare('INSERT OR IGNORE INTO com_close VALUES (?,?)');
   const save = db.prepare('INSERT OR REPLACE INTO com_results VALUES (?,?)');
+  const dismiss = db.prepare("DELETE FROM com_results WHERE user_id=? AND json_extract(summary,'$.matchId')=?");
 
   const game = db.prepare('SELECT size,lobby FROM com_matches WHERE id=?');
   const expected = db.prepare(`SELECT a.game_id FROM com_players p JOIN com_accounts a ON a.user_id=p.user_id
@@ -134,17 +169,6 @@ export function createHosts({ db, cops, now, fail, transaction, complete, canClo
       if (used.get(p.game_id)) fail(409, 'That Critical Ops player is already playing.');
     }
     forget.run(id);
-  }
-
-  function record(game, players, result, failed, missing) {
-    const host = find.get(game.id);
-    if (!host) return;
-    if (host.host_id) schedule.run(host.host_id, now() + 10 * 60_000);
-    for (const p of players) {
-      const outcome = missing?.has(p.game_id) ? 'missed' : failed ? 'failed' : !result ? 'void' : result.winner === p.team ? 'win' : 'loss';
-      save.run(p.id, JSON.stringify({ size: game.size, outcome, scores: result?.scores ?? [],
-        ...result?.stats.get(p.game_id) }));
-    }
   }
 
   function update(id, host) {
@@ -237,7 +261,10 @@ export function createHosts({ db, cops, now, fail, transaction, complete, canClo
     timer.unref();
   }
   return {
-    identify, joining, tick, record, attendance,
+    identify, joining, tick, attendance,
+    scheduleClose: hostId => schedule.run(hostId, now() + 10 * 60_000),
+    record: (id, result) => save.run(id, JSON.stringify(result)),
+    dismiss: (id, matchId) => dismiss.run(id, matchId),
     roomFilled: id => Boolean(attendanceRow.get(id)?.full),
     begin: id => { if (api) add.run(id); },
     host: id => find.get(id),

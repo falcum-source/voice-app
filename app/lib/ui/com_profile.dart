@@ -114,7 +114,7 @@ class _ComProfileState extends State<_ComProfile> {
                         style: TextStyle(color: accent, fontSize: 17, fontWeight: FontWeight.w700),
                       ),
                       const SizedBox(height: 10),
-                      CopsPlayerDetails(widget.state, gameName, key: ValueKey(gameName)),
+                      CopsPlayerDetails(widget.state, gameName, lifetimeOnly: true, key: ValueKey(gameName)),
                     ],
                   ),
                 );
@@ -266,9 +266,9 @@ class _ComProfileState extends State<_ComProfile> {
                         )
                       else ...[
                         const SizedBox(height: 12),
-                        for (final row in recent.take(expanded ? recent.length : 5)) ...[
+                        for (final (i, row) in recent.take(expanded ? recent.length : 5).indexed) ...[
                           const Divider(height: 1),
-                          _row(row),
+                          if (i < 5) _ComReveal(i, _row(row), key: ValueKey((mode, i))) else _row(row),
                         ],
                         if (!expanded && recent.length > 5)
                           TextButton(onPressed: () => setState(() => expanded = true), child: Text(s.comMore)),
@@ -287,71 +287,65 @@ class _ComProfileState extends State<_ComProfile> {
   Widget _mode(ComRank q) {
     final selected = q.size == mode;
     final s = context.l10n;
-    return Semantics(
+    return _ComChoice(
       selected: selected,
-      button: true,
-      child: MotionSurface(
-        color: selected ? cardColor : surfaceColor,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(14),
-          side: BorderSide(color: selected ? accent : lineColor, width: 1.4),
-        ),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(14),
-          onTap: () => setState(() {
-            mode = q.size;
-            expanded = false;
-          }),
-          child: LayoutBuilder(
-            builder: (_, space) {
-              final roomy = space.maxWidth >= 144;
-              return Padding(
-                padding: EdgeInsets.all(roomy ? 16 : 9),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+      radius: BorderRadius.circular(14),
+      onTap: () => setState(() {
+        mode = q.size;
+        expanded = false;
+      }),
+      child: LayoutBuilder(
+        builder: (_, space) {
+          final roomy = space.maxWidth >= 144;
+          return Padding(
+            padding: EdgeInsets.all(roomy ? 16 : 9),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
                   children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: FittedBox(
-                            fit: BoxFit.scaleDown,
-                            alignment: Alignment.centerLeft,
-                            child: Text(q.mode, style: _title.copyWith(fontSize: roomy ? 24 : 18)),
-                          ),
-                        ),
-                        if (roomy)
-                          Icon(
-                            selected ? Icons.check_circle_rounded : Icons.radio_button_unchecked,
-                            size: 18,
-                            color: selected ? accent : mutedText,
-                          ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Text(q.placed ? q.title : s.comUnranked, style: _label),
-                    ),
-                    const SizedBox(height: 2),
-                    FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Text(
-                        s.comEloValue('${q.rating}'),
-                        style: _figures.copyWith(color: selected ? accent : null, fontSize: roomy ? 22 : 17),
+                    Expanded(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: Text(q.mode, style: _title.copyWith(fontSize: roomy ? 24 : 18)),
                       ),
                     ),
+                    if (roomy)
+                      MotionIcon(
+                        selected ? Icons.check_circle_rounded : Icons.radio_button_unchecked,
+                        size: 18,
+                        color: selected ? accent : mutedText,
+                      ),
                   ],
                 ),
-              );
-            },
-          ),
-        ),
+                const SizedBox(height: 12),
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(q.placed ? q.title : s.comUnranked, style: _label),
+                ),
+                const SizedBox(height: 2),
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    s.comEloValue('${q.rating}'),
+                    style: _figures.copyWith(color: selected ? accent : null, fontSize: roomy ? 22 : 17),
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
       ),
     );
   }
 
   Widget _grid(double width, List<Widget> cells) {
-    final columns = width < 450 || MediaQuery.textScalerOf(context).scale(14) > 20 ? 2 : cells.length;
+    final columns = width < 450 || MediaQuery.textScalerOf(context).scale(14) > 20
+        ? 2
+        : cells.length > 4 && width < 820
+        ? 4
+        : cells.length;
     return Wrap(
       runSpacing: 16,
       children: [for (final cell in cells) SizedBox(width: width / columns, child: cell)],
@@ -403,6 +397,8 @@ class _ComProfileState extends State<_ComProfile> {
               _metric(s.comAvgDeaths, average((r) => r.deaths)),
               _metric(s.comAvgAssists, average((r) => r.assists)),
               _metric(s.comAvgDamage, average((r) => r.damage)),
+              _metric(s.comRoundDamage, ComResult.perRound(known, (r) => r.damage, 1)),
+              _metric(s.comRoundKills, ComResult.perRound(known, (r) => r.kills, 2)),
             ]),
           ),
         ],
@@ -430,50 +426,54 @@ class _ComProfileState extends State<_ComProfile> {
     final stats = [r.kills, r.deaths, r.assists, r.damage];
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 14),
-      child: Row(
-        children: [
-          Container(
-            height: 38,
-            width: 3,
-            decoration: BoxDecoration(color: tone, borderRadius: BorderRadius.circular(4)),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  [label, if (r.scores.isNotEmpty) r.scores.join(' – ')].join('  ·  '),
-                  style: TextStyle(color: tone, fontWeight: FontWeight.w700),
-                ),
-                if (stats.any((n) => n != null))
-                  Text(
-                    s.comGameStats(
-                      '${r.kills ?? '–'}',
-                      '${r.deaths ?? '–'}',
-                      '${r.assists ?? '–'}',
-                      '${r.damage ?? '–'}',
-                    ),
-                    style: _label,
-                  ),
-                if (r.ended != null)
-                  Text(locale.formatShortDate(DateTime.fromMillisecondsSinceEpoch(r.ended!)), style: _label),
-              ],
+      child: LayoutBuilder(
+        builder: (_, space) => Row(
+          children: [
+            Container(
+              height: 38,
+              width: 3,
+              decoration: BoxDecoration(color: tone, borderRadius: BorderRadius.circular(4)),
             ),
-          ),
-          const SizedBox(width: 8),
-          if (r.rating != null)
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 112),
+            const SizedBox(width: 12),
+            if (r.map != null && space.maxWidth >= 560) ...[_mapPreview(r.map!, width: 116), const SizedBox(width: 14)],
+            Expanded(
               child: Column(
-                crossAxisAlignment: CrossAxisAlignment.end,
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(s.comEloValue('${r.rating}'), style: const TextStyle(fontWeight: FontWeight.w700)),
-                  if (r.delta != null) Text(_signed(r.delta!), style: TextStyle(color: tone)),
+                  Text(
+                    [label, if (r.scores.isNotEmpty) r.scores.join(' – '), ?r.map].join('  ·  '),
+                    style: TextStyle(color: tone, fontWeight: FontWeight.w700),
+                  ),
+                  if (stats.any((n) => n != null))
+                    Text(
+                      s.comGameStats(
+                        '${r.kills ?? '–'}',
+                        '${r.deaths ?? '–'}',
+                        '${r.assists ?? '–'}',
+                        '${r.damage ?? '–'}',
+                      ),
+                      style: _label,
+                    ),
+                  if (_roundStats(s, r) case final line?) Text(line, style: _label),
+                  if (r.ended != null)
+                    Text(locale.formatShortDate(DateTime.fromMillisecondsSinceEpoch(r.ended!)), style: _label),
                 ],
               ),
             ),
-        ],
+            const SizedBox(width: 8),
+            if (r.rating != null)
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 112),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Text(s.comEloValue('${r.rating}'), style: const TextStyle(fontWeight: FontWeight.w700)),
+                    if (r.delta != null) Text(_signed(r.delta!), style: TextStyle(color: tone)),
+                  ],
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }

@@ -3,7 +3,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { matchTeams, searchLimit, spread } from './com-queue.mjs';
-import { createHosts, readResult } from './com-host.mjs';
+import { createHosts, performanceElo, readResult } from './com-host.mjs';
 import { createComAdmin } from './com-admin.mjs';
 import { createReady } from './com-ready.mjs';
 import { createMissions } from './com-missions.mjs';
@@ -288,7 +288,7 @@ export function createCom({ db, cops, ownerTagHash, now, transaction, fail, text
     db.prepare('UPDATE com_matches SET created=? WHERE id=?').run(now(), id);
     createChat.run(id, groupId, now());
     if (size > 1) {
-      for (const [side, room] of [['A', game.room_a], ['B', game.room_b]]) {
+      for (const [side, room] of [['Coalition', game.room_a], ['The Breach', game.room_b]]) {
         q.insertRoom.run(room, groupId, `${size}v${size} · ${side} · ${id.slice(0, 4)}`, now(), groupId);
         q.setRoomLimit.run(size, room);
         q.setRoomAccess.run('', room);
@@ -313,28 +313,42 @@ export function createCom({ db, cops, ownerTagHash, now, transaction, fail, text
 
   function finish(game, closed, winner = 'void', result = null, failed = false, missing = null) {
     const people = roster.all(game.id);
-    hosts.record(game, people, result, failed, missing);
+    const hosted = hosts.host(game.id);
+    if (hosted?.host_id) hosts.scheduleClose(hosted.host_id);
     let delta = 0;
     if (winner !== 'void') {
       if (people.length !== game.size * 2) fail(409, 'A player left. This match can’t be rated.');
       const difference = people.reduce((sum, p) => sum + (p.team === winner ? 1 : -1) * p.rating, 0) / game.size;
       delta = Math.max(1, Math.round(32 / (1 + 10 ** (difference / 400))));
     }
+    const adjustments = result && performanceElo(result.stats, delta);
     const ended = now();
-    const map = ready.status(game).map;
-    for (const p of people) {
-      if (failed) saveNotice.run(p.id, game.id, game.size, ended);
-      parties.pulse(p.id);
+    const { map, mode } = ready.status(game);
+    // Materialize the final roster before deleting the live match. Only a
+    // participant's pending result needs the full board. History, missions
+    // and public profiles keep their original, per-player summary.
+    const scoreboard = people.map(p => {
       const win = p.team === winner;
       const missed = missing?.has(p.game_id) === true;
-      const rating = Math.max(0, p.rating + (missed ? -100 : win ? delta : -delta));
+      const base = missed ? -100 : win ? delta : -delta;
+      const rating = Math.max(0, p.rating + base + (adjustments?.get(p.game_id) ?? 0));
       if (missed) suspend(p.id, ended);
       if (delta || missed) save.run(p.id, game.size, rating, Number(win), Number(!win && !missed));
-      if (!failed && (delta || game.lobby)) {
-        saveHistory.run(p.id, game.id, ended, JSON.stringify({
-          size: game.size, map, outcome: missed ? 'missed' : !delta ? 'void' : win ? 'win' : 'loss', rating, delta: rating - p.rating,
-          scores: result?.scores ?? [], ...result?.stats.get(p.game_id),
-        }));
+      return { id: p.id, username: p.username, gameName: p.game_name, team: p.team,
+        rating, delta: rating - p.rating, ...result?.stats.get(p.game_id) };
+    });
+    for (const [index, p] of people.entries()) {
+      if (failed) saveNotice.run(p.id, game.id, game.size, ended);
+      parties.pulse(p.id);
+      const { rating, delta: change } = scoreboard[index];
+      const outcome = failed ? 'failed' : missing?.has(p.game_id) ? 'missed' : !delta ? 'void' : p.team === winner ? 'win' : 'loss';
+      const summary = { size: game.size, map, outcome, rating, delta: change,
+        scores: result?.scores ?? [], ...(result?.rounds && { rounds: result.rounds }), ...result?.stats.get(p.game_id) };
+      if (!failed && (delta || game.lobby)) saveHistory.run(p.id, game.id, ended, JSON.stringify(summary));
+      if (delta || hosted || game.lobby) {
+        hosts.record(p.id, { ...summary, matchId: game.id, ended, mode, team: p.team,
+          ...(adjustments && { performance: rating - Math.max(0, p.rating + (p.team === winner ? delta : -delta)) }),
+          ...(delta && { scoreboard, firstTeam: result?.firstTeam }) });
       }
     }
     dropMatch.run(game.id);
@@ -476,9 +490,9 @@ export function createCom({ db, cops, ownerTagHash, now, transaction, fail, text
       const recent = [];
       if (historyId && chat.canView(historyId, group.id, viewer)) {
         for (const row of history.all(id)) {
-          const { size, outcome, map, rating, delta, scores, kills, deaths, assists, damage } = JSON.parse(row.summary);
+          const { size, outcome, map, rating, delta, scores, rounds, kills, deaths, assists, damage } = JSON.parse(row.summary);
           if (outcome === 'win' || outcome === 'loss') {
-            recent.push({ size, outcome, map, rating, delta, scores, kills, deaths, assists, damage, ended:row.ended });
+            recent.push({ size, outcome, map, rating, delta, scores, rounds, kills, deaths, assists, damage, ended:row.ended });
           }
         }
       }
@@ -549,6 +563,12 @@ export function createCom({ db, cops, ownerTagHash, now, transaction, fail, text
         if (action === 'readNotifications' || action === 'inviteShown') {
           parties.acknowledge(id, req.body.invites ?? [], action === 'readNotifications');
           if (action === 'readNotifications' && typeof matchId === 'string') readNotice.run(id, matchId);
+          return;
+        }
+        if (action === 'dismissResult') {
+          if (typeof matchId !== 'string' || !matchId) fail(400, 'Missing match ID.');
+          // An exit from a second device must not clear a newer game.
+          hosts.dismiss(id, matchId);
           return;
         }
         if (action === 'dismissRoomNotice') {
