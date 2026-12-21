@@ -1,10 +1,10 @@
 {
-  "version": "0.1.2246",
-  "name": "1.0.3-test.2246",
-  "build": 2246,
+  "version": "0.1.2251",
+  "name": "1.0.4-test.2251",
+  "build": 2251,
   "windows": {
     "url": "downloads/DestinovaSetup.exe",
-    "sha256": "d9a0ee58e065f48214d9d878aaa0cbc2f02d34952ac1d219bd6823c77395a382"
+    "sha256": "b89eb99f2cd4a19d6dfb4797bca127a148818a34a3953efea0b95f56b14b2b85"
   },
   "android": {
     "version": "0.1.2069",

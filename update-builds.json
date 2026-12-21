@@ -5,10 +5,10 @@
     "text": "## Added\n- The shop: card styles, card packs and membership, pay by card or PayPal\n- Manage someone's roles from their profile menu\n  Their roles show next to their name; hover a role to remove it\n- Servers with 100 members can ask for a custom invite link in Moderation\n## Fixed\n- Chat suggestions stay on the top match while you type\n- Long card names fit on one line\n## To test\n- Buying from the shop\n- Adding and removing roles from a profile"
   },
   "windows": {
-    "id": "1.0.3-windows-checkout",
-    "version": "1.0.3-test.2246",
-    "text": "## Added\n- A new shop checkout with previews of what you're buying\n- Critical Ops /search and /crosshair are now switched on in Settings → Accessibility\n## Fixed\n- Chat reconnects by itself after a Wi-Fi login page or a network change\n- A message stopped by the word filter can be edited and sent again\n- Unread DMs stay in the right order as new messages come in\n- Profile picture and banner buttons line up\n## To test\n- Buying something from the shop\n- Chat after switching Wi-Fi or waking the PC",
-    "build": 2246
+    "id": "1.0.3-windows-languages",
+    "version": "1.0.4-test.2251",
+    "text": "## Added\n- Destinova is now in Portuguese, Turkish, French, Dutch, German, Spanish and Italian\n  Pick it in Settings → Accessibility\n- A new shop checkout with previews of what you're buying\n- Critical Ops commands are now under one switch in Settings → Accessibility\n## Fixed\n- Chat reconnects by itself after a Wi-Fi login page or a network change\n- If the app can't reach your account, it tries another way or offers the browser\n- The unmute sound plays in full on speakers again\n- A message stopped by the word filter can be edited and sent again\n- Unread DMs stay in the right order, profile picture and banner buttons line up\n## To test\n- Switching language\n- Buying something from the shop\n- Chat after switching Wi-Fi or waking the PC",
+    "build": 2251
   },
   "android": {
     "id": "2026-12-15-translate-and-speed",
