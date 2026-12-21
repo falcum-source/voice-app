@@ -1452,6 +1452,8 @@ class TextChannel {
   /// reports, feature requests and questions instead of messages).
   final String kind;
 
+  bool get isCom => kind == 'com' || kind == 'com-party' || kind == 'com-ranks';
+
   /// How many of the unread messages @mention you or reply to you.
   final int mentions;
 
@@ -3461,6 +3463,14 @@ class Api {
         ([for (final g in json['groups'] as List) GroupSummary.fromJson(g as Map<String, dynamic>)], raw));
     return (List.of(groups), raw);
   }
+  Future<ComState> comPlayer(String groupId, String name) async =>
+      ComState.fromJson(await _send('POST', '/api/groups/$groupId/com/player', {'name': name}));
+
+  Future<List<ComStanding>> comLeaderboard(String groupId, int size) async {
+    final json = await _send('GET', '/api/groups/$groupId/com/ranks/$size');
+    return [for (final row in json['leaders'] as List) ComStanding.fromJson(row as Map<String, dynamic>)];
+  }
+
   Future<ComState> matchmaking(String groupId, [Map<String, dynamic>? action]) async =>
       ComState.fromJson(await _send(action == null ? 'GET' : 'POST', '/api/groups/$groupId/com', action));
 

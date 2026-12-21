@@ -2465,7 +2465,7 @@ class _ChannelTile extends StatelessWidget {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  channel.name,
+                  channelLabel(context, channel),
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontWeight: unread > 0 ? FontWeight.w800 : FontWeight.w600,
@@ -2618,12 +2618,22 @@ const channelKinds = [
   ),
 ];
 
+// Preserve names customized by the owner. Only translate the original COM channel labels.
+String channelLabel(BuildContext context, TextChannel channel) => switch ((channel.kind, channel.name)) {
+  ('com', 'play') => context.l10n.comPlay,
+  ('com-party', 'party-finder') => context.l10n.comFinder,
+  ('com-ranks', 'rank-leaderboards') => context.l10n.comBoards,
+  _ => channel.name,
+};
+
 /// A channel's icon in the list: its kind's, or a lock on a normal channel only some roles can see.
-IconData channelIcon(TextChannel channel) => channel.kind == 'com'
-    ? Icons.sports_esports_outlined
-    : channel.kind == 'text'
-    ? (channel.viewRoles != null ? Icons.lock_outline : Icons.tag)
-    : channelKinds.firstWhere((k) => k.$1 == channel.kind, orElse: () => channelKinds.first).$4;
+IconData channelIcon(TextChannel channel) => switch (channel.kind) {
+  'com-party' => Icons.group_add_outlined,
+  'com-ranks' => Icons.leaderboard_outlined,
+  'com' => Icons.play_circle_outline,
+  'text' => channel.viewRoles != null ? Icons.lock_outline : Icons.tag,
+  _ => channelKinds.firstWhere((k) => k.$1 == channel.kind, orElse: () => channelKinds.first).$4,
+};
 
 Future<void> addChannel(BuildContext context, AppState state, Group group, {String? categoryId}) async {
   final field = TextEditingController();
@@ -2715,7 +2725,7 @@ Future<void> channelMenu(BuildContext context, AppState state, Group group, Text
             onTap: () => Navigator.pop(context, 'access'),
           ),
           // Slow mode: not for the audit log (nobody writes in it) nor a tickets channel (tickets, not messages).
-          if (channel.kind != 'audit' && channel.kind != 'tickets' && channel.kind != 'guess' && channel.kind != 'com')
+          if (channel.kind != 'audit' && channel.kind != 'tickets' && channel.kind != 'guess' && !channel.isCom)
             ListTile(
               leading: const Icon(Icons.timer_outlined),
               title: const Text('Slow mode'),
@@ -2726,7 +2736,7 @@ Future<void> channelMenu(BuildContext context, AppState state, Group group, Text
               onTap: () => Navigator.pop(context, 'slow'),
             ),
           // Links only: every message has to have a link (moderators can still write anything).
-          if (channel.kind != 'audit' && channel.kind != 'tickets' && channel.kind != 'guess' && channel.kind != 'com')
+          if (channel.kind != 'audit' && channel.kind != 'tickets' && channel.kind != 'guess' && !channel.isCom)
             SwitchListTile(
               secondary: const Icon(Icons.link),
               title: const Text('Links only'),
@@ -2734,7 +2744,7 @@ Future<void> channelMenu(BuildContext context, AppState state, Group group, Text
               value: channel.linksOnly,
               onChanged: (_) => Navigator.pop(context, 'links'),
             ),
-          if (channel.kind != 'com') ListTile(
+          if (!channel.isCom) ListTile(
             leading: const Icon(Icons.delete_outline, color: danger),
             title: const Text('Delete channel', style: TextStyle(color: danger)),
             onTap: () => Navigator.pop(context, 'delete'),

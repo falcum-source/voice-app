@@ -105,3 +105,23 @@ test('an address that is gone (plain Endpoint Not Found) is not "no such player"
     assert.match(said[0], /set COPS_API_KEY/);
   } finally { server.close(); }
 });
+
+test('COM and profiles share the key limit, reserve room polls and respect Retry-After', async () => {
+  let at = 0, calls = 0;
+  const cops = createCops({ apiKey: 'cops_' + 'e'.repeat(48), now: () => at, fetchImpl: async url => {
+    calls++;
+    if (url.endsWith('=busy')) return new Response(null, { status: 429, headers: { 'Retry-After': '8' } });
+    return url.includes('/profile?') ? Response.json([]) : Response.json({ autohosts: [] });
+  } });
+  for (let i = 0; i < 90; i++) await cops.lookUp('user' + i);
+  await assert.rejects(cops.lookUp('next'), { busy: true });
+  for (let i = 0; i < 30; i++) await cops.hosting.poll([1, 2]);
+  await assert.rejects(cops.hosting.poll([1]), { busy: true });
+  assert.equal(calls, 120);
+  at += 60_001;
+  await assert.rejects(cops.lookUp('busy'), { busy: true });
+  await assert.rejects(cops.hosting.poll([1]), { busy: true });
+  at += 8000;
+  assert.deepEqual(await cops.hosting.poll([1]), []);
+  assert.equal(calls, 122);
+});

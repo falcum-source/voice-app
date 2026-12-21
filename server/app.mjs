@@ -2937,7 +2937,7 @@ export function createApp({ db, liveKit, comOwnerTagHash = null, securityKey = r
 
   // Only test has ACCOUNTS_FROM. The pilot has no live provisioning, routes or data.
   const com = accountsFrom && comOwnerTagHash ? createCom({
-    db, ownerTagHash: comOwnerTagHash, now, transaction, fail, text, q, chat, dashboard, inviteCode,
+    db, cops, ownerTagHash: comOwnerTagHash, now, transaction, fail, text, q, chat, dashboard, inviteCode,
     groupChanged, mutedUntil, maxRooms: MAX_ROOMS,
     closeRoom: id => {
       roomSounds.clear(id);
@@ -6377,7 +6377,7 @@ export function createApp({ db, liveKit, comOwnerTagHash = null, securityKey = r
     if (app.locals.rekeyReports) res.set('X-Destinova-Ticket-Auth', 'site-v2');
     // Tells the updater this copy handles SIGUSR2 (see serverUpdating); to an older one the signal would be fatal.
     res.set('X-Destinova-Update-Notice', '1');
-    res.json({ ok: true, voice: await liveKit.status(), email: mail.ready, guests, ...(com && { comReady: com.ready() }),
+    res.json({ ok: true, voice: await liveKit.status(), email: mail.ready, guests, ...(com && { comReady: com.ready(), comHosting: Boolean(cops.hosting) }),
       pictureCheck: scanner ? scanner.status ?? Boolean(scanner.enabled) : false });
   });
   app.use('/api', (_req, _res, next) => next(new ApiError(404, 'Not found.')));

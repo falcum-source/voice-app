@@ -1,17 +1,22 @@
-import { test } from 'node:test';
+import { beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createApp } from '../app.mjs';
 import { openDatabase } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
+import { createCops } from '../cops.mjs';
+import { readResult } from '../com-host.mjs';
 
-async function fixture(t, testSite = true) {
+// Scope each app’s background sweeps to its test and advance host polling without real delays.
+beforeEach(t => t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: Date.now() }));
+
+async function fixture(t, testSite = true, cops) {
   const db = openDatabase(':memory:');
   const removed = [];
   const voice = { ...liveKit({ url: 'ws://localhost:7880', apiKey: 'devkey', apiSecret: 'secret' }),
     occupants: async names => new Map(names.map(n => [n, []])),
     removeAll: async id => { removed.push(id); }, removeParticipant: async () => {}, status: async () => 'ok' };
-  const options = { db, liveKit: voice, attemptsPerMinute: 1000, accountsFrom: testSite ? 'https://example.test' : null,
+  const options = { db, cops, liveKit: voice, attemptsPerMinute: 1000, accountsFrom: testSite ? 'https://example.test' : null,
     comOwnerTagHash: createHash('sha256').update('host#5678').digest('hex') };
   let server;
   async function start() {
@@ -60,7 +65,9 @@ test('COM is test-only, provisioned once for the exact tag and available only by
   assert.equal(live.db.prepare("SELECT name FROM sqlite_master WHERE name='com_setup'").get(), undefined);
   const { db, path, owner, group, api, signup, invite, com, start } = await fixture(t);
   assert.equal((await api(null, 'health')).comReady, true);
-  assert.deepEqual(group.channels.map(c => c.kind), ['com', 'text']);
+  assert.deepEqual(group.channels.map(c => [c.kind, c.name]), [
+    ['com-party', 'party-finder'], ['com', 'play'], ['com-ranks', 'rank-leaderboards'], ['text', 'general'],
+  ]);
   assert.equal(group.members.length, 1);
   const guest = await signup('visitor');
   await com(guest, undefined, 404);
@@ -68,7 +75,11 @@ test('COM is test-only, provisioned once for the exact tag and available only by
   const other = (await api(guest, 'groups', { name: 'COM' })).group;
   await api(guest, 'groups/' + other.id + '/com', null, 404);
   await api(guest, 'groups/' + other.id + '/channels', { name: 'copy', kind: 'com' }, 400);
-  await api(owner, 'channels/' + group.channels[0].id, null, 403, 'DELETE');
+  for (const ch of group.channels.slice(0, 3)) {
+    await api(owner, 'channels/' + ch.id, null, 403, 'DELETE');
+    await api(owner, 'channels/' + ch.id + '/messages', { text: 'test' }, 400);
+    await api(guest, 'groups/' + other.id + '/channels', { name: 'copy', kind: ch.kind }, 400);
+  }
   await invite(guest);
   await com(guest, { action: 'join', size: 3 }, 400);
   assert.equal((await com(guest, { action: 'join', size: 5 })).queued, 5);
@@ -111,6 +122,7 @@ for (const size of [1, 2, 5]) test(`${size}v${size} has two private voice rooms,
   await com(a.u, lobby);
   assert.equal((await com(b.u)).match.password, '12345');
   assert.equal((await com(outsider)).match, undefined);
+  assert.equal((await com(outsider)).liveMatches, 1);
   const result = { action: 'vote', matchId: a.id, vote: 'A' };
   await com(outsider, result, 409);
   if (size > 1) await com(games.find(p => !p.captain).u, result, 403);
@@ -132,7 +144,15 @@ for (const size of [1, 2, 5]) test(`${size}v${size} has two private voice rooms,
     assert.equal(r.rating, team === 'A' ? 1016 : 984);
     assert.ok(comRanks.filter(q => q.size !== size).every(r => r.title === 'Unranked'));
   }
+  const ranks = path + '/com/ranks/' + size;
+  const { leaders } = await api(outsider, ranks);
+  assert.equal((await com(outsider)).liveMatches, 0);
+  assert.deepEqual(leaders.map(p => p.rating), Array(size).fill(1016).concat(Array(size).fill(984)));
+  assert.deepEqual(leaders.map(p => p.place), Array.from({ length: 2 * size }, (_, i) => i + 1));
+  assert.deepEqual((await api(outsider, path + '/com/ranks/' + (size === 1 ? 2 : 1))).leaders, []);
+  await api(outsider, path + '/com/ranks/3', null, 400);
   await api(outsider, path + '/leave', {});
+  await api(outsider, ranks, null, 404);
   assert.equal((await api(outsider, 'users/' + outsider.user.id)).comRanks, undefined);
   assert.equal(group.rooms.length, 1);
 });
@@ -237,4 +257,131 @@ test('5v5 fills around intact parties and balances total Elo, including after wi
   assert.equal(Math.abs(sums[0] - sums[1]), 150);
   for (const id of ['a','b','c','d']) assert.equal(teams.filter(side => side.some(p => p.leader === id)).length, 1);
   assert.equal(matchTeams([...rows.slice(0, 6), ...party('e', [1000, 1000, 1000, 1000])], 5, 240_000), null);
+});
+
+test('COM upgrades the existing pilot once without replacing its channel, membership or ratings', async t => {
+  const { db, api, owner, group, start, path } = await fixture(t);
+  const play = group.channels.find(c => c.kind === 'com');
+  db.exec("DELETE FROM channels WHERE kind IN ('com-party', 'com-ranks')");
+  db.prepare("UPDATE channels SET name='matchmaking', position=0 WHERE id=?").run(play.id);
+  db.prepare('INSERT INTO com_ratings VALUES (?,5,1200,12,4)').run(owner.user.id);
+  for (let i = 0; i < 2; i++) {
+    await start();
+    const upgraded = (await api(owner, path)).group;
+    assert.deepEqual(upgraded.channels.map(c => c.name), ['party-finder', 'play', 'rank-leaderboards', 'general']);
+    assert.equal(upgraded.channels[1].id, play.id);
+    assert.equal((await api(owner, path + '/com/ranks/5')).leaders[0].rating, 1200);
+  }
+});
+
+test('COM rankings respect channel access and exclude former members', async t => {
+  const { db, api, fill, path } = await fixture(t);
+  const [a, b] = await fill(2);
+  const ranks = path + '/com/ranks/2';
+  db.prepare('INSERT INTO com_ratings VALUES (?,2,1210,15,4)').run(b.user.id);
+  db.exec("UPDATE channels SET view_roles='restricted' WHERE kind='com-ranks'");
+  await api(b, ranks, null, 404);
+  assert.equal((await api(a, ranks)).leaders[0].id, b.user.id);
+  await api(b, path + '/leave', {});
+  assert.deepEqual((await api(a, ranks)).leaders, []);
+});
+
+test('auto-host creates one private room, checks IDs, scores once without votes and closes it', async t => {
+  const calls = [];
+  let final = null;
+  const host = { id: 42, room: { code: 'ABCD', has_password: true }, results: [], status: 'active' };
+  const key = 'cops_' + 'a'.repeat(48);
+  const cops = createCops({ apiKey: key, fetchImpl: async (url, opts) => {
+    assert.equal(opts.headers.authorization, 'Bearer ' + key);
+    const path = url.split('/api/public/v2/')[1];
+    calls.push(path);
+    if (path.startsWith('profile?usernames=')) {
+      const name = path.split('=')[1];
+      return Response.json([{ basic_info: { user_id: name === 'First' ? 101 : 202, name } }]);
+    }
+    if (path === 'status/servers') return Response.json({ 8: { name: 'EU', status: 'online' } });
+    if (path === 'autohost/create') {
+      const body = JSON.parse(opts.body);
+      assert.equal(body.server_id, 8);
+      assert.equal(body.game_mode_id, 15773);
+      assert.match(body.password, /^\d{6}$/);
+      return Response.json({ autohost: { id: 42, status: 'pending', room: { has_password: false } } });
+    }
+    if (path === 'autohost/poll?ids=42') {
+      return Response.json({ autohosts: [{ ...host, scores: [3, 5], match_started_at: 10, results: final ? [final] : [] }] });
+    }
+    assert.equal(path, 'autohost/control');
+    assert.deepEqual(JSON.parse(opts.body), { id: 42, command: 'close' });
+    return Response.json({ autohost: host });
+  } });
+  const { api, fill, com, path } = await fixture(t, true, cops);
+  const [a, b, spectator] = await fill(3);
+  assert.equal((await api(null, 'health')).comHosting, true);
+  const identify = (user, name, status) => api(user, path + '/com/player', { name }, status);
+  const join = { action: 'join', size: 1 };
+  await com(a, join, 409);
+  await identify(a, 'First');
+  await identify(b, 'First');
+  await com(a, join);
+  await identify(a, 'Second', 409);
+  await com(b, join, 409);
+  await identify(b, 'Second');
+  const { match } = await com(b, join);
+  assert.equal(match.autoHost, true);
+  const active = (await com(a)).match;
+  assert.equal(active.lobby, 'ABCD');
+  assert.match(active.password, /^\d{6}$/);
+  assert.deepEqual(active.scores, [3, 5]);
+  assert.equal((await com(spectator)).match, undefined);
+  await com(a, { action: 'vote', matchId: match.id, vote: 'A' }, 409);
+  await com(b, { action: 'lobby', matchId: match.id, lobby: 'other' }, 409);
+  final = { ended_at: 100, winning_team: 2, scores: [7, 13],
+    players: [{ user_id: 202, team: 1, kills: 7 }, { user_id: 101, team: 2, kills: 13, deaths: 7, assists: 0, damage_dealt: 1200 }] };
+  // No client has to keep pulsing for the worker to finish.
+  t.mock.timers.tick(5000);
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(5000);
+  await new Promise(resolve => setImmediate(resolve));
+  const result = await com(a);
+  assert.equal(result.match, undefined);
+  assert.deepEqual(result.result, { outcome: 'win', size: 1, kills: 13, deaths: 7, assists: 0, damage: 1200, scores: [7, 13] });
+  assert.equal(result.queues[2].rating, 1016);
+  assert.equal((await com(b)).result.outcome, 'loss');
+  assert.equal((await com(spectator)).result, null);
+  assert.equal(calls.filter(p => p === 'autohost/create').length, 1);
+  assert.equal(calls.filter(p => p === 'autohost/control').length, 1);
+  assert.equal((await com(a, join)).result, null);
+});
+
+test('incomplete, duplicate, foreign or mixed rosters and missing winners never earn Elo', () => {
+  const roster = [1, 2, 3, 4].map(game_id => ({ game_id, team: game_id <= 2 ? 'A' : 'B' }));
+  const result = { winning_team: 0, ended_at: 20,
+    players: roster.map(p => ({ user_id: p.game_id, team: p.team === 'A' ? 1 : 0 })) };
+  assert.equal(readResult(result, roster).winner, 'B');
+  for (const patch of [{ winning_team: null }, { ended_at: null }, { players: result.players.slice(1) },
+    { players: result.players.map((p, i) => i ? p : { ...p, team: 0 }) },
+    { players: result.players.map((p, i) => i ? p : { ...p, user_id: 2 }) },
+    { players: result.players.map((p, i) => i ? p : { ...p, user_id: 8 }) }]) {
+    assert.equal(readResult({ ...result, ...patch }, roster), null);
+  }
+});
+
+test('a refused auto-host releases both teams without rating them or invoking a captain', async t => {
+  const cops = createCops({ apiKey: 'cops_' + 'b'.repeat(48), fetchImpl: async url => {
+    if (url.includes('profile?')) return Response.json([{ basic_info: { user_id: 1 + Number(url.endsWith('B')), name: url.at(-1) } }]);
+    if (url.endsWith('servers')) return Response.json({ 8: { status: 'online' } });
+    return new Response(null, { status: 403 });
+  } });
+  const { api, fill, path, com } = await fixture(t, true, cops);
+  const [a, b] = await fill(2);
+  for (const [user, name] of [[a, 'A'], [b, 'B']]) {
+    await api(user, path + '/com/player', { name });
+    await com(user, { action: 'join', size: 1 });
+  }
+  for (const u of [a, b]) {
+    const status = await com(u);
+    assert.equal(status.match, undefined);
+    assert.equal(status.result.outcome, 'failed');
+    assert.equal(status.queues[2].rating, 1000);
+  }
 });

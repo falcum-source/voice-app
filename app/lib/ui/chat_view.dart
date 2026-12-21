@@ -61,7 +61,7 @@ import 'onboarding.dart' show showOnboarding;
 import 'message_search.dart' show showMessageSearch, isFindKey, DoubleTapReply;
 import 'report_dialog.dart';
 import 'server_settings.dart' show showMemberMenu;
-import 'home_screen.dart' show MembersButton, channelIcon, openChannel;
+import 'home_screen.dart' show MembersButton, channelIcon, channelLabel, openChannel;
 import 'font_choices.dart' show nameStyleOf;
 import 'role_name.dart';
 import 'voice_view.dart' show DmCallPanel, ReturnToCallBar;
@@ -239,6 +239,9 @@ class _ChannelTitle extends StatelessWidget {
     int streak = 0,
     VoidCallback? onTap,
   }) {
+    final com = chat.isServer
+        ? AppScope.of(context).group?.channels.where((c) => c.id == chat.channelId && c.isCom).firstOrNull
+        : null;
     final who = Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -246,7 +249,7 @@ class _ChannelTitle extends StatelessWidget {
           picture
         else
           Icon(
-            switch (chat.kind) {
+            com != null ? channelIcon(com) : switch (chat.kind) {
               'dm' => Icons.alternate_email,
               'group' => Icons.group_rounded,
               _ => Icons.tag,
@@ -265,7 +268,7 @@ class _ChannelTitle extends StatelessWidget {
                 children: [
                   Flexible(
                     child: Text(
-                      chat.channelName,
+                      com == null ? chat.channelName : channelLabel(context, com),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: person == null ? _titleStyle : nameStyleOf(person, _titleStyle),
@@ -3254,8 +3257,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           // An updates channel, the first time: whether to get a notification for each update.
           if (_updatesChannel?.follow == null && _updatesChannel != null)
             _FollowUpdatesBar(widget.state, _updatesChannel!),
-          if (_isCom && !chat.unavailable)
-            Expanded(child: ComView(widget.state, widget.state.group!.id, key: ValueKey(chat.channelId)))
+          if (_comChannel != null && !chat.unavailable)
+            Expanded(child: ComView(widget.state, widget.state.group!.id, kind: _comChannel!.kind, key: ValueKey(chat.channelId)))
           // A guess-the-rank channel shows its clips as a game (guess_view.dart).
           else if (_isGuess && !chat.unavailable)
             Expanded(child: GuessView(widget.state, chat, key: ValueKey('guess:${chat.channelId}')))
@@ -3402,13 +3405,14 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       ? widget.state.group?.channels.where((c) => c.id == chat.channelId && c.kind == 'updates').firstOrNull
       : null;
 
-  bool get _isCom =>
-      chat.isServer && widget.state.group?.channels.any((c) => c.id == chat.channelId && c.kind == 'com') == true;
+  TextChannel? get _comChannel => chat.isServer
+      ? widget.state.group?.channels.where((c) => c.id == chat.channelId && c.isCom).firstOrNull
+      : null;
 
   /// These channels have their own view and don't accept message shortcuts.
   bool get _isTickets =>
       chat.isServer &&
-      widget.state.group?.channels.any((c) => c.id == chat.channelId && (c.kind == 'tickets' || c.kind == 'guess' || c.kind == 'com')) ==
+      widget.state.group?.channels.any((c) => c.id == chat.channelId && (c.kind == 'tickets' || c.kind == 'guess' || c.isCom)) ==
           true;
 
   // Only animate live arrivals at the bottom. Loading history, scrolling back

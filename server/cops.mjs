@@ -1,6 +1,6 @@
 // /search in the chat: looks up a Critical Ops player through the game's public API
 // (https://criticalopsgame.com/api/, v2 with a token). The token stays on the server (COPS_API_KEY), as the API's terms ask; without
-// one the old token-free API is tried (switched off by Dec 2026: it answers Endpoint Not Found). A token allows 60 calls a minute, so answers are kept for 5 minutes and shared.
+// one the old token-free API is tried (switched off by Dec 2026: it answers Endpoint Not Found). Profile answers are shared for five minutes. COM shares the same server-side token.
 export function copsName(value) {
   const name = String(value ?? '').trim().replace(/^@/, '').trim();
   // Spaces are part of player names. Commas would request multiple profiles.
@@ -55,12 +55,55 @@ export function createCops({ apiKey = null, fetchImpl = fetch, now = Date.now, l
     };
   };
 
+  // The Destinova key has a 120/min budget. Reserve headroom for running games
+  // even when a lot of people use /search. Never retry a room creation POST.
+  const calls = [];
+  let retryAt = 0;
+  async function request(path, body = null, profile = false) {
+    const at = now();
+    while (calls.length && calls[0] <= at - 60_000) calls.shift();
+    if (at < retryAt || calls.length >= (profile ? 90 : 120)) {
+      throw Object.assign(new Error('Critical Ops limit'), { busy: true });
+    }
+    calls.push(at);
+    const res = await fetchImpl(`${apiKey ? API : OLD_API}/${path}`, {
+      ...(body && { method: 'POST', body: JSON.stringify(body) }),
+      headers: { ...(apiKey && { authorization: `Bearer ${apiKey}` }), ...(body && { 'content-type': 'application/json' }) },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (res.status === 429) retryAt = now() + 1000 * (Number(res.headers?.get?.('retry-after')) || 60);
+    return res;
+  }
+  async function hosted(path, body) {
+    const res = await request(path, body);
+    if (!res.ok) throw Object.assign(new Error(`Critical Ops answered ${res.status}`), { status: res.status });
+    return res.json();
+  }
+  let server;
+  async function createRoom(details) {
+    if (!server || server.until <= now()) {
+      const online = Object.entries(await hosted('status/servers'))
+        .filter(([id, s]) => /^\d+$/.test(id) && s.status === 'online');
+      const pick = online.find(([, s]) => /^(eu|europe)/i.test(s.name)) ?? online[0];
+      if (!pick) throw new Error('No available server');
+      server = { id: Number(pick[0]), until: now() + 60_000 };
+    }
+    const { autohost } = await hosted('autohost/create', {
+      server_id: server.id, map_id: 619, game_mode_id: 15773, ...details, // Bureau, Defuse
+    });
+    return autohost;
+  }
+  const hosting = apiKey ? {
+    createRoom,
+    poll: async ids => (await hosted('autohost/poll?ids=' + ids.join(','))).autohosts,
+    close: id => hosted('autohost/control', { id, command: 'close' }),
+  } : null;
+
   async function lookUp(username) {
     const key = username.toLowerCase();
     const kept = cache.get(key);
     if (kept && now() - kept.at < CACHE_MS) return kept.answer;
-    const res = await fetchImpl(`${apiKey ? API : OLD_API}/profile?usernames=${encodeURIComponent(username)}`,
-      { headers: apiKey ? { authorization: `Bearer ${apiKey}` } : {}, signal: AbortSignal.timeout(8000) });
+    const res = await request(`profile?usernames=${encodeURIComponent(username)}`, null, true);
     let answer;
     if (res.status === 404) {
       // A missing player is a JSON error (user_not_found). A plain "Endpoint Not Found." means the address itself is
@@ -102,5 +145,5 @@ export function createCops({ apiKey = null, fetchImpl = fetch, now = Date.now, l
     }));
   }
 
-  return { routes, ready: true, lookUp };
+  return { routes, ready: true, lookUp, hosting };
 }

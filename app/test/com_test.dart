@@ -3,7 +3,10 @@ import 'package:destinova/com.dart';
 import 'package:destinova/l10n/language.dart';
 import 'package:destinova/main.dart';
 import 'package:destinova/state.dart';
+import 'package:destinova/ui/card_styles.dart';
 import 'package:destinova/ui/com_view.dart';
+import 'package:destinova/ui/profile_banner.dart';
+import 'package:destinova/ui/home_screen.dart' show channelIcon, channelLabel;
 import 'package:destinova/ui/theme.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -12,6 +15,13 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 const _guest = {'id': 'other', 'username': 'Echo#1234'};
 const _me = {'id': 'me', 'username': 'Scout#4567'};
+const _party = [
+  _me,
+  _guest,
+  {'id': 'nova', 'username': 'Nova#7729'},
+  {'id': 'ace', 'username': 'Ace#1477'},
+  {'id': 'zen', 'username': 'Zen#6731'},
+];
 const _match = {
   'id': 'game',
   'size': 1,
@@ -30,7 +40,46 @@ class _Api extends Api {
   int? queued;
   int waiting = 0;
   bool invite = false, guest = false;
-  Map<String, dynamic>? match;
+  Map<String, dynamic>? match, result;
+  bool hosted = false, fullParty = false;
+  final profiles = <String>[];
+
+  @override
+  Future<Profile> profile(String userId, {String? serverId}) async {
+    profiles.add(userId);
+    final i = _party.indexWhere((p) => p['id'] == userId);
+    final style = ['sakura', 'ocean', 'forest', 'midnight', 'sunset'][i];
+    return Profile(
+      user: User(userId, _party[i]['username']!),
+      joinedAt: DateTime(2026),
+      mutualFriends: [],
+      mutualServers: [],
+      friend: null,
+      blocked: false,
+      look: ProfileLook(cardStyle: style),
+    );
+  }
+
+  String? gameName;
+
+  @override
+  Future<ComState> comPlayer(String groupId, String name) {
+    gameName = name;
+    return matchmaking(groupId);
+  }
+
+  @override
+  Future<List<ComStanding>> comLeaderboard(String groupId, int size) async => [
+    ComStanding.fromJson({
+      ..._guest,
+      'place': 1,
+      'size': size,
+      'rating': 1000 + size,
+      'title': 'Striker',
+      'wins': size,
+      'losses': 3,
+    }),
+  ];
 
   @override
   Future<ComState> matchmaking(String groupId, [Map<String, dynamic>? action]) async {
@@ -48,6 +97,9 @@ class _Api extends Api {
         invite = false;
     }
     return ComState.fromJson({
+      'autoHost': hosted,
+      'result': result,
+      'gameName': gameName,
       'queues': [
         for (final size in [5, 2, 1])
           {
@@ -65,13 +117,23 @@ class _Api extends Api {
       'match': match,
       'invites': [if (invite) _guest],
       'party': [
-        if (guest) ...[_guest, _me],
+        if (fullParty)
+          for (final (i, p) in _party.indexed)
+            {
+              ...p,
+              'gameName': p['username'],
+              'ranks': [
+                for (final size in [5, 2, 1])
+                  {'size': size, 'rating': 1000 + 25 * i, 'title': 'Striker', 'wins': i + 1, 'losses': 1},
+              ],
+            }
+        else if (guest) ...[_guest, _me],
       ],
     });
   }
 }
 
-Future<void> _open(WidgetTester tester, _Api api, Size size, {Locale? locale}) async {
+Future<void> _open(WidgetTester tester, _Api api, Size size, {Locale? locale, String kind = 'com'}) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
@@ -101,20 +163,32 @@ Future<void> _open(WidgetTester tester, _Api api, Size size, {Locale? locale}) a
         locale: locale,
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLanguage.names.keys,
-        home: Scaffold(body: ComView(state, 'com')),
+        home: Scaffold(body: ComView(state, 'com', kind: kind)),
       ),
     ),
   );
+  await tester.pump(const Duration(milliseconds: 750)); // Let the voice controller finish its initial device check.
   await tester.pumpAndSettle();
 }
 
 void main() {
   for (final locale in AppLanguage.names.keys) {
     testWidgets('phone matchmaking in $locale keeps queue actions intact', (tester) async {
-      final api = _Api();
+      final api = _Api()
+        ..hosted = true
+        ..gameName = 'A long player name from Critical Ops';
       await _open(tester, api, const Size(320, 720), locale: locale);
-      final strings = tester.element(find.byType(ComView)).l10n;
-      final join = find.text(strings.comJoin('5v5'));
+      final context = tester.element(find.byType(ComView));
+      final strings = context.l10n;
+      final play = TextChannel('play-id', 'play', kind: 'com');
+      final party = TextChannel('party-id', 'party-finder', kind: 'com-party');
+      final board = TextChannel('board-id', 'rank-leaderboards', kind: 'com-ranks');
+      expect(channelLabel(context, play), strings.comPlay);
+      expect(channelLabel(context, party), strings.comFinder);
+      expect(channelLabel(context, board), strings.comBoards);
+      expect({channelIcon(play), channelIcon(party), channelIcon(board)}, hasLength(3));
+      expect(channelLabel(context, TextChannel('text', 'play')), 'play');
+      final join = find.text(strings.comFind);
       await tester.ensureVisible(join);
       await tester.tap(join);
       await tester.pumpAndSettle();
@@ -130,9 +204,9 @@ void main() {
     final api = _Api();
     await _open(tester, api, const Size(320, 720));
     for (final size in [1, 2, 5]) {
-      expect(find.text('Join ${size}v$size'), findsOneWidget);
+      expect(find.text('${size}v$size'), findsOneWidget);
     }
-    await tester.tap(find.text('Join 5v5'));
+    await tester.tap(find.text('Find a match'));
     await tester.pumpAndSettle();
     expect(find.text('1 in queue'), findsOneWidget);
     expect(find.text('Searching 5v5'), findsOneWidget);
@@ -164,7 +238,127 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Party  ·  2/5'), findsOneWidget);
     expect(find.text('Party too big'), findsOneWidget);
-    expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Join 2v2')).onPressed, isNull);
+    expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Find a match')).onPressed, isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('a mode tap selects it and Find a match queues only that mode', (tester) async {
+    final api = _Api();
+    await _open(tester, api, const Size(780, 690));
+    for (final n in [2, 1]) {
+      await tester.tap(find.text('${n}v$n'));
+      await tester.pumpAndSettle();
+      expect(api.queued, isNull);
+      await tester.tap(find.text('Find a match'));
+      await tester.pumpAndSettle();
+      expect(api.calls.last, {'action': 'join', 'size': n});
+      expect(find.text('Searching ${n}v$n'), findsOneWidget);
+      await tester.ensureVisible(find.text('Leave queue'));
+      await tester.tap(find.text('Leave queue'));
+      await tester.pumpAndSettle();
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Party Finder searches COM members and invites directly', (tester) async {
+    final api = _Api();
+    await _open(tester, api, const Size(330, 720), kind: 'com-party');
+    expect(find.text('Find a match'), findsNothing);
+    await tester.enterText(find.byType(TextField), 'something else');
+    await tester.pump();
+    expect(find.text('No matching members.'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'ech');
+    await tester.pump();
+    await tester.tap(find.text('Echo#1234'));
+    await tester.pumpAndSettle();
+    expect(api.calls.last, {'action': 'invite', 'other': 'other'});
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Rank Leaderboards loads real places and switches modes', (tester) async {
+    final api = _Api();
+    await _open(tester, api, const Size(320, 680), kind: 'com-ranks');
+    expect(find.text('#1'), findsOneWidget);
+    expect(find.text('1005 Elo'), findsOneWidget);
+    expect(find.text('5W · 3L'), findsOneWidget);
+    await tester.tap(find.text('1v1'));
+    await tester.pumpAndSettle();
+    expect(find.text('1001 Elo'), findsOneWidget);
+    expect(find.text('Find a match'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('one-time game name and hosted results replace captain controls', (tester) async {
+    final api = _Api()..hosted = true;
+    await _open(tester, api, const Size(320, 720));
+    await tester.tap(find.widgetWithText(FilledButton, 'Critical Ops name'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'ScoutInGame');
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(api.gameName, 'ScoutInGame');
+    expect(find.text('Find a match'), findsOneWidget);
+    api.match = {
+      ..._match,
+      'autoHost': true,
+      'lobby': 'COM01',
+      'password': '654321',
+      'scores': [3, 5],
+    };
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+    expect(find.text('Share room details'), findsNothing);
+    expect(find.text('No contest'), findsNothing);
+    expect(find.text('3 – 5'), findsOneWidget);
+    expect(find.text('Join Coalition in Critical Ops.'), findsOneWidget);
+    api.match = null;
+    api.result = {
+      'outcome': 'win',
+      'size': 1,
+      'kills': 7,
+      'deaths': 4,
+      'assists': 2,
+      'damage': 700,
+      'scores': [13, 8],
+    };
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Victory'), findsOneWidget);
+    expect(find.textContaining('7 kills'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('all phone party circles share a center line, including empty seats', (tester) async {
+    final api = _Api();
+    await _open(tester, api, const Size(320, 720));
+    final center = tester.getCenter(find.byType(Avatar)).dy;
+    final plus = find.byIcon(Icons.add_rounded);
+    expect(plus, findsNWidgets(4));
+    for (var i = 0; i < 4; i++) {
+      expect(tester.getCenter(plus.at(i)).dy, closeTo(center, .1));
+    }
+    api.fullParty = true;
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+    final seats = find.byType(Avatar);
+    expect(seats, findsNWidgets(5));
+    for (var i = 0; i < 5; i++) {
+      expect(tester.getCenter(seats.at(i)).dy, closeTo(tester.getCenter(seats.first).dy, .1));
+    }
+    expect(api.profiles, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('desktop uses each party member’s own profile style and keeps it across polls', (tester) async {
+    final api = _Api()..fullParty = true;
+    await _open(tester, api, const Size(940, 780));
+    expect(find.byType(ProfileBanner), findsNWidgets(5));
+    final styles = tester.widgetList<StyledCard>(find.byType(StyledCard)).map((w) => w.style.id);
+    expect(styles, ['midnight', 'ocean', 'sakura', 'forest', 'sunset']);
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+    expect(api.profiles, hasLength(5));
+    expect(find.text('1100 Elo'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

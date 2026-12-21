@@ -785,8 +785,10 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   }
   const CHANNEL_KINDS = ['text', 'announcement', 'rules', 'audit', 'tickets', 'updates', 'guess'];
   // Channels that hold something else than messages (tickets, guess-the-rank clips).
-  const NO_MESSAGES = { com: 'is for matchmaking', tickets: 'takes tickets, not messages: open a ticket instead', guess: 'takes clips to guess, not messages: post a clip instead' };
-  const kindOf = channel => (channel.kind === 'com' || CHANNEL_KINDS.includes(channel.kind) ? channel.kind : 'text');
+  // COM kinds can only be provisioned by the test server, never created or imported by clients.
+  const comKinds = ['com', 'com-party', 'com-ranks'];
+  const NO_MESSAGES = { ...Object.fromEntries(comKinds.map(kind => [kind, 'is for matchmaking'])), tickets: 'takes tickets, not messages: open a ticket instead', guess: 'takes clips to guess, not messages: post a clip instead' };
+  const kindOf = channel => (comKinds.includes(channel.kind) || CHANNEL_KINDS.includes(channel.kind) ? channel.kind : 'text');
 
   /// Writes [words] (what a moderator did, e.g. "banned ann") into each of the server's audit log channels, as
   /// [actorId]'s line.
@@ -1286,7 +1288,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     app.delete('/api/channels/:channelId', auth, route(req => {
       const { channel, group } = channelFor(req);
       allowedGroup(req, 'manage_channels', group.id);
-      if (channel.kind === 'com') fail(403, 'COM needs its matchmaking channel.');
+      if (comKinds.includes(channel.kind)) fail(403, 'COM needs its matchmaking channel.');
       if (q.channelCount.get(group.id).n <= 1) fail(400, 'A server needs at least one text channel.');
       q.deleteChannel.run(channel.id);
       audit(group.id, req.user.id, `deleted the channel #${channel.name}`);

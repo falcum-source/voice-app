@@ -774,7 +774,60 @@
     }
   },
   "comRevoke": "Cancel invitation",
-  "comDuration": "Friends can accept in #matchmaking for two minutes. Starting a search cancels pending invites.",
+  "comGameName": "Critical Ops name",
+  "comGameHint": "Enter your in-game name so COM can match your player ID to the game results.",
+  "comGameMissing": "Critical Ops player not found.",
+  "comGameBusy": "Critical Ops is unavailable. Try again shortly.",
+  "comGameTaken": "This player is already queued or playing.",
+  "comNeedNames": "Each party member needs to enter their Critical Ops name before searching.",
+  "comAutoHint": "COM creates a private room and updates Elo from the game results. Each mode has its own rank.",
+  "comAutoRoom": "Creating your private room…",
+  "comAutoFail": "The private room couldn’t open or closed early. Your rank hasn’t changed.",
+  "comCoalition": "Join Coalition in Critical Ops.",
+  "comBreach": "Join The Breach in Critical Ops.",
+  "comAutomatic": "Critical Ops reports the result automatically.",
+  "comGameStats": "{kills} kills · {deaths} deaths · {assists} assists · {damage} damage",
+  "comNoRating": "No rating change. COM couldn’t confirm both teams and a winner.",
+  "@comGameStats": {
+    "placeholders": {
+      "kills": {
+        "type": "String"
+      },
+      "deaths": {
+        "type": "String"
+      },
+      "assists": {
+        "type": "String"
+      },
+      "damage": {
+        "type": "String"
+      }
+    }
+  },
+  "comFinder": "Party Finder",
+  "comPlay": "Play",
+  "comBoards": "Rank Leaderboards",
+  "comTypes": "Match type",
+  "comLive": "{count} live matches",
+  "@comLive": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "comEmptyBoard": "No rated matches yet. Finish a match in this mode to appear here.",
+  "comTop": "Top 100 by Elo",
+  "comDuration": "Friends have two minutes to accept in Party Finder or Play. Starting a search cancels pending invites.",
+  "comEloValue": "{value} Elo",
+  "@comEloValue": {
+    "placeholders": {
+      "value": {
+        "type": "String"
+      }
+    }
+  },
+  "comRefresh": "Refresh rankings",
   "comTooBig": "Party too big",
   "comJoin": "Join {mode}",
   "@comJoin": {
