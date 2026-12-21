@@ -3,6 +3,7 @@
 
 import 'package:material_ui/material_ui.dart';
 
+import '../l10n/language.dart';
 import '../main.dart';
 import '../visible_timer.dart';
 import 'earnings_view.dart';
@@ -148,7 +149,7 @@ class _StatsDashboardState extends State<StatsDashboard> {
               ],
             ),
           ),
-        if (page == _Page.overview) ..._overview(s),
+        if (page == _Page.overview) ..._overview(s, context.l10n),
         if (page == _Page.growth) const GrowthSection(),
         if (page == _Page.earnings && owner) const EarningsSection(),
         if (page == _Page.server && machine != null) ..._machine(machine, voice),
@@ -157,7 +158,7 @@ class _StatsDashboardState extends State<StatsDashboard> {
   }
 }
 
-List<Widget> _overview(Map<String, dynamic> s) {
+List<Widget> _overview(Map<String, dynamic> s, AppLocalizations strings) {
   final users = s['users'];
   final active = s['active'];
   return [
@@ -183,7 +184,7 @@ List<Widget> _overview(Map<String, dynamic> s) {
       _Metric('Awaiting verification', users['unverified']),
       _Metric('Suspended', users['suspended']),
     ]),
-    if (s['apps'] is Map) SettingsSection('Apps', _apps((s['apps'] as Map).cast<String, dynamic>())),
+    if (s['apps'] is Map) SettingsSection('Apps', _apps((s['apps'] as Map).cast<String, dynamic>(), strings)),
     SettingsSection('Sign-ups', [
       _Metric('Today (UTC)', users['today']),
       _Metric('Last 7 days', users['week']),
@@ -191,6 +192,11 @@ List<Widget> _overview(Map<String, dynamic> s) {
       if ((s['signupsPerDay'] as List).isNotEmpty)
         _SignupChart([for (final d in s['signupsPerDay'] as List) (d['day'] as String, (d['count'] as num).toInt())]),
     ]),
+    if (s['signupsTodayByPlatform'] case final Map counts)
+      SettingsSection(strings.signupsByApp, [
+        for (final entry in _appNames(strings).entries) _Metric(entry.value, counts[entry.key] ?? 0),
+        if (counts['unknown'] != 0 && counts['unknown'] != null) _Metric(strings.signupsUnknown, counts['unknown']),
+      ]),
     SettingsSection('Messages and conversations', [
       _Metric('Messages today (UTC)', s['messages']['today']),
       _Metric('All messages', s['messages']['total']),
@@ -302,9 +308,12 @@ Widget _usage(String label, num used, num total, int threshold, {String? detail}
   );
 }
 
+Map<String, String> _appNames(AppLocalizations strings) =>
+    {'windows': 'Windows', 'android': 'Android', 'ios': 'iPhone / iPad', 'browser': strings.signupsBrowser};
+
 /// How many people use each app (ever, and in the last 30 days), and where the Windows and Android copies came from.
-List<Widget> _apps(Map<String, dynamic> apps) {
-  const names = {'windows': 'Windows', 'android': 'Android', 'ios': 'iPhone / iPad', 'browser': 'Browser'};
+List<Widget> _apps(Map<String, dynamic> apps, AppLocalizations strings) {
+  final names = _appNames(strings);
   const sources = {
     'windows': {'microsoft': 'Microsoft Store', 'none': 'Installer (.exe)'},
     'android': {'google': 'Google Play', 'none': 'APK from the site'},

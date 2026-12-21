@@ -55,6 +55,7 @@ class _AuthScreenState extends State<AuthScreen> {
 
   bool agreed = false;
   _AuthText? error;
+  bool _offerBrowser = false;
   _AuthText? notice;
   final login = TextEditingController();
   final email = TextEditingController();
@@ -101,7 +102,7 @@ class _AuthScreenState extends State<AuthScreen> {
     try {
       await state.joinAsGuest(name);
     } on ApiException catch (e) {
-      if (mounted) _showError(_serverText(e.message));
+      if (mounted) _apiError(e);
     } catch (_) {
       if (mounted) _showError((strings) => strings.authError);
     } finally {
@@ -156,8 +157,33 @@ class _AuthScreenState extends State<AuthScreen> {
     if (next == _Step.verify || next == _Step.reset) _codeFocus.requestFocus();
   }
 
-  void _showError(_AuthText message) {
-    setState(() => error = message);
+  void _apiError(ApiException e) {
+    final issue = e.issue;
+    if (issue == null) return _showError(_serverText(e.message));
+    _showError((s) => switch (issue) {
+      ConnectionIssue.timeout => s.authTimeout,
+      ConnectionIssue.dns => s.authDns,
+      ConnectionIssue.tls => s.authTls,
+      ConnectionIssue.unexpected => s.authUnexpected,
+      ConnectionIssue.offline => s.authOffline,
+      ConnectionIssue.switched => s.authSwitched,
+    }, offerBrowser: true);
+  }
+
+  Future<void> _openBrowser(Uri address) async {
+    try {
+      if (await launchUrl(address, mode: LaunchMode.externalApplication)) return;
+    } catch (_) {
+      // A device without a default browser can still show the address.
+    }
+    if (mounted) _showError((s) => s.webAppError(address.toString()));
+  }
+
+  void _showError(_AuthText message, {bool offerBrowser = false}) {
+    setState(() {
+      error = message;
+      _offerBrowser = offerBrowser;
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final target = _errorKey.currentContext;
       if (target != null) Scrollable.ensureVisible(target, alignment: .5);
@@ -238,7 +264,7 @@ class _AuthScreenState extends State<AuthScreen> {
         });
         _factorFocus.requestFocus();
       } else {
-        _showError(_serverText(e.message));
+        _apiError(e);
       }
     } catch (_) {
       // No answer from the server, or one that couldn't be read.
@@ -458,6 +484,13 @@ class _AuthScreenState extends State<AuthScreen> {
                       if (error != null) ...[
                         const SizedBox(height: 12),
                         Semantics(key: _errorKey, liveRegion: true, child: Text(error!(strings), style: const TextStyle(color: danger))),
+                        if (_offerBrowser && state.canChangeServer &&
+                            (state.server == 'https://destinovacall.com' || state.server == 'https://test.destinovacall.com'))
+                          TextButton.icon(
+                            onPressed: () => _openBrowser(state.api.page('/app')),
+                            icon: const Icon(Icons.open_in_new, size: 16),
+                            label: Text(strings.openWebApp),
+                          ),
                       ],
                       const SizedBox(height: 20),
                       FilledButton(

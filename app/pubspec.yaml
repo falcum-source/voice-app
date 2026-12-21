@@ -41,6 +41,9 @@ dependencies:
   flutter_webrtc: ^1.7.0 # the voice engine under LiveKit (for each person's volume in the apps)
   flutter_foreground_task: ^11.0.3
   http: ^1.6.0
+  win_http: ^0.2.3
+  cupertino_http: ^3.3.0
+  cronet_http: ^1.10.3
   shared_preferences: ^2.5.6
   flutter_secure_storage: ^11.2.0
   permission_handler: ^13.0.2

@@ -47,7 +47,7 @@ class RoomSoundsController extends ChangeNotifier {
   Future<void> _listen(String roomId, int mine) async {
     var failures = 0;
     while (_following == mine) {
-      final client = _client = http.Client();
+      final client = _client = api.newClient();
       try {
         final next = await api.roomSounds(roomId, mark: _mark, client: client);
         if (_following != mine) return;

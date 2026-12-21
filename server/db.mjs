@@ -578,6 +578,10 @@ export function openDatabase(dataDir) {
     } catch (error) { db.exec('ROLLBACK'); throw error; }
   }
   db.exec('CREATE INDEX IF NOT EXISTS blocked_by_report ON blocked_pictures(report_id)');
+  // The client that finished registration. Last-used apps can change and cannot reconstruct old sign-ups.
+  if (!db.prepare('PRAGMA table_info(users)').all().some(c => c.name === 'signup_platform')) {
+    db.exec('ALTER TABLE users ADD COLUMN signup_platform TEXT');
+  }
   // When someone accepted the terms of use and privacy policy (null: before they were asked, or an older app).
   for (const table of ['users', 'pending_signups']) {
     if (!db.prepare(`PRAGMA table_info(${table})`).all().some(column => column.name === 'terms_at')) {

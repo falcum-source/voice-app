@@ -97,6 +97,7 @@ void main() {
         'servers': 3,
         'groupChats': 6,
         'dms': 12,
+        'signupsTodayByPlatform': {'windows': 0, 'android': 0, 'ios': 0, 'browser': 1, 'unknown': 0},
         'signupsPerDay': [
           {'day': '2026-12-01', 'count': 1},
         ],
@@ -157,6 +158,9 @@ void main() {
       await tester.tap(find.text('Overview'));
       await tester.pumpAndSettle();
       expect(find.text('Registered'), findsOneWidget);
+      expect(find.text('Sign-ups today by app (UTC)'), findsOneWidget);
+      expect(find.text('Browser'), findsOneWidget);
+      expect(find.text('App unknown'), findsNothing);
       expect(find.text('Microsoft Store'), findsOneWidget);
       expect(find.text('3 · 2 last 30 days'), findsOneWidget);
       expect(find.text('Google Play'), findsOneWidget);

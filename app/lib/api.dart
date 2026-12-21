@@ -17,8 +17,9 @@ import 'message_outbox.dart';
 import 'perf_context.dart';
 import 'picture_cache.dart';
 import 'pictures.dart';
-import 'video_poster.dart';
+import 'system_client_stub.dart' if (dart.library.io) 'system_client_io.dart';
 import 'upload_session.dart';
+import 'video_poster.dart';
 
 /// A custom server can include a port and a base path. Plain host names
 /// default to HTTPS. Never store credentials or an invite's query string.
@@ -39,14 +40,32 @@ String? serverAddress(String value) {
   return uri.toString().replaceAll(RegExp(r'/+$'), '');
 }
 
+enum ConnectionIssue { timeout, dns, tls, offline, switched, unexpected }
+
+ConnectionIssue _connectionIssue(Object error) {
+  if (error is TimeoutException) return ConnectionIssue.timeout;
+  // Some clients wrap platform errors in ClientException. Never display raw exceptions or URLs.
+  final detail = error.toString().toLowerCase();
+  if (detail.contains('certificate') || detail.contains('handshakeexception') || detail.contains('err_cert_')) {
+    return ConnectionIssue.tls;
+  }
+  if (detail.contains('host lookup') || detail.contains('resolve host') || detail.contains('name_not_resolved')) {
+    return ConnectionIssue.dns;
+  }
+  if (detail.contains('timed out')) return ConnectionIssue.timeout;
+  return ConnectionIssue.offline;
+}
+
 class ApiException implements Exception {
-  ApiException(this.status, this.message, {this.appeal, this.connectionFailed = false});
-  ApiException.unreachable() : this(0, 'Can’t reach the server. Check your connection.', connectionFailed: true);
+  ApiException(this.status, this.message, {this.appeal, this.connectionFailed = false, this.issue});
+  ApiException.unreachable([ConnectionIssue issue = ConnectionIssue.offline])
+      : this(0, 'Can’t reach the server. Check your connection.', connectionFailed: true, issue: issue);
   ApiException.unexpectedResponse()
-      : this(0, 'Unexpected server response. Check your Wi-Fi sign-in and server address.', connectionFailed: true);
+      : this(0, 'Unexpected server response. Check your Wi-Fi sign-in and server address.', connectionFailed: true, issue: ConnectionIssue.unexpected);
 
   /// Local validation and encryption errors can also have status zero.
   final bool connectionFailed;
+  final ConnectionIssue? issue;
   final int status;
   final String message;
 
@@ -2563,8 +2582,10 @@ class _GroupPage {
 typedef DmInbox = (List<DmChat>, List<DmChat>, String, List<DmChat>, List<Story>);
 
 class Api {
-  Api(this.baseUrl, {this._token, this.device = '', SharedPreferences? prefs})
-      : e2ee = E2ee(prefs), _outbox = MessageOutbox(prefs) {
+  Api(String baseUrl, {this._token, this.device = '', SharedPreferences? prefs, http.Client Function()? alternateClient})
+      : _baseUrl = baseUrl,
+        _systemClient = alternateClient ?? systemClient,
+        e2ee = E2ee(prefs), _outbox = MessageOutbox(prefs) {
     e2ee.send = _send;
   }
 
@@ -2579,7 +2600,16 @@ class Api {
   late final _activityRun = math.Random().nextInt(0x7fffffff).toRadixString(36);
 
   /// The server address. In the browser version it's the site the page came from.
-  String baseUrl;
+  String _baseUrl;
+  String get baseUrl => _baseUrl;
+  set baseUrl(String value) {
+    if (value == _baseUrl) return;
+    refreshConnection();
+    _checkingGuests = null;
+    _systemServer = null;
+    _baseUrl = value;
+  }
+
   String? _token;
   String? get token => _token;
   set token(String? value) {
@@ -2642,6 +2672,7 @@ class Api {
     }
 
     final request = http.Request(method, uri)
+      ..followRedirects = kIsWeb
       ..headers['content-type'] = 'application/json'
       // Tells the server this app can open encrypted messages (older apps get a note to update instead).
       ..headers['x-e2ee'] = '1'
@@ -2671,7 +2702,7 @@ class Api {
     // Reading (the polls every few seconds, opening a chat) goes over a connection kept from the last request when
     // that was moments ago: a connection of its own for each meant a new handshake with the server every time.
     final kept = client == null && method == 'GET' ? _keptConnection() : null;
-    final own = client == null && kept == null ? http.Client() : null;
+    final own = client == null && kept == null ? newClient() : null;
     final took = Stopwatch()..start();
     try {
       final sending = (client ?? kept?.client ?? own!).send(request);
@@ -2686,10 +2717,10 @@ class Api {
         if (e is! TimeoutException && kept.usedBefore) {
           current();
           return _request(method, path, read, body: body, timeout: timeout,
-              client: http.Client(), etag: etag, closeGiven: true);
+              client: newClient(), etag: etag, closeGiven: true);
         }
       }
-      throw ApiException.unreachable();
+      throw ApiException.unreachable(_connectionIssue(e));
     } finally {
       own?.close();
       if (closeGiven) client?.close();
@@ -2697,6 +2728,7 @@ class Api {
     }
     current();
     final status = response.statusCode;
+    if (status >= 300 && status < 400 && status != 304) throw ApiException.unexpectedResponse();
     if (status >= 400) {
       Map<String, dynamic>? json;
       try {
@@ -2774,7 +2806,7 @@ class Api {
       kept.retire();
       kept = null;
     }
-    kept ??= _kept = _KeptConnection();
+    kept ??= _kept = _KeptConnection(newClient());
     kept.use(now);
     return kept;
   }
@@ -2799,7 +2831,7 @@ class Api {
   /// Whether pictures and uploads go in pieces on this network.
   Future<bool> get _inPieces => kIsWeb ? Future.value(false) : _cutNetworks[_base] ??= _probe(_base);
 
-  static Future<bool> _probe(String base) async {
+  Future<bool> _probe(String base) async {
     final network = _network;
     final uri = Uri.parse('$base/api/probe');
     try {
@@ -2824,7 +2856,7 @@ class Api {
   }
 
   /// One request over a connection of its own (closed afterwards), tried a few times.
-  static Future<http.Response> _fresh(
+  Future<http.Response> _fresh(
     String method,
     Uri uri,
     Map<String, String> headers,
@@ -2835,9 +2867,11 @@ class Api {
   }) async {
     for (var attempt = 1; ; attempt++) {
       check?.call();
-      final client = http.Client();
+      final client = newClient();
       try {
-        final request = http.Request(method, uri)..headers.addAll(headers);
+        final request = http.Request(method, uri)
+          ..followRedirects = kIsWeb
+          ..headers.addAll(headers);
         if (body != null) request.bodyBytes = body;
         return await (() async => http.Response.fromStream(await client.send(request)))().timeout(timeout);
       } catch (_) {
@@ -2892,14 +2926,18 @@ class Api {
       if (method == 'GET') return _downInPieces(uri, headers, check);
       return _fresh(method, uri, headers, body, timeout: timeout, tries: 1);
     }
-    final request = http.Request(method, uri)..headers.addAll(headers);
+    final request = http.Request(method, uri)
+      ..followRedirects = kIsWeb
+      ..headers.addAll(headers);
     if (body != null) request.bodyBytes = body;
     return _pictureClient.send(request).then(http.Response.fromStream).timeout(timeout);
   }
 
   /// One client kept for pictures and uploads, so they reuse their connections to the server: a new connection for
   /// each picture (a full secure handshake each time) made a screen of profile pictures slow to fill, mostly on phones.
-  static final _pictureClient = http.Client();
+  static final _regularPictures = http.Client();
+  late final _systemPictures = _systemClient!();
+  http.Client get _pictureClient => _useSystem ? _systemPictures : _regularPictures;
 
   Future<http.Response> _downInPieces(Uri uri, Map<String, String> headers, void Function() check) async {
     final first = await _fresh('GET', uri, {...headers, 'range': 'bytes=0-${_piece - 1}'}, null, check: check);
@@ -2963,6 +3001,7 @@ class Api {
       request: (verb, target, metadata, data) {
         if (cut) return _fresh(verb, target, metadata, data, tries: 1);
         final request = http.Request(verb, target)
+          ..followRedirects = kIsWeb
           ..headers.addAll(metadata)
           ..bodyBytes = data;
         return _pictureClient.send(request).then(http.Response.fromStream).timeout(const Duration(seconds: 60));
@@ -3281,10 +3320,92 @@ class Api {
   Future<Uint8List?> activityIcon(String userId, String iconId) =>
       _bytes('GET', '/api/users/$userId/activity-icon?v=$iconId');
 
+  // Only switch after the other client has reached the same HTTPS server, with no account information.
+  // Never replay a POST. The server may have sent a code or created the account before the connection broke.
+  final http.Client Function()? _systemClient;
+  String? _systemServer;
+  bool get _useSystem => _systemServer == baseUrl;
+  Future<bool>? _checkingGuests;
+
+  http.Client newClient() {
+    if (_useSystem) {
+      try {
+        return _systemClient!();
+      } catch (_) {
+        // No request has been sent yet. A native service can become unavailable between requests.
+        _systemServer = null;
+      }
+    }
+    return http.Client();
+  }
+
+  Future<Map<String, dynamic>?> _checkOtherClient(String server, String? session) async {
+    final factory = _systemClient;
+    final uri = page('/api/health');
+    if (factory == null || uri.scheme != 'https' || uri.userInfo.isNotEmpty) return null;
+    final wasSystem = _useSystem;
+    final network = _network;
+    http.Client? client;
+    try {
+      client = wasSystem ? http.Client() : factory();
+      final request = http.Request('GET', uri)..followRedirects = false;
+      final response = await client.send(request).then(http.Response.fromStream).timeout(const Duration(seconds: 5));
+      if (response.statusCode != 200) return null;
+      final health = jsonDecode(response.body);
+      if (health is! Map<String, dynamic> || health['ok'] != true || health['guests'] is! bool) return null;
+      if (server != baseUrl || session != token || network != _network || wasSystem != _useSystem) return null;
+      _systemServer = wasSystem ? null : server;
+      networkChanged();
+      return health;
+    } catch (_) {
+      // System services (e.g. Google Play services) may be unavailable. Keep the original error.
+      return null;
+    } finally {
+      client?.close();
+    }
+  }
+
+  Future<Map<String, dynamic>> _account(
+    String method,
+    String path, [
+    Map<String, dynamic>? body,
+    Duration timeout = const Duration(seconds: 15),
+  ]) async {
+    final server = baseUrl, session = token;
+    void current() {
+      _checkSession(session);
+      if (baseUrl != server) throw ApiException(0, 'Your server has changed. Please try again.');
+    }
+
+    // The sign-in screen is already checking /health. Let it select a working connection before
+    // sending credentials, even when the form was submitted immediately by autofill.
+    final checking = _checkingGuests;
+    if (method == 'POST' && checking != null && _systemClient != null) {
+      try {
+        await checking;
+      } on ApiException {
+        // A failed health check alone must not block a real sign-in.
+      }
+      current();
+    }
+    try {
+      return await _send(method, path, body, timeout);
+    } on ApiException catch (error) {
+      if (!error.connectionFailed || _systemClient == null) rethrow;
+      current();
+      final health = await _checkOtherClient(server, session);
+      current();
+      if (health == null) rethrow;
+      if (path == '/api/health') return health;
+      if (method == 'GET') return _send(method, path, body, timeout);
+      throw ApiException.unreachable(ConnectionIssue.switched);
+    }
+  }
+
   /// Starts a sign-up. Returns the account straight away when the server has no email set up; otherwise null,
   /// and the emailed code goes to [verifySignUp].
   Future<(String, User)?> signUp(String email, String username, String password) async {
-    final json = await _send('POST', '/api/signup', {
+    final json = await _account('POST', '/api/signup', {
       'email': email,
       'username': username,
       'password': password,
@@ -3295,23 +3416,32 @@ class Api {
   }
 
   /// Whether this server lets people join as a guest (the test site), without an email or code.
-  Future<bool> guestsAllowed() async => (await _send('GET', '/api/health'))['guests'] == true;
+  Future<bool> guestsAllowed() {
+    final pending = _checkingGuests;
+    if (pending != null) return pending;
+    final check = _account('GET', '/api/health', null, const Duration(seconds: 5)).then((reply) => reply['guests'] == true);
+    late final Future<bool> result;
+    result = check.whenComplete(() {
+      if (_checkingGuests == result) _checkingGuests = null;
+    });
+    return _checkingGuests = result;
+  }
 
   /// Whether the server answers at all (throws if not).
   Future<void> ping() => _send('GET', '/api/health', null, const Duration(seconds: 5));
 
   /// Makes a guest account with only a name (where [guestsAllowed]).
   Future<(String, User)> joinAsGuest(String username, String password) async =>
-      _session(await _send('POST', '/api/guest', {'username': username, 'password': password}));
+      _session(await _account('POST', '/api/guest', {'username': username, 'password': password}));
 
   Future<(String, User)> verifySignUp(String email, String code) async =>
-      _session(await _send('POST', '/api/signup/verify', {'email': email, 'code': code}));
+      _session(await _account('POST', '/api/signup/verify', {'email': email, 'code': code}));
 
   Future<void> forgotPassword(String email) =>
-      _send('POST', '/api/password/forgot', {'email': email}, const Duration(seconds: 45));
+      _account('POST', '/api/password/forgot', {'email': email}, const Duration(seconds: 45));
 
   Future<(String, User)> resetPassword(String email, String code, String password, {String? factor}) async =>
-      _session(await _send('POST', '/api/password/reset', {'email': email, 'code': code, 'password': password, 'factor': ?factor}));
+      _session(await _account('POST', '/api/password/reset', {'email': email, 'code': code, 'password': password, 'factor': ?factor}));
 
   /// Set when the last sign-in brought back an account that was closed for deletion; read once by [AppState].
   bool deletionCancelled = false;
@@ -3327,7 +3457,7 @@ class Api {
   }
 
   Future<(String, User)> signIn(String login, String password, {String? factor}) async {
-    final json = await _send('POST', '/api/login', {'login': login, 'password': password, 'factor': ?factor});
+    final json = await _account('POST', '/api/login', {'login': login, 'password': password, 'factor': ?factor});
     return _session(json);
   }
 
@@ -3374,7 +3504,7 @@ class Api {
 
   /// Who you are and whether you're an admin, in one request (it also takes in your feature switches and [owner]).
   Future<(User, bool)> meAndAdmin() async {
-    final json = _noteMe(await _send('GET', '/api/me'));
+    final json = _noteMe(await _account('GET', '/api/me'));
     return (User.fromJson(json['user'] as Map<String, dynamic>), json['admin'] == true);
   }
 
@@ -4000,7 +4130,7 @@ class Api {
   Future<void> appeal(String id, String reason) => _send('POST', '/api/appeals/$id', {'reason': reason});
 
   /// Whether you're one of Destinova's admins (who see the moderation queue).
-  Future<bool> isAdmin() async => _noteMe(await _send('GET', '/api/me'))['admin'] == true;
+  Future<bool> isAdmin() async => _noteMe(await _account('GET', '/api/me'))['admin'] == true;
 
   /// The admins' moderation queue: open reports, or with [all] the handled ones too.
   Future<List<Map<String, dynamic>>> moderationQueue({bool all = false}) async => [
@@ -4582,6 +4712,7 @@ class Api {
     if (kIsWeb || await _inPieces) return null;
     try {
       final request = http.Request('GET', Uri.parse('$_base/api/pictures/$id'))
+        ..followRedirects = false
         ..headers.addAll({if (token != null) 'authorization': 'Bearer $token', 'range': 'bytes=0-0', 'x-e2ee': '1'});
       const timeout = Duration(seconds: 15);
       final response = await _pictureClient.send(request).timeout(timeout);
@@ -5684,7 +5815,8 @@ class Gif {
 /// A connection several requests share (see Api._keptConnection). Closed once it's retired and the last request on it
 /// has ended: closing it earlier would cut the others off.
 class _KeptConnection {
-  final http.Client client = http.Client();
+  _KeptConnection(this.client);
+  final http.Client client;
   DateTime lastUsed = DateTime.now();
   int _users = 0;
   int _uses = 0;

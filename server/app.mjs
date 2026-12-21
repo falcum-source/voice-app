@@ -254,7 +254,7 @@ export function createApp({ db, liveKit, comOwnerTagHash = null, securityKey = r
     setStatus: db.prepare('UPDATE users SET status = ? WHERE id = ?'),
     setCustomStatus: db.prepare('UPDATE users SET custom_status = ?, custom_status_emoji = ?, custom_status_until = ? WHERE id = ?'),
     userByLogin: db.prepare('SELECT * FROM users WHERE email = ? OR username = ?'),
-    insertUser: db.prepare('INSERT INTO users (id, email, username, password, created_at, terms_at) VALUES (?, ?, ?, ?, ?, ?)'),
+    insertUser: db.prepare('INSERT INTO users (id, email, username, password, created_at, terms_at, signup_platform) VALUES (?, ?, ?, ?, ?, ?, ?)'),
     deleteUser: db.prepare('DELETE FROM users WHERE id = ?'),
     // A deleted account's messages and pictures stay in the chats, as from "Deleted user" (see db.mjs).
     keepMessages: db.prepare("UPDATE messages SET user_id = 'deleted' WHERE user_id = ?"),
@@ -1914,7 +1914,7 @@ export function createApp({ db, liveKit, comOwnerTagHash = null, securityKey = r
       // Checked again: the same email may have signed up while the password was being hashed (a double tap).
       if (q.userByEmail.get(email)) fail(409, 'That email was just taken.');
       const id = randomUUID();
-      q.insertUser.run(id, email, newHandle(username), hashed, now(), termsAt);
+      q.insertUser.run(id, email, newHandle(username), hashed, now(), termsAt, platformOf(req));
       joinEveryoneServer(id, { welcome: true });
       return { token: startSession(id), user: publicUser(q.userById.get(id)) };
     }
@@ -1958,7 +1958,7 @@ export function createApp({ db, liveKit, comOwnerTagHash = null, securityKey = r
     if (q.userByEmail.get(email)) fail(409, 'That email was just taken.');
     const id = randomUUID();
     transaction(() => {
-      q.insertUser.run(id, email, newHandle(shownName(pending.username)), pending.password, now(), pending.terms_at);
+      q.insertUser.run(id, email, newHandle(shownName(pending.username)), pending.password, now(), pending.terms_at, platformOf(req));
       q.dropPending.run(email, now());
     });
     signupFrom.delete(email);
@@ -2062,7 +2062,7 @@ export function createApp({ db, liveKit, comOwnerTagHash = null, securityKey = r
     const [name, tag] = [shownName(username), /#(\d{4})$/.exec(username)?.[1] ?? null];
     if (!/^[A-Za-z0-9_.]{2,24}$/.test(name)) return null;
     const id = randomUUID();
-    q.insertUser.run(id, email.toLowerCase(), newHandle(name, tag), hashed, now(), now());
+    q.insertUser.run(id, email.toLowerCase(), newHandle(name, tag), hashed, now(), now(), null);
     return q.userByLogin.get(email.toLowerCase(), email.toLowerCase());
   }
 
@@ -2165,7 +2165,7 @@ export function createApp({ db, liveKit, comOwnerTagHash = null, securityKey = r
     const username = validName(req.body.username);
     const password = validPassword(req.body.password);
     const id = randomUUID();
-    q.insertUser.run(id, `guest-${id}@guest.test`, newHandle(username), await hashPassword(password), now(), now());
+    q.insertUser.run(id, `guest-${id}@guest.test`, newHandle(username), await hashPassword(password), now(), now(), platformOf(req));
     joinEveryoneServer(id, { welcome: true });
     return { token: startSession(id), user: publicUser(q.userById.get(id)) };
   }));
@@ -6279,6 +6279,10 @@ export function createApp({ db, liveKit, comOwnerTagHash = null, securityKey = r
         unverified: c('SELECT COUNT(*) AS n FROM pending_signups'),
         suspended: c('SELECT COUNT(*) AS n FROM users WHERE suspended_until > ?', now()),
       },
+      // Count the app that completed each registration once, even if the person later changes devices.
+      signupsTodayByPlatform: Object.fromEntries(PLATFORMS.map(([p]) => [p, 0]).concat([['unknown', 0]],
+        db.prepare(`SELECT COALESCE(signup_platform, 'unknown') AS platform, COUNT(*) AS n FROM users
+          WHERE created_at >= ? GROUP BY signup_platform`).all(today).map(r => [r.platform, r.n]))),
       // How many people have used each app (since this was first counted).
       platforms: Object.fromEntries(PLATFORMS.map(([p]) => [p, 0]).concat(pq.counts.all().map(r => [r.platform, r.n]))),
       // The same per app, with who used it in the last 30 days and where each copy came from (store: 'microsoft',
@@ -6666,7 +6670,7 @@ export function createApp({ db, liveKit, comOwnerTagHash = null, securityKey = r
     if (!account.password || q.userByName.get(account.username)) continue;
     // It keeps its plain name (no #tag), so the name given to the store's reviewers always signs in.
     const id = randomUUID();
-    q.insertUser.run(id, account.email, account.username, account.password, now(), now());
+    q.insertUser.run(id, account.email, account.username, account.password, now(), now(), null);
     joinEveryoneServer(id);
   }
 

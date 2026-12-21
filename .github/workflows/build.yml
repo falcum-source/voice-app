@@ -689,6 +689,9 @@ jobs:
         run: if (-not (Get-Command unzip -ErrorAction SilentlyContinue)) { choco install unzip -y --no-progress }
       - uses: subosito/flutter-action@v2
         with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true }
+      - name: Check account connections with Dart and WinHTTP
+        if: hashFiles('app/test/account_client_io_test.dart') != ''
+        run: flutter test test/account_client_io_test.dart test/account_connection_test.dart
       # The test app is named "Destinova Test", which also gives it its own settings folder (and sign-in), and has a
       # purple icon, so it's easy to tell apart in the taskbar.
       - name: Make it the test app

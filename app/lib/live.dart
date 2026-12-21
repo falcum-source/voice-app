@@ -120,7 +120,7 @@ class LiveWatch {
           if (entry.value.mark != null) entry.key: entry.value.mark!,
       };
       if (want.isEmpty) return; // Failed fetches have their own retry timers.
-      final client = _client = http.Client();
+      final client = _client = api.newClient();
       try {
         final marks = await api.live(want, client);
         if (run != _run) return;

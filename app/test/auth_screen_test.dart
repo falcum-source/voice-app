@@ -29,7 +29,7 @@ class _State extends Fake implements AppState {
   @override
   final _Api api = _Api();
   @override
-  bool get canChangeServer => false;
+  bool get canChangeServer => api.baseUrl == 'https://destinovacall.com';
   @override
   String get server => api.baseUrl;
   @override
@@ -54,11 +54,13 @@ class _State extends Fake implements AppState {
   }
 
   final signs = <(String, String, String?)>[];
+  ApiException? failure;
   bool requireFactor = false;
 
   @override
   Future<void> signIn(String login, String password, {String? factor}) async {
     signs.add((login, password, factor));
+    if (failure case final problem?) throw problem;
     if (requireFactor && factor == null) throw ApiException(428, 'Enter your authenticator code.');
   }
 
@@ -105,6 +107,23 @@ Future<void> _tap(WidgetTester tester, String label) async {
 Finder _field(String label) => find.byWidgetPredicate((w) => w is TextField && w.decoration?.labelText == label);
 
 void main() {
+  testWidgets('a native connection problem offers the browser, a credential refusal does not', (tester) async {
+    final state = await _show(tester, size: const Size(320, 620));
+    state.api.baseUrl = 'https://destinovacall.com';
+    state.failure = ApiException.unreachable(ConnectionIssue.tls);
+    await tester.enterText(_field('Email or name#number'), 'me@example.com');
+    await tester.enterText(_field('Password'), 'secret password');
+    await _tap(tester, 'Sign in');
+    await tester.pumpAndSettle();
+    expect(find.textContaining('secure connection'), findsOneWidget);
+    expect(find.text('Open in browser'), findsOneWidget);
+    state.failure = ApiException(401, 'Wrong email/username or password.');
+    await _tap(tester, 'Sign in');
+    await tester.pumpAndSettle();
+    expect(find.text('Open in browser'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('only accounts with 2FA are asked for a second factor on sign-in', (tester) async {
     final state = await _show(tester, size: const Size(350, 600));
     await tester.enterText(_field('Email or name#number'), 'me@example.com');
