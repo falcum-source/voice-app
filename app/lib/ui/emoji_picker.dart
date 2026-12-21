@@ -99,7 +99,9 @@ class Glass extends StatelessWidget {
     return DecoratedBox(
       decoration: BoxDecoration(
         borderRadius: shape,
-        boxShadow: const [BoxShadow(color: Color(0x66000000), blurRadius: 24, offset: Offset(0, 8))],
+        boxShadow: blur
+            ? const [BoxShadow(color: Color(0x66000000), blurRadius: 24, offset: Offset(0, 8))]
+            : const [BoxShadow(color: Color(0x66000000), blurRadius: 8, offset: Offset(0, 3))],
       ),
       child: ClipRRect(
         borderRadius: shape,
@@ -464,6 +466,7 @@ class _EmojiPickerState extends State<_EmojiPicker> {
           height: screen.height < 560 ? screen.height - 48 : 480,
           child: Glass(
             radius: 20,
+            blur: defaultTargetPlatform != TargetPlatform.android,
             // Nearly solid: the chat behind mustn't show through the emojis.
             child: DecoratedBox(
               decoration: BoxDecoration(color: const Color(0xE6111216), borderRadius: BorderRadius.circular(20)),

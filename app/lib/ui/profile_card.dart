@@ -61,15 +61,26 @@ Future<void> showProfile(
   Rect? above,
 }) async {
   final wide = MediaQuery.sizeOf(context).width >= 820;
+  final android = defaultTargetPlatform == TargetPlatform.android;
   // Begin before the route transition, including when opened from a menu.
   state.profileCards.prepare(person.id, server?.id);
-  final card = _ProfileCard(
+  final profile = _ProfileCard(
     state: state,
     person: person,
     server: server,
     groupChat: groupChat,
-    animateSize: !MediaQuery.disableAnimationsOf(context),
+    // Resizing the painted frame recalculates the entire rim and scene
+    // at each intermediate height while profile details are arriving.
+    animateSize: !android && !MediaQuery.disableAnimationsOf(context),
   );
+  final card = android
+      ? Builder(
+          builder: (context) => AnimateAfterTransition(
+            animation: ModalRoute.of(context)!.animation!,
+            child: profile,
+          ),
+        )
+      : profile;
   final next = wide && above != null
       ? await _showAbove<_After>(context, above, card)
       : wide
@@ -99,7 +110,7 @@ Future<void> showProfile(
           // The card paints its own box and frame, so the whole of it moves when it's pulled down.
           backgroundColor: Colors.transparent,
           constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * .85),
-          builder: (context) => _PullToClose(child: card),
+          builder: (context) => _PullToClose(child: android ? RepaintBoundary(child: card) : card),
         );
   if (!context.mounted || next == null) return;
   try {
@@ -254,7 +265,9 @@ class _PullToCloseState extends State<_PullToClose> with SingleTickerProviderSta
     onNotification: _scrolled,
     child: Transform.translate(
       offset: Offset(0, pulled),
-      child: widget.child,
+      child: defaultTargetPlatform == TargetPlatform.android
+          ? TickerMode(enabled: pulled == 0, child: widget.child)
+          : widget.child,
     ),
   );
 }

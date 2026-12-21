@@ -2759,27 +2759,35 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         : [...extra, ...recent].take(math.max(recent.length, math.min(extra.length, 5))).toList();
     final still = MediaQuery.disableAnimationsOf(context);
     heldId.value = message.id;
-    final picked = await Navigator.of(context).push<Object>(
-      PageRouteBuilder<Object>(
-        opaque: false,
-        barrierDismissible: false,
-        transitionDuration: still ? Duration.zero : const Duration(milliseconds: 240),
-        reverseTransitionDuration: still ? Duration.zero : const Duration(milliseconds: 160),
-        pageBuilder: (context, animation, _) => _HoldLayer(
-          animation: animation,
-          rect: rect,
-          mine: message.mine,
-          reactions: message.deleted ? null : mine,
-          emojis: emojis,
-          actions: actions,
-          sent: reactOnly ? null : 'Sent ${_sentWhen(message.at)}',
-          seen: reactOnly || !message.mine || message.deleted || message.kind != null ? null : _seenInfo(message),
-          bubble: _Bubble(message, chat: chat, lifted: true),
-        ),
+    final route = PageRouteBuilder<Object>(
+      opaque: false,
+      barrierDismissible: false,
+      transitionDuration: still ? Duration.zero : const Duration(milliseconds: 240),
+      reverseTransitionDuration: still ? Duration.zero : const Duration(milliseconds: 160),
+      pageBuilder: (context, animation, _) => _HoldLayer(
+        animation: animation,
+        rect: rect,
+        mine: message.mine,
+        reactions: message.deleted ? null : mine,
+        emojis: emojis,
+        actions: actions,
+        sent: reactOnly ? null : 'Sent ${_sentWhen(message.at)}',
+        seen: reactOnly || !message.mine || message.deleted || message.kind != null ? null : _seenInfo(message),
+        bubble: _Bubble(message, chat: chat, lifted: true),
       ),
     );
+    final picked = await navigator.push(route);
     if (!mounted) return;
-    heldId.value = null;
+    // Restore the original on the frame the lifted copy lands. A pop
+    // returns at the start of the reverse, and route.completed is a frame late.
+    final returning = route.animation;
+    if (defaultTargetPlatform == TargetPlatform.android && returning != null && returning.status == AnimationStatus.reverse) {
+      returning.addStatusListener((status) {
+        if (mounted && status == AnimationStatus.dismissed) heldId.value = null;
+      });
+    } else {
+      heldId.value = null;
+    }
     if (!_stillHere(source)) return;
     try {
       switch (picked) {
@@ -5315,7 +5323,7 @@ class _MessageRowState extends State<_MessageRow> {
 
   final bubbleKey = GlobalKey();
   bool hovering = false;
-  bool pressing = false;
+  final pressing = ValueNotifier(false);
   Timer? squeeze;
 
   // With a mouse, the quick actions float just above the message's outer top corner (like the dashboard), over
@@ -5366,6 +5374,7 @@ class _MessageRowState extends State<_MessageRow> {
     widget.heldId.removeListener(_holdChanged);
     DoubleTapReply.on.removeListener(_doubleTapChanged);
     squeeze?.cancel();
+    pressing.dispose();
     leaving?.cancel();
     if (_shown == this) _shown = null;
     if (identical(widget.rows[widget.message.id], context)) widget.rows.remove(widget.message.id);
@@ -5399,11 +5408,12 @@ class _MessageRowState extends State<_MessageRow> {
   void _press(bool down) {
     squeeze?.cancel();
     if (down) {
+      if (MediaQuery.disableAnimationsOf(context)) return;
       squeeze = Timer(const Duration(milliseconds: 120), () {
-        if (mounted) setState(() => pressing = true);
+        pressing.value = true;
       });
-    } else if (pressing) {
-      setState(() => pressing = false);
+    } else {
+      pressing.value = false;
     }
   }
 
@@ -5447,17 +5457,24 @@ class _MessageRowState extends State<_MessageRow> {
       // Lifting the finger or mouse always ends the squeeze. When a double click wins, the long press is dropped
       // without its cancel callback, so without this the bubble stayed shrunk after replying.
       child: Listener(
+        // Measure outside the squeeze so the lift stays anchored even when
+        // the bubble is still scaled down at the long-press threshold.
+        key: bubbleKey,
         onPointerUp: (_) => _press(false),
         onPointerCancel: (_) => _press(false),
-        child: AnimatedScale(
-          scale: pressing ? .95 : 1,
-          duration: Motion.time(context, 260),
-          curve: Curves.easeOut,
+        child: ValueListenableBuilder(
+          valueListenable: pressing,
+          builder: (context, down, child) => AnimatedScale(
+            scale: down ? .95 : 1,
+            duration: _hidden ? Duration.zero : Motion.time(context, 260),
+            curve: Curves.easeOut,
+            child: child,
+          ),
           child: Opacity(
             opacity: _hidden ? 0 : (m.pending && !widget.showReceipt ? .6 : 1),
             child: ConstrainedBox(
               constraints: BoxConstraints(maxWidth: maxBubble),
-              child: _Bubble(m, chat: widget.chat, key: bubbleKey, onReactions: widget.onReactions, onReact: widget.onReact),
+              child: _Bubble(m, chat: widget.chat, onReactions: widget.onReactions, onReact: widget.onReact),
             ),
           ),
         ),
@@ -5889,7 +5906,7 @@ class _TranslationNote extends StatelessWidget {
 }
 
 class _Bubble extends StatelessWidget {
-  const _Bubble(this.message, {super.key, required this.chat, this.lifted = false, this.onReactions, this.onReact});
+  const _Bubble(this.message, {required this.chat, this.lifted = false, this.onReactions, this.onReact});
   final ChatMessage message;
   final ChannelChat chat;
   final bool lifted;
@@ -5925,6 +5942,16 @@ class _Bubble extends StatelessWidget {
             m.text.contains('@') && (_mentions(m.text, handleName(chat.myName)) || mentionsPlatform()));
     const ink = Colors.white;
     const r = Radius.circular(14);
+    // Keep the moving shadow close to the bubble on high-density phones.
+    final shadow = !lifted
+        ? null
+        : defaultTargetPlatform == TargetPlatform.android
+        ? const [BoxShadow(color: Colors.black54, blurRadius: 8, offset: Offset(0, 3))]
+        : const [BoxShadow(color: Colors.black54, blurRadius: 24, offset: Offset(0, 8))];
+    Widget withShadow(Widget child) => DecoratedBox(
+      decoration: BoxDecoration(borderRadius: const BorderRadius.all(r), boxShadow: shadow),
+      child: child,
+    );
 
     Widget body;
     if (m.deleted) {
@@ -5947,7 +5974,7 @@ class _Bubble extends StatelessWidget {
           color: mine ? _myBubble : _theirBubble,
           borderRadius: const BorderRadius.all(r),
           border: Border.all(color: mine ? _myBorder : _theirBorder),
-          boxShadow: lifted ? const [BoxShadow(color: Colors.black54, blurRadius: 24, offset: Offset(0, 8))] : null,
+          boxShadow: shadow,
         ),
         child: PollCard(m, chat: chat),
       );
@@ -5990,15 +6017,7 @@ class _Bubble extends StatelessWidget {
             ),
         ],
       );
-      if (lifted) {
-        body = DecoratedBox(
-          decoration: const BoxDecoration(
-            borderRadius: BorderRadius.all(r),
-            boxShadow: [BoxShadow(color: Colors.black54, blurRadius: 24, offset: Offset(0, 8))],
-          ),
-          child: body,
-        );
-      }
+      if (lifted) body = withShadow(body);
     } else if (!m.hasPicture && !m.hasFile && !m.hasVoice && m.more.isEmpty && isCrosshairCode(m.text)) {
       // A message that's only a Critical Ops crosshair code shows the crosshair (with the code to copy), no bubble.
       body = Column(
@@ -6014,15 +6033,7 @@ class _Bubble extends StatelessWidget {
             ),
         ],
       );
-      if (lifted) {
-        body = DecoratedBox(
-          decoration: const BoxDecoration(
-            borderRadius: BorderRadius.all(r),
-            boxShadow: [BoxShadow(color: Colors.black54, blurRadius: 24, offset: Offset(0, 8))],
-          ),
-          child: body,
-        );
-      }
+      if (lifted) body = withShadow(body);
     } else if (!m.hasPicture && !m.hasFile && !m.hasVoice && m.more.isEmpty && !m.pending && !m.noEmbeds &&
         isLoneAppLink(m.text, chat.api)) {
       // A message that's only an invite or friend link shows its card alone: no link above it, no bubble around it.
@@ -6040,15 +6051,7 @@ class _Bubble extends StatelessWidget {
             ),
         ],
       );
-      if (lifted) {
-        body = DecoratedBox(
-          decoration: const BoxDecoration(
-            borderRadius: BorderRadius.all(r),
-            boxShadow: [BoxShadow(color: Colors.black54, blurRadius: 24, offset: Offset(0, 8))],
-          ),
-          child: body,
-        );
-      }
+      if (lifted) body = withShadow(body);
     } else if (gif && !m.hasPicture && !m.hasFile && !m.hasVoice && m.more.isEmpty && !m.pending) {
       // A message that's only a GIF's link shows the GIF bare, like a picture, without a bubble: the reply it answers
       // above it. The link (in a bubble) shows only if the GIF can't be loaded.
@@ -6074,15 +6077,7 @@ class _Bubble extends StatelessWidget {
             ),
         ],
       );
-      if (lifted) {
-        body = DecoratedBox(
-          decoration: const BoxDecoration(
-            borderRadius: BorderRadius.all(r),
-            boxShadow: [BoxShadow(color: Colors.black54, blurRadius: 24, offset: Offset(0, 8))],
-          ),
-          child: body,
-        );
-      }
+      if (lifted) body = withShadow(body);
     } else {
       // With a picture, the bubble hugs it (a few pixels around), and the words and the reply get their own padding.
       // A file or voice message sits in the bubble the way a picture does (but always with the bubble around it).
@@ -6102,9 +6097,7 @@ class _Bubble extends StatelessWidget {
               decoration: _bubbleDecoration(
                 mentionsMe: mentionsMe,
                 mine: mine,
-                boxShadow: lifted
-                    ? const [BoxShadow(color: Colors.black54, blurRadius: 24, offset: Offset(0, 8))]
-                    : null,
+                boxShadow: shadow,
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -7007,22 +7000,22 @@ class _HoldLayer extends StatelessWidget {
             left: mine ? left - 1 : left,
             top: bubbleTop,
             width: rect.width + 1,
-            child: AnimatedBuilder(
+            child: MatrixTransition(
               animation: pop,
-              builder: (context, child) {
-                final t = pop.value;
+              alignment: Alignment.topLeft,
+              onTransform: (t) {
                 final lift = 1 + .04 * math.sin(math.pi * t.clamp(0, 1));
-                return Transform.translate(
-                  offset: Offset((rect.left - left) * (1 - t), (rect.top - bubbleTop) * (1 - t)),
-                  child: Transform.scale(
-                    scale: (scale + (1 - scale) * (1 - t)) * lift,
-                    alignment: Alignment.topLeft,
-                    child: child,
-                  ),
-                );
+                final zoom = (scale + (1 - scale) * (1 - t)) * lift;
+                return Matrix4.translationValues((rect.left - left) * (1 - t), (rect.top - bubbleTop) * (1 - t), 0)
+                  ..scaleByDouble(zoom, zoom, 1, 1);
               },
               child: IgnorePointer(
-                child: Align(alignment: mine ? Alignment.topRight : Alignment.topLeft, child: bubble),
+                child: Align(
+                  alignment: mine ? Alignment.topRight : Alignment.topLeft,
+                  child: android
+                      ? AnimateAfterTransition(animation: animation, child: RepaintBoundary(child: bubble))
+                      : bubble,
+                ),
               ),
             ),
           ),
@@ -7048,9 +7041,12 @@ class _HoldLayer extends StatelessWidget {
                             _ReactionChoice(
                               emoji: i < emojis.length ? emojis[i] : null,
                               picked: i < emojis.length && reactions!.contains(emojis[i]),
-                              animation: Tween<double>(begin: .65, end: 1).animate(animation.drive(
-                                CurveTween(curve: Interval(math.min(.06 + i * .04, .36), 1, curve: _spring)),
-                              )),
+                              // Android moves the whole bar as one layer. Picking an emoji still bounces it.
+                              animation: android
+                                  ? kAlwaysCompleteAnimation
+                                  : Tween<double>(begin: .65, end: 1).animate(animation.drive(
+                                      CurveTween(curve: Interval(math.min(.06 + i * .04, .36), 1, curve: _spring)),
+                                    )),
                             ),
                         ],
                       ),

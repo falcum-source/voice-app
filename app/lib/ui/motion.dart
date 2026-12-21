@@ -6,6 +6,16 @@ import 'package:material_ui/material_ui.dart';
 /// reverse from its current position. CurveTween needs no status listener.
 const surfaceCurve = Cubic(.2, .7, .25, 1);
 
+/// Let the route move a stable child before starting its GIFs and effects.
+/// Only rebuild the gate when the transition starts or finishes.
+class AnimateAfterTransition extends StatusTransitionWidget {
+  const AnimateAfterTransition({super.key, required super.animation, required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => TickerMode(enabled: animation.isCompleted, child: child);
+}
+
 AnimationStyle popupMotion(BuildContext context) => MediaQuery.disableAnimationsOf(context)
     ? AnimationStyle.noAnimation
     : const AnimationStyle(

@@ -13,6 +13,7 @@ import 'dart:async';
 import 'dart:math';
 import 'dart:ui' show ImageFilter, Picture, PictureRecorder;
 
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/rendering.dart' show BoxConstraints, PaintingContext, PipelineOwner, RenderBox;
 import 'package:material_ui/material_ui.dart';
 
@@ -1233,7 +1234,7 @@ class StyledCard extends StatefulWidget {
 }
 
 class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateMixin {
-  // One display-synchronised clock for all visible cards.
+  // One clock for all visible cards, paced independently of gestures on Android.
   static final _turn = SlowClock(const Duration(seconds: 6), effect: true, displaySync: true);
 
   /// Whether any of the card is inside the list it's in (always true outside one). A card scrolled out of sight
@@ -1380,11 +1381,15 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
     // Only where the card is see-through: behind solid colours the blur can't be seen, and a moving card would have
     // it worked out again for every frame.
     final solid = colors == null ? panelColor.a >= 1 : colors.every((c) => c.a >= 1);
+    // Keep text under a translucent card unreadable without re-blurring
+    // the whole chat on every Android sheet or decoration frame.
     final body = ClipRRect(
       borderRadius: BorderRadius.circular(widget.radius),
-      child: widget.blur && !solid
-          ? BackdropFilter(filter: ImageFilter.blur(sigmaX: 30, sigmaY: 30), child: box)
-          : box,
+      child: !widget.blur || solid
+          ? box
+          : defaultTargetPlatform == TargetPlatform.android
+          ? ColoredBox(color: panelColor.withValues(alpha: 1), child: box)
+          : BackdropFilter(filter: ImageFilter.blur(sigmaX: 30, sigmaY: 30), child: box),
     );
     final frame = style.frame;
     if (frame == null && (decor == CardDecor.none || (behind && !decor.front))) return body;
@@ -1612,9 +1617,7 @@ class _CardEffectOverState extends State<CardEffectOver> with SingleTickerProvid
         decor: scope.decor,
         area: scope.area,
         radius: scope.radius,
-        clock: scope.moving && TickerMode.valuesOf(context).enabled && !MediaQuery.disableAnimationsOf(context)
-            ? _StyledCardState._turn
-            : null,
+        clock: scope.moving ? whileShown(context, _StyledCardState._turn) : null,
         // Scrolling inside the card moves the banner over the effect: drawn again then too. Not for the list the
         // whole card is in (that redrew the effect on every scroll step for nothing).
         scroll: scroll == scope.outerScroll ? null : scroll,
@@ -1643,7 +1646,7 @@ class _EffectOver extends LeafRenderObjectWidget {
   final _Effect decor;
   final _EffectArea area;
   final double radius;
-  final SlowClock? clock;
+  final Listenable? clock;
   final Listenable? scroll;
 
   @override
@@ -1684,8 +1687,8 @@ class _RenderEffectOver extends RenderBox {
     markNeedsPaint();
   }
 
-  SlowClock? _clock;
-  set clock(SlowClock? value) {
+  Listenable? _clock;
+  set clock(Listenable? value) {
     if (value == _clock) return;
     if (attached) _clock?.removeListener(markNeedsPaint);
     _clock = value;

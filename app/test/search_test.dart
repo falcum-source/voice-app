@@ -6,6 +6,7 @@ import 'package:destinova/api.dart';
 import 'package:destinova/chat.dart';
 import 'package:destinova/main.dart';
 import 'package:destinova/ui/chat_view.dart';
+import 'package:destinova/ui/emoji_picker.dart' show Glass;
 import 'package:destinova/state.dart';
 import 'package:destinova/ui/message_search.dart';
 import 'package:destinova/ui/settings_screen.dart';
@@ -128,15 +129,45 @@ void main() {
       builder: (_) => Scaffold(body: ChatView(state, chat, showHeader: false, showCall: false)),
     )));
     await _frames(tester, 10);
-    await tester.longPress(find.text('Hold this'));
-    await _frames(tester, 3);
+    final message = find.text('Hold this');
+    final text = tester.widget(message);
+    final before = tester.getTopLeft(message);
+    final hold = await tester.startGesture(tester.getCenter(message));
+    await tester.pump(const Duration(milliseconds: 125));
+    await tester.pump(const Duration(milliseconds: 270));
+    expect(tester.widget(message), same(text));
+    expect(tester.getTopLeft(message).dx, greaterThan(before.dx));
+    await tester.pump(const Duration(milliseconds: 120));
+    await hold.up();
+    await _frames(tester, 2);
     expect(find.text('Reply'), findsOneWidget);
     expect(tester.widgetList<BackdropFilter>(find.byType(BackdropFilter)).where((f) => f.enabled), isEmpty);
+    // The reaction bar scales as one unit, with no per-emoji entrance.
+    final bar = find.ancestor(of: find.byTooltip('More emoji'), matching: find.byType(Glass));
+    expect(bar, findsOneWidget);
+    final icons = find.descendant(of: bar, matching: find.byType(ScaleTransition));
+    expect(tester.widgetList<ScaleTransition>(icons).where((w) => w.scale.isAnimating), isEmpty);
+    final lifted = find.descendant(of: find.byType(AnimateAfterTransition), matching: find.text('Hold this'));
+    expect(TickerMode.valuesOf(tester.element(lifted)).enabled, isFalse);
     await _frames(tester, 5);
+    expect(TickerMode.valuesOf(tester.element(lifted)).enabled, isTrue);
     await tester.tapAt(const Offset(10, 10));
-    await _frames(tester);
+    await _frames(tester, 1);
+    final original = find.descendant(of: find.byType(ChatView), matching: find.text('Hold this'));
+    final opacity = find.ancestor(of: original, matching: find.byType(Opacity));
+    expect(tester.widgetList<Opacity>(opacity).any((w) => w.opacity == 0), isTrue);
+    // The original must already be visible on the first frame without the overlay.
+    for (var i = 0; i < 5 && find.text('Reply').evaluate().isNotEmpty; i++) {
+      await _frames(tester, 1);
+    }
     expect(find.text('Reply'), findsNothing);
     expect(find.text('Hold this').hitTestable(), findsOneWidget);
+    expect(tester.widgetList<Opacity>(opacity).any((w) => w.opacity == 0), isFalse);
+    await tester.longPress(find.text('Hold this'));
+    await _frames(tester);
+    await tester.tap(find.text('Reply'));
+    await _frames(tester);
+    expect(find.text('Replying to yourself'), findsOneWidget);
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   testWidgets('DM filters work without words and narrow loaded encrypted messages', (tester) async {

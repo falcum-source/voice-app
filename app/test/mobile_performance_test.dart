@@ -77,6 +77,37 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
   }, variant: phones);
 
+  testWidgets('fast Android displays pace decorations without a ticker and back off under load', (tester) async {
+    addTearDown(tester.view.display.resetRefreshRate);
+    for (final (hz, rate) in [(90, 45), (120, 60), (144, 48)]) {
+      tester.view.display.refreshRate = hz.toDouble();
+      final clock = SlowClock(const Duration(seconds: 6), effect: true, displaySync: true);
+      var frames = 0;
+      void draw() => frames++;
+      clock.addListener(draw);
+      try {
+        await tester.pump(const Duration(seconds: 1));
+        expect(frames, rate, reason: '$hz Hz');
+        expect(tester.binding.transientCallbackCount, 0);
+        for (var i = 0; i < 24; i++) {
+          EffectBudget.shared.record(i % 4 == 0 ? 13000 : 4000);
+        }
+        await tester.pump(const Duration(seconds: 1));
+        expect(frames, rate + 20);
+        for (var i = 0; i < 96; i++) {
+          EffectBudget.shared.record(4000);
+        }
+        await tester.pump(const Duration(seconds: 1));
+        expect(frames, 2 * rate + 20);
+      } finally {
+        clock.removeListener(draw);
+      }
+      final stopped = frames;
+      await tester.pump(const Duration(seconds: 1));
+      expect(frames, stopped);
+    }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
   testWidgets('call effects use low-rate clocks, pause when hot and restore on leave', (tester) async {
     final role = SlowClock(const Duration(seconds: 4), effect: true);
     final decor = SlowClock(const Duration(seconds: 60), displaySync: true);
