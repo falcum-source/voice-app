@@ -62,7 +62,8 @@ class _StatsApi extends Fake implements Api {
       'estimated': 0,
       'fees': ['Apple (15%)'],
       'webVat': 0.21,
-      'members': {'apple': 2, 'paypal': 1, 'gift': 3},
+      'members': {'apple': 2, 'paypal': 1, 'gift': 4},
+      'supporters': 7,
       'shopLaunchedAt': null,
     };
   }
@@ -192,7 +193,11 @@ void main() {
     expect(find.text('App Store'), findsOneWidget);
     expect(find.text('Glow pack'), findsOneWidget);
     expect(find.text('Royal Flush card'), findsOneWidget);
-    expect(find.text('Paying members now'), findsOneWidget);
-    expect(find.text('3'), findsWidgets);
+    expect(find.text('Paid Streamer plans'), findsOneWidget);
+    expect(find.text('3'), findsOneWidget);
+    expect(find.text('Streamer gifts'), findsOneWidget);
+    expect(find.text('4'), findsOneWidget);
+    expect(find.text('Paying Supporters now'), findsOneWidget);
+    expect(find.text('7'), findsOneWidget);
   });
 }
