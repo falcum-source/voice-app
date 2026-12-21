@@ -39,7 +39,7 @@ export function createParties({ db, now, fail, player, canInvite }) {
       receipt.run(Number(read), id, invite.id, invite.sent);
     }
   }
-  const pending = db.prepare('SELECT u.id, u.username FROM com_invites i JOIN users u ON u.id=i.recipient WHERE sender=?');
+  const pending = db.prepare('SELECT u.id, u.username FROM com_invites i JOIN users u ON u.id=i.recipient WHERE sender=? ORDER BY i.sent,i.rowid');
   const clear = db.prepare('DELETE FROM com_invites WHERE recipient=? OR sender=?');
   const remove = db.prepare('DELETE FROM com_invites WHERE sender=? AND recipient=?');
   const disband = db.prepare('DELETE FROM com_party WHERE leader=?');
@@ -62,6 +62,20 @@ export function createParties({ db, now, fail, player, canInvite }) {
       return;
     }
     if (!other || typeof other !== 'string' || id === other) fail(400, 'Choose another player.');
+    if (action === 'kick' || action === 'transfer') {
+      if (lead !== id) fail(403, 'Only the party leader can do that.');
+      if (membership.get(other)?.leader !== id || player.get(other)) fail(409, 'That player isn’t available for a party.');
+      if (action === 'kick') {
+        if (members.all(id).length === 2) disband.run(id);
+        else drop.run(other);
+      } else {
+        // Invitations identify the sender. They must not be accepted as a
+        // new party under the old leader after the handoff.
+        clear.run(id, id);
+        db.prepare('UPDATE com_party SET leader=? WHERE leader=?').run(other, id);
+      }
+      return;
+    }
     if (action === 'decline') return void remove.run(other, id);
     if (action === 'revoke') return void remove.run(id, other);
     const [from, to] = action === 'invite' ? [id, other] : [other, id];
@@ -84,7 +98,7 @@ export function createParties({ db, now, fail, player, canInvite }) {
   }
   return {
     act, leader, acknowledge, members: id => members.all(id),
-    status: id => ({ party: members.all(leader(id)), pending: pending.all(id), invites: inbox.all(id).map(invite =>
+    status: id => ({ party: members.all(leader(id)), pending: pending.all(leader(id)), invites: inbox.all(id).map(invite =>
       ({ ...invite, remainingMs: Math.max(0, invite.sent + 120_000 - now()) })) }),
     clear: id => clear.run(id, id),
     pulse: id => pulse.run(now(), id),
