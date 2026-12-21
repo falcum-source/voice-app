@@ -2,9 +2,15 @@
 
 Applies to all AI agents working on Destinova VC (including Claude, Codex/ChatGPT and local AI). Read this file before starting work. This repository is the voice-call app, not the separate local AI project.
 
+## One chat follows each automatic build
+
+Only the chat that pushed the latest code to `main` follows its automatic checks and test deployment. Before checking, and again after each wait, check whether a newer push has taken over. Ignore Markdown-only pushes because they do not start a build.
+
+If another push starts a newer build, stop checking immediately. Leave the new run to the chat that pushed it. Do not follow either run, its jobs, artifacts, downloads or deployment any further. Report your own commit and any result already known, and leave unverified results unconfirmed. This takes precedence over all build monitoring and reporting requirements below. A chat that made no build-triggering push does no automatic monitoring.
+
 ## Codex scope for Destinova VC
 
-Codex implements, reviews and tests requested changes, reconciles current main, pushes finished changes promptly to main and verifies the automatic main checks and test deployment. Stop there. Report the exact commit, automatic run and any failures or missing coverage. Codex must not manually initiate builds, dispatch workflows, rerun jobs, upload builds, publish releases or deploy to live. Existing production runs may be monitored read-only for feature inclusion and regressions. Do not retry or intervene. Claude handles future live builds at the owner's request. This Codex-only rule takes precedence over the release and manual dispatch instructions below for Codex. It does not restrict Claude or disable automatic main builds.
+Codex implements, reviews and tests requested changes, reconciles current main, pushes finished changes promptly to main and verifies its own automatic checks and test deployment only while its build is current. Stop there. Report the exact commit, automatic run and any failures or missing coverage. Codex must not manually initiate builds, dispatch workflows, rerun jobs, upload builds, publish releases or deploy to live. Existing production runs may be monitored read-only for feature inclusion and regressions when the owner asks. Do not retry or intervene. Claude handles future live builds at the owner's request. This Codex-only rule takes precedence over the release and manual dispatch instructions below for Codex. It does not restrict Claude or disable automatic main builds.
 
 ## Required delivery workflow
 
