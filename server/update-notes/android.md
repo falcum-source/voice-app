@@ -1,14 +1,17 @@
-<!-- id: 0.1.41-android-faster-chat -->
+<!-- id: 1.0.3-android-cooler -->
 ## Added
-- Chats, mentions and message search load faster
-- Notifications from a server show the server's name
+- Manage someone's roles from their profile menu
+  Their roles show next to their name; tap a role to remove it
+- Servers with 100 members can ask for a custom invite link in Moderation
+- Critical Ops /search and /crosshair are now switched on in Settings → Accessibility
 ## Fixed
-- Game sound from your screen share stops as soon as you stop sharing or leave the call
-- "LIVE" goes away as soon as someone leaves the call they were sharing in
-- Your look stays as you set it on each device, also after signing out
-- A watched story only greys its ring, not the picture or the name
-- Crosshair previews in chat are the size they have in the game
+- Your phone stays cooler in calls and while watching or sharing screens
+  Mic audio also keeps going through mute and reconnects
+- Chat reconnects by itself after a Wi-Fi login page or a network change
+- A message stopped by the word filter can be edited and sent again
+- Unread DMs stay in the right order, long card names fit on one line
+- Profile effects use less battery
 ## To test
-- Scrolling back in a busy chat and searching messages
-- Sharing your screen with Share sound on, switching between headphones and speaker
-- Stopping a share from the notification
+- A long call and screen sharing: does the phone stay cooler?
+- Muting and unmuting during a call
+- Chat after switching between Wi-Fi and mobile data

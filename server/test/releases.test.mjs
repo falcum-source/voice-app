@@ -194,6 +194,10 @@ test('held update posts are shown to insiders only until greenlit, then to every
   await wait();
   assert.deepEqual(await posts(plain, { 'x-platform': 'ios', 'x-app-build': '130' }), []);
   assert.deepEqual(await posts(admin, { 'x-platform': 'ios', 'x-app-build': '130' }), ['Destinova 0.1.32 for iOS']);
+  // A later build of the same, still held version with changed notes replaces the held post instead of adding one.
+  notes = [...notes, { id: 'n2b', version: '0.1.32', text: 'iOS, more', platform: 'ios', build: 131, held: true }];
+  await wait();
+  assert.deepEqual(await posts(admin, { 'x-platform': 'ios', 'x-app-build': '131' }), ['Destinova 0.1.32 for iOS']);
   // A test site's notes (not held) go to everyone at once, as before.
   notes = [...notes, { id: 'n3', version: '0.1.33', text: 'Test', platform: 'android', build: 91 }];
   await wait();
