@@ -40,7 +40,7 @@ async function fixture(t, testSite = true, cops) {
   const owner = await signup('Host');
   db.prepare('UPDATE users SET username=? WHERE id=?').run('Host#5678', owner.user.id);
   const groups = (await api(owner, 'groups')).groups;
-  if (!testSite) return { db, groups, api, owner };
+  if (!testSite) return { db, groups, api, owner, signup };
   assert.equal(groups.length, 1);
   assert.equal(groups[0].name, 'COM');
   assert.equal(groups[0].isOwner, true);
@@ -180,10 +180,28 @@ test('COM breaks a tie only among leading maps and closes a ballot when a player
   assert.equal(state.cooldown,0);
 });
 
-test('COM is test-only, provisioned once for the exact tag and available only by membership', async t => {
+test('on live, COM is for its owner and the people its feature switch lets in', async t => {
   const live = await fixture(t, false);
-  assert.deepEqual(live.groups, []);
-  assert.equal(live.db.prepare("SELECT name FROM sqlite_master WHERE name='com_setup'").get(), undefined);
+  assert.equal(live.groups.length, 1);
+  assert.equal(live.groups[0].name, 'COM');
+  const path = 'groups/' + live.groups[0].id;
+  const { group } = await live.api(live.owner, path);
+  assert.ok(group.channels.some(c => c.kind === 'com'));
+  await live.api(live.owner, path + '/com');
+  const member = await live.signup('member');
+  await live.api(member, 'groups/join', { code: group.inviteCode });
+  const seen = async () => (await live.api(member, path)).group.channels.map(c => c.name);
+  assert.deepEqual(await seen(), ['update-required']);
+  await live.api(member, path + '/com', undefined, 404);
+  live.db.prepare("INSERT INTO feature_flag_people (key, user_id) VALUES ('com', ?)").run(member.user.id);
+  assert.ok((await seen()).includes('play'));
+  await live.api(member, path + '/com');
+  live.db.prepare("DELETE FROM feature_flag_people WHERE key='com'").run();
+  live.db.prepare("INSERT INTO feature_flags (key, state, updated_at) VALUES ('com', 'everyone', 0)").run();
+  assert.ok((await seen()).includes('play'));
+});
+
+test('COM is provisioned once for the exact tag and available only by membership', async t => {
   const { db, path, owner, group, api, signup, invite, com, start } = await fixture(t);
   assert.equal((await api(null, 'health')).comReady, true);
   assert.deepEqual(group.channels.map(c => [c.kind, c.name]), [

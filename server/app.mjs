@@ -47,7 +47,7 @@ import { createSizeAlerts } from './size-alerts.mjs';
 import { aloneWatch } from './alone.mjs';
 import { togetherWatch } from './together.mjs';
 import { createShop, createShopLaunch, BETA_FEATURE } from './shop.mjs';
-import { createFeatures, FEATURES, STRIPE_CHECKOUT, SUPPORTER_SUBSCRIPTION } from './features.mjs';
+import { COM_FEATURE, createFeatures, FEATURES, STRIPE_CHECKOUT, SUPPORTER_SUBSCRIPTION } from './features.mjs';
 import { createReleases } from './releases.mjs';
 import { createGrowth } from './growth.mjs';
 import { createGameActivity } from './game-activity.mjs';
@@ -1201,7 +1201,13 @@ export function createApp({ db, liveKit, comOwnerTagHash = null, securityKey = r
   function comLimited(groupId, userId) {
     if (!com) return false;
     const asking = viewer.getStore();
-    return asking?.userId === userId && com.limited(groupId, asking.build);
+    if (asking?.userId !== userId) return false;
+    if (com.limited(groupId, asking.build)) return true;
+    // Live: the COM server is behind its feature switch; its owner always has it. Test has no switch.
+    if (accountsFrom || groupId !== com.groupId()) return false;
+    if (q.group.get(groupId)?.owner_id === userId) return false;
+    const user = q.userById.get(userId);
+    return !user || !features.on(user).includes(COM_FEATURE);
   }
   const chat = createChat({ comLimited, outbound, db, fail, text, now, transaction, messagesPer10s, memberGroup: (...a) => memberOfAny(...a),
     activeUser: id => { const user = q.userById.get(id); return Boolean(user) && !moderation.suspension(user); },
@@ -2959,8 +2965,8 @@ export function createApp({ db, liveKit, comOwnerTagHash = null, securityKey = r
     try { await cycleLooks(); } catch (error) { console.error('Saved looks:', error); } finally { cyclingLooks = false; }
   }, lookCycleTickMs).unref();
 
-  // Only test has ACCOUNTS_FROM. The pilot has no live provisioning, routes or data.
-  com = accountsFrom && comOwnerTagHash ? createCom({
+  // Test and live both run COM. On live, who can use it is the COM feature switch (comLimited above).
+  com = comOwnerTagHash ? createCom({
     db, cops, ownerTagHash: comOwnerTagHash, profileShape, hidesFrom, now, transaction, fail, text, q, chat, dashboard, inviteCode,
     groupChanged, mutedUntil, maxRooms: MAX_ROOMS,
     protectedMember: (group, id) => powers(group, id).perms.has('admin'),

@@ -1,4 +1,4 @@
-// The invite-only Critical Ops pilot. Only the test site creates these tables.
+// The invite-only Critical Ops pilot. On live, the COM feature switch decides who can use it (app.mjs comLimited).
 // A server with the same name or an imported channel never acquires COM access.
 import { existsSync, readFileSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
@@ -633,7 +633,7 @@ export function createCom({ db, cops, ownerTagHash, now, transaction, fail, text
       return state(id);
     }));
   }
-  return { provision, profile, routes,
+  return { provision, profile, routes, groupId: () => config?.group_id ?? null,
     limited: (groupId, build) => groupId === config?.group_id && (build ?? 0) < minimumBuild,
     ready: () => Boolean(config && q.member.get(config.group_id, q.group.get(config.group_id)?.owner_id ?? '')),
     canJoin: (room, id) => room.kind === 'com-chat-match'
