@@ -13,6 +13,9 @@ import 'profile_card.dart' show showProfile;
 import 'role_name.dart';
 import 'theme.dart';
 
+const comRed = Color(0xFFD53A2F);
+const comLightRed = Color(0xFFFF7669);
+
 /// Leader in the middle, followed by the two inner seats and then the outer seats.
 class ComLineup extends StatelessWidget {
   const ComLineup(this.state, this.group, this.members, this.current, this.selected, this.invite, {super.key});
@@ -30,11 +33,15 @@ class ComLineup extends StatelessWidget {
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, space) {
       final desktop = MediaQuery.sizeOf(context).width >= 820 && space.maxWidth >= 490;
-      final gap = desktop ? (space.maxWidth >= 720 ? 14.0 : 9.0) : 3.0;
+      final gap = desktop ? (space.maxWidth * .014).clamp(9.0, 22.0) : 3.0;
       final width = (space.maxWidth - 6 * gap) / 5;
       final diameter = (space.maxWidth / 6.7).clamp(34.0, 76.0);
       final axis = diameter + 12;
-      final height = ProfileBanner.heightFor(width) + 32 + MediaQuery.textScalerOf(context).scale(129);
+      final lift = desktop ? (width * .14).clamp(12.0, 44.0) : 0.0;
+      final height = math.max(
+        width * 1.78,
+        ProfileBanner.heightFor(width) + 62 + MediaQuery.textScalerOf(context).scale(width >= 210 ? 190 : 136),
+      );
       return Padding(
         padding: EdgeInsets.fromLTRB(gap, desktop ? 9 : 6, gap, desktop ? 20 : 16),
         child: CustomPaint(
@@ -46,7 +53,10 @@ class ComLineup extends StatelessWidget {
                 if (i != 3) SizedBox(width: gap),
                 Expanded(
                   flex: !desktop && i == 0 ? 14 : 10,
-                  child: _seat(context, i, desktop, width, desktop ? height : axis, diameter),
+                  child: Padding(
+                    padding: EdgeInsets.only(top: i == 0 ? 0 : lift),
+                    child: _seat(context, i, desktop, width, desktop ? height : axis, diameter),
+                  ),
                 ),
               ],
             ],
@@ -58,12 +68,68 @@ class ComLineup extends StatelessWidget {
 
   Widget _seat(BuildContext context, int i, bool desktop, double width, double extent, double diameter) {
     if (i >= members.length) {
-      final border = desktop
-          ? RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(14),
-              side: const BorderSide(color: Colors.white12),
-            )
-          : const CircleBorder(side: BorderSide(color: Colors.white24));
+      if (desktop) {
+        final size = (width * .18).clamp(28.0, 46.0);
+        return Tooltip(
+          message: context.l10n.comInviteParty,
+          child: _Slot(
+            empty: true,
+            leader: false,
+            child: Material(
+              color: Colors.transparent,
+              child: InkWell(
+                onTap: invite,
+                hoverColor: comRed.withValues(alpha: .09),
+                child: SizedBox(
+                  height: extent,
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Transform.rotate(
+                        angle: math.pi / 4,
+                        child: Container(
+                          width: size,
+                          height: size,
+                          decoration: BoxDecoration(
+                            border: Border.all(color: invite == null ? Colors.white12 : Colors.white38),
+                          ),
+                          child: Transform.rotate(
+                            angle: -math.pi / 4,
+                            child: Icon(
+                              Icons.add_rounded,
+                              size: size * .74,
+                              color: invite == null ? Colors.white24 : Colors.white70,
+                            ),
+                          ),
+                        ),
+                      ),
+                      if (invite != null) ...[
+                        SizedBox(height: size * .8),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              context.l10n.comInviteParty.toUpperCase(),
+                              style: TextStyle(
+                                fontWeight: FontWeight.w800,
+                                fontSize: (width * .07).clamp(13.0, 18.0),
+                                letterSpacing: 1.2,
+                                color: mutedText,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      }
+      const border = CircleBorder(side: BorderSide(color: Colors.white24));
       final button = Material(
         color: panelColor.withValues(alpha: .8),
         shape: border,
@@ -71,13 +137,9 @@ class ComLineup extends StatelessWidget {
           customBorder: border,
           onTap: invite,
           child: SizedBox(
-            height: desktop ? extent : diameter,
-            width: desktop ? width : diameter,
-            child: Icon(
-              Icons.add_rounded,
-              size: desktop ? 36 : diameter * .54,
-              color: invite == null ? Colors.white24 : mutedText,
-            ),
+            height: diameter,
+            width: diameter,
+            child: Icon(Icons.add_rounded, size: diameter * .54, color: invite == null ? Colors.white24 : mutedText),
           ),
         ),
       );
@@ -96,7 +158,11 @@ class ComLineup extends StatelessWidget {
     final card = desktop
         ? SizedBox(
             height: extent,
-            child: _PlayerCard(state, group, user, rank, leader, key: ValueKey(user.id)),
+            child: _Slot(
+              empty: false,
+              leader: leader,
+              child: _PlayerCard(state, group, user, rank, leader, key: ValueKey(user.id)),
+            ),
           )
         : Column(
             mainAxisSize: MainAxisSize.min,
@@ -152,6 +218,93 @@ class ComLineup extends StatelessWidget {
   }
 }
 
+// Shared outline gives styled profiles and empty seats the same footprint.
+class _Slot extends StatelessWidget {
+  const _Slot({required this.child, required this.empty, required this.leader});
+  final Widget child;
+  final bool empty, leader;
+  @override
+  Widget build(BuildContext context) => CustomPaint(
+    foregroundPainter: _SlotBorder(leader),
+    child: ClipPath(
+      clipper: const _SlotPath(),
+      child: CustomPaint(painter: empty ? const _Stripes() : null, child: child),
+    ),
+  );
+}
+
+class _SlotPath extends CustomClipper<Path> {
+  const _SlotPath();
+  @override
+  Path getClip(Size size) {
+    final w = size.width, h = size.height;
+    final cut = math.min(w * .09, 22.0);
+    return Path()
+      ..moveTo(0, 0)
+      ..lineTo(w - cut, 0)
+      ..lineTo(w, cut)
+      ..lineTo(w, h - cut * 1.6)
+      ..lineTo(w / 2, h)
+      ..lineTo(0, h - cut * 1.6)
+      ..close();
+  }
+
+  @override
+  bool shouldReclip(_SlotPath oldClipper) => false;
+}
+
+class _SlotBorder extends CustomPainter {
+  const _SlotBorder(this.leader);
+  final bool leader;
+  @override
+  void paint(Canvas canvas, Size size) {
+    final path = const _SlotPath().getClip(size);
+    final paint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = leader ? 2 : 1
+      ..color = leader ? comLightRed : Colors.white24;
+    if (leader) {
+      final glow = Rect.fromCenter(center: Offset(size.width / 2, size.height - 3), width: size.width, height: 38);
+      canvas.drawOval(
+        glow,
+        Paint()
+          ..shader = const RadialGradient(colors: [Color(0x55FF442D), Color(0x00FF442D)]).createShader(glow)
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 10),
+      );
+    }
+    canvas.drawPath(path, paint);
+  }
+
+  @override
+  bool shouldRepaint(_SlotBorder oldDelegate) => oldDelegate.leader != leader;
+}
+
+class _Stripes extends CustomPainter {
+  const _Stripes();
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = Offset.zero & size;
+    canvas.drawRect(
+      rect,
+      Paint()
+        ..shader = const LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Color(0xFF17171C), Color(0xFF101115)],
+        ).createShader(rect),
+    );
+    final pen = Paint()
+      ..color = const Color(0x0BFFFFFF)
+      ..strokeWidth = .85;
+    for (double x = -size.height; x < size.width; x += 16) {
+      canvas.drawLine(Offset(x, size.height), Offset(x + size.height, 0), pen);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_Stripes oldDelegate) => false;
+}
+
 class _Leader extends StatelessWidget {
   const _Leader();
   @override
@@ -195,14 +348,21 @@ class _PlayerCardState extends State<_PlayerCard> {
       return StyledCard(
         style: style,
         banner: banner,
-        radius: 14,
+        radius: 0,
         blur: false,
         child: LayoutBuilder(
           builder: (context, constraints) {
             final w = constraints.maxWidth;
             final pad = w < 125 ? 7.0 : 11.0;
-            final header = ProfileBanner.heightFor(w);
-            final size = (w * .34).clamp(32.0, 54.0);
+            final large = w >= 210;
+            final size = (w * .34).clamp(32.0, 82.0);
+            final header = math.max(
+              size / 2 + 6,
+              math.min(
+                constraints.maxHeight * .46,
+                constraints.maxHeight - size / 2 - MediaQuery.textScalerOf(context).scale(large ? 227 : 172),
+              ),
+            );
             final tone = CardTone.muted(context);
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -215,7 +375,7 @@ class _PlayerCardState extends State<_PlayerCard> {
                         child: ProfileBanner(userId: person.id, username: person.username, look: look, height: header),
                       ),
                       Positioned(
-                        left: pad,
+                        left: (w - size - 6) / 2,
                         top: header - size / 2 - 3,
                         child: Container(
                           padding: const EdgeInsets.all(3),
@@ -234,9 +394,9 @@ class _PlayerCardState extends State<_PlayerCard> {
                 ),
                 Expanded(
                   child: Padding(
-                    padding: EdgeInsets.fromLTRB(pad, 5, pad, 10),
+                    padding: EdgeInsets.fromLTRB(pad, large ? 12 : 5, pad, math.min(37.0, w * .16 + 6)),
                     child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                      crossAxisAlignment: CrossAxisAlignment.center,
                       children: [
                         RoleName.of(
                           widget.group.nicknameOf(person.username) ?? person.name,
@@ -244,12 +404,12 @@ class _PlayerCardState extends State<_PlayerCard> {
                           overflow: TextOverflow.ellipsis,
                           style: nameStyleOf(
                             person.username,
-                            const TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
+                            TextStyle(fontWeight: FontWeight.w800, fontSize: large ? 24 : 16),
                           ),
                         ),
                         Text(
                           person.username,
-                          style: TextStyle(color: tone, fontSize: 11),
+                          style: TextStyle(color: tone, fontSize: large ? 14 : 11),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
@@ -257,16 +417,16 @@ class _PlayerCardState extends State<_PlayerCard> {
                         if (rank != null)
                           Container(
                             width: double.infinity,
-                            padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 7),
+                            padding: EdgeInsets.symmetric(vertical: large ? 10 : 7, horizontal: 7),
                             decoration: BoxDecoration(color: style.box(banner), borderRadius: BorderRadius.circular(9)),
                             child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
+                              crossAxisAlignment: CrossAxisAlignment.center,
                               children: [
                                 Text(
                                   rank.placed ? rank.title : context.l10n.comUnranked,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(color: tone, fontSize: 11, fontWeight: FontWeight.w600),
+                                  style: TextStyle(color: tone, fontSize: large ? 14 : 11, fontWeight: FontWeight.w600),
                                 ),
                                 FittedBox(
                                   fit: BoxFit.scaleDown,
@@ -274,7 +434,7 @@ class _PlayerCardState extends State<_PlayerCard> {
                                     context.l10n.comEloValue('${rank.rating}'),
                                     style: TextStyle(
                                       color: CardTone.accentOf(context),
-                                      fontSize: 15,
+                                      fontSize: large ? 24 : 15,
                                       fontWeight: FontWeight.w800,
                                     ),
                                   ),
@@ -283,7 +443,7 @@ class _PlayerCardState extends State<_PlayerCard> {
                                   fit: BoxFit.scaleDown,
                                   child: Text(
                                     context.l10n.comRecord('${rank.losses}', '${rank.wins}'),
-                                    style: TextStyle(color: tone, fontSize: 11),
+                                    style: TextStyle(color: tone, fontSize: large ? 14 : 11),
                                   ),
                                 ),
                               ],

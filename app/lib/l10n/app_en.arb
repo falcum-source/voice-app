@@ -804,7 +804,44 @@
       }
     }
   },
-  "comFinder": "Party Finder",
+  "comHistory": "History",
+  "comEmptyHistory": "Your completed matches will appear here.",
+  "comChat": "Chat",
+  "comGlobal": "Global",
+  "comServerChat": "Server chat",
+  "comEurope": "Europe",
+  "comNorthAmerica": "North America",
+  "comSouthAmerica": "South America",
+  "comTurkey": "Turkey",
+  "comAsia": "Asia",
+  "comMatchChat": "Match chat",
+  "comInboxEmpty": "No pending invitations.",
+  "comJoined": "In room",
+  "comMissing": "Missing",
+  "comUnknown": "Checking",
+  "comArrivals": "{count}/{total} in the room",
+  "@comArrivals": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      },
+      "total": {
+        "type": "String"
+      }
+    }
+  },
+  "comJoinRule": "Join within 5 minutes. Missing players lose 100 Elo and get a longer timeout for each repeat.",
+  "comMissed": "No-show · Match voided",
+  "comTimeout": "Party queue timeout",
+  "comTimeoutError": "A party member has a matchmaking timeout.",
+  "comSeconds": "{count}s",
+  "@comSeconds": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
   "comPlay": "Play",
   "comBoards": "Rank Leaderboards",
   "comTypes": "Match type",
@@ -818,7 +855,7 @@
   },
   "comEmptyBoard": "No rated matches yet. Finish a match in this mode to appear here.",
   "comTop": "Top 100 by Elo",
-  "comDuration": "Friends have two minutes to accept in Party Finder or Play. Starting a search cancels pending invites.",
+  "comDuration": "Friends have two minutes to accept in Notifications. Starting a search cancels pending invites.",
   "comEloValue": "{value} Elo",
   "@comEloValue": {
     "placeholders": {

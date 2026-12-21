@@ -1452,7 +1452,8 @@ class TextChannel {
   /// reports, feature requests and questions instead of messages).
   final String kind;
 
-  bool get isCom => kind == 'com' || kind == 'com-party' || kind == 'com-ranks';
+  bool get isCom => kind == 'com' || kind == 'com-history' || kind == 'com-ranks';
+  bool get isComChat => kind.startsWith('com-chat-');
 
   /// How many of the unread messages @mention you or reply to you.
   final int mentions;
@@ -3466,6 +3467,11 @@ class Api {
   Future<ComState> comPlayer(String groupId, String name) async =>
       ComState.fromJson(await _send('POST', '/api/groups/$groupId/com/player', {'name': name}));
 
+  Future<List<ComResult>> comHistory(String groupId) async {
+    final json = await _send('GET', '/api/groups/$groupId/com/history');
+    return [for (final row in json['history'] as List) ComResult.fromJson(row as Map<String, dynamic>)];
+  }
+
   Future<List<ComStanding>> comLeaderboard(String groupId, int size) async {
     final json = await _send('GET', '/api/groups/$groupId/com/ranks/$size');
     return [for (final row in json['leaders'] as List) ComStanding.fromJson(row as Map<String, dynamic>)];
@@ -4651,8 +4657,10 @@ class Api {
   /// Mark unread: from message [seq] on counts as unread again. Gives how far you've now read.
   Future<int> markUnread(String channelId, int seq) async =>
       ((await _send('POST', '/api/channels/$channelId/unread', {'seq': seq}))['readSeq'] as num?)?.toInt() ?? seq - 1;
-  Future<void> setTyping(String channelId, bool typing) =>
-      _send('POST', '/api/channels/$channelId/typing', {'typing': typing});
+  Future<void> setTyping(String channelId, bool typing) async {
+    // Drop the JSON response so a failed typing notification can be ignored by the chat.
+    await _send('POST', '/api/channels/$channelId/typing', {'typing': typing});
+  }
   Future<void> editMessage(String messageId, String text, {required String channelId}) async {
     final session = token;
     final lock = await _lockFor(channelId);

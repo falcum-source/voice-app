@@ -427,6 +427,9 @@ class _ChatActions extends StatelessWidget {
         );
       }
 
+      if (chat.isServer && state.group?.channels.any((c) => c.id == chat.channelId && (c.isCom || c.isComChat)) == true) {
+        return Row(mainAxisSize: MainAxisSize.min, children: [search, pins]);
+      }
       if (chat.isServer) return actions(MembersButton(state));
       final dm = state.listedDm(chat.channelId);
       if (dm == null) return Row(mainAxisSize: MainAxisSize.min, children: [search, pins]);

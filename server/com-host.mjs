@@ -37,6 +37,11 @@ export function createHosts({ db, cops, now, fail, transaction, complete }) {
       match_id TEXT PRIMARY KEY REFERENCES com_matches(id) ON DELETE CASCADE,
       host_id INTEGER UNIQUE, requested INTEGER, started INTEGER, last_poll INTEGER, scores TEXT
     );
+    CREATE TABLE IF NOT EXISTS com_attendance (
+      match_id TEXT PRIMARY KEY REFERENCES com_matches(id) ON DELETE CASCADE,
+      deadline INTEGER NOT NULL, seen TEXT NOT NULL, present TEXT, last_good INTEGER,
+      unreliable INTEGER NOT NULL, full INTEGER NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS com_close (
       host_id INTEGER PRIMARY KEY, expires INTEGER NOT NULL
     );
@@ -55,6 +60,57 @@ export function createHosts({ db, cops, now, fail, transaction, complete }) {
   const batch = db.prepare('SELECT * FROM com_hosts WHERE host_id IS NOT NULL AND (last_poll IS NULL OR last_poll<=?) ORDER BY last_poll LIMIT 10');
   const schedule = db.prepare('INSERT OR IGNORE INTO com_close VALUES (?,?)');
   const save = db.prepare('INSERT OR REPLACE INTO com_results VALUES (?,?)');
+
+  const game = db.prepare('SELECT size,lobby FROM com_matches WHERE id=?');
+  const expected = db.prepare(`SELECT a.game_id FROM com_players p JOIN com_accounts a ON a.user_id=p.user_id
+    WHERE p.match_id=?`);
+  const attendanceRow = db.prepare('SELECT * FROM com_attendance WHERE match_id=?');
+  const storeAttendance = db.prepare('INSERT OR REPLACE INTO com_attendance VALUES (?,?,?,?,?,?,?)');
+  const overdue = db.prepare('SELECT match_id FROM com_attendance WHERE full=0 AND deadline<=?');
+  function attendance(id) {
+    const row = attendanceRow.get(id);
+    const present = JSON.parse(row?.present ?? 'null');
+    const fresh = row && row.last_good >= now() - 30_000;
+    return {
+      seconds: row && !row.full ? Math.max(0, Math.ceil((row.deadline - now()) / 1000)) : null,
+      joined: gameId => present && fresh ? present.includes(gameId) : null,
+    };
+  }
+  // Start only once the host actually gives us a room. Persist sightings across
+  // restarts. A player who joined and then disconnected is never a no-show.
+  function observe(id, host) {
+    const room = game.get(id);
+    if (!room?.lobby) return;
+    const time = now(), row = attendanceRow.get(id);
+    const deadline = row?.deadline ?? time + 300_000;
+    const seen = new Set(JSON.parse(row?.seen ?? '[]'));
+    const roster = host.players;
+    const reliable = Array.isArray(roster) && roster.every(p => validId(p?.user_id)) &&
+      new Set(roster.map(p => p.user_id)).size === roster.length &&
+      (host.player_count == null || host.player_count === roster.filter(p => !p.left_match).length);
+    const ids = expected.all(id).map(p => p.game_id);
+    const present = [];
+    if (reliable) {
+      for (const p of roster) {
+        if (!ids.includes(p.user_id)) continue;
+        seen.add(p.user_id);
+        if (!p.left_match) present.push(p.user_id);
+      }
+    }
+    const lastGood = row?.last_good ?? deadline - 300_000;
+    // Ignore malformed snapshots for display. If a valid game ID occurs in one,
+    // don't penalise that player for an inconsistent count or duplicate row.
+    const unsafe = row?.unreliable || time - lastGood > 30_000 ||
+      (!reliable && Array.isArray(roster) && roster.some(p => ids.includes(p?.user_id)));
+    const full = ids.length === 2 * room.size && ids.every(n => seen.has(n));
+    storeAttendance.run(id, deadline, JSON.stringify([...seen]), reliable ? JSON.stringify(present) : null,
+      reliable ? time : row?.last_good ?? null, Number(unsafe), Number(full));
+    if (!full && time >= deadline) {
+      const missing = reliable && !unsafe && ids.length === 2 * room.size
+        ? new Set(ids.filter(n => !seen.has(n))) : null;
+      complete(id, null, false, missing);
+    }
+  }
 
   async function identify(id, input, check) {
     const name = copsName(input);
@@ -76,12 +132,12 @@ export function createHosts({ db, cops, now, fail, transaction, complete }) {
     forget.run(id);
   }
 
-  function record(game, players, result, failed) {
+  function record(game, players, result, failed, missing) {
     const host = find.get(game.id);
     if (!host) return;
     if (host.host_id) schedule.run(host.host_id, now() + 10 * 60_000);
     for (const p of players) {
-      const outcome = failed ? 'failed' : !result ? 'void' : result.winner === p.team ? 'win' : 'loss';
+      const outcome = missing?.has(p.game_id) ? 'missed' : failed ? 'failed' : !result ? 'void' : result.winner === p.team ? 'win' : 'loss';
       save.run(p.id, JSON.stringify({ size: game.size, outcome, scores: result?.scores ?? [],
         ...result?.stats.get(p.game_id) }));
     }
@@ -103,6 +159,7 @@ export function createHosts({ db, cops, now, fail, transaction, complete }) {
     const scores = Array.isArray(host.scores) && host.scores.length === 2 ? host.scores.map(count) : [];
     db.prepare('UPDATE com_hosts SET started=coalesce(started,?), scores=? WHERE match_id=?')
       .run(host.match_started_at ? now() : null, JSON.stringify(scores.includes(null) ? [] : scores), id);
+    observe(id, host);
   }
 
   async function create(id) {
@@ -111,9 +168,13 @@ export function createHosts({ db, cops, now, fail, transaction, complete }) {
     const password = String(randomInt(100000, 1000000));
     let host;
     try {
-      host = await api.createRoom({ room_name: 'COM-' + id.slice(0, 8), password });
+      host = await api.createRoom({ room_name: 'COM-' + id.slice(0, 8), password,
+        ...(game.get(id).size === 1 && { game_mode_id: 18850 }), // Wingman
+      });
       if (!validId(host?.id)) throw new Error('Missing host');
-    } catch {
+    } catch (e) {
+      // Keep failure diagnostics free of credentials, player data and room passwords.
+      console.warn('COM auto-host creation failed', e.status ?? (e.busy ? 'rate limited' : 'unavailable'));
       if (db.isOpen !== false) complete(id, null, true);
       return;
     }
@@ -148,6 +209,9 @@ export function createHosts({ db, cops, now, fail, transaction, complete }) {
           for (const row of rows) update(row.match_id, hosts.find(h => h.id === row.host_id));
         }
       }
+      // An unavailable or stale API cannot keep a lobby open indefinitely or
+      // justify penalising players. Allow one polling interval for the last sample.
+      for (const { match_id } of overdue.all(now() - 5000)) complete(match_id, null);
       db.prepare('DELETE FROM com_close WHERE expires<=?').run(now());
       for (const row of db.prepare('SELECT host_id FROM com_close LIMIT 10').all()) {
         try { await api.close(row.host_id); } catch (e) { if (e.status !== 404) continue; }
@@ -163,7 +227,7 @@ export function createHosts({ db, cops, now, fail, transaction, complete }) {
     timer.unref();
   }
   return {
-    identify, joining, tick, record,
+    identify, joining, tick, record, attendance,
     begin: id => { if (api) add.run(id); },
     host: id => find.get(id),
     account: id => account.get(id),

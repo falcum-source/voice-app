@@ -724,6 +724,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   // A channel in a private category is only for that category's roles as well (both have to let you in).
   function seesChannel(channel, group, userId, snapshot) {
     if (group.kind !== 'server') return true;
+    if (channel.kind === 'com-chat-match') return canJoinTeam(channel, userId);
     if (channel.kind !== 'audit' && channel.view_roles == null && !channel.category_id) return true;
     const viewRoles = roleList(channel.view_roles);
     const manager = snapshot.manager ??= can(group, userId, 'manage_channels');
@@ -786,8 +787,9 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   const CHANNEL_KINDS = ['text', 'announcement', 'rules', 'audit', 'tickets', 'updates', 'guess'];
   // Channels that hold something else than messages (tickets, guess-the-rank clips).
   // COM kinds can only be provisioned by the test server, never created or imported by clients.
-  const comKinds = ['com', 'com-party', 'com-ranks'];
-  const NO_MESSAGES = { ...Object.fromEntries(comKinds.map(kind => [kind, 'is for matchmaking'])), tickets: 'takes tickets, not messages: open a ticket instead', guess: 'takes clips to guess, not messages: post a clip instead' };
+  const comViews = ['com', 'com-ranks', 'com-history'];
+  const comKinds = [...comViews, 'com-chat-match', ...['global', 'eu', 'na', 'sa', 'tr', 'asia'].map(region => 'com-chat-' + region)];
+  const NO_MESSAGES = { ...Object.fromEntries(comViews.map(kind => [kind, 'is for matchmaking'])), tickets: 'takes tickets, not messages: open a ticket instead', guess: 'takes clips to guess, not messages: post a clip instead' };
   const kindOf = channel => (comKinds.includes(channel.kind) || CHANNEL_KINDS.includes(channel.kind) ? channel.kind : 'text');
 
   /// Writes [words] (what a moderator did, e.g. "banned ann") into each of the server's audit log channels, as
@@ -1242,6 +1244,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     app.patch('/api/channels/:channelId', auth, route(req => {
       const { channel, group } = channelFor(req);
       allowedGroup(req, 'manage_channels', group.id);
+      if (channel.kind === 'com-chat-match') fail(403, 'COM manages match chat.');
       if (req.body.name != null) {
         const name = channelName(req.body.name);
         q.renameChannel.run(name, channel.id);
@@ -2818,5 +2821,10 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     if (!channel || channel.group_id !== groupId || kindOf(channel) === 'audit' || roleList(channel.view_roles)) return false;
     return !(channel.category_id && roleList(q.categoryRoles.get(channel.category_id)?.view_roles));
   }
-  return { routes, channelFor, canView, isPublic, seesPlace, prepareVisibility, joinsRoom, viewRolesIn, viewRolesOf, liveChannel, erase, postNotice, audit, importChannel, categoryOf, MAX_CHANNELS, shareUpdate, releaseHeldUpdates, updateNotice, channelsFor, hasUnread, markGroupRead, unreadOf, serverBadges, readAllIn, addFirstChannel, firstChannel, inboxPreviews, changed: id => id && bump(id), wakeAll: () => lives.wakeAll(), reactionEmojis, setTicketStatus, guessChannels };
+  // COM deletes the channel and messages with the match, then wakes pending readers after commit.
+  function forgetChannel(id) {
+    bump(id);
+    live.delete(id);
+  }
+  return { routes, channelFor, forgetChannel, canView, isPublic, seesPlace, prepareVisibility, joinsRoom, viewRolesIn, viewRolesOf, liveChannel, erase, postNotice, audit, importChannel, categoryOf, MAX_CHANNELS, shareUpdate, releaseHeldUpdates, updateNotice, channelsFor, hasUnread, markGroupRead, unreadOf, serverBadges, readAllIn, addFirstChannel, firstChannel, inboxPreviews, changed: id => id && bump(id), wakeAll: () => lives.wakeAll(), reactionEmojis, setTicketStatus, guessChannels };
 }

@@ -66,9 +66,11 @@ test('COM is test-only, provisioned once for the exact tag and available only by
   const { db, path, owner, group, api, signup, invite, com, start } = await fixture(t);
   assert.equal((await api(null, 'health')).comReady, true);
   assert.deepEqual(group.channels.map(c => [c.kind, c.name]), [
-    ['com-party', 'party-finder'], ['com', 'play'], ['com-ranks', 'rank-leaderboards'], ['text', 'general'],
+    ['com', 'play'], ['com-ranks', 'rank-leaderboards'], ['com-history', 'history'],
+    ...['global','eu','na','sa','tr','asia'].map(region => ['com-chat-' + region, region]),
   ]);
   assert.equal(group.members.length, 1);
+  assert.ok(group.icon);
   const guest = await signup('visitor');
   await com(guest, undefined, 404);
   await com(guest, { action: 'join', size: 2 }, 404);
@@ -94,7 +96,7 @@ test('COM is test-only, provisioned once for the exact tag and available only by
   assert.equal((await api(owner, 'groups')).groups.length, 0);
 });
 
-for (const size of [1, 2, 5]) test(`${size}v${size} has two private voice rooms, one host and two independent result votes`, async t => {
+for (const size of [1, 2, 5]) test(`${size}v${size} has match chat, team-only voice for squads and independent result votes`, async t => {
   const { group, owner, api, com, path, fill, removed, start } = await fixture(t);
   const people = await fill(size * 2 + 1);
   const outsider = people.at(-1);
@@ -103,19 +105,31 @@ for (const size of [1, 2, 5]) test(`${size}v${size} has two private voice rooms,
   const games = await Promise.all(people.slice(0, -1).map(async u => ({ u, ...((await com(u)).match) })));
   const a = games.find(g => g.team === 'A' && g.captain), b = games.find(g => g.team === 'B' && g.captain);
   assert.equal(games.filter(g => g.captain).length, 2);
-  assert.equal(games.filter(g => g.room.id === a.room.id).length, size);
-  assert.equal(games.filter(g => g.room.id === b.room.id).length, size);
-  assert.equal(a.players.length, 2 * size);
-  assert.equal((await api(outsider, path)).group.rooms.length, 1);
-  for (const { u, room } of games) {
-    assert.equal((await api(u, path)).group.rooms.length, 2);
-    const pass = await api(u, 'rooms/' + room.id + '/token', {});
-    assert.equal(JSON.parse(Buffer.from(pass.token.split('.')[1], 'base64url')).video.room, 'room_' + room.id);
-    await api(u, 'rooms/' + (room.id === a.room.id ? b : a).room.id + '/token', {}, 404);
+  const messages = 'channels/' + a.chatId + '/messages';
+  assert.equal(a.chatId,b.chatId);
+  await api(a.u, messages, { text: 'Ready?' });
+  assert.equal((await api(b.u, messages)).messages[0].text,'Ready?');
+  await api(outsider, messages, null, 404);
+  await api(outsider, messages, {text:'No'}, 404);
+  assert.ok(!(await api(outsider, path)).group.channels.some(c=>c.id===a.chatId));
+  if (size === 1) {
+    assert.ok(games.every(g=>g.room===null));
+    assert.deepEqual((await api(owner, path)).group.rooms, []);
+  } else {
+    assert.equal(games.filter(g => g.room.id === a.room.id).length, size);
+    assert.equal(games.filter(g => g.room.id === b.room.id).length, size);
+    assert.equal(a.players.length, 2 * size);
+    assert.equal((await api(outsider, path)).group.rooms.length, 0);
+    for (const { u, room } of games) {
+      assert.equal((await api(u, path)).group.rooms.length, 1);
+      const pass = await api(u, 'rooms/' + room.id + '/token', {});
+      assert.equal(JSON.parse(Buffer.from(pass.token.split('.')[1], 'base64url')).video.room, 'room_' + room.id);
+      await api(u, 'rooms/' + (room.id === a.room.id ? b : a).room.id + '/token', {}, 404);
+    }
+    await api(outsider, 'rooms/' + a.room.id + '/token', {}, 404);
+    await api(owner, path + '/members/' + outsider.user.id + '/move', { roomId: games[0].room.id }, 404);
+    await api(owner, 'rooms/' + games[0].room.id, null, 403, 'DELETE');
   }
-  await api(outsider, 'rooms/' + a.room.id + '/token', {}, 404);
-  await api(owner, path + '/members/' + outsider.user.id + '/move', { roomId: games[0].room.id }, 404);
-  await api(owner, 'rooms/' + games[0].room.id, null, 403, 'DELETE');
   await com(owner, { action: 'join', size }, 409);
   const lobby = { action: 'lobby', matchId: a.id, lobby: 'Round One', password: '12345' };
   await com(b.u, lobby, 403);
@@ -133,9 +147,10 @@ for (const size of [1, 2, 5]) test(`${size}v${size} has two private voice rooms,
   assert.ok(before.comRanks.every(r => r.title === 'Unranked'));
   assert.equal((await com(b.u, result)).match, undefined);
   await com(b.u, result, 409);
-  assert.equal(removed.length, 2);
-  assert.equal((await api(owner, path)).group.rooms.length, 1);
-  await api(a.u, 'rooms/' + a.room.id + '/token', {}, 404);
+  assert.equal(removed.length, size===1 ? 0 : 2);
+  await api(a.u,messages,null,404);
+  assert.equal((await api(owner, path)).group.rooms.length, 0);
+  if (size > 1) await api(a.u, 'rooms/' + a.room.id + '/token', {}, 404);
   for (const { u, team } of games) {
     const { comRanks } = await api(outsider, 'users/' + u.user.id);
     assert.deepEqual(comRanks.map(q => q.size), [5, 2, 1]);
@@ -153,8 +168,14 @@ for (const size of [1, 2, 5]) test(`${size}v${size} has two private voice rooms,
   await api(outsider, path + '/com/ranks/3', null, 400);
   await api(outsider, path + '/leave', {});
   await api(outsider, ranks, null, 404);
+  await api(outsider, path+'/com/history', null, 404);
+  const recent = (await api(a.u, path+'/com/history')).history;
+  assert.equal(recent.length, 1);
+  assert.equal(recent[0].outcome, 'win');
+  assert.equal(recent[0].delta, 16);
+  assert.equal((await api(b.u, path+'/com/history')).history[0].delta, -16);
   assert.equal((await api(outsider, 'users/' + outsider.user.id)).comRanks, undefined);
-  assert.equal(group.rooms.length, 1);
+  assert.equal(group.rooms.length, 0);
 });
 
 test('cancellation, stale actions, leavers and timeouts cannot score or leave rooms behind', async t => {
@@ -173,7 +194,7 @@ test('cancellation, stale actions, leavers and timeouts cannot score or leave ro
   await join();
   await api(b, path + '/leave', {});
   assert.equal((await com(a)).match, undefined);
-  assert.equal(removed.length, 6);
+  assert.equal(removed.length, 0);
   assert.equal(db.prepare('SELECT count(*) n FROM com_ratings').get().n, 0);
 });
 
@@ -262,14 +283,24 @@ test('5v5 fills around intact parties and balances total Elo, including after wi
 test('COM upgrades the existing pilot once without replacing its channel, membership or ratings', async t => {
   const { db, api, owner, group, start, path } = await fixture(t);
   const play = group.channels.find(c => c.kind === 'com');
-  db.exec("DELETE FROM channels WHERE kind IN ('com-party', 'com-ranks')");
-  db.prepare("UPDATE channels SET name='matchmaking', position=0 WHERE id=?").run(play.id);
+  const global = group.channels.find(c => c.kind === 'com-chat-global');
+  await api(owner, 'channels/' + global.id + '/messages', { text: 'keep this conversation' });
+  db.exec(`DELETE FROM channels WHERE kind LIKE 'com-chat-%' AND kind!='com-chat-global';
+    UPDATE channels SET kind=NULL,name='general' WHERE kind='com-chat-global';
+    UPDATE channels SET kind='com-party',name='party-finder',position=0 WHERE kind='com-history';
+    UPDATE channels SET position=1 WHERE kind='com'; UPDATE channels SET position=2 WHERE kind='com-ranks'`);
+  db.prepare("INSERT INTO categories(id,group_id,name,position,created_at) VALUES ('voice',?,'Voice',1,0)").run(group.id);
+  db.prepare("INSERT INTO rooms(id,group_id,name,category_id,created_at) VALUES ('old',?,'Lobby','voice',0)").run(group.id);
+  db.prepare("INSERT INTO rooms(id,group_id,name,created_at) VALUES ('custom',?,'Custom room',0)").run(group.id);
   db.prepare('INSERT INTO com_ratings VALUES (?,5,1200,12,4)').run(owner.user.id);
   for (let i = 0; i < 2; i++) {
     await start();
     const upgraded = (await api(owner, path)).group;
-    assert.deepEqual(upgraded.channels.map(c => c.name), ['party-finder', 'play', 'rank-leaderboards', 'general']);
-    assert.equal(upgraded.channels[1].id, play.id);
+    assert.deepEqual(upgraded.channels.map(c => c.name), ['play','rank-leaderboards','history','global','eu','na','sa','tr','asia']);
+    assert.equal(upgraded.channels[0].id, play.id);
+    assert.deepEqual(upgraded.rooms.map(r => r.name), ['Custom room']);
+    assert.equal(upgraded.channels[3].id, global.id);
+    assert.equal((await api(owner, 'channels/' + global.id + '/messages')).messages[0].text, 'keep this conversation');
     assert.equal((await api(owner, path + '/com/ranks/5')).leaders[0].rating, 1200);
   }
 });
@@ -303,7 +334,7 @@ test('auto-host creates one private room, checks IDs, scores once without votes 
     if (path === 'autohost/create') {
       const body = JSON.parse(opts.body);
       assert.equal(body.server_id, 8);
-      assert.equal(body.game_mode_id, 15773);
+      assert.equal(body.game_mode_id, 18850);
       assert.match(body.password, /^\d{6}$/);
       return Response.json({ autohost: { id: 42, status: 'pending', room: { has_password: false } } });
     }
@@ -351,6 +382,10 @@ test('auto-host creates one private room, checks IDs, scores once without votes 
   assert.equal(calls.filter(p => p === 'autohost/create').length, 1);
   assert.equal(calls.filter(p => p === 'autohost/control').length, 1);
   assert.equal((await com(a, join)).result, null);
+  const history = (await api(a, path + '/com/history')).history;
+  assert.deepEqual(history, [{...result.result, ended: history[0].ended, rating: 1016, delta: 16}]);
+  assert.ok(history[0].ended > 0);
+  assert.deepEqual((await api(spectator, path + '/com/history')).history, []);
 });
 
 test('incomplete, duplicate, foreign or mixed rosters and missing winners never earn Elo', () => {
@@ -383,5 +418,190 @@ test('a refused auto-host releases both teams without rating them or invoking a 
     assert.equal(status.match, undefined);
     assert.equal(status.result.outcome, 'failed');
     assert.equal(status.queues[2].rating, 1000);
+  }
+});
+
+test('COM global and regional conversations are separate, persistent, members only and moderated', async t => {
+  const { group, owner, api, signup, fill, start, db, path } = await fixture(t);
+  const [, member] = await fill(2);
+  const stranger = await signup('stranger');
+  const rooms = group.channels.filter(c => c.kind.startsWith('com-chat-'));
+  assert.equal(rooms.length, 6);
+  for (const room of rooms) {
+    const url = 'channels/' + room.id + '/messages';
+    await api(stranger, url, null, 404);
+    await api(stranger, url, { text: 'hi' }, 404);
+    await api(owner, url, { text: 'message in ' + room.name });
+    await api(owner, 'channels/' + room.id, null, 403, 'DELETE');
+  }
+  await start();
+  for (const room of rooms) {
+    const messages = (await api(member, 'channels/' + room.id + '/messages')).messages;
+    assert.deepEqual(messages.map(m => m.text), ['message in ' + room.name]);
+  }
+  db.exec("UPDATE channels SET send_roles='restricted' WHERE kind='com-chat-eu'");
+  await api(member, 'channels/' + rooms[1].id + '/messages', { text: 'restricted' }, 403);
+  db.exec("UPDATE channels SET view_roles='restricted' WHERE kind='com-history'");
+  await api(member, path + '/com/history', null, 404);
+});
+
+test('a COM invitation can be accepted in Notifications after the ten-second toast', async t => {
+  const { com, fill } = await fixture(t);
+  const [a, b] = await fill(2);
+  const invite = {action:'invite',other:b.user.id};
+  await com(a,invite);
+  const first=(await com(b)).invites[0];
+  assert.equal(first.remainingMs,120_000);
+  t.mock.timers.tick(11_000);
+  const later=(await com(b)).invites[0];
+  assert.equal(later.sent,first.sent);
+  assert.equal(later.remainingMs,109_000);
+  assert.equal((await com(b,{action:'accept',other:a.user.id})).party.length,2);
+  await com(a,{action:'depart'});
+  await com(a,invite);
+  assert.ok((await com(b)).invites[0].sent>later.sent);
+  t.mock.timers.tick(120_000);
+  assert.deepEqual((await com(b)).invites,[]);
+  await com(b,{action:'accept',other:a.user.id},409);
+});
+
+async function hostedGame(t) {
+  let seq = 0;
+  const host = { status: 'active', players: [{ user_id: 1 }], room: { code: 'JOIN', has_password: true } };
+  const closed = [];
+  const cops = {
+    routes() {},
+    lookUp: async name => ({ name, id: name === 'First' ? 1 : 2 }),
+    hosting: {
+      createRoom: async details => {
+        assert.equal(details.game_mode_id, 18850);
+        host.id = ++seq;
+        return host;
+      },
+      poll: async () => [host],
+      close: async id => { closed.push(id); },
+    },
+  };
+  const f = await fixture(t, true, cops);
+  const [a, b] = await f.fill(2);
+  await f.api(a, f.path + '/com/player', { name: 'First' });
+  await f.api(b, f.path + '/com/player', { name: 'Second' });
+  const join = async () => {
+    await f.com(a, { action: 'join', size: 1 });
+    await f.com(b, { action: 'join', size: 1 });
+  };
+  await join();
+  const advance = async seconds => {
+    for (let n = 0; n < seconds; n += 5) {
+      t.mock.timers.tick(5000);
+      await new Promise(resolve => setImmediate(resolve));
+    }
+  };
+  return { ...f, host, a, b, advance, join, closed };
+}
+
+test('COM shows live attendance, closes after five minutes and escalates only confirmed no-shows', async t => {
+  const { host, a, b, advance, com, join, closed, api, path } = await hostedGame(t);
+  const { match } = await com(a);
+  assert.equal(match.joinSeconds, 300);
+  assert.equal(match.players.find(p => p.id === a.user.id).joined, true);
+  assert.equal(match.players.find(p => p.id === b.user.id).joined, false);
+  await advance(295);
+  assert.equal((await com(b)).match.joinSeconds, 5);
+  await advance(5);
+  assert.deepEqual(closed, [1]);
+  const ok = await com(a), missed = await com(b);
+  assert.equal(ok.result.outcome, 'void');
+  assert.equal(ok.cooldown, 0);
+  assert.equal(ok.queues[2].rating, 1000);
+  assert.equal(missed.result.outcome, 'missed');
+  assert.equal(missed.cooldown, 300);
+  assert.equal(missed.queues[2].rating, 900);
+  assert.equal(missed.queues[2].losses, 0);
+  assert.equal(missed.queues[1].rating, 1000);
+  await com(b, { action: 'join', size: 2 }, 409);
+  await com(a, { action: 'invite', other: b.user.id });
+  await com(b, { action: 'accept', other: a.user.id });
+  await com(a, { action: 'join', size: 2 }, 409);
+  await com(a, { action: 'depart' });
+  await advance(300);
+  await join();
+  host.match_started_at = 1; // Starting early does not excuse a never-seen player.
+  await advance(300);
+  assert.equal((await com(b)).cooldown, 900);
+  assert.equal((await com(b)).queues[2].rating, 800);
+  const history = (await api(b, path + '/com/history')).history;
+  assert.deepEqual(history.map(r => [r.outcome, r.delta]), [['missed', -100], ['missed', -100]]);
+  assert.deepEqual(closed, [1, 2]);
+});
+
+test('COM recognises players who arrived before the deadline even after disconnecting', async t => {
+  const { host, a, b, advance, com } = await hostedGame(t);
+  await advance(290);
+  host.players.push({ user_id: 2 });
+  await advance(5);
+  assert.equal((await com(a)).match.joinSeconds, null);
+  host.players = [{ user_id: 1 }];
+  await advance(15);
+  assert.equal((await com(b)).match.players.find(p => p.id === b.user.id).joined, false);
+});
+
+test('uncertain host attendance voids the game without penalising either player', async t => {
+  const { host, a, b, advance, com } = await hostedGame(t);
+  host.player_count = 2;
+  await advance(295);
+  assert.equal((await com(a)).match.players[1].joined, null);
+  host.player_count = 1;
+  await advance(5);
+  for (const p of [a, b]) {
+    const status = await com(p);
+    assert.equal(status.result.outcome, 'void');
+    assert.equal(status.cooldown, 0);
+    assert.equal(status.queues[2].rating, 1000);
+  }
+});
+
+test('2v2 releases both teams and penalises only the absent player, even after a restart', async t => {
+  const host = { id: 22, status: 'active', players: [1, 2, 3].map(user_id => ({ user_id })),
+    player_count: 3, room: { code: 'COM2', has_password: true } };
+  const cops = {
+    routes() {},
+    lookUp: async name => ({ name, id: Number(name.slice(-1)) }),
+    hosting: {
+      createRoom: async details => {
+        assert.notEqual(details.game_mode_id, 18850);
+        return host;
+      },
+      poll: async () => [host],
+      close: async () => {},
+    },
+  };
+  const { owner, com, api, fill, start, path } = await fixture(t, true, cops);
+  const squad = (await fill(5)).slice(1);
+  for (const [i, p] of squad.entries()) {
+    await api(p, path + '/com/player', { name: 'player' + (i + 1) });
+    await com(p, { action: 'join', size: 2 });
+  }
+  const game = (await com(squad[0])).match;
+  const chat = 'channels/' + game.chatId + '/messages';
+  await api(owner, chat, null, 404);
+  await api(squad[1], chat, { text: 'Ready' });
+  for (let i = 0; i < 60; i++) {
+    if (i === 30) {
+      await start();
+      assert.equal((await com(squad[0])).match.joinSeconds, 150);
+      assert.equal((await api(squad[3], chat)).messages[0].text, 'Ready');
+    }
+    t.mock.timers.tick(5000);
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  await api(squad[0], chat, null, 404);
+  for (const [i, p] of squad.entries()) {
+    const status = await com(p);
+    assert.equal(status.match, undefined);
+    assert.equal(status.result.outcome, i === 3 ? 'missed' : 'void');
+    assert.equal(status.cooldown, i === 3 ? 300 : 0);
+    assert.equal(status.queues[1].rating, i === 3 ? 900 : 1000);
+    assert.equal((await api(p, path)).group.rooms.length, 0);
   }
 });

@@ -18,7 +18,7 @@ export function createParties({ db, now, fail, player, canInvite }) {
   const membership = db.prepare('SELECT leader FROM com_party WHERE user_id=?');
   const members = db.prepare(`SELECT u.id, u.username FROM com_party p JOIN users u ON u.id=p.user_id
     WHERE p.leader=? ORDER BY p.user_id=p.leader DESC, p.rowid`);
-  const inbox = db.prepare('SELECT u.id, u.username FROM com_invites i JOIN users u ON u.id=i.sender WHERE recipient=? ORDER BY sent DESC');
+  const inbox = db.prepare('SELECT u.id, u.username, i.sent FROM com_invites i JOIN users u ON u.id=i.sender WHERE recipient=? ORDER BY sent DESC');
   const pending = db.prepare('SELECT u.id, u.username FROM com_invites i JOIN users u ON u.id=i.recipient WHERE sender=?');
   const clear = db.prepare('DELETE FROM com_invites WHERE recipient=? OR sender=?');
   const remove = db.prepare('DELETE FROM com_invites WHERE sender=? AND recipient=?');
@@ -64,7 +64,8 @@ export function createParties({ db, now, fail, player, canInvite }) {
   }
   return {
     act, leader, members: id => members.all(id),
-    status: id => ({ party: members.all(leader(id)), pending: pending.all(id), invites: inbox.all(id) }),
+    status: id => ({ party: members.all(leader(id)), pending: pending.all(id), invites: inbox.all(id).map(invite =>
+      ({ ...invite, remainingMs: Math.max(0, invite.sent + 120_000 - now()) })) }),
     clear: id => clear.run(id, id),
     pulse: id => pulse.run(now(), id),
     clean() {

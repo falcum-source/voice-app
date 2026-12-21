@@ -23,11 +23,13 @@ class ComPlayer {
   ComPlayer.fromJson(Map<String, dynamic> json)
     : id = json['id'] as String,
       username = json['username'] as String,
+      joined = json['joined'] as bool?,
       gameName = json['gameName'] as String?,
       team = json['team'] as String,
       captain = json['captain'] == true;
   final String id, username, team;
   final String? gameName;
+  final bool? joined;
   final bool captain;
 }
 
@@ -40,14 +42,18 @@ class ComMatch {
       autoHost = json['autoHost'] == true,
       scores = List<int>.from(json['scores'] ?? const []),
       players = [for (final p in json['players'] as List) ComPlayer.fromJson(p)],
-      roomId = json['room']['id'] as String,
-      roomName = json['room']['name'] as String,
+      roomId = json['room']?['id'] as String?,
+      roomName = json['room']?['name'] as String?,
+      chatId = json['chatId'] as String?,
+      joinSeconds = json['joinSeconds'] as int?,
       lobby = json['lobby'] as String?,
       password = json['password'] as String?,
       voteA = json['voteA'] as String?,
       voteB = json['voteB'] as String?;
 
-  final String id, team, roomId, roomName;
+  final String id, team;
+  final int? joinSeconds;
+  final String? roomId, roomName, chatId;
   final int size;
   final bool captain;
   final bool autoHost;
@@ -62,6 +68,17 @@ typedef PartyMember = ({String id, String username});
 List<PartyMember> _people(dynamic rows) => [
   for (final row in rows as List? ?? const []) (id: row['id'] as String, username: row['username'] as String),
 ];
+
+class ComInvite {
+  ComInvite.fromJson(Map<String, dynamic> json)
+    : id = json['id'] as String,
+      username = json['username'] as String,
+      sent = json['sent'] as int? ?? 0,
+      remainingMs = json['remainingMs'] as int? ?? 120000;
+  final String id, username;
+  final int sent, remainingMs;
+  (String, int) get key => (id, sent);
+}
 
 class ComStanding {
   ComStanding.fromJson(Map<String, dynamic> json)
@@ -78,6 +95,9 @@ class ComResult {
   ComResult.fromJson(Map<String, dynamic> json)
     : size = json['size'] as int,
       outcome = json['outcome'] as String,
+      ended = json['ended'] as int?,
+      delta = json['delta'] as int?,
+      rating = json['rating'] as int?,
       scores = List<int>.from(json['scores'] ?? const []),
       kills = json['kills'] as int?,
       deaths = json['deaths'] as int?,
@@ -86,7 +106,7 @@ class ComResult {
   final int size;
   final String outcome;
   final List<int> scores;
-  final int? kills, deaths, assists, damage;
+  final int? kills, deaths, assists, damage, ended, delta, rating;
 }
 
 class ComState {
@@ -102,7 +122,8 @@ class ComState {
       liveMatches = json['liveMatches'] as int? ?? 0,
       partyRanks = {for (final p in json['party'] as List? ?? const []) p['id'] as String: ComRank.list(p['ranks'])},
       party = _people(json['party']),
-      invites = _people(json['invites']),
+      cooldown = json['cooldown'] as int? ?? 0,
+      invites = [for (final row in json['invites'] as List? ?? const []) ComInvite.fromJson(row)],
       pending = _people(json['pending']),
       match = json['match'] == null ? null : ComMatch.fromJson(json['match']);
   final List<ComRank> queues;
@@ -112,6 +133,8 @@ class ComState {
   final bool autoHost, needsNames;
   final ComResult? result;
   final Map<String, List<ComRank>> partyRanks;
-  final List<PartyMember> party, invites, pending;
+  final int cooldown;
+  final List<PartyMember> party, pending;
+  final List<ComInvite> invites;
   final ComMatch? match;
 }

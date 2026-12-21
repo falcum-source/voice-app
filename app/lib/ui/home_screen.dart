@@ -342,7 +342,8 @@ class _WideLayout extends StatelessWidget {
       child: content,
     );
     // The member list on the right, opened and closed with the members button in the channel's header.
-    final withMembers = !state.showFriends && group != null && (state.chat != null || inThisGroup);
+    final withMembers = !state.showFriends && group != null &&
+        !group.channels.any((c) => c.isCom) && (state.chat != null || inThisGroup);
     final reserveMembers = group == null && !over && membersOpen && (state.savedSidebar?.$1 ?? 0) > 0;
     final members = !withMembers
         ? reserveMembers
@@ -1910,12 +1911,15 @@ class _ChannelTreeState extends State<_ChannelTree> {
   /// Everything in order, from the server.
   List<_Entry> _fromGroup() {
     final known = {for (final c in group.categories) c.id};
+    final com = group.channels.any((c) => c.isCom);
     List<_Entry> inCategory(String? id) {
       final items = <(_Entry, int, int)>[
         for (final c in group.channels)
-          if ((known.contains(c.categoryId) ? c.categoryId : null) == id) (_Channel(c), c.position, 0),
+          if (!c.isComChat && c.kind != 'com-party' && (known.contains(c.categoryId) ? c.categoryId : null) == id)
+            (_Channel(c), c.position, 0),
         for (final r in group.rooms)
-          if ((known.contains(r.categoryId) ? r.categoryId : null) == id) (_Room(r), r.position, 1),
+          if (!(com && r.id.startsWith('com-')) && (known.contains(r.categoryId) ? r.categoryId : null) == id)
+            (_Room(r), r.position, 1),
       ];
       // In their shared order; the channels first where two share a place (servers from before categories).
       items.sort((a, b) => a.$2 != b.$2 ? a.$2.compareTo(b.$2) : a.$3.compareTo(b.$3));
@@ -2621,14 +2625,14 @@ const channelKinds = [
 // Preserve names customized by the owner. Only translate the original COM channel labels.
 String channelLabel(BuildContext context, TextChannel channel) => switch ((channel.kind, channel.name)) {
   ('com', 'play') => context.l10n.comPlay,
-  ('com-party', 'party-finder') => context.l10n.comFinder,
+  ('com-history', 'history') => context.l10n.comHistory,
   ('com-ranks', 'rank-leaderboards') => context.l10n.comBoards,
   _ => channel.name,
 };
 
 /// A channel's icon in the list: its kind's, or a lock on a normal channel only some roles can see.
 IconData channelIcon(TextChannel channel) => switch (channel.kind) {
-  'com-party' => Icons.group_add_outlined,
+  'com-history' => Icons.history_rounded,
   'com-ranks' => Icons.leaderboard_outlined,
   'com' => Icons.play_circle_outline,
   'text' => channel.viewRoles != null ? Icons.lock_outline : Icons.tag,
