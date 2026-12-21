@@ -14,11 +14,31 @@ export function createParties({ db, now, fail, player, canInvite }) {
       FOREIGN KEY (group_id, sender) REFERENCES members(group_id, user_id) ON DELETE CASCADE,
       FOREIGN KEY (group_id, recipient) REFERENCES members(group_id, user_id) ON DELETE CASCADE
     );
+    CREATE TABLE IF NOT EXISTS com_invite_receipts (
+      sender TEXT NOT NULL, recipient TEXT NOT NULL, sent INTEGER NOT NULL, seen INTEGER NOT NULL,
+      PRIMARY KEY(sender,recipient),
+      FOREIGN KEY(sender,recipient) REFERENCES com_invites(sender,recipient) ON DELETE CASCADE
+    );
   `);
   const membership = db.prepare('SELECT leader FROM com_party WHERE user_id=?');
   const members = db.prepare(`SELECT u.id, u.username FROM com_party p JOIN users u ON u.id=p.user_id
     WHERE p.leader=? ORDER BY p.user_id=p.leader DESC, p.rowid`);
-  const inbox = db.prepare('SELECT u.id, u.username, i.sent FROM com_invites i JOIN users u ON u.id=i.sender WHERE recipient=? ORDER BY sent DESC');
+  const inbox = db.prepare(`SELECT u.id,u.username,i.sent,r.sent IS NOT NULL AS shown,coalesce(r.seen,0) AS seen
+    FROM com_invites i JOIN users u ON u.id=i.sender
+    LEFT JOIN com_invite_receipts r ON i.sender=r.sender AND i.recipient=r.recipient AND i.sent=r.sent
+    WHERE i.recipient=? ORDER BY i.sent DESC`);
+  // Showing the ten-second toast is separate from opening Notifications. A
+  // stale request cannot clear a later invitation from the same sender.
+  const receipt = db.prepare(`INSERT INTO com_invite_receipts
+    SELECT sender,recipient,sent,? FROM com_invites WHERE recipient=? AND sender=? AND sent=?
+    ON CONFLICT(sender,recipient) DO UPDATE SET seen=max(seen,excluded.seen)`);
+  function acknowledge(id, invites, read) {
+    if (!Array.isArray(invites) || invites.length>100) fail(400, 'Choose a valid COM action.');
+    for (const invite of invites) {
+      if (typeof invite?.id !== 'string' || !Number.isSafeInteger(invite.sent)) fail(400, 'Choose a valid COM action.');
+      receipt.run(Number(read), id, invite.id, invite.sent);
+    }
+  }
   const pending = db.prepare('SELECT u.id, u.username FROM com_invites i JOIN users u ON u.id=i.recipient WHERE sender=?');
   const clear = db.prepare('DELETE FROM com_invites WHERE recipient=? OR sender=?');
   const remove = db.prepare('DELETE FROM com_invites WHERE sender=? AND recipient=?');
@@ -63,7 +83,7 @@ export function createParties({ db, now, fail, player, canInvite }) {
     add.run(group.id, from, to, now());
   }
   return {
-    act, leader, members: id => members.all(id),
+    act, leader, acknowledge, members: id => members.all(id),
     status: id => ({ party: members.all(leader(id)), pending: pending.all(id), invites: inbox.all(id).map(invite =>
       ({ ...invite, remainingMs: Math.max(0, invite.sent + 120_000 - now()) })) }),
     clear: id => clear.run(id, id),

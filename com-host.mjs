@@ -1,6 +1,7 @@
 // One game API worker per test server, independent of how many clients are polling.
 // No API token, room password or raw player history is returned outside the match.
 import { randomInt } from 'node:crypto';
+import { hostSettings } from './com-ready.mjs';
 import { copsName } from './cops.mjs';
 
 const validId = n => Number.isSafeInteger(n) && n > 0;
@@ -26,7 +27,7 @@ export function readResult(result, players) {
   return { winner, stats, scores: scores.includes(null) ? [] : scores };
 }
 
-export function createHosts({ db, cops, now, fail, transaction, complete }) {
+export function createHosts({ db, cops, now, fail, transaction, complete, canClose }) {
   const api = cops.hosting;
   db.exec(`
     CREATE TABLE IF NOT EXISTS com_accounts (
@@ -150,6 +151,10 @@ export function createHosts({ db, cops, now, fail, transaction, complete }) {
     if (final) return complete(id, final);
     const failed = host.rejection_reason || ['rejected','failed','expired','closed','ended'].includes(host.status);
     if (failed) return complete(id, null, true);
+    // Re-check the host after both teams agree. A late vote must never
+    // erase a game whose first round has already begun.
+    const started = active.started || host.match_started_at || host.round > 0 || host.scores?.some?.(n => n > 0);
+    if (!started && canClose(id)) return complete(id, null);
     if (host.status === 'pending') return;
     if (host.room?.has_password === false) return complete(id, null, true);
     const room = host.room?.code || host.room?.name;
@@ -158,7 +163,7 @@ export function createHosts({ db, cops, now, fail, transaction, complete }) {
     }
     const scores = Array.isArray(host.scores) && host.scores.length === 2 ? host.scores.map(count) : [];
     db.prepare('UPDATE com_hosts SET started=coalesce(started,?), scores=? WHERE match_id=?')
-      .run(host.match_started_at ? now() : null, JSON.stringify(scores.includes(null) ? [] : scores), id);
+      .run(started ? now() : null, JSON.stringify(scores.includes(null) ? [] : scores), id);
     observe(id, host);
   }
 
@@ -168,8 +173,9 @@ export function createHosts({ db, cops, now, fail, transaction, complete }) {
     const password = String(randomInt(100000, 1000000));
     let host;
     try {
+      const chosen = db.prepare('SELECT chosen FROM com_ready WHERE match_id=?').get(id)?.chosen;
       host = await api.createRoom({ room_name: 'COM-' + id.slice(0, 8), password,
-        ...(game.get(id).size === 1 && { game_mode_id: 18850 }), // Wingman
+        ...(chosen ? hostSettings(game.get(id).size, chosen) : {}), // Pre-upgrade jobs keep their original defaults.
       });
       if (!validId(host?.id)) throw new Error('Missing host');
     } catch (e) {

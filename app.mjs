@@ -254,7 +254,7 @@ export function createApp({ db, liveKit, comOwnerTagHash = null, securityKey = r
     setStatus: db.prepare('UPDATE users SET status = ? WHERE id = ?'),
     setCustomStatus: db.prepare('UPDATE users SET custom_status = ?, custom_status_emoji = ?, custom_status_until = ? WHERE id = ?'),
     userByLogin: db.prepare('SELECT * FROM users WHERE email = ? OR username = ?'),
-    insertUser: db.prepare('INSERT INTO users (id, email, username, password, created_at, terms_at) VALUES (?, ?, ?, ?, ?, ?)'),
+    insertUser: db.prepare('INSERT INTO users (id, email, username, password, created_at, terms_at, signup_platform) VALUES (?, ?, ?, ?, ?, ?, ?)'),
     deleteUser: db.prepare('DELETE FROM users WHERE id = ?'),
     // A deleted account's messages and pictures stay in the chats, as from "Deleted user" (see db.mjs).
     keepMessages: db.prepare("UPDATE messages SET user_id = 'deleted' WHERE user_id = ?"),
@@ -445,9 +445,9 @@ export function createApp({ db, liveKit, comOwnerTagHash = null, securityKey = r
     lookCyclesDue: db.prepare('SELECT id FROM users WHERE look_cycle_minutes IS NOT NULL AND look_cycle_next <= ? LIMIT 200'),
     profileSavesOldestFirst: db.prepare('SELECT id FROM profile_saves WHERE user_id = ? ORDER BY created_at, id'),
     avatarOf: db.prepare('SELECT image FROM avatars WHERE user_id = ?'),
-    profileOf: db.prepare('SELECT id, bio, banner_color, card_style, email, site_admin, app_tester, supporter, developer, badges, created_at FROM users WHERE id = ?'),
+    profileOf: db.prepare('SELECT id, bio, banner_color, card_style, keep_banner_effect, email, site_admin, app_tester, supporter, developer, badges, created_at FROM users WHERE id = ?'),
     setBadges: db.prepare('UPDATE users SET badges = ? WHERE id = ?'),
-    setCardStyle: db.prepare('UPDATE users SET card_style = ? WHERE id = ?'),
+    setCardStyle: db.prepare('UPDATE users SET card_style = ?, keep_banner_effect = COALESCE(?, keep_banner_effect) WHERE id = ?'),
     setProfile: db.prepare('UPDATE users SET bio = ?, banner_color = ? WHERE id = ?'),
     setChannels: db.prepare('UPDATE users SET twitch_channel = ?, youtube_channel = ?, show_channels = ? WHERE id = ?'),
     showsChannels: db.prepare('SELECT show_channels AS on_ FROM users WHERE id = ?'),
@@ -1914,7 +1914,7 @@ export function createApp({ db, liveKit, comOwnerTagHash = null, securityKey = r
       // Checked again: the same email may have signed up while the password was being hashed (a double tap).
       if (q.userByEmail.get(email)) fail(409, 'That email was just taken.');
       const id = randomUUID();
-      q.insertUser.run(id, email, newHandle(username), hashed, now(), termsAt);
+      q.insertUser.run(id, email, newHandle(username), hashed, now(), termsAt, platformOf(req));
       joinEveryoneServer(id, { welcome: true });
       return { token: startSession(id), user: publicUser(q.userById.get(id)) };
     }
@@ -1958,7 +1958,7 @@ export function createApp({ db, liveKit, comOwnerTagHash = null, securityKey = r
     if (q.userByEmail.get(email)) fail(409, 'That email was just taken.');
     const id = randomUUID();
     transaction(() => {
-      q.insertUser.run(id, email, newHandle(shownName(pending.username)), pending.password, now(), pending.terms_at);
+      q.insertUser.run(id, email, newHandle(shownName(pending.username)), pending.password, now(), pending.terms_at, platformOf(req));
       q.dropPending.run(email, now());
     });
     signupFrom.delete(email);
@@ -2062,7 +2062,7 @@ export function createApp({ db, liveKit, comOwnerTagHash = null, securityKey = r
     const [name, tag] = [shownName(username), /#(\d{4})$/.exec(username)?.[1] ?? null];
     if (!/^[A-Za-z0-9_.]{2,24}$/.test(name)) return null;
     const id = randomUUID();
-    q.insertUser.run(id, email.toLowerCase(), newHandle(name, tag), hashed, now(), now());
+    q.insertUser.run(id, email.toLowerCase(), newHandle(name, tag), hashed, now(), now(), null);
     return q.userByLogin.get(email.toLowerCase(), email.toLowerCase());
   }
 
@@ -2165,7 +2165,7 @@ export function createApp({ db, liveKit, comOwnerTagHash = null, securityKey = r
     const username = validName(req.body.username);
     const password = validPassword(req.body.password);
     const id = randomUUID();
-    q.insertUser.run(id, `guest-${id}@guest.test`, newHandle(username), await hashPassword(password), now(), now());
+    q.insertUser.run(id, `guest-${id}@guest.test`, newHandle(username), await hashPassword(password), now(), now(), platformOf(req));
     joinEveryoneServer(id, { welcome: true });
     return { token: startSession(id), user: publicUser(q.userById.get(id)) };
   }));
@@ -2765,6 +2765,7 @@ export function createApp({ db, liveKit, comOwnerTagHash = null, securityKey = r
       && (!viewer || viewer.id === userId || shop.cardStyleVisibleTo(viewer, row.card_style, userId)) ? row.card_style : null;
     return { ...(row.bio && { bio: row.bio }), ...(row.banner_color != null && { bannerColor: row.banner_color }),
       ...(bannerAt && { banner: bannerAt.toString(36) }), ...(cardStyle && { cardStyle }),
+      ...(row.keep_banner_effect && { keepBannerEffect: true }),
       ...(badges.length && { badges }) };
   }
   // Badges on the profile card: 'admin' for Destinova's admins (the owners and those they made admins; not a server's
@@ -2798,7 +2799,9 @@ export function createApp({ db, liveKit, comOwnerTagHash = null, securityKey = r
     const style = req.body?.style ?? null;
     if (style !== null && !(typeof style === 'string' && /^[a-z0-9_-]{1,64}$/.test(style))) fail(400, 'Unknown card style.');
     if (style !== null && !shop.cardStyleAllowed(req.user, style)) fail(403, 'Get this style in the shop first.');
-    q.setCardStyle.run(style === 'plain' ? null : style, req.user.id);
+    const keep = req.body?.keepBannerEffect;
+    if (keep !== undefined && typeof keep !== 'boolean') fail(400, 'Bad request.');
+    q.setCardStyle.run(style === 'plain' ? null : style, keep === undefined ? null : Number(keep), req.user.id);
     return { profile: profileShape(req.user.id) };
   }));
   app.put('/api/me/profile', auth, limiter(60, 3600e3, req => req.user.id), route(req => {
@@ -2883,7 +2886,7 @@ export function createApp({ db, liveKit, comOwnerTagHash = null, securityKey = r
       else q.dropAvatar.run(user.id);
       if (save.banner) q.putBanner.run(user.id, save.banner, save.banner_type, now());
       else q.dropBanner.run(user.id);
-      if (save.card_style && (style === null || shop.cardStyleAllowed(user, style))) q.setCardStyle.run(style, user.id);
+      if (save.card_style && (style === null || shop.cardStyleAllowed(user, style))) q.setCardStyle.run(style, null, user.id);
       q.setLookCycleLast.run(save.id, user.id);
     });
   }
@@ -2939,6 +2942,14 @@ export function createApp({ db, liveKit, comOwnerTagHash = null, securityKey = r
   const com = accountsFrom && comOwnerTagHash ? createCom({
     db, cops, ownerTagHash: comOwnerTagHash, now, transaction, fail, text, q, chat, dashboard, inviteCode,
     groupChanged, mutedUntil, maxRooms: MAX_ROOMS,
+    protectedMember: (group, id) => powers(group, id).perms.has('admin'),
+    async onComBan(group, target, req, reason) {
+      const user = q.userById.get(target);
+      memberLeft(group, user, { kind:'ban', actorId:req.user.id, detail:reason });
+      audit(group, req, `banned ${seenName(user.username)} from COM (${reason})`);
+      groupChanged(group.id);
+      await Promise.allSettled(q.rooms.all(group.id).map(room => liveKit.removeParticipant(voiceRoom(room.id), target)));
+    },
     closeRoom: id => {
       roomSounds.clear(id);
       void liveKit.removeAll(voiceRoom(id));
@@ -6271,6 +6282,10 @@ export function createApp({ db, liveKit, comOwnerTagHash = null, securityKey = r
         unverified: c('SELECT COUNT(*) AS n FROM pending_signups'),
         suspended: c('SELECT COUNT(*) AS n FROM users WHERE suspended_until > ?', now()),
       },
+      // Count the app that completed each registration once, even if the person later changes devices.
+      signupsTodayByPlatform: Object.fromEntries(PLATFORMS.map(([p]) => [p, 0]).concat([['unknown', 0]],
+        db.prepare(`SELECT COALESCE(signup_platform, 'unknown') AS platform, COUNT(*) AS n FROM users
+          WHERE created_at >= ? GROUP BY signup_platform`).all(today).map(r => [r.platform, r.n]))),
       // How many people have used each app (since this was first counted).
       platforms: Object.fromEntries(PLATFORMS.map(([p]) => [p, 0]).concat(pq.counts.all().map(r => [r.platform, r.n]))),
       // The same per app, with who used it in the last 30 days and where each copy came from (store: 'microsoft',
@@ -6377,7 +6392,7 @@ export function createApp({ db, liveKit, comOwnerTagHash = null, securityKey = r
     if (app.locals.rekeyReports) res.set('X-Destinova-Ticket-Auth', 'site-v2');
     // Tells the updater this copy handles SIGUSR2 (see serverUpdating); to an older one the signal would be fatal.
     res.set('X-Destinova-Update-Notice', '1');
-    res.json({ ok: true, voice: await liveKit.status(), email: mail.ready, guests, ...(com && { comReady: com.ready(), comHosting: Boolean(cops.hosting) }),
+    res.json({ ok: true, voice: await liveKit.status(), email: mail.ready, guests, ...(com && { comReady: com.ready(), comHosting: Boolean(cops.hosting), comReadyCheck: true }),
       pictureCheck: scanner ? scanner.status ?? Boolean(scanner.enabled) : false });
   });
   app.use('/api', (_req, _res, next) => next(new ApiError(404, 'Not found.')));
@@ -6658,7 +6673,7 @@ export function createApp({ db, liveKit, comOwnerTagHash = null, securityKey = r
     if (!account.password || q.userByName.get(account.username)) continue;
     // It keeps its plain name (no #tag), so the name given to the store's reviewers always signs in.
     const id = randomUUID();
-    q.insertUser.run(id, account.email, account.username, account.password, now(), now());
+    q.insertUser.run(id, account.email, account.username, account.password, now(), now(), null);
     joinEveryoneServer(id);
   }
 
