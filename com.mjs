@@ -26,7 +26,7 @@ function rank(row) {
   return { wins, losses, rating, title: wins + losses ? tiers[tier] : 'Unranked' };
 }
 
-export function createCom({ db, cops, ownerTagHash, now, transaction, fail, text, q, chat, dashboard, inviteCode,
+export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, text, q, chat, dashboard, inviteCode,
   groupChanged, closeRoom, maxRooms, mutedUntil, protectedMember, onComBan, profileShape, hidesFrom }) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS com_setup (
@@ -107,10 +107,11 @@ export function createCom({ db, cops, ownerTagHash, now, transaction, fail, text
   }
   if (config) transaction(() => addChannels(config.group_id, config.channel_id));
 
-  // Resolve the exact, case-insensitive name#tag once. Keep the requested handle
-  // out of the public sources. Never transfer ownership on rename or recreate a
+  // Resolve the owner's account once. Never transfer ownership on rename or recreate a
   // deliberately deleted pilot. A first sign-in on test can supply a missing row.
-  const target = user => createHash('sha256').update(user.username.toLowerCase()).digest('hex') === ownerTagHash;
+  // Only the account with the owner's email (sha256 of it in lower case, kept out of the public sources).
+  const target = user => typeof user?.email === 'string'
+    && createHash('sha256').update(user.email.trim().toLowerCase()).digest('hex') === ownerEmailHash;
   function provision(user) {
     if (config || !user || user.delete_at != null || !target(user)) return;
     config = transaction(() => {
@@ -129,7 +130,7 @@ export function createCom({ db, cops, ownerTagHash, now, transaction, fail, text
     });
   }
   if (!config) {
-    const users = db.prepare("SELECT id, username FROM users WHERE delete_at IS NULL AND id != 'deleted'");
+    const users = db.prepare("SELECT id, username, email FROM users WHERE delete_at IS NULL AND id != 'deleted'");
     provision(users.all().find(target));
   }
 
