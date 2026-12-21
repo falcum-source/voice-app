@@ -113889,7 +113889,7 @@ a2=a7.r
 a2.n(0,"content-type","application/json")
 a2.n(0,"x-e2ee","1")
 a2.n(0,"x-platform","web")
-a2.n(0,"x-app-build","2261")
+a2.n(0,"x-app-build","2264")
 a2.n(0,"x-app-version","1.0.3")
 a2.n(0,"x-app-store","none")
 a3=t.N
@@ -114142,7 +114142,7 @@ f=n.e
 if(f!=null)g.n(0,"authorization","Bearer "+f)
 if(a6!=null)g.n(0,"content-type",a6)
 g.n(0,"x-e2ee","1")
-g.n(0,"x-app-build","2261")
+g.n(0,"x-app-build","2264")
 if(a4!=null)g.n(0,"x-story-layers",a4)
 l=g
 k=A.cZ()
@@ -194810,7 +194810,7 @@ o.bR=j==null?o.bR:j
 m=A.al(n.a.i(0,"screenAv1None"))
 if(m!=null){j=A.d6I()
 if(j==null)j="usual"
-j=m==="2261 "+j}else j=!1
+j=m==="2264 "+j}else j=!1
 if(j){$.ayO.R(0,"av1")
 $.Mj.R(0,"av1")
 $.Mk.n(0,"av1","this graphics card has no AV1 encoder")}if(n.a.ar("screenKbps"))J.k8(n,"screenKbps")
@@ -198167,7 +198167,7 @@ return A.e(A.jY(),$async$$0)
 case 6:n=b
 m=A.d6I()
 s=7
-return A.e(n.bO("String","screenAv1None","2261 "+(m==null?"usual":m)),$async$$0)
+return A.e(n.bO("String","screenAv1None","2264 "+(m==null?"usual":m)),$async$$0)
 case 7:q=1
 s=5
 break
