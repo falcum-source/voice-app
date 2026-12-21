@@ -126,11 +126,11 @@ class _ShopScreenState extends State<ShopScreen> {
     final session = state.api.token;
     setState(() => busy = true);
     try {
-      final opened = await showAppDialog<bool>(
-        context: context,
-        builder: (_) => ShopCheckoutDialog(
+      final opened = await Navigator.push<bool>(context, MaterialPageRoute<bool>(
+        builder: (_) => ShopCheckoutPage(
           shop: shop,
-          what: what,
+          what: kind == 'membership' ? 'Membership' : what,
+          styles: styles ?? [?item],
           price: price,
           prepare: (paypal) async {
             if (!mounted || state.api.token != session) throw ApiException(401, 'Please sign in again.');
@@ -142,7 +142,7 @@ class _ShopScreenState extends State<ShopScreen> {
             return launchUrl(url, mode: LaunchMode.externalApplication, webOnlyWindowName: '_blank');
           },
         ),
-      );
+      ));
       if (!mounted || opened != true || state.api.token != session) return;
       _refresh?.cancel();
       setState(() => _pending = what);
@@ -325,7 +325,7 @@ class _ShopScreenState extends State<ShopScreen> {
                           FilledButton(
                             onPressed: busy || unavailable || _missing(shop, b.apple)
                                 ? null
-                                : () => _buy(shop, 'the ${b.name}', b.price, 'bundle', b.apple, item: b.id, styles: b.styles),
+                                : () => _buy(shop, b.name, b.price, 'bundle', b.apple, item: b.id, styles: b.styles),
                             child: Text(_price(shop, b.apple, b.price)),
                           ),
                       ],
@@ -528,11 +528,12 @@ class _ShopScreenState extends State<ShopScreen> {
 }
 
 /// Open the hosted page from a direct click so browsers allow the new tab.
-class ShopCheckoutDialog extends StatefulWidget {
-  const ShopCheckoutDialog({
+class ShopCheckoutPage extends StatefulWidget {
+  const ShopCheckoutPage({
     super.key,
     required this.shop,
     required this.what,
+    required this.styles,
     required this.price,
     required this.prepare,
     required this.open,
@@ -540,15 +541,16 @@ class ShopCheckoutDialog extends StatefulWidget {
 
   final ShopInfo shop;
   final String what;
+  final List<String> styles;
   final int price;
   final Future<Uri> Function(bool paypal) prepare;
   final Future<bool> Function(Uri url) open;
 
   @override
-  State<ShopCheckoutDialog> createState() => _ShopCheckoutDialogState();
+  State<ShopCheckoutPage> createState() => _ShopCheckoutPageState();
 }
 
-class _ShopCheckoutDialogState extends State<ShopCheckoutDialog> {
+class _ShopCheckoutPageState extends State<ShopCheckoutPage> {
   bool? paypal;
   bool busy = false;
   Uri? url;
@@ -596,52 +598,230 @@ class _ShopCheckoutDialogState extends State<ShopCheckoutDialog> {
     }
   }
 
-  @override
-  Widget build(BuildContext context) {
+  Widget _method({required bool usePaypal, required IconData icon, required String title, required String detail}) {
+    final selected = paypal == usePaypal;
+    final tint = selected ? accent : mutedText;
+    final radius = BorderRadius.circular(14);
+    return Semantics(
+      checked: selected,
+      inMutuallyExclusiveGroup: true,
+      child: Material(
+        color: selected ? accent.withValues(alpha: .08) : panelColor,
+        shape: RoundedRectangleBorder(
+          borderRadius: radius,
+          side: BorderSide(color: selected ? accent : Colors.white12, width: 1.5),
+        ),
+        child: InkWell(
+          borderRadius: radius,
+          onTap: busy || selected ? null : () => _choose(usePaypal),
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Row(
+              children: [
+                Icon(icon, color: tint),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(title, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+                      const SizedBox(height: 3),
+                      Text(detail, style: const TextStyle(color: mutedText, fontSize: 13)),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Icon(selected ? Icons.radio_button_checked : Icons.radio_button_unchecked, color: tint, size: 20),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _summary() {
+    final styles = widget.styles;
+    return Container(
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: lineColor),
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color.alphaBlend(accent.withValues(alpha: .09), surfaceColor), surfaceColor],
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Order summary',
+            style: TextStyle(color: mutedText, fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: 14),
+          Text(widget.what, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700)),
+          const SizedBox(height: 4),
+          Text(
+            styles.isEmpty
+                ? '30 days · No automatic renewal'
+                : styles.length == 1
+                ? 'Profile card style · Yours to keep'
+                : '${styles.length} profile card styles · Yours to keep',
+            style: const TextStyle(color: mutedText),
+          ),
+          const SizedBox(height: 18),
+          if (styles.isEmpty)
+            for (final perk in widget.shop.membershipPerks)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Row(
+                  children: [
+                    Icon(Icons.check_rounded, size: 18, color: accent),
+                    const SizedBox(width: 8),
+                    Expanded(child: Text(perk)),
+                  ],
+                ),
+              )
+          else
+            Wrap(
+              spacing: 10,
+              runSpacing: 12,
+              children: [
+                for (final id in styles)
+                  ExcludeFocus(
+                    child: IgnorePointer(
+                      child: CardStyleSample(
+                        style: cardStyleOf(id),
+                        banner: _ShopScreenState._banner,
+                        selected: false,
+                        still: true,
+                        onTap: () {},
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          const Divider(height: 36),
+          SizedBox(
+            width: double.infinity,
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 12,
+              children: [
+                const Text('Total', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
+                Text(euros(widget.price), style: const TextStyle(fontSize: 24, fontWeight: FontWeight.w700)),
+              ],
+            ),
+          ),
+          const Text('One-time payment', style: TextStyle(color: mutedText, fontSize: 13)),
+        ],
+      ),
+    );
+  }
+
+  Widget _payment() {
     final shop = widget.shop;
     final provider = paypal == true ? 'PayPal' : 'Stripe';
     final sandbox = paypal == true ? shop.paypalTest : shop.stripeTest;
-    return AlertDialog(
-      scrollable: true,
-      title: Text('Buy ${widget.what}?'),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text('${euros(widget.price)} · One-time payment'),
-          const SizedBox(height: 12),
-          if (shop.stripe && shop.paypal)
-            SegmentedButton<bool>(
-              emptySelectionAllowed: true,
-              showSelectedIcon: false,
-              segments: const [
-                ButtonSegment(value: false, label: Text('Card via Stripe')),
-                ButtonSegment(value: true, label: Text('PayPal')),
-              ],
-              selected: <bool>{?paypal},
-              onSelectionChanged: busy ? null : (s) {
-                if (s.isNotEmpty) unawaited(_choose(s.first));
-              },
-            ),
-          const SizedBox(height: 8),
-          if (paypal == null)
-            const Text('Choose a payment method.')
-          else if (sandbox)
-            Text('$provider test mode. No money will be taken.')
-          else
-            Text('Complete checkout with $provider in your browser, then return here.'),
-          if (busy) const LinearProgressIndicator(),
-          if (error != null) Text(error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
-        ],
-      ),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
-        if (paypal != null && !busy)
-          FilledButton(
-            onPressed: url == null ? () => _choose(paypal!) : _open,
-            child: Text(url == null ? 'Try again' : 'Continue to $provider'),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Text('Payment method', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
+        const SizedBox(height: 16),
+        if (shop.stripe)
+          _method(
+            usePaypal: false,
+            icon: Icons.credit_card_rounded,
+            title: 'Card via Stripe',
+            detail: 'Apple Pay and Link where available',
           ),
+        if (shop.stripe && shop.paypal) const SizedBox(height: 10),
+        if (shop.paypal)
+          _method(usePaypal: true, icon: Icons.paypal, title: 'PayPal', detail: 'Pay with your PayPal account'),
+        const SizedBox(height: 20),
+        if (paypal != null && sandbox)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Text('$provider test mode. No money will be taken.', style: TextStyle(color: accent)),
+          ),
+        if (error != null)
+          Semantics(
+            liveRegion: true,
+            child: Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: Text(error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+            ),
+          ),
+        FilledButton(
+          style: FilledButton.styleFrom(minimumSize: const Size(0, 48)),
+          onPressed: busy || paypal == null
+              ? null
+              : url == null
+              ? () => _choose(paypal!)
+              : _open,
+          child: busy
+              ? const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2))
+              : Text(
+                  paypal == null
+                      ? 'Select a payment method'
+                      : url == null
+                      ? 'Try again'
+                      : 'Continue to $provider',
+                ),
+        ),
+        const SizedBox(height: 14),
+        const Row(
+          children: [
+            Icon(Icons.lock_outline_rounded, color: mutedText, size: 16),
+            SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Finish payment securely in your browser, then return to Destinova.',
+                style: TextStyle(color: mutedText, fontSize: 13),
+              ),
+            ),
+          ],
+        ),
       ],
     );
   }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('Checkout')),
+    body: SafeArea(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 1024),
+            child: LayoutBuilder(
+              builder: (context, box) {
+                if (box.maxWidth >= 760) {
+                  return Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(flex: box.maxWidth >= 980 ? 11 : 9, child: _summary()),
+                      const SizedBox(width: 36),
+                      Expanded(flex: 9, child: _payment()),
+                    ],
+                  );
+                }
+                return ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 480),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [_summary(), const SizedBox(height: 24), _payment()],
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
 }

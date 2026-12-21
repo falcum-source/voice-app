@@ -7,47 +7,58 @@ void main() {
   final prepared = <bool>[];
   final opened = <Uri>[];
 
-  Future<void> showShop(WidgetTester tester, {bool stripe = false, bool failStripe = false}) async {
+  Future<void> showShop(
+    WidgetTester tester, {
+    bool stripe = false,
+    bool paypalEnabled = true,
+    bool failStripe = false,
+    bool member = false,
+  }) async {
     prepared.clear();
     opened.clear();
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(
-        body: Builder(
-          builder: (context) => TextButton(
-            onPressed: () => showDialog<bool>(
-              context: context,
-              builder: (_) => ShopCheckoutDialog(
-                shop: ShopInfo.fromJson({'paypal': true, 'stripe': stripe}),
-                what: 'the Glow pack',
-                price: 299,
-                prepare: (paypal) async {
-                  prepared.add(paypal);
-                  if (!paypal && failStripe) throw ApiException(503, 'Card payments are currently unavailable.');
-                  return Uri.https(paypal ? 'www.paypal.com' : 'checkout.stripe.com', '/');
-                },
-                open: (url) async {
-                  opened.add(url);
-                  return true;
-                },
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => Navigator.push<bool>(
+                context,
+                MaterialPageRoute<bool>(
+                  builder: (_) => ShopCheckoutPage(
+                    shop: ShopInfo.fromJson({'paypal': paypalEnabled, 'stripe': stripe, 'stripeTest': !paypalEnabled}),
+                    what: member ? 'Membership' : 'Glow pack',
+                    styles: member ? const [] : const ['gold', 'neon', 'holo', 'ember', 'aurora'],
+                    price: member ? 399 : 299,
+                    prepare: (paypal) async {
+                      prepared.add(paypal);
+                      if (!paypal && failStripe) throw ApiException(503, 'Card payments are currently unavailable.');
+                      return Uri.https(paypal ? 'www.paypal.com' : 'checkout.stripe.com', '/');
+                    },
+                    open: (url) async {
+                      opened.add(url);
+                      return true;
+                    },
+                  ),
+                ),
               ),
+              child: const Text('Buy'),
             ),
-            child: const Text('Buy'),
           ),
         ),
       ),
-    ));
+    );
     await tester.tap(find.text('Buy'));
     await tester.pumpAndSettle();
   }
 
-  testWidgets('PayPal alone has no selector and cancelling never opens the provider', (tester) async {
+  testWidgets('PayPal alone is preselected and cancelling never opens the provider', (tester) async {
     await showShop(tester);
-    expect(find.text('Buy the Glow pack?'), findsOneWidget);
+    expect(find.text('Glow pack'), findsOneWidget);
     expect(find.textContaining('€2.99'), findsOneWidget);
     expect(find.textContaining('Stripe'), findsNothing);
     expect(find.text('Continue to PayPal'), findsOneWidget);
     expect(prepared, [true]);
-    await tester.tap(find.text('Cancel'));
+    await tester.pageBack();
     await tester.pumpAndSettle();
     expect(opened, isEmpty);
   });
@@ -66,5 +77,38 @@ void main() {
     await tester.tap(find.text('Continue to PayPal'));
     await tester.pumpAndSettle();
     expect(opened.single.host, 'www.paypal.com');
+  });
+
+  testWidgets('a narrow checkout scrolls to the selected provider and opens only on Continue', (tester) async {
+    tester.view.physicalSize = const Size(340, 620);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await showShop(tester, stripe: true);
+    expect(find.text('Checkout'), findsOneWidget);
+    expect(find.text('Aurora'), findsOneWidget);
+    expect(find.text('One-time payment'), findsOneWidget);
+    final card = find.text('Card via Stripe');
+    await tester.ensureVisible(card);
+    await tester.tap(card);
+    await tester.pumpAndSettle();
+    expect(prepared, [false]);
+    expect(opened, isEmpty);
+    final next = find.text('Continue to Stripe');
+    await tester.ensureVisible(next);
+    await tester.pumpAndSettle();
+    await tester.tap(next);
+    await tester.pumpAndSettle();
+    expect(opened.single.host, 'checkout.stripe.com');
+    expect(find.text('Buy'), findsOneWidget);
+  });
+
+  testWidgets('Stripe alone shows test mode and the one-time membership terms', (tester) async {
+    await showShop(tester, stripe: true, paypalEnabled: false, member: true);
+    expect(prepared, [false]);
+    expect(find.text('PayPal'), findsNothing);
+    expect(find.textContaining('No automatic renewal'), findsOneWidget);
+    expect(find.textContaining('Stripe test mode'), findsOneWidget);
+    expect(find.text('€3.99'), findsOneWidget);
+    expect(opened, isEmpty);
   });
 }
