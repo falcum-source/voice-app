@@ -2732,6 +2732,9 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     channels: db.prepare(`SELECT c.id, g.id AS group_id, g.owner_id FROM channels c JOIN groups g ON g.id = c.group_id
       WHERE c.kind = 'updates' AND NOT EXISTS (SELECT 1 FROM update_posts p WHERE p.channel_id = c.id AND p.notes_id IN (?, ?))`),
     posted: db.prepare('INSERT OR IGNORE INTO update_posts (channel_id, notes_id, posted_at) VALUES (?, ?, ?)'),
+    // Still-held posts for the same platform and version (same first line), which newer notes replace.
+    heldSame: db.prepare(`SELECT id FROM messages WHERE channel_id = ? AND kind = 'update' AND held = 1 AND deleted = 0
+      AND platform = ? AND substr(text, 1, ?) = ?`),
   };
   function shareUpdate() {
     const current = typeof updateNotes === 'function' ? updateNotes() : updateNotes;
@@ -2747,6 +2750,12 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         transaction(() => {
           // An app's post only reaches apps with that build (`build`, see viewerHasBuild); the website's reaches all.
           const build = notes.platform && notes.platform !== 'web' && Number.isSafeInteger(notes.build) ? notes.build : null;
+          // New notes for a version that's still held (more builds of the same release, the notes changed and added
+          // to): they replace its held post, so it goes out once, as it stands, at the greenlight.
+          if (held) {
+            const head = `${words.split('\n')[0]}\n`;
+            for (const old of uq.heldSame.all(id, notes.platform, head.length, head)) q.eraseMessage.run(old.id);
+          }
           postNotice(id, owner_id, 'update', words, { max: 8000, platform: notes.platform ?? null, build, held });
           uq.posted.run(id, key, now());
         });
