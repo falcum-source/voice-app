@@ -1,5 +1,5 @@
 // The shop: profile card styles to buy (one at a time or in bundles), seasonal cards to claim for free while their
-// season lasts, a 7-day trial of everything for new accounts, and a membership (every paid style and 1440p streaming).
+// season lasts, a 7-day trial for new accounts, Supporter (cards, badge and links) and Streamer (streaming extras).
 //
 // For now it's hidden: it only shows on a server with the shop on (SHOP=1; on by itself on the test site), and there
 // only to Destinova's admins, who pick in the shop whom they see it as (a tester, a new account in its trial, one whose
@@ -25,9 +25,8 @@
 // card is a shop_items 'style' row with source 'beta-claim' (one of the free cards) or 'beta-free' (a beta-only card),
 // so it's owned like a bought one. The owners and admins get the claims too, to try it. Off: nothing changes.
 //
-// The membership also takes "Powered by Destinova" off what the iPhone streams and records (noWatermark). Admins can
-// give someone a membership without payment (Settings → Admins → Memberships; source 'gift'), which works everywhere,
-// shop or not: it's the same as a paid one.
+// Streamer keeps the original membership identifiers in the API, purchase records and phone stores. This preserves
+// existing subscriptions, renewals and gifts. Both gifted and paid Streamer access remove the iPhone watermark.
 import { productSync } from './store-products.mjs';
 import { createEarnings } from './earnings.mjs';
 import { playBilling } from './google-play.mjs';
@@ -36,14 +35,22 @@ import { stripeRoutes } from './stripe.mjs';
 import { verifyAppleJws, APPLE_ROOT } from './apple-store.mjs';
 import { createCatalog, catalogRoutes, SEED_VIEW, UNLOCKED_BY, PRICES, inWindow } from './card-catalog.mjs';
 
-/** The App Store product id of a style, a bundle, or the membership ('member'). */
+/** Shared App Store and Play product ids. */
 export const appleProductId = (kind, item) =>
-  kind === 'membership' ? 'member_monthly' : `${kind}_${String(item).replace(/-/g, '_')}`;
+  kind === 'membership' ? 'member_monthly' : kind === 'supporter' ? 'supporter_monthly' : `${kind}_${String(item).replace(/-/g, '_')}`;
 
 export const TRIAL_MS = 7 * 864e5;
 export const MEMBERSHIP_MS = 30 * 864e5;
-export const MEMBERSHIP = { price: PRICES.membership, days: MEMBERSHIP_MS / 864e5, perks: ['Every paid style', '1440p, 60 fps streaming at 16 Mbit/s',
-  'No "Powered by Destinova" on your streams and replays'] };
+export const MEMBERSHIP = { name: 'Streamer', price: PRICES.membership, days: MEMBERSHIP_MS / 864e5, perks: [
+  'Stream at 1440p and 60 fps with a bitrate of 16 Mbit/s',
+  'Remove “Powered by Destinova” from your streams and replays',
+] };
+export const SUPPORTER = { name: 'Supporter', price: 299, days: MEMBERSHIP_MS / 864e5, perks: [
+  'Use every card in the shop while subscribed',
+  'Show the optional Supporter badge on your profile card',
+  'Request custom invite links for servers you manage with fewer than 100 members, subject to admin approval',
+] };
+const subscription = kind => kind === 'membership' || kind === 'supporter';
 /** A given membership with no end runs until then. */
 export const GIFT_FOREVER = Date.parse('2100-01-01T00:00:00Z');
 /** How long an admin can give a membership for, in days (0: no end). */
@@ -131,16 +138,17 @@ export function createShopLaunch({ db, now, envEveryone = false, catalog = creat
 }
 
 export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester, enabled = false, everyone = false, testMode = false, stripe = null, stripeOn = () => false, paypal = null, play = null, providers = {},
-  isReviewer = () => false, review = false, betaOn = () => false, appleBundleId = 'com.destinovacall.app', appleRoot = APPLE_ROOT,
+  isReviewer = () => false, review = false, betaOn = () => false, supporterOn = () => false,
+  appleBundleId = 'com.destinovacall.app', appleRoot = APPLE_ROOT,
   launch = createShopLaunch({ db, now, envEveryone: everyone }), countTesters = () => null, catalog = launch.catalog ?? createCatalog({ db, now }) }) {
   db.exec(`CREATE TABLE IF NOT EXISTS shop_items (
     id INTEGER PRIMARY KEY,
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    kind TEXT NOT NULL,            -- 'style', 'bundle', 'membership' or 'claim' (a seasonal card)
+    kind TEXT NOT NULL,            -- 'style', 'bundle', 'membership', 'supporter' or 'claim' (a seasonal card)
     item TEXT NOT NULL,            -- the style's or bundle's id; 'member' for a membership
     source TEXT NOT NULL,          -- 'test' (pretend), later 'apple', 'google', 'stripe'...
     created_at INTEGER NOT NULL,
-    until INTEGER                  -- a membership's end; null: for good
+    until INTEGER                  -- a subscription's end; null: for good
   )`);
   db.exec('CREATE INDEX IF NOT EXISTS shop_items_user ON shop_items (user_id)');
   // A purchase's own id where it was paid (Apple's original transaction id...), so the same one is only counted once and
@@ -157,10 +165,10 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
   const q = {
     items: db.prepare('SELECT kind, item, until, created_at FROM shop_items WHERE user_id = ?'),
     add: db.prepare('INSERT INTO shop_items (user_id, kind, item, source, created_at, until) VALUES (?, ?, ?, ?, ?, ?)'),
-    member: db.prepare("SELECT max(until) AS until FROM shop_items WHERE user_id = ? AND kind = 'membership'"),
-    endMember: db.prepare("UPDATE shop_items SET until = ? WHERE user_id = ? AND kind = 'membership' AND until > ?"),
+    expiry: db.prepare('SELECT max(until) AS until FROM shop_items WHERE user_id = ? AND kind = ?'),
+    endTest: db.prepare("UPDATE shop_items SET until = ? WHERE user_id = ? AND kind = ? AND source = 'test' AND until > ?"),
     clearTest: db.prepare("DELETE FROM shop_items WHERE user_id = ? AND source = 'test'"),
-    byRef: db.prepare('SELECT id, user_id, until FROM shop_items WHERE source = ? AND ref = ?'),
+    byRef: db.prepare('SELECT id, user_id, kind, until FROM shop_items WHERE source = ? AND ref = ?'),
     addRef: db.prepare('INSERT INTO shop_items (user_id, kind, item, source, created_at, until, ref) VALUES (?, ?, ?, ?, ?, ?, ?)'),
     setUntil: db.prepare('UPDATE shop_items SET until = ? WHERE id = ?'),
     remove: db.prepare('DELETE FROM shop_items WHERE id = ?'),
@@ -182,6 +190,7 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
   const earnings = createEarnings({ db, now, listPrice: (kind, item) => {
     const v = catalog.view();
     if (kind === 'membership') return PRICES.membership;
+    if (kind === 'supporter') return SUPPORTER.price;
     if (kind === 'bundle') {
       const b = v.bundles.find(b => b.id === item);
       return b ? b.price ?? v.prices.bundle : v.prices.bundle;
@@ -189,8 +198,14 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
     return v.known(item) ? v.entry(item).price ?? v.prices.style : v.prices.style;
   } });
 
-  /** Whether they have a membership now (bought or given), whether the shop shows for them or not. */
-  const isMember = user => Boolean(user) && (q.member.get(user.id)?.until ?? 0) > now();
+  /** Active subscriptions, whether the shop shows for the account or not. */
+  function activeUntil(userId, kind) {
+    const until = userId && q.expiry.get(userId, kind)?.until;
+    return until > now() ? until : null;
+  }
+  const isMember = user => Boolean(activeUntil(user?.id, 'membership'));
+  // Independent of the admin-granted badge and of whether new sales are currently enabled.
+  const supporterUntil = userId => activeUntil(userId, 'supporter');
   /** Members' streams and recordings have no "Powered by Destinova" (the iPhone draws it). */
   const noWatermark = isMember;
 
@@ -274,10 +289,14 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
     const trialFrom = preview === 'trial' ? (p.shop_preview_at ?? now()) : preview === 'expired' ? -Infinity
       : tester ? user.created_at : Math.max(user.created_at, launch.at() ?? 0);
     const { owned, claimed, bundles } = holdings(user);
-    const memberUntil = q.member.get(user.id)?.until ?? null;
+    const memberUntil = activeUntil(user.id, 'membership');
+    const supporter = supporterUntil(user.id);
+    // Include cards offered only in a current pack. Never turn a subscription into permanent ownership.
+    const v = catalog.view();
+    const packStyles = supporter && new Set(v.bundles.filter(b => v.bundleForSale(b.id, now())).flatMap(b => v.bundleNow(b.id)));
     const kept = launch.kept();
     return { tester, kept: tester && kept ? new Set(kept) : null, preview, trialUntil: trialFrom + TRIAL_MS,
-      memberUntil: memberUntil > now() ? memberUntil : null, owned, claimed, bundles };
+      memberUntil, supporterUntil: supporter, packStyles, owned, claimed, bundles };
   }
 
   const inTrial = s => s.trialUntil > now();
@@ -285,14 +304,16 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
   const allOpen = s => !s || s.tester || inTrial(s);
 
   /** Whether they may use a style (by id) now, as far as the shop goes (hidden ones: see hiddenAllowed). */
-  function mayUse(s, id) {
-    const v = catalog.view();
+  function mayUse(s, id, v = catalog.view()) {
     if (!s || inTrial(s) || !v.known(id) || v.free(id)) return true;
     // A tester keeps every style the shop had when it was launched (all of them, before).
     if (s.tester && (!s.kept || s.kept.has(id))) return true;
     if (s.owned.has(id) || s.claimed.has(id)) return true;
-    // Members get every paid style (in its shop window or not); seasonal cards are claimed, 'off' ones kept by owners.
-    return v.status(id) === 'paid' && Boolean(s.memberUntil);
+    if (s.supporterUntil && !v.hidden(id) && !v.beta(id)) {
+      if (v.status(id) === 'seasonal') return v.claimable(id, now());
+      if (v.forSale(id, now()) || s.packStyles.has(id)) return true;
+    }
+    return false;
   }
 
   /** Whether they may use this saved card style (see styleAllowed): nothing hidden they don't have, and the shop's say. */
@@ -336,11 +357,12 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
     const v = catalog.view();
     const owner = seesAll(user);
     const mine = s ?? holdings(user);
+    const supporter = s ? s.supporterUntil : supporterUntil(user.id);
     const has = id => mine.owned.has(id) || mine.claimed.has(id);
     const styles = [];
     for (const id of v.ids) {
       const e = v.entry(id);
-      const usable = mayUse(s, id);
+      const usable = mayUse(s, id, v);
       if (e.status === 'free') {
         if (id !== 'custom') styles.push({ id, state: 'free', usable: true });
       } else if (e.status === 'hidden' || e.status === 'beta') {
@@ -381,12 +403,13 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
       admin: isAdmin(user),
       owner: isOwnerNow(user),
       preview: s?.preview ?? null,
-      // How they stand: 'open' (nothing held back: a tester, or the shop doesn't apply to them), 'trial', 'member' or
-      // 'basic'.
-      status: !s || s.tester ? 'open' : inTrial(s) ? 'trial' : s.memberUntil ? 'member' : 'basic',
+      // Older apps use 'member' for Streamer. The two expiry fields are independent, including during a trial.
+      status: !s || s.tester ? 'open' : inTrial(s) ? 'trial' : s.memberUntil ? 'member' : supporter ? 'supporter' : 'basic',
       tester: !s || s.tester,
       trialUntil: s && !s.tester ? s.trialUntil : null,
-      memberUntil: s?.memberUntil ?? (isMember(user) ? q.member.get(user.id).until : null),
+      memberUntil: s ? s.memberUntil : activeUntil(user.id, 'membership'),
+      supporterUntil: supporter,
+      ...((supporter || supporterOn(user)) && { supporter: { ...SUPPORTER, apple: appleProductId('supporter') } }),
       stream1440: allOpen(s) || Boolean(s.memberUntil),
       noWatermark: noWatermark(user),
       prices: { style: v.prices.style, bundle: v.prices.bundle, membership: PRICES.membership },
@@ -457,6 +480,7 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
   // Every style and bundle the catalog has (in the shop now or not: a purchase Apple took money for is honoured).
   const storeItem = productId => {
     if (productId === appleProductId('membership')) return { kind: 'membership', item: 'member' };
+    if (productId === appleProductId('supporter')) return { kind: 'supporter', item: 'supporter' };
     const v = catalog.view();
     const style = v.ids.find(id => !v.free(id) && appleProductId('style', id) === productId);
     if (style) return { kind: 'style', item: style };
@@ -497,8 +521,10 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
     if (!owner) return false;
     // A refunded purchase stays refunded: its receipt from before the refund (which says nothing of it) doesn't bring
     // it back. A membership is noted by the payment refunded, as later payments share its original id.
-    const refundKey = what.kind === 'membership' ? `${ref}:${tx.transactionId ?? ''}` : ref;
-    const renewal = what.kind === 'membership' && latest.get(source, ref);
+    if (before && before.kind !== what.kind) return false;
+    const recurring = subscription(what.kind);
+    const refundKey = recurring ? `${ref}:${tx.transactionId ?? ''}` : ref;
+    const renewal = recurring && latest.get(source, ref);
     if (tx.revocationDate) {
       q.noteRefund.run(source, refundKey, now());
       if (source === 'apple') earnings.refund('apple', tx.transactionId ?? ref, Number(tx.revocationDate) || now());
@@ -513,14 +539,14 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
       const buyer = q.user.get(owner);
       if (!buyer || !(isAdmin(buyer) || isReviewer(buyer))) return false;
     }
-    const until = what.kind === 'membership' ? Number(tx.expiresDate) || null : null;
-    if (what.kind === 'membership') {
+    const until = recurring ? Number(tx.expiresDate) || null : null;
+    if (recurring) {
       if (!Number.isSafeInteger(until) || !tx.transactionId) return false;
       if (until < Math.max(before?.until ?? 0, renewal?.until ?? 0)) return true;
       remember.run(source, ref, String(tx.transactionId), until);
     }
     // A payment (a renewal is one too): the price Apple reports is in thousandths of its currency.
-    if (source === 'apple' && (!before || what.kind === 'membership')) {
+    if (source === 'apple' && (!before || recurring)) {
       earnings.record({ source: 'apple', payment: tx.transactionId ?? ref, userId: owner, kind: what.kind, item: what.item,
         amount: Number.isFinite(tx.price) ? tx.price / 10 : null, currency: tx.currency ?? 'EUR',
         at: Number(tx.purchaseDate) || now() });
@@ -547,7 +573,11 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
       return req.user;
     };
     const limit = limiter(120, 3600e3, req => req.user.id);
-    const shopNow = user => (shown(user) ? shape(user) : { shown: false, noWatermark: noWatermark(user), cards: cards(user), ...beta(user) });
+    const shopNow = user => {
+      if (shown(user)) return shape(user);
+      const until = supporterUntil(user.id);
+      return { shown: false, noWatermark: noWatermark(user), ...(until && { supporterUntil: until }), cards: cards(user), ...beta(user) };
+    };
     app.get('/api/shop', auth, route(req => shopNow(req.user)));
     // The owners' earnings (Settings → Statistics → Earnings; earnings.mjs). Owners only, never a review account.
     app.get('/api/admin/earnings', auth, route(req => {
@@ -556,6 +586,8 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
         WHERE kind = 'membership' AND until > ? GROUP BY source`).all(now());
       return earnings.report({
         members: Object.fromEntries(members.map(m => [m.source, m.n])),
+        supporters: db.prepare(`SELECT count(DISTINCT user_id) AS n FROM shop_items
+          WHERE kind = 'supporter' AND until > ? AND source IN ('apple','google','stripe','paypal')`).get(now()).n,
         shopLaunchedAt: launch.on() ? launch.at() : null,
       });
     }));
@@ -594,7 +626,11 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
         const { kind, item, price, styles } = req.body;
         const shop = shape(user);
         if (kind === 'membership' && !isMember(user) && price === shop.membership.price)
-          return { kind, item: 'member', price, name: '30 days of membership' };
+          return { kind, item: 'member', price, name: '30 days of Streamer' };
+        if (kind === 'supporter' && shop.supporter && !shop.supporterUntil && price === SUPPORTER.price)
+          return { kind, item: 'supporter', price, name: '30 days of Supporter' };
+        if (shop.supporterUntil && (kind === 'style' || kind === 'bundle'))
+          fail(409, 'These cards are included with Supporter.');
         if (kind === 'style' && shop.styles.some(s => s.id === item && s.state === 'for-sale' && s.price === price))
           return { kind, item, price, name: 'Card style · ' + item };
         if (kind === 'bundle') {
@@ -608,7 +644,7 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
       grant(order, ref) {
         transaction(() => {
           if (q.refunded.get(source, ref) || q.byRef.get(source, ref)) return;
-          const until = order.kind === 'membership' ? Math.max(now(), q.member.get(order.user_id)?.until ?? 0) + MEMBERSHIP_MS : null;
+          const until = subscription(order.kind) ? (activeUntil(order.user_id, order.kind) ?? now()) + MEMBERSHIP_MS : null;
           q.addRef.run(order.user_id, order.kind, order.item, source, order.started, until, ref);
           earnings.record({ source, payment: ref, userId: order.user_id, kind: order.kind, item: order.item,
             amount: order.price, at: now() });
@@ -635,18 +671,23 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
       if (kind === 'style' && v.forSale(item, now())) q.add.run(user.id, 'style', item, 'test', now(), null);
       else if (kind === 'bundle' && v.bundleForSale(item, now())) q.add.run(user.id, 'bundle', item, 'test', now(), null);
       else if (kind === 'membership') {
-        const from = Math.max(now(), q.member.get(user.id)?.until ?? 0);
-        q.add.run(user.id, 'membership', 'member', 'test', now(), from + MEMBERSHIP_MS);
+        const from = activeUntil(user.id, kind) ?? now();
+        q.add.run(user.id, kind, 'member', 'test', now(), from + MEMBERSHIP_MS);
+      } else if (kind === 'supporter' && supporterOn(user)) {
+        if (supporterUntil(user.id)) fail(409, 'Supporter is already active.');
+        q.add.run(user.id, kind, 'supporter', 'test', now(), now() + MEMBERSHIP_MS);
       } else fail(400, 'Nothing like that is for sale.');
       return shape(user);
     }));
-    // Test mode: ends the membership now, to try what happens after.
-    app.post('/api/shop/test-end-membership', auth, limit, route(req => {
-      const user = shopUser(req);
-      if (!testMode) fail(403, 'Only on the test site.');
-      q.endMember.run(now(), user.id, now());
-      return shape(user);
-    }));
+    // End just the simulated plan. Gifts and verified purchases have their own end dates.
+    for (const kind of ['membership', 'supporter']) {
+      app.post('/api/shop/test-end-' + kind, auth, limit, route(req => {
+        const user = shopUser(req);
+        if (!testMode) fail(403, 'Only on the test site.');
+        q.endTest.run(now(), user.id, kind, now());
+        return shape(user);
+      }));
+    }
     // Test mode: forgets your test purchases and claims (beta testers' ones too), to start over.
     app.post('/api/shop/test-reset', auth, limit, route(req => {
       const user = shopUser(req);
@@ -756,5 +797,5 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
   // a beta tester claimed before it's out shows on their card too ([wearerId]: whose card it is).
   const cardStyleVisibleTo = (viewer, style, wearerId = null) => hiddenAllowed(viewer, style, { beta: false, wearerId });
 
-  return { routes, launch, catalog, earnings, isMember, shown, standing, cardStyleAllowed, cardStyleVisibleTo, cards, shape, beta, noWatermark, mayStream1440: user => { const s = standing(user); return allOpen(s) || Boolean(s.memberUntil); } };
+  return { routes, launch, catalog, earnings, isMember, supporterUntil, shown, standing, cardStyleAllowed, cardStyleVisibleTo, cards, shape, beta, noWatermark, mayStream1440: user => { const s = standing(user); return allOpen(s) || Boolean(s.memberUntil); } };
 }

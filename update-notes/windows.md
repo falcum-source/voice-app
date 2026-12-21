@@ -1,17 +1,12 @@
-<!-- id: 1.0.2-windows-glass -->
+<!-- id: 1.0.3-windows-checkout -->
 ## Added
-- The shop: card styles, card packs and membership, pay by card or PayPal
-- Manage someone's roles from their profile menu
-  Their roles show next to their name; hover a role to remove it
-- Servers with 100 members can ask for a custom invite link in Moderation
-- iPhones on your network show up in Your phone before they start sharing
+- A new shop checkout with previews of what you're buying
+- Critical Ops /search and /crosshair are now switched on in Settings → Accessibility
 ## Fixed
-- The see-through window keeps its glass after switching windows, sleep or screen changes
-  Clear is a bit lighter
-- AirPlay keeps working while you share your screen
-- Chat suggestions stay on the top match while you type, and typing on a profile card keeps the first letter
-- Long card names fit on one line
+- Chat reconnects by itself after a Wi-Fi login page or a network change
+- A message stopped by the word filter can be edited and sent again
+- Unread DMs stay in the right order as new messages come in
+- Profile picture and banner buttons line up
 ## To test
-- The see-through window after sleep, alt-tab and plugging in a screen
-- Buying from the shop
-- Adding and removing roles from a profile
+- Buying something from the shop
+- Chat after switching Wi-Fi or waking the PC

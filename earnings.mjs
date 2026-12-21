@@ -30,7 +30,7 @@ export function createEarnings({ db, now, listPrice }) {
     source TEXT NOT NULL,          -- 'stripe', 'paypal', 'apple' or 'google'
     payment TEXT NOT NULL,         -- the payment's own id there (a renewal is a new one)
     user_id TEXT,
-    kind TEXT NOT NULL,            -- 'style', 'bundle' or 'membership'
+    kind TEXT NOT NULL,            -- 'style', 'bundle', 'membership' or 'supporter'
     item TEXT NOT NULL,
     amount INTEGER NOT NULL,       -- what the buyer paid, in cents of [currency], VAT included
     currency TEXT NOT NULL,
@@ -66,7 +66,8 @@ export function createEarnings({ db, now, listPrice }) {
   const stripePrice = paid('shop_checkouts', 'user_id = ? AND kind = ? AND item = ? AND started = ?');
   const paypalPrice = paid('paypal_orders', 'capture = ?');
   const backfill = hasTable('shop_items') && db.prepare('PRAGMA table_info(shop_items)').all().some(c => c.name === 'ref');
-  if (backfill) for (const r of db.prepare(`SELECT * FROM shop_items WHERE ref IS NOT NULL AND source IN (${PAID_SOURCES.map(() => '?').join(',')})`)
+  // Supporter started after the ledger. A store subscription reference can differ from its payment IDs.
+  if (backfill) for (const r of db.prepare(`SELECT * FROM shop_items WHERE ref IS NOT NULL AND kind != 'supporter' AND source IN (${PAID_SOURCES.map(() => '?').join(',')})`)
     .all(...PAID_SOURCES)) {
     const price = r.source === 'stripe' ? stripePrice?.get(r.user_id, r.kind, r.item, r.created_at)?.price
       : r.source === 'paypal' ? paypalPrice?.get(r.ref)?.price : null;
@@ -136,7 +137,7 @@ export function createEarnings({ db, now, listPrice }) {
       months,
       bySource: group(r => r.source).map(g => ({ ...g, label: FEES[g.key]?.label ?? g.key })),
       byKind: group(r => r.kind),
-      byItem: group(r => (r.kind === 'membership' ? 'membership' : `${r.kind}:${r.item}`)).slice(0, 20),
+      byItem: group(r => (r.kind === 'membership' || r.kind === 'supporter' ? r.kind : `${r.kind}:${r.item}`)).slice(0, 20),
       perDay,
       latest: rows.slice(-15).reverse().map(r => ({ source: r.source, kind: r.kind, item: r.item, amount: r.amount,
         currency: r.currency, at: r.at, refunded: Boolean(r.refunded_at), estimated: Boolean(r.estimated), userId: r.user_id })),

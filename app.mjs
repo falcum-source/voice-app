@@ -24,8 +24,8 @@ import { hasProfanity, muteMinutesFor, punishmentOf, tidyBlockedWords, tidyPunis
 import { createLinks } from './links.mjs';
 import { createGifs } from './gifs.mjs';
 import { createTranslate } from './translate.mjs';
+import { createCom, comRoom } from './com.mjs';
 import { createCops } from './cops.mjs';
-import { rankedVoiceRoutes } from './ranked-voice.mjs';
 import { channelUrl, createLiveChannels, twitchChannel, youtubeChannel } from './live-channels.mjs';
 import { createSpotify } from './spotify.mjs';
 import { fetchRoleIcon, fetchTemplate, planImport, templateCode } from './discord-import.mjs';
@@ -47,7 +47,7 @@ import { createSizeAlerts } from './size-alerts.mjs';
 import { aloneWatch } from './alone.mjs';
 import { togetherWatch } from './together.mjs';
 import { createShop, createShopLaunch, BETA_FEATURE } from './shop.mjs';
-import { createFeatures, FEATURES, RANKED_VOICE, STRIPE_CHECKOUT } from './features.mjs';
+import { createFeatures, FEATURES, STRIPE_CHECKOUT, SUPPORTER_SUBSCRIPTION } from './features.mjs';
 import { createReleases } from './releases.mjs';
 import { createGrowth } from './growth.mjs';
 import { createGameActivity } from './game-activity.mjs';
@@ -154,7 +154,7 @@ function limiter(limit, windowMs, keyOf = req => addressKey(req.ip)) {
 // Destinova's Streamlabs app (its Client ID isn't secret; its secret is the server's STREAMLABS_CLIENT_SECRET).
 const STREAMLABS_CLIENT_ID = '01a26ee6-5f48-73a1-a4f0-f5e54538bcba';
 
-export function createApp({ db, liveKit, securityKey = randomBytes(32), securityAlert = () => {}, requireAdminFactor = false,
+export function createApp({ db, liveKit, comOwnerTagHash = null, securityKey = randomBytes(32), securityAlert = () => {}, requireAdminFactor = false,
   mail = { ready: false }, links = createLinks(), gifs = createGifs(), translator = createTranslate(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, discordRoleIcon = fetchRoleIcon, attemptsPerMinute = 10, messagesPer10s, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, reportEncryptionKey = null, previousReportKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, fcm = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = null, aloneMs = 5 * 60e3, aloneCheckMs = 60e3, togetherCheckMs = 60e3, streamMs = 5 * 60e3, liveChannels = createLiveChannels(), liveCheckMs = 2 * 60e3, liveTickMs = 20e3, lookCycleTickMs = 60e3, growthTickMs = 60e3, shop: shopOptions = {}, streamlabs = null, spotify = createSpotify(), spotifyCheckMs = 15e3, spotifyTickMs = 5e3, sizeAlerts = false, accountGraceMs = 7 * 24 * 3600e3, deletionCheckMs = 3600e3, features: featureList = FEATURES, heldApps = () => null }) {
   // The app review accounts (see review-account.mjs): one, or a list (Apple's, Microsoft's and Google's).
   const stores = [reviewAccount].flat().filter(Boolean);
@@ -445,7 +445,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     lookCyclesDue: db.prepare('SELECT id FROM users WHERE look_cycle_minutes IS NOT NULL AND look_cycle_next <= ? LIMIT 200'),
     profileSavesOldestFirst: db.prepare('SELECT id FROM profile_saves WHERE user_id = ? ORDER BY created_at, id'),
     avatarOf: db.prepare('SELECT image FROM avatars WHERE user_id = ?'),
-    profileOf: db.prepare('SELECT bio, banner_color, card_style, email, site_admin, app_tester, supporter, developer, badges, created_at FROM users WHERE id = ?'),
+    profileOf: db.prepare('SELECT id, bio, banner_color, card_style, email, site_admin, app_tester, supporter, developer, badges, created_at FROM users WHERE id = ?'),
     setBadges: db.prepare('UPDATE users SET badges = ? WHERE id = ?'),
     setCardStyle: db.prepare('UPDATE users SET card_style = ? WHERE id = ?'),
     setProfile: db.prepare('UPDATE users SET bio = ?, banner_color = ? WHERE id = ?'),
@@ -1184,6 +1184,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
   });
   const chat = createChat({ outbound, db, fail, text, now, transaction, messagesPer10s, memberGroup: (...a) => memberOfAny(...a),
     activeUser: id => { const user = q.userById.get(id); return Boolean(user) && !moderation.suspension(user); },
+    canJoinTeam: (room, id) => com?.canJoin(room, id) ?? false,
     copsPlayer: cops.lookUp ? name => cops.lookUp(name) : null,
     allowedGroup: (...a) => allowedGroup(...a), can: (group, userId, permission) => powers(group, userId).perms.has(permission),
     listGrants,
@@ -1233,14 +1234,14 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     isReviewer, ...shopOptions, launch: shopLaunch, countTesters: moderation.countTesters,
     // The beta testers' free cards (see shop.mjs) are behind a feature switch (`features`, made just below).
     stripeOn: user => features.on(user).includes(STRIPE_CHECKOUT),
+    supporterOn: user => features.on(user).includes(SUPPORTER_SUBSCRIPTION),
     betaOn: user => features.on(user).includes(BETA_FEATURE) });
   shop.routes(app, { auth, route, limiter, transaction });
 
   // Feature switches (see features.mjs): new features for the owners, admins and chosen people until an owner turns
   // them on for everyone. The app review accounts only get the ones on for everyone.
   const features = createFeatures({ db, now, fail, isAdmin: moderation.isAdmin, isOwner: moderation.isOwner,
-    isReviewer, userByName: input => userByName(db, fail, input),
-    features: featureList.filter(f => accountsFrom || f.key !== RANKED_VOICE), transaction,
+    isReviewer, userByName: input => userByName(db, fail, input), features: featureList, transaction,
     releaseReady: user => {
       // Require a public release record, never a test build. The owner confirms external store availability.
       const platforms = releases.state(user).platforms;
@@ -2759,8 +2760,8 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     const row = q.profileOf.get(userId) ?? {};
     const bannerAt = q.bannerAt.get(userId)?.updated_at;
     const badges = shownBadges(row);
-    // A style they may no longer use (a trial that ended, a membership that ran out) shows as the plain card.
-    const cardStyle = row.card_style && shop.cardStyleAllowed({ ...row, id: userId }, row.card_style)
+    // A style they may no longer use after a trial or Supporter expires shows as the plain card.
+    const cardStyle = row.card_style && shop.cardStyleAllowed(row, row.card_style)
       && (!viewer || viewer.id === userId || shop.cardStyleVisibleTo(viewer, row.card_style, userId)) ? row.card_style : null;
     return { ...(row.bio && { bio: row.bio }), ...(row.banner_color != null && { bannerColor: row.banner_color }),
       ...(bannerAt && { banner: bannerAt.toString(36) }), ...(cardStyle && { cardStyle }),
@@ -2768,19 +2769,20 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
   }
   // Badges on the profile card: 'admin' for Destinova's admins (the owners and those they made admins; not a server's
   // admins) and 'tester' for the app's testers (everyone who joined during enrollment, and whoever an admin adds in
-  // Settings → Admins), 'supporter' for those an admin gave it and 'developer' for those an owner gave it (Settings →
-  // Admins; each is turned on when given). Each
-  // shows only once they turn it on (PUT /api/me/badges), and only while they still are one.
+  // Settings → Admins), 'supporter' for subscribers or those an admin gave it and 'developer' for those an owner
+  // gave it. Subscribing makes the badge available, leaving its visibility up to the subscriber.
   const heldBadges = row => [...(moderation.isAdmin(row) ? ['admin'] : []), ...(moderation.isDeveloper(row) ? ['developer'] : []),
     ...(moderation.isTester(row) ? ['tester'] : []),
-    ...(moderation.isSupporter(row) ? ['supporter'] : [])];
-  const shownBadges = row => {
+    ...(moderation.isSupporter(row) || shop.supporterUntil(row.id) ? ['supporter'] : [])];
+  const shownBadges = (row, held) => {
+    if (!row.badges) return [];
     const chosen = String(row.badges ?? '').split(',');
-    return heldBadges(row).filter(b => chosen.includes(b));
+    return (held ?? heldBadges(row)).filter(b => chosen.includes(b));
   };
   const badgesOf = userId => {
     const row = q.profileOf.get(userId) ?? {};
-    return { available: heldBadges(row), shown: shownBadges(row) };
+    const available = heldBadges(row);
+    return { available, shown: shownBadges(row, available) };
   };
   // Which of your badges show: { badges: ['admin', 'tester'] } (any you don't hold are left out).
   app.put('/api/me/badges', auth, limiter(120, 3600e3, req => req.user.id), route(req => {
@@ -2933,10 +2935,22 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     try { await cycleLooks(); } catch (error) { console.error('Saved looks:', error); } finally { cyclingLooks = false; }
   }, lookCycleTickMs).unref();
 
+  // Only test has ACCOUNTS_FROM. The pilot has no live provisioning, routes or data.
+  const com = accountsFrom && comOwnerTagHash ? createCom({
+    db, ownerTagHash: comOwnerTagHash, now, transaction, fail, text, q, chat, dashboard, inviteCode,
+    groupChanged, mutedUntil, maxRooms: MAX_ROOMS,
+    closeRoom: id => {
+      roomSounds.clear(id);
+      void liveKit.removeAll(voiceRoom(id));
+    },
+  }) : null;
+  com?.routes(app, { auth, route, limiter, memberGroup });
+
   // ---------- Servers ----------
   // How many people's pictures the server list gets for each server with people in voice.
   const VOICE_PEOPLE_SHOWN = 8;
   app.get('/api/groups', auth, route(async req => {
+    com?.provision(req.user);
     const rows = q.groupsOf.all(req.user.id);
     // Each server's voice rooms you can see, so the server list can show where people are in voice (one LiveKit
     // request for all of them, and its answers are reused for two seconds).
@@ -3162,8 +3176,9 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     await Promise.all(rooms.map(room => liveKit.removeAll(voiceRoom(room.id))));
   }));
 
-  function checkInviteSize(group) {
-    if (q.memberCount.get(group.id).n < 100) fail(403, 'Custom link requests require 100 members.');
+  function checkInviteSize(group, requesterId) {
+    if (q.memberCount.get(group.id).n < 100 && !shop.supporterUntil(requesterId))
+      fail(403, 'Custom link requests require 100 members or an active Supporter subscription.');
   }
 
   function customCode(value) {
@@ -3184,7 +3199,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
 
   app.post('/api/groups/:groupId/invite-request', auth, route(req => {
     const group = allowedGroup(req, 'manage_server');
-    checkInviteSize(group);
+    checkInviteSize(group, req.user.id);
     const code = customCode(req.body?.code);
     if (q.pendingInvite.get(group.id)) fail(409, 'A custom link is already awaiting review.');
     if (q.codeTaken.get(code)) fail(409, 'That link is already taken.');
@@ -3208,7 +3223,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     if (!request) fail(404, 'That request is no longer pending.');
     const group = q.group.get(request.group_id);
     if (req.body?.approve === true) {
-      checkInviteSize(group);
+      checkInviteSize(group, request.user_id);
       if (!powers(group, request.user_id).perms.has('manage_server')) fail(409, 'The requester can no longer manage this server.');
       return setCustomInvite(group, req, request.code);
     }
@@ -3489,7 +3504,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     if (!q.member.get(group.id, target)) fail(404, 'That person isn’t in this server.');
     mustOutrank(group, req, target, 'move');
     const to = q.room.get(String(req.body?.roomId ?? ''));
-    if (!to || to.group_id !== group.id || !chat.seesPlace(to, group, req.user.id)) fail(404, 'That voice room isn’t in this server.');
+    if (!to || comRoom(to) || to.group_id !== group.id || !chat.seesPlace(to, group, req.user.id)) fail(404, 'That voice room isn’t in this server.');
     // The moved person needn't be able to see or join it themselves: the mover's Move members is what counts (see
     // movedInto). They still can't go in by themselves.
     const rooms = q.rooms.all(group.id);
@@ -3654,6 +3669,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
         // The Twitch and YouTube channels they linked and chose to show.
         ...(channels.length && { channels }) },
       ...gameHistory(other, me),
+      ...com?.profile(other.id, me),
       mutualServers: other.id === me ? [] : q.mutualServers.all(me, other.id)
         .map(g => ({ id: g.id, name: g.name, ...(g.icon_at && { icon: g.icon_at.toString(36) }) })),
       mutualFriends: other.id === me ? [] : q.mutualFriends.all(other.id, me),
@@ -4933,6 +4949,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
   app.patch('/api/rooms/:roomId', auth, route(async req => {
     const { room, group } = roomFor(req);
     allowedGroup(req, 'manage_channels', group.id);
+    if (comRoom(room)) fail(403, 'COM manages team voice rooms.');
     // { name } renames it, { categoryId } moves it into a category (null: into none), { userLimit } sets how many
     // people can be in it at once (0 or null: no limit), { viewRoles } makes it private to those roles (null:
     // everyone), { joinRoles } lets only those roles join it (null: everyone who sees it). Any can be left out.
@@ -4967,7 +4984,8 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
   app.delete('/api/rooms/:roomId', auth, route(async req => {
     const { room, group } = roomFor(req);
     allowedGroup(req, 'manage_channels', group.id);
-    if (q.roomCount.get(group.id).n <= 1) fail(400, 'A server needs at least one voice room.');
+    if (comRoom(room)) fail(403, 'COM manages team voice rooms.');
+    if (q.rooms.all(group.id).filter(r => !comRoom(r)).length <= 1) fail(400, 'A server needs at least one voice room.');
     q.deleteRoom.run(room.id);
     roomSounds.clear(room.id);
     await liveKit.removeAll(voiceRoom(room.id));
@@ -4991,6 +5009,8 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
       const others = ((await liveKit.occupants([vr])).get(vr) ?? []).filter(id => id !== req.user.id);
       if (others.length >= room.user_limit) fail(409, roomFullMessage(room));
     }
+    // The match can end while checking the room limit.
+    if (comRoom(room) && !com?.canJoin(room, req.user.id)) fail(404, 'That match has ended.');
     // Muted: in, but listening only.
     const muted = mutedUntil(group.id, req.user.id) != null;
     const token = liveKit.joinToken(voiceRoom(room.id), req.user.id, req.user.username, deviceId(req.body?.device), { canPublish: !muted });
@@ -5765,12 +5785,6 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
   translator.routes(app, { auth, route, fail, limit: [limiter(30, 60e3, req => req.user.id), limiter(600, 60e3, () => 'all')] });
   // ---------- /search: Critical Ops players (see cops.mjs) ----------
   cops.routes(app, { auth, route, fail, limit: [limiter(10, 60e3, req => req.user.id), limiter(50, 60e3, () => 'all')] });
-  if (accountsFrom) rankedVoiceRoutes(app, { auth, route, fail, limiter, features, hidesFrom, liveKit, cops, deviceId, now,
-    activeUser: (id, hash) => {
-      if (q.session.get(hash, sessionCutoff())?.user_id !== id) return null;
-      const user = q.userById.get(id);
-      return user && !user.delete_at && !moderation.suspension(user) ? user : null;
-    } });
 
   // ---------- Favourite GIFs, in folders you name ----------
   // Up to 500 GIFs (their links: GIPHY's files as the picker sends them, or any GIF link sent in a chat), each in one
@@ -6363,7 +6377,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     if (app.locals.rekeyReports) res.set('X-Destinova-Ticket-Auth', 'site-v2');
     // Tells the updater this copy handles SIGUSR2 (see serverUpdating); to an older one the signal would be fatal.
     res.set('X-Destinova-Update-Notice', '1');
-    res.json({ ok: true, voice: await liveKit.status(), email: mail.ready, guests,
+    res.json({ ok: true, voice: await liveKit.status(), email: mail.ready, guests, ...(com && { comReady: com.ready() }),
       pictureCheck: scanner ? scanner.status ?? Boolean(scanner.enabled) : false });
   });
   app.use('/api', (_req, _res, next) => next(new ApiError(404, 'Not found.')));
@@ -6372,7 +6386,7 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
   legalRoutes(app, legal);
   // Public product information only. The account shop and payments keep their own access checks.
   app.get('/shop', (_req, res) => res.set('Cache-Control', 'no-store')
-    .send(shopPage(shop.catalog.view(), shop.catalog.now(), legal.email)));
+    .send(shopPage(shop.catalog.view(), shop.catalog.now(), legal.email, features.everyone(SUPPORTER_SUBSCRIPTION))));
 
   // ---------- Invite and friend links open the apps (Android App Links, iPhone Universal Links; see app-links.mjs) ----------
   // The Android build leaves its signing key's fingerprint next to the APK it publishes (downloads/, see build.yml).
