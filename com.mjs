@@ -1,4 +1,4 @@
-// The invite-only Critical Ops pilot. Only the test site creates these tables.
+// The invite-only Critical Ops pilot. On live, the COM feature switch decides who can use it (app.mjs comLimited).
 // A server with the same name or an imported channel never acquires COM access.
 import { existsSync, readFileSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
@@ -9,6 +9,8 @@ import { createReady } from './com-ready.mjs';
 import { createMissions } from './com-missions.mjs';
 import { createParties } from './com-party.mjs';
 
+// First TEST build with the complete ready check, map previews and party cards.
+const minimumBuild = 2255;
 const sizes = [5, 2, 1];
 const queueLease = 60_000;
 const gameLifetime = 90 * 60_000;
@@ -48,14 +50,24 @@ export function createCom({ db, cops, ownerTagHash, now, transaction, fail, text
       PRIMARY KEY (user_id, size)
     );
   `);
+  if (!db.prepare('PRAGMA table_info(com_setup)').all().some(c => c.name === 'paused')) {
+    db.exec('ALTER TABLE com_setup ADD COLUMN paused INTEGER NOT NULL DEFAULT 0');
+  }
   const setup = db.prepare('SELECT * FROM com_setup');
+  const setPaused = db.prepare('UPDATE com_setup SET paused=? WHERE singleton=1');
   let config = setup.get();
   // Upgrade once in place. Keep General's history, read positions and access
   // rules by turning it into the Global conversation in the right-hand panel.
   function addChannels(groupId, playId) {
     const byKind = db.prepare('SELECT * FROM channels WHERE group_id=? AND kind=?');
     const play = byKind.get(groupId, 'com');
-    if (!play || play.id !== playId || byKind.get(groupId, 'com-history')) return;
+    if (!play || play.id !== playId) return;
+    if (!byKind.get(groupId, 'com-update')) {
+      // Exposed as ordinary text even to clients that predate COM.
+      const id = chat.importChannel(groupId, { name: 'update-required', viewRoles: [], sendRoles: [] });
+      db.prepare("UPDATE channels SET kind='com-update', position=NULL WHERE id=?").run(id);
+    }
+    if (byKind.get(groupId, 'com-history')) return;
     // The deploy branch places Flutter's public assets beside the server.
     const logo = ['./web/icons/com.webp', '../app/web/icons/com.webp']
       .map(path => new URL(path, import.meta.url)).find(path => existsSync(path));
@@ -112,7 +124,7 @@ export function createCom({ db, cops, ownerTagHash, now, transaction, fail, text
       const channel = chat.importChannel(id, { name: 'play', categoryId: games });
       db.prepare("UPDATE channels SET kind = 'com' WHERE id = ?").run(channel);
       addChannels(id, channel);
-      db.prepare('INSERT INTO com_setup VALUES (1, ?, ?)').run(id, channel);
+      db.prepare('INSERT INTO com_setup(singleton,group_id,channel_id) VALUES (1, ?, ?)').run(id, channel);
       return setup.get();
     });
   }
@@ -239,7 +251,8 @@ export function createCom({ db, cops, ownerTagHash, now, transaction, fail, text
     return sizes.map(size => ({ size, ...rank(rows.find(row => row.size === size)) }));
   }
   function profile(id, viewer) {
-    if (!config || !q.member.get(config.group_id, viewer) || !q.member.get(config.group_id, id)) return {};
+    if (!config || !q.member.get(config.group_id, viewer) || !q.member.get(config.group_id, id)
+        || !chat.canView(config.channel_id, config.group_id, viewer)) return {};
     return { comRanks: ranks(id) };
   }
 
@@ -395,21 +408,25 @@ export function createCom({ db, cops, ownerTagHash, now, transaction, fail, text
     const isAdmin = admin.admin(q.group.get(config.group_id), id);
     const numbers = counts.all();
     const queues = ranks(id).map(r => ({ ...r, waiting: numbers.find(n => n.size === r.size)?.n ?? 0 }));
+    // 2255 already disables search when readyCheck is false. Later builds
+    // can also explain why, without treating a pause as a player timeout.
+    const paused = Boolean(setup.get().paused);
+    const common = { queues, roomNotice, isAdmin, paused, readyCheck: !paused };
     if (!me?.match_id) {
       const elapsed = me && now() - me.started;
       const status = parties.status(id);
       const party = status.party.map(p => ({ ...p, gameName: hosts.account(p.id)?.name ?? null, ranks: p.id === id ? queues : ranks(p.id) }));
-      return { queues, roomNotice, isAdmin, readyCheck:true, timeoutReason: admin.active(id)?.reason, cooldown: Math.max(cooldown(id), ...party.map(p => cooldown(p.id))),
+      return { ...common, timeoutReason: admin.active(id)?.reason, cooldown: Math.max(cooldown(id), ...party.map(p => cooldown(p.id))),
         ...hosts.status(id), ...status, party, appearanceVersions: appearanceVersions(id, status), liveMatches: live.get(config.group_id).n, queued: me?.size ?? null,
         ...(me && { secondsLeft: Math.ceil((searchLimit - elapsed) / 1000), range: spread(elapsed) }) };
     }
     const game = match.get(me.match_id);
     const selection = ready.status(game, id);
-    if (selection.offer) return { queues, roomNotice, isAdmin, readyCheck:true, ...selection };
+    if (selection.offer) return { ...common, ...selection };
     const room = q.room.get(me.team === 'A' ? game.room_a : game.room_b);
     const host = hosts.host(game.id);
     const attendance = hosts.attendance(game.id);
-    return { queues, roomNotice, isAdmin, readyCheck:true, match: { ...selection,
+    return { ...common, match: { ...selection,
       closeVote: host && hosts.roomFilled(game.id) ? null : closeVote(game,id),
       chatId: game.id, joinSeconds: attendance.seconds,
       autoHost: Boolean(host), started: Boolean(host?.started), scores: JSON.parse(host?.scores ?? '[]'),
@@ -509,6 +526,22 @@ export function createCom({ db, cops, ownerTagHash, now, transaction, fail, text
       const action = req.body?.action === 'joinReady' ? 'join' : req.body?.action;
       const group = check(req, ['join', 'lobby', 'invite', 'accept'].includes(action));
       const id = req.user.id;
+      if (action === 'setMatchmaking') {
+        if (group.owner_id !== id) fail(403, 'Only the server’s owner can do that.');
+        const { enabled } = req.body;
+        if (typeof enabled !== 'boolean') fail(400, 'Choose a valid COM action.');
+        transaction(() => {
+          setPaused.run(Number(!enabled));
+          if (!enabled) {
+            db.prepare('DELETE FROM com_players WHERE match_id IS NULL').run();
+            // No room exists until the map locks. Retire offers and votes
+            // before a deadline can create a room or start a no-show clock.
+            ready.cancelPending();
+          }
+        });
+        groupChanged(group.id);
+        return state(id);
+      }
       clean();
       const closed = [];
       const formed = transaction(() => {
@@ -539,6 +572,7 @@ export function createCom({ db, cops, ownerTagHash, now, transaction, fail, text
           return parties.act(group, id, action, req.body.other);
         }
         if (action === 'join') {
+          if (setup.get().paused) fail(409, 'Matchmaking is paused.');
           if (!sizes.includes(size)) fail(400, 'Choose 5v5, 2v2 or 1v1.');
           if (me) fail(409, 'Leave your current queue or finish the match first.');
           if (mutedUntil(group.id, id)) fail(403, 'You’re muted in this server.');
@@ -599,7 +633,8 @@ export function createCom({ db, cops, ownerTagHash, now, transaction, fail, text
       return state(id);
     }));
   }
-  return { provision, profile, routes,
+  return { provision, profile, routes, groupId: () => config?.group_id ?? null,
+    limited: (groupId, build) => groupId === config?.group_id && (build ?? 0) < minimumBuild,
     ready: () => Boolean(config && q.member.get(config.group_id, q.group.get(config.group_id)?.owner_id ?? '')),
     canJoin: (room, id) => room.kind === 'com-chat-match'
       ? player.get(id)?.match_id === room.id && match.get(room.id)?.created > now() - gameLifetime
