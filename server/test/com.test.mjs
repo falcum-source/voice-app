@@ -17,7 +17,7 @@ async function fixture(t, testSite = true, cops) {
     occupants: async names => new Map(names.map(n => [n, []])),
     removeAll: async id => { removed.push(id); }, removeParticipant: async () => {}, status: async () => 'ok' };
   const options = { db, cops, liveKit: voice, attemptsPerMinute: 1000, accountsFrom: testSite ? 'https://example.test' : null,
-    comOwnerTagHash: createHash('sha256').update('host#5678').digest('hex') };
+    comOwnerEmailHash: createHash('sha256').update('host@example.test').digest('hex') };
   let server;
   async function start() {
     server?.close();
@@ -201,7 +201,7 @@ test('on live, COM is for its owner and the people its feature switch lets in', 
   assert.ok((await seen()).includes('play'));
 });
 
-test('COM is provisioned once for the exact tag and available only by membership', async t => {
+test('COM is provisioned once for the owner email and available only by membership', async t => {
   const { db, path, owner, group, api, signup, invite, com, start } = await fixture(t);
   assert.equal((await api(null, 'health')).comReady, true);
   assert.deepEqual(group.channels.map(c => [c.kind, c.name]), [

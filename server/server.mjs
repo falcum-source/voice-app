@@ -96,7 +96,8 @@ const app = createApp({
   // On the test site: the live site's address, so people can sign in there with their live account (see app.mjs).
   accountsFrom: env.ACCOUNTS_FROM?.trim() || null,
   // Test pilot. SHA-256 of the requested lower-case username including its discriminator.
-  comOwnerTagHash: 'b73a5874a12459fa3fdf899023e16cca3f79e5c50f454abb8083c17aecbf6084',
+  // COM belongs only to the account with the owner's email (sha256 of it in lower case), on test and live.
+  comOwnerEmailHash: 'e6766bb128f603afc903b1a9e2b0dd3e3df024f179ed8c7bc20bb0c231b9859a',
   // Join as a guest: on for the test site (it has ACCOUNTS_FROM) unless GUESTS=0; GUESTS=1 turns it on anywhere.
   guests: env.GUESTS?.trim() ? env.GUESTS.trim() === '1' : Boolean(env.ACCOUNTS_FROM?.trim()),
   // Checks pictures and videos for sexual content before they're shown (see scanner.mjs); only with SCAN_PICTURES=1.
