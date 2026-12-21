@@ -120,7 +120,9 @@ bool isAppLinkAddress(String address) => appLinkParts(address) != null;
     if (parts.length != 2) return null;
     final kind = parts[0].toLowerCase();
     if (kind != 'invite' && kind != 'add') return null;
-    if (!RegExp(r'^[A-Za-z0-9-]{4,40}$').hasMatch(parts[1])) return null;
+    // Custom server invites can be as short as three letters or digits.
+    final shortInvite = kind == 'invite' && RegExp(r'^[A-Za-z0-9]{3}$').hasMatch(parts[1]);
+    if (!shortInvite && !RegExp(r'^[A-Za-z0-9-]{4,40}$').hasMatch(parts[1])) return null;
     return (kind, parts[1]);
   } on FormatException {
     // Invalid UTF-8 in a path segment can fail decoding even after Uri.tryParse succeeds.

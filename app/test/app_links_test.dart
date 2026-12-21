@@ -87,13 +87,24 @@ void main() {
     ));
   });
 
+  test('three-character custom invites open in chat and through app links', () {
+    const url = 'https://destinovacall.com/invite/COM';
+    final api = _Api();
+    expect(isLoneAppLink(url, api), isTrue);
+    expect(appLinkOf(url, api), (invite: true, code: 'COM'));
+    expect(appLinkParts('/invite/a12'), ('invite', 'a12'));
+    expect(appLinkParts('destinova://invite/COM'), ('invite', 'COM'));
+  });
+
   test('malformed and unrelated URLs do not become app links', () {
     final api = _Api();
     for (final url in [
       'https://destinovacall.com/invite/%FF',
       'https://destinovacall.com/invite/too%2Fmany',
       'https://destinovacall.com/other/invite/CodeHere',
-      'https://destinovacall.com/invite/abc',
+      'https://destinovacall.com/invite/ab',
+      'https://destinovacall.com/invite/a-b',
+      'https://destinovacall.com/add/abc',
       'https://other.example.com/invite/CodeHere',
       'https://person@destinovacall.com/add/UserCode',
       'https://destinowww.vacall.com/add/UserCode',
