@@ -98,6 +98,10 @@ export function createReady({ db, now, fail, activate, discard }) {
   return {
     begin: id => begin.run(id, now() + 20_000),
     pending: id => get.get(id)?.chosen === null,
+    cancelPending() {
+      const pending = db.prepare('SELECT match_id FROM com_ready WHERE chosen IS NULL').all();
+      for (const row of pending) discard(row.match_id);
+    },
     overdue: () => due.all(now()),
     expire: game => finish(game, get.get(game.id)),
     act, status,

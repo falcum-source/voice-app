@@ -47,7 +47,7 @@ import { createSizeAlerts } from './size-alerts.mjs';
 import { aloneWatch } from './alone.mjs';
 import { togetherWatch } from './together.mjs';
 import { createShop, createShopLaunch, BETA_FEATURE } from './shop.mjs';
-import { createFeatures, FEATURES, STRIPE_CHECKOUT, SUPPORTER_SUBSCRIPTION } from './features.mjs';
+import { COM_FEATURE, createFeatures, FEATURES, STRIPE_CHECKOUT, SUPPORTER_SUBSCRIPTION } from './features.mjs';
 import { createReleases } from './releases.mjs';
 import { createGrowth } from './growth.mjs';
 import { createGameActivity } from './game-activity.mjs';
@@ -1009,6 +1009,9 @@ export function createApp({ db, liveKit, comOwnerTagHash = null, securityKey = r
     return refused;
   }
 
+  // Build 2255 sends its build on JSON requests only. Allow its media
+  // subrequests to inherit it briefly from the same authenticated session.
+  const comMediaSessions = new Map();
   function auth(req, res, next) {
     // Keep private media cache hits within one sign-in on shared browsers.
     res.vary('Authorization');
@@ -1030,7 +1033,17 @@ export function createApp({ db, liveKit, comOwnerTagHash = null, securityKey = r
     req.tokenHash = tokenHash;
     // Held update posts (releases.mjs) are shown to the owners, admins and people listed for their platform.
     const asking = viewer.getStore();
-    if (asking) asking.insider = platform => releases.insider(user, platform);
+    if (asking) {
+      asking.insider = platform => releases.insider(user, platform);
+      asking.userId = user.id;
+      if (com && asking.build === 2255) {
+        comMediaSessions.set(tokenHash, now() + 120_000);
+        if (comMediaSessions.size > 4096) comMediaSessions.delete(comMediaSessions.keys().next().value);
+      } else if (com && !req.get('x-app-build') && comMediaSessions.get(tokenHash) > now()
+          && /^\/api\/(pictures\/[^/]+(?:\/poster)?|channels\/[^/]+\/(pictures|videos|files|voice))$/.test(req.path)) {
+        asking.build = 2255;
+      } else if (com && req.get('x-app-build')) comMediaSessions.delete(tokenHash);
+    }
     const over = overBudget(req, res);
     if (over) return next(over);
     req.activityRun = req.get('x-activity-run')?.slice(0, 12); // absent on older desktops
@@ -1182,7 +1195,21 @@ export function createApp({ db, liveKit, comOwnerTagHash = null, securityKey = r
     },
     report: data => moderation.addReport(data),
   });
-  const chat = createChat({ outbound, db, fail, text, now, transaction, messagesPer10s, memberGroup: (...a) => memberOfAny(...a),
+  // A build belongs to this request, not the account or other recipients
+  // whose permissions we happen to evaluate during the same request.
+  let com = null;
+  function comLimited(groupId, userId) {
+    if (!com) return false;
+    const asking = viewer.getStore();
+    if (asking?.userId !== userId) return false;
+    if (com.limited(groupId, asking.build)) return true;
+    // Live: the COM server is behind its feature switch; its owner always has it. Test has no switch.
+    if (accountsFrom || groupId !== com.groupId()) return false;
+    if (q.group.get(groupId)?.owner_id === userId) return false;
+    const user = q.userById.get(userId);
+    return !user || !features.on(user).includes(COM_FEATURE);
+  }
+  const chat = createChat({ comLimited, outbound, db, fail, text, now, transaction, messagesPer10s, memberGroup: (...a) => memberOfAny(...a),
     activeUser: id => { const user = q.userById.get(id); return Boolean(user) && !moderation.suspension(user); },
     canJoinTeam: (room, id) => com?.canJoin(room, id) ?? false,
     copsPlayer: cops.lookUp ? name => cops.lookUp(name) : null,
@@ -2938,8 +2965,8 @@ export function createApp({ db, liveKit, comOwnerTagHash = null, securityKey = r
     try { await cycleLooks(); } catch (error) { console.error('Saved looks:', error); } finally { cyclingLooks = false; }
   }, lookCycleTickMs).unref();
 
-  // Only test has ACCOUNTS_FROM. The pilot has no live provisioning, routes or data.
-  const com = accountsFrom && comOwnerTagHash ? createCom({
+  // Test and live both run COM. On live, who can use it is the COM feature switch (comLimited above).
+  com = comOwnerTagHash ? createCom({
     db, cops, ownerTagHash: comOwnerTagHash, profileShape, hidesFrom, now, transaction, fail, text, q, chat, dashboard, inviteCode,
     groupChanged, mutedUntil, maxRooms: MAX_ROOMS,
     protectedMember: (group, id) => powers(group, id).perms.has('admin'),
@@ -2972,6 +2999,7 @@ export function createApp({ db, liveKit, comOwnerTagHash = null, securityKey = r
     let grants;
     for (const room of q.listRooms.iterate(encodedIds)) {
       const { group, rooms, snapshot } = groups.get(room.group_id);
+      if (comLimited(group.id, req.user.id)) continue;
       if (room.view_roles == null && !room.category_id) {
         rooms.push(voiceRoom(room.id));
         continue;
@@ -3132,7 +3160,7 @@ export function createApp({ db, liveKit, comOwnerTagHash = null, securityKey = r
     }
     groupChanged(group.id);
     // The channel to open: the one the invite is set to (public, so everyone who joins sees it), else the app's usual.
-    const channelId = inviteChannelOf(group.id);
+    const channelId = comLimited(group.id, req.user.id) ? null : inviteChannelOf(group.id);
     return { group: await groupDetail(group, req.user.id), ...(channelId && { channelId }) };
   }));
 
@@ -5294,7 +5322,7 @@ export function createApp({ db, liveKit, comOwnerTagHash = null, securityKey = r
   // it and stay in it: user id → { roomId, at }. Going in takes a pass fetched within a minute of the move; once they
   // have left the room (or gone to another), it's over and they can't come back by themselves.
   const movedIn = new Map();
-  const movedInto = (userId, room) => movedIn.get(userId)?.roomId === room.id;
+  const movedInto = (userId, room) => movedIn.get(userId)?.roomId === room.id && !comLimited(room.group_id, userId);
   const movedJustNow = (userId, room) => movedInto(userId, room) && now() - movedIn.get(userId).at < 60e3;
   const seesRoom = (room, group, userId, snapshot) => chat.seesPlace(room, group, userId, snapshot) || movedInto(userId, room);
   function visibleRooms(group, userId) {

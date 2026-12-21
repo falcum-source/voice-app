@@ -16,6 +16,7 @@
 export const STRIPE_CHECKOUT = 'stripe-checkout';
 export const SUPPORTER_SUBSCRIPTION = 'supporter-subscription';
 export const STOP_TESTERS = 'stop-new-testers';
+export const COM_FEATURE = 'com';
 
 /**
  * The feature switches, newest last. `key`: what the app checks (lowercase letters, digits and dashes; never reuse
@@ -34,6 +35,9 @@ export const FEATURES = [
       + 'PayPal and existing payment confirmations stay available when this is off.' },
   { key: STOP_TESTERS, name: 'Stop adding new testers',
     description: 'Leave off until 0.1.41 is fully released. Existing testers keep their badge and remaining free banners.' },
+  { key: COM_FEATURE, name: 'COM (Critical Ops matchmaking)',
+    description: 'Live site: who can use the COM server (play, queues, ranks and its chats). Its owner always can; '
+      + 'other members see only its update notice. The test site ignores this.' },
   { key: SUPPORTER_SUBSCRIPTION, name: 'Supporter subscription',
     description: 'Offer Supporter in the shop. Current subscribers keep their cards, badge and custom link requests if sales are paused.' },
 ];
