@@ -11,3 +11,6 @@ void setPageFullScreen(bool on) {}
 
 /// Sets the website's tab icon to [png] (website only).
 void setPageIcon(Uint8List png) {}
+
+/// The browser's time zone (website only; '' in the apps).
+String browserTimeZone() => '';
