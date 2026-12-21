@@ -35,7 +35,7 @@ import { canDrawCards, inviteCard } from './invite-card.mjs';
 import { createOutboundGuard } from './outbound.mjs';
 import { createModeration, userByName } from './moderation.mjs';
 import { handleFor, shownName } from './db.mjs';
-import { liveEntries } from './live.mjs';
+import { chatWaits, liveEntries } from './live.mjs';
 import { createRoomSounds } from './room-sounds.mjs';
 import { audioLength, soundName, soundType, MAX_SOUNDS, MAX_SOUND_BYTES, MAX_SOUND_MS, SOUND_COOLDOWN_MS } from './soundboard.mjs';
 import { voiceState } from './livekit.mjs';
@@ -5410,7 +5410,8 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
   const userLives = liveEntries(now); // user id → { version, dms, pings, settings, waiters }; ones nobody follows are dropped now and then
   const callsBoot = randomBytes(4).toString('hex');
   const callsMark = userId => `${callsBoot}.${userLives.value(userId)}`;
-  setInterval(() => { groupLives.prune(); userLives.prune(); }, 5 * 60e3).unref();
+  const iosChatWaits = chatWaits(now, GROUP_WAIT_MS);
+  setInterval(() => { groupLives.prune(); userLives.prune(); iosChatWaits.prune(); }, 5 * 60e3).unref();
   function callsChanged(userId) {
     const entry = userLives.entry(userId);
     entry.version = userLives.next();
@@ -5681,7 +5682,8 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
   // channel. The host only lets a few requests through to this server at once, and apps that kept one waiting for
   // each filled them all up, so everything else queued for up to 25 seconds. (The single ones above stay for older
   // apps.) `w` is JSON: {"calls": mark, "group:<id>": mark, "channel:<id>": mark}. Answers {marks} as soon as one
-  // of them is no longer the mark given, or after 25 seconds; a mark is null when that thing can't be followed.
+  // of them is no longer the mark given, or after at most 25 seconds. iOS chat waits that keep getting cut off
+  // finish sooner (see chatWaits). A mark is null when that thing can't be followed.
   app.get('/api/live', auth, route(async (req, res) => {
     let want;
     try { want = JSON.parse(String(req.query.w ?? '{}')); } catch { fail(400, 'Bad request.'); }
@@ -5711,18 +5713,21 @@ export function createApp({ db, liveKit, securityKey = randomBytes(32), security
     };
     const { marks, entries } = look();
     if (!keys.length || keys.some(key => marks[key] === null || marks[key] !== want[key])) return { marks };
+    const channel = keys.find(key => key.startsWith('channel:'));
+    const wait = channel && platformOf(req) === 'ios' ? iosChatWaits.start(req.tokenHash, channel) : null;
     const started = now();
     await new Promise(resolve => {
       const done = () => {
         clearTimeout(timer);
         for (const entry of entries) entry.waiters.delete(done);
-        req.off('close', done);
+        res.off('close', done);
         resolve();
       };
-      const timer = setTimeout(done, GROUP_WAIT_MS);
+      const timer = setTimeout(done, wait?.ms ?? GROUP_WAIT_MS);
       for (const entry of entries) entry.waiters.add(done);
-      req.once('close', done);
+      res.once('close', done);
     });
+    wait?.finish(res.destroyed);
     if (res.destroyed) return;
     // Waiting when an update started: `updating` lets the app say so while it reconnects (older apps ignore it).
     if (updateNoticeAt < started) return { marks: look().marks };
