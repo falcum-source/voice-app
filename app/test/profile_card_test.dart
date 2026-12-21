@@ -181,6 +181,41 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
+  for (final anchored in [false, true]) {
+    testWidgets('Windows profile pauses effects during transitions (anchored: $anchored)', (tester) async {
+      mockDevices(tester);
+      tester.view.physicalSize = const Size(1200, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final api = _Api();
+      final state = AppState(await SharedPreferences.getInstance(), api)..user = User('me', 'me#0001');
+      addTearDown(state.dispose);
+      await tester.pumpWidget(AppScope(
+        state: state,
+        child: MaterialApp(theme: buildTheme(), home: const Scaffold(body: Text('open'))),
+      ));
+      final home = tester.element(find.text('open'));
+      unawaited(showProfile(home, state, friend, above: anchored ? const Rect.fromLTWH(50, 800, 200, 50) : null));
+      await tester.pump();
+      api.requests.single.complete(card('Profile ready'));
+      await tester.pump(const Duration(milliseconds: 60));
+      final panel = find.byType(StyledCard);
+      final element = tester.element(panel);
+      expect(TickerMode.valuesOf(element).enabled, isFalse);
+      expect(tester.widget<StyledCard>(panel).child, isNot(isA<AnimatedSize>()));
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(tester.element(panel), same(element));
+      expect(TickerMode.valuesOf(element).enabled, isTrue);
+      Navigator.of(element).pop();
+      await tester.pump();
+      expect(TickerMode.valuesOf(element).enabled, isFalse);
+      await tester.pumpAndSettle();
+      expect(panel, findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(seconds: 1));
+    }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+  }
+
   testWidgets('typing on a Windows profile keeps the first letter when the message field gains focus', (tester) async {
     mockDevices(tester);
     final api = _Api();

@@ -62,7 +62,8 @@ Future<void> showProfile(
   Rect? above,
 }) async {
   final wide = MediaQuery.sizeOf(context).width >= 820;
-  final android = defaultTargetPlatform == TargetPlatform.android;
+  final deferEffects = defaultTargetPlatform == TargetPlatform.android ||
+      (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows);
   // Begin before the route transition, including when opened from a menu.
   state.profileCards.prepare(person.id, server?.id);
   final profile = _ProfileCard(
@@ -72,9 +73,9 @@ Future<void> showProfile(
     groupChat: groupChat,
     // Resizing the painted frame recalculates the entire rim and scene
     // at each intermediate height while profile details are arriving.
-    animateSize: !android && !MediaQuery.disableAnimationsOf(context),
+    animateSize: !deferEffects && !MediaQuery.disableAnimationsOf(context),
   );
-  final card = android
+  final card = deferEffects
       ? Builder(
           builder: (context) => AnimateAfterTransition(
             animation: ModalRoute.of(context)!.animation!,
@@ -111,7 +112,7 @@ Future<void> showProfile(
           // The card paints its own box and frame, so the whole of it moves when it's pulled down.
           backgroundColor: Colors.transparent,
           constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * .85),
-          builder: (context) => _PullToClose(child: android ? RepaintBoundary(child: card) : card),
+          builder: (context) => _PullToClose(child: deferEffects ? RepaintBoundary(child: card) : card),
         );
   if (!context.mounted || next == null) return;
   try {
