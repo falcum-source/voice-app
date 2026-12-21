@@ -1,0 +1,151 @@
+import { createHash, randomUUID } from 'node:crypto';
+
+// This role belongs only to COM. Giving it never grants permissions elsewhere.
+// Its membership ends on leaving the server. Queue restrictions survive a rejoin.
+export function createComAdmin({ db, now, q, fail, ranks, protectedMember, interrupt }) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS com_admins (
+      group_id TEXT NOT NULL, user_id TEXT PRIMARY KEY,
+      FOREIGN KEY (group_id,user_id) REFERENCES members(group_id,user_id) ON DELETE CASCADE
+    );
+    CREATE TABLE IF NOT EXISTS com_timeouts (
+      user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, until INTEGER NOT NULL, reason TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS com_actions (
+      id TEXT PRIMARY KEY, actor TEXT NOT NULL, target TEXT NOT NULL, at INTEGER NOT NULL,
+      action TEXT NOT NULL, reason TEXT, details TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS com_history_game ON com_history(match_id);
+  `);
+  const role = db.prepare('SELECT 1 FROM com_admins WHERE group_id=? AND user_id=?');
+  const timeout = db.prepare('SELECT * FROM com_timeouts WHERE user_id=? AND until>?');
+  const active = id => timeout.get(id, now());
+  const admin = (g, id) => g.owner_id === id || Boolean(role.get(g.id, id));
+  const rated = `FROM com_history WHERE user_id=? AND match_id!='legacy'
+    AND json_extract(summary,'$.outcome') IN ('win','loss') AND json_type(summary,'$.delta')='integer'`;
+  const page = db.prepare(`SELECT match_id AS id,ended,summary ${rated} ORDER BY ended DESC,rowid DESC LIMIT 21 OFFSET ?`);
+  // The profile is paged. A ban reversal must include every stored rated game.
+  const entries = db.prepare(`SELECT h.match_id,h.user_id,h.summary,u.username FROM com_history h
+    JOIN users u ON u.id=h.user_id WHERE h.match_id IN (SELECT match_id ${rated} AND (? IS NULL OR match_id=?))
+    ORDER BY h.match_id,h.user_id`);
+  const latest = db.prepare(`SELECT match_id FROM com_history WHERE user_id=? AND match_id!='legacy'
+    AND json_extract(summary,'$.outcome') NOT IN ('adjusted','refund') ORDER BY ended DESC,rowid DESC LIMIT 1`);
+  const mark = db.prepare("UPDATE com_history SET summary=json_set(summary,'$.outcome','reverted') WHERE match_id=? AND user_id=?");
+  const clear = db.prepare("DELETE FROM com_results WHERE user_id=? AND json_extract(summary,'$.outcome') IN ('win','loss')");
+  const change = db.prepare(`INSERT INTO com_ratings VALUES (?,?,?,0,0) ON CONFLICT(user_id,size) DO UPDATE SET
+    rating=excluded.rating,wins=max(0,wins-?),losses=max(0,losses-?)`);
+  const correction = db.prepare('INSERT INTO com_history VALUES (?,?,?,?)');
+  const record = db.prepare('INSERT INTO com_actions VALUES (?,?,?,?,?,?,?)');
+  const stale = () => fail(409, 'Review the updated COM action.');
+  const invalid = () => fail(400, 'Choose a valid COM action.');
+  const forbidden = () => fail(403, 'You can’t manage this player.');
+  function act(group, actor, body, closed) {
+    if (!admin(group, actor)) forbidden();
+    const { target, action, minutes, size, rating, matchId, reverse, reason, confirm } = body;
+    if (typeof target !== 'string' || !q.member.get(group.id, target)) fail(404, 'That person isn’t in this server.');
+    const owner = actor === group.owner_id;
+    const isAdmin = admin(group, target);
+    if (!owner && (isAdmin || protectedMember(group, target))) forbidden();
+    const restriction = active(target);
+    const queues = ranks(target);
+    if (action === 'inspect') {
+      const offset = body.offset ?? 0;
+      if (!Number.isSafeInteger(offset) || offset < 0) invalid();
+      const games = page.all(target, offset);
+      return { admin: isAdmin, queues, until: restriction?.until, reason: restriction?.reason,
+        more: games.length > 20, games: games.slice(0,20).map(({id,ended,summary}) => {
+          const { size, delta, scores, outcome, map } = JSON.parse(summary);
+          return { id, ended, size, delta, scores, outcome, map };
+        }) };
+    }
+    const assigning = ['grant','revoke'].includes(action);
+    if (actor === target && !['elo','revert'].includes(action)) forbidden();
+    if (assigning && !owner) forbidden();
+    if (!assigning && !['cheating','toxicity','griefing','abuse','correction','other'].includes(reason)) invalid();
+    const params = {};
+    let rows = [];
+    switch (action) {
+      case 'grant': case 'revoke':
+        if ((action === 'grant') === isAdmin) stale();
+        break;
+      case 'timeout':
+        if (!Number.isInteger(minutes) || minutes < 1 || minutes > 43200) invalid();
+        params.minutes = minutes;
+        break;
+      case 'lift':
+        if (!restriction) stale();
+        break;
+      case 'elo':
+        if (![1,2,5].includes(size) || !Number.isInteger(rating) || rating < 0 || rating > 10000) invalid();
+        params.size = size;
+        params.rating = rating;
+        break;
+      case 'ban':
+        if (typeof reverse !== 'boolean') invalid();
+        params.reverse = reverse;
+        if (reverse) rows = entries.all(target,null,null);
+        break;
+      case 'revert':
+        if (typeof matchId !== 'string' || !matchId) invalid();
+        rows = entries.all(target,matchId,matchId);
+        if (!rows.length) stale();
+        break;
+      default: invalid();
+    }
+
+    // Undo exactly the signed delta each participant actually received, including
+    // floor-clamped losses. Independent games, adjustments and no-shows stay intact.
+    const affected = new Map(), games = new Set();
+    function player(id, username, mode) {
+      const key = JSON.stringify([id,mode]);
+      if (!affected.has(key)) {
+        const before = ranks(id).find(q => q.size === mode).rating;
+        affected.set(key, { id, username, size:mode, before, after:before, wins:0, losses:0 });
+      }
+      return affected.get(key);
+    }
+    for (const row of rows) {
+      const r = JSON.parse(row.summary);
+      if (!['win','loss'].includes(r.outcome) || !Number.isInteger(r.delta)) stale();
+      games.add(row.match_id);
+      const p = player(row.user_id, row.username, r.size);
+      p.after -= r.delta;
+      if (r.outcome === 'win') p.wins++;
+      else p.losses++;
+    }
+    const user = q.userById.get(target);
+    if (action === 'elo') player(target, user.username, size).after = rating;
+    const changes = [...affected.values()];
+    for (const p of changes) p.after = Math.max(0, p.after);
+    const details = { ...params, games:[...games], changes };
+    // Rebuild the preview under the same transaction as the write. A new game,
+    // a different reason or another admin's edit invalidates the confirmation.
+    const rev = db.prepare('SELECT max(rowid) n FROM com_actions WHERE target=?').get(target).n;
+    const version = createHash('sha256').update(JSON.stringify([group.id,actor,target,action,reason,rev,details])).digest('hex');
+    if (confirm == null) return { version, games:games.size, changes };
+    if (confirm !== version) stale();
+    const at = now(), id = randomUUID();
+    for (const r of rows) {
+      if (latest.get(r.user_id)?.match_id === r.match_id) clear.run(r.user_id);
+      mark.run(r.match_id, r.user_id);
+    }
+    for (const p of changes) {
+      change.run(p.id,p.size,p.after,p.wins,p.losses);
+      correction.run(p.id, id + '-' + p.size, at, JSON.stringify({
+        outcome: action === 'elo' ? 'adjusted' : 'refund', size:p.size, rating:p.after, delta:p.after-p.before,
+      }));
+    }
+    if (action === 'grant') db.prepare('INSERT INTO com_admins VALUES (?,?)').run(group.id,target);
+    if (action === 'revoke') db.prepare('DELETE FROM com_admins WHERE user_id=?').run(target);
+    if (action === 'lift') db.prepare('DELETE FROM com_timeouts WHERE user_id=?').run(target);
+    if (action === 'timeout') db.prepare('INSERT OR REPLACE INTO com_timeouts VALUES (?,?,?)').run(target,at+minutes*60000,reason);
+    if (action === 'timeout' || action === 'ban') interrupt(target, action === 'ban', closed);
+    if (action === 'ban') {
+      q.insertBan.run(group.id,target);
+      q.deleteMember.run(group.id,target);
+    }
+    record.run(id,actor,target,at,action,assigning ? null : reason,JSON.stringify(details));
+    return { applied:true };
+  }
+  return { admin, active, act };
+}

@@ -1,0 +1,243 @@
+// One game API worker per test server, independent of how many clients are polling.
+// No API token, room password or raw player history is returned outside the match.
+import { randomInt } from 'node:crypto';
+import { hostSettings } from './com-ready.mjs';
+import { copsName } from './cops.mjs';
+
+const validId = n => Number.isSafeInteger(n) && n > 0;
+const count = n => Number.isSafeInteger(n) && n >= 0 ? n : null;
+
+// Game team numbers can be assigned either way. Map them by the actual game IDs,
+// never from a captain's claim, display name, score order or the starting faction.
+export function readResult(result, players) {
+  const actual = result?.players;
+  if (!Array.isArray(actual) || actual.length !== players.length || !result.ended_at) return null;
+  const sides = new Map(), stats = new Map();
+  for (const p of players) {
+    const row = actual.find(r => r?.user_id === p.game_id);
+    if (!row || !Number.isInteger(row.team) || stats.has(p.game_id)) return null;
+    if (sides.has(row.team) && sides.get(row.team) !== p.team) return null;
+    sides.set(row.team, p.team);
+    stats.set(p.game_id, { kills: count(row.kills), deaths: count(row.deaths),
+      assists: count(row.assists), damage: count(row.damage_dealt) });
+  }
+  const winner = sides.get(result.winning_team);
+  if (!winner || sides.size !== 2 || new Set(sides.values()).size !== 2) return null;
+  const scores = Array.isArray(result.scores) && result.scores.length === 2 ? result.scores.map(count) : [];
+  return { winner, stats, scores: scores.includes(null) ? [] : scores };
+}
+
+export function createHosts({ db, cops, now, fail, transaction, complete, canClose }) {
+  const api = cops.hosting;
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS com_accounts (
+      user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      game_id INTEGER NOT NULL, name TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS com_hosts (
+      match_id TEXT PRIMARY KEY REFERENCES com_matches(id) ON DELETE CASCADE,
+      host_id INTEGER UNIQUE, requested INTEGER, started INTEGER, last_poll INTEGER, scores TEXT
+    );
+    CREATE TABLE IF NOT EXISTS com_attendance (
+      match_id TEXT PRIMARY KEY REFERENCES com_matches(id) ON DELETE CASCADE,
+      deadline INTEGER NOT NULL, seen TEXT NOT NULL, present TEXT, last_good INTEGER,
+      unreliable INTEGER NOT NULL, full INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS com_close (
+      host_id INTEGER PRIMARY KEY, expires INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS com_results (
+      user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, summary TEXT NOT NULL
+    );
+  `);
+  const account = db.prepare('SELECT * FROM com_accounts WHERE user_id=?');
+  const used = db.prepare('SELECT 1 FROM com_players p JOIN com_accounts a ON a.user_id=p.user_id WHERE a.game_id=?');
+  const last = db.prepare('SELECT * FROM com_results WHERE user_id=?');
+  const forget = db.prepare('DELETE FROM com_results WHERE user_id=?');
+  const add = db.prepare('INSERT INTO com_hosts(match_id) VALUES (?)');
+  const find = db.prepare('SELECT * FROM com_hosts WHERE match_id=?');
+  const pending = db.prepare('SELECT * FROM com_hosts WHERE host_id IS NULL ORDER BY rowid LIMIT 5');
+  const claim = db.prepare('UPDATE com_hosts SET requested=? WHERE match_id=? AND requested IS NULL');
+  const batch = db.prepare('SELECT * FROM com_hosts WHERE host_id IS NOT NULL AND (last_poll IS NULL OR last_poll<=?) ORDER BY last_poll LIMIT 10');
+  const schedule = db.prepare('INSERT OR IGNORE INTO com_close VALUES (?,?)');
+  const save = db.prepare('INSERT OR REPLACE INTO com_results VALUES (?,?)');
+
+  const game = db.prepare('SELECT size,lobby FROM com_matches WHERE id=?');
+  const expected = db.prepare(`SELECT a.game_id FROM com_players p JOIN com_accounts a ON a.user_id=p.user_id
+    WHERE p.match_id=?`);
+  const attendanceRow = db.prepare('SELECT * FROM com_attendance WHERE match_id=?');
+  const storeAttendance = db.prepare('INSERT OR REPLACE INTO com_attendance VALUES (?,?,?,?,?,?,?)');
+  const overdue = db.prepare('SELECT match_id FROM com_attendance WHERE full=0 AND deadline<=?');
+  function attendance(id) {
+    const row = attendanceRow.get(id);
+    const present = JSON.parse(row?.present ?? 'null');
+    const fresh = row && row.last_good >= now() - 30_000;
+    return {
+      seconds: row && !row.full ? Math.max(0, Math.ceil((row.deadline - now()) / 1000)) : null,
+      joined: gameId => present && fresh ? present.includes(gameId) : null,
+    };
+  }
+  // Start only once the host actually gives us a room. Persist sightings across
+  // restarts. A player who joined and then disconnected is never a no-show.
+  function observe(id, host) {
+    const room = game.get(id);
+    if (!room?.lobby) return;
+    const time = now(), row = attendanceRow.get(id);
+    const deadline = row?.deadline ?? time + 300_000;
+    const seen = new Set(JSON.parse(row?.seen ?? '[]'));
+    const roster = host.players;
+    const reliable = Array.isArray(roster) && roster.every(p => validId(p?.user_id)) &&
+      new Set(roster.map(p => p.user_id)).size === roster.length &&
+      (host.player_count == null || host.player_count === roster.filter(p => !p.left_match).length);
+    const ids = expected.all(id).map(p => p.game_id);
+    const present = [];
+    if (reliable) {
+      for (const p of roster) {
+        if (!ids.includes(p.user_id)) continue;
+        seen.add(p.user_id);
+        if (!p.left_match) present.push(p.user_id);
+      }
+    }
+    const lastGood = row?.last_good ?? deadline - 300_000;
+    // Ignore malformed snapshots for display. If a valid game ID occurs in one,
+    // don't penalise that player for an inconsistent count or duplicate row.
+    const unsafe = row?.unreliable || time - lastGood > 30_000 ||
+      (!reliable && Array.isArray(roster) && roster.some(p => ids.includes(p?.user_id)));
+    const full = ids.length === 2 * room.size && ids.every(n => seen.has(n));
+    storeAttendance.run(id, deadline, JSON.stringify([...seen]), reliable ? JSON.stringify(present) : null,
+      reliable ? time : row?.last_good ?? null, Number(unsafe), Number(full));
+    if (!full && time >= deadline) {
+      const missing = reliable && !unsafe && ids.length === 2 * room.size
+        ? new Set(ids.filter(n => !seen.has(n))) : null;
+      complete(id, null, false, missing);
+    }
+  }
+
+  async function identify(id, input, check) {
+    const name = copsName(input);
+    if (!api || !name) fail(400, 'Enter your Critical Ops name.');
+    let profile;
+    try { profile = await cops.lookUp(name); }
+    catch { fail(503, 'Critical Ops is unavailable. Try again shortly.'); }
+    if (!validId(profile?.id) || !profile.name) fail(404, 'Critical Ops player not found.');
+    check(); // Membership and queue state can change during the lookup.
+    db.prepare('INSERT OR REPLACE INTO com_accounts VALUES (?,?,?)').run(id, profile.id, profile.name);
+  }
+
+  function joining(id) {
+    if (api) {
+      const p = account.get(id);
+      if (!p) fail(409, 'Every party member needs a Critical Ops name.');
+      if (used.get(p.game_id)) fail(409, 'That Critical Ops player is already playing.');
+    }
+    forget.run(id);
+  }
+
+  function record(game, players, result, failed, missing) {
+    const host = find.get(game.id);
+    if (!host) return;
+    if (host.host_id) schedule.run(host.host_id, now() + 10 * 60_000);
+    for (const p of players) {
+      const outcome = missing?.has(p.game_id) ? 'missed' : failed ? 'failed' : !result ? 'void' : result.winner === p.team ? 'win' : 'loss';
+      save.run(p.id, JSON.stringify({ size: game.size, outcome, scores: result?.scores ?? [],
+        ...result?.stats.get(p.game_id) }));
+    }
+  }
+
+  function update(id, host) {
+    const active = find.get(id);
+    if (!host || !active || host.id !== active.host_id) return;
+    const final = host.results?.find(r => r?.ended_at);
+    if (final) return complete(id, final);
+    const failed = host.rejection_reason || ['rejected','failed','expired','closed','ended'].includes(host.status);
+    if (failed) return complete(id, null, true);
+    // Re-check the host after both teams agree. A late vote must never
+    // erase a game whose first round has already begun.
+    const started = active.started || host.match_started_at || host.round > 0 || host.scores?.some?.(n => n > 0);
+    if (!started && canClose(id)) return complete(id, null);
+    if (host.status === 'pending') return;
+    if (host.room?.has_password === false) return complete(id, null, true);
+    const room = host.room?.code || host.room?.name;
+    if (room) {
+      db.prepare('UPDATE com_matches SET lobby=? WHERE id=?').run(String(room), id);
+    }
+    const scores = Array.isArray(host.scores) && host.scores.length === 2 ? host.scores.map(count) : [];
+    db.prepare('UPDATE com_hosts SET started=coalesce(started,?), scores=? WHERE match_id=?')
+      .run(started ? now() : null, JSON.stringify(scores.includes(null) ? [] : scores), id);
+    observe(id, host);
+  }
+
+  async function create(id) {
+    // Persist the claim before the outbound request. A restart must not create a second room.
+    if (!claim.run(now(), id).changes) return;
+    const password = String(randomInt(100000, 1000000));
+    let host;
+    try {
+      const chosen = db.prepare('SELECT chosen FROM com_ready WHERE match_id=?').get(id)?.chosen;
+      host = await api.createRoom({ room_name: 'COM-' + id.slice(0, 8), password,
+        ...(chosen ? hostSettings(game.get(id).size, chosen) : {}), // Pre-upgrade jobs keep their original defaults.
+      });
+      if (!validId(host?.id)) throw new Error('Missing host');
+    } catch (e) {
+      // Keep failure diagnostics free of credentials, player data and room passwords.
+      console.warn('COM auto-host creation failed', e.status ?? (e.busy ? 'rate limited' : 'unavailable'));
+      if (db.isOpen !== false) complete(id, null, true);
+      return;
+    }
+    if (db.isOpen === false) return;
+    if (!find.get(id)) return schedule.run(host.id, now() + 10 * 60_000);
+    transaction(() => {
+      db.prepare('UPDATE com_hosts SET host_id=? WHERE match_id=?').run(host.id, id);
+      db.prepare('UPDATE com_matches SET password=? WHERE id=?').run(password, id);
+    });
+    update(id, host);
+  }
+
+  let running = false;
+  async function tick() {
+    if (running || !api || db.isOpen === false) return;
+    running = true;
+    try {
+      for (const row of pending.all()) {
+        if (row.requested == null) await create(row.match_id);
+        else if (row.requested < now() - 30_000) complete(row.match_id, null, true);
+        if (db.isOpen === false) return;
+      }
+      const rows = batch.all(now() - 5000);
+      if (rows.length) {
+        for (const row of rows) db.prepare('UPDATE com_hosts SET last_poll=? WHERE match_id=?').run(now(), row.match_id);
+        // A transient poll failure must not block cleanup of other rooms.
+        let hosts;
+        try { hosts = await api.poll(rows.map(r => r.host_id)); }
+        catch (e) { console.warn('COM auto-host poll failed', e.status ?? 'unavailable'); }
+        if (db.isOpen === false) return;
+        if (Array.isArray(hosts)) {
+          for (const row of rows) update(row.match_id, hosts.find(h => h.id === row.host_id));
+        }
+      }
+      // An unavailable or stale API cannot keep a lobby open indefinitely or
+      // justify penalising players. Allow one polling interval for the last sample.
+      for (const { match_id } of overdue.all(now() - 5000)) complete(match_id, null);
+      db.prepare('DELETE FROM com_close WHERE expires<=?').run(now());
+      for (const row of db.prepare('SELECT host_id FROM com_close LIMIT 10').all()) {
+        try { await api.close(row.host_id); } catch (e) { if (e.status !== 404) continue; }
+        if (db.isOpen === false) return;
+        db.prepare('DELETE FROM com_close WHERE host_id=?').run(row.host_id);
+      }
+    } catch (e) {
+      if (db.isOpen !== false) console.warn('COM auto-host update failed', e.status ?? 'unavailable');
+    } finally { running = false; }
+  }
+  if (api) {
+    const timer = setInterval(() => db.isOpen === false ? clearInterval(timer) : void tick(), 5000);
+    timer.unref();
+  }
+  return {
+    identify, joining, tick, record, attendance,
+    begin: id => { if (api) add.run(id); },
+    host: id => find.get(id),
+    account: id => account.get(id),
+    status: id => ({ autoHost: Boolean(api), gameName: account.get(id)?.name ?? null,
+      result: JSON.parse(last.get(id)?.summary ?? 'null') }),
+  };
+}

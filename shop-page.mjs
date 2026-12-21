@@ -1,11 +1,11 @@
 import { swatches } from './shop-swatches.mjs';
-import { MEMBERSHIP } from './shop.mjs';
+import { MEMBERSHIP, SUPPORTER } from './shop.mjs';
 
 const escape = value => String(value).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const euros = cents => '€' + (cents / 100).toFixed(2);
 const styleName = id => escape(swatches[id]?.name ?? id.replace(/[-_]/g, ' ').replace(/^./, c => c.toUpperCase()));
 
-export function shopPage(view, at, email) {
+export function shopPage(view, at, email, showSupporter = false) {
   const cards = view.ids.filter(id => view.forSale(id, at)).map(id => `
     <li class="card">
       <span class="swatch" style="--colors: ${swatches[id]?.palette || '#a4ca53, #202a1a'}" aria-hidden="true"></span>
@@ -25,13 +25,21 @@ export function shopPage(view, at, email) {
       </article>`);
   }
 
+  const plan = ({ name, days, price, perks }) => `<section class="plan" id="${name.toLowerCase()}">
+        <h2>${name}</h2>
+        <div class="card">
+          <h3>${days} days of access <strong>${euros(price)}</strong></h3>
+          <p>One payment on the web or Windows. Access ends after ${days} days with no automatic renewal.</p>
+          <ul>${perks.map(perk => `<li>${escape(perk)}</li>`).join('')}</ul>
+        </div>
+      </section>`;
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Destinova shop — Profile cards, bundles and membership</title>
-  <meta name="description" content="Browse Destinova profile card styles, bundle contents and membership benefits. See web prices, refund information and support.">
+  <title>Destinova shop — Profile cards, bundles and plans</title>
+  <meta name="description" content="Browse Destinova profile card styles, bundle contents and streaming benefits. See web prices, refund information and support.">
   <link rel="canonical" href="https://destinovacall.com/shop">
   <link rel="icon" href="/favicon.png">
   <link rel="stylesheet" href="/site.css">
@@ -61,7 +69,8 @@ export function shopPage(view, at, email) {
         <nav class="jump" aria-label="Shop">
           <a href="#cards">Individual cards</a>
           <a href="#bundles">Bundles</a>
-          <a href="#membership">Membership</a>
+          ${showSupporter ? '<a href="#supporter">Supporter</a>' : ''}
+          <a href="#streamer">Streamer</a>
           <a href="#refunds">Refunds &amp; support</a>
         </nav>
       </div>
@@ -69,7 +78,7 @@ export function shopPage(view, at, email) {
     <div class="wrap">
       <section id="cards">
         <h2>Individual cards</h2>
-        <p class="sub">Each style changes the look of your profile card. Pay once and keep it even without a membership.</p>
+        <p class="sub">Each style changes the look of your profile card. Buy a style once and keep it for good.</p>
         ${cards.length ? `<ul class="styles">${cards.join('')}</ul>` : '<p>No individual styles are currently listed.</p>'}
       </section>
       <section id="bundles">
@@ -77,14 +86,8 @@ export function shopPage(view, at, email) {
         <p class="sub">One payment permanently unlocks every style listed in the pack.</p>
         ${bundles.length ? `<div class="grid">${bundles.join('')}</div>` : '<p>No bundles are currently listed.</p>'}
       </section>
-      <section id="membership">
-        <h2>Membership</h2>
-        <div class="card">
-          <h3>${MEMBERSHIP.days} days of access <strong>${euros(MEMBERSHIP.price)}</strong></h3>
-          <p>One payment on the web or Windows. Access ends after ${MEMBERSHIP.days} days with no automatic renewal.</p>
-          <ul>${MEMBERSHIP.perks.map(perk => `<li>${escape(perk)}</li>`).join('')}</ul>
-        </div>
-      </section>
+      ${showSupporter ? plan(SUPPORTER) : ''}
+      ${plan(MEMBERSHIP)}
       <section id="refunds">
         <h2>Refunds &amp; support</h2>
         <p>To request a refund for a web purchase, <a href="/support">contact Destinova support</a>${email ? ` or email <a href="mailto:${escape(email)}">${escape(email)}</a>` : ''}.

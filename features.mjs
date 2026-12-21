@@ -14,6 +14,7 @@
 // get 'everyone' switches, never 'testers' ones, even when made an admin or listed.
 
 export const STRIPE_CHECKOUT = 'stripe-checkout';
+export const SUPPORTER_SUBSCRIPTION = 'supporter-subscription';
 export const STOP_TESTERS = 'stop-new-testers';
 
 /**
@@ -33,6 +34,8 @@ export const FEATURES = [
       + 'PayPal and existing payment confirmations stay available when this is off.' },
   { key: STOP_TESTERS, name: 'Stop adding new testers',
     description: 'Leave off until 0.1.41 is fully released. Existing testers keep their badge and remaining free banners.' },
+  { key: SUPPORTER_SUBSCRIPTION, name: 'Supporter subscription',
+    description: 'Offer Supporter in the shop. Current subscribers keep their cards, badge and custom link requests if sales are paused.' },
 ];
 
 export const FEATURE_STATES = ['off', 'testers', 'everyone'];
@@ -156,5 +159,5 @@ export function createFeatures({ db, now, fail, isAdmin, isOwner, isReviewer, us
     }));
   }
 
-  return { on, list, routes, testersBefore };
+  return { on, list, routes, testersBefore, everyone: key => statesNow().get(key) === 'everyone' };
 }

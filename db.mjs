@@ -578,6 +578,10 @@ export function openDatabase(dataDir) {
     } catch (error) { db.exec('ROLLBACK'); throw error; }
   }
   db.exec('CREATE INDEX IF NOT EXISTS blocked_by_report ON blocked_pictures(report_id)');
+  // The client that finished registration. Last-used apps can change and cannot reconstruct old sign-ups.
+  if (!db.prepare('PRAGMA table_info(users)').all().some(c => c.name === 'signup_platform')) {
+    db.exec('ALTER TABLE users ADD COLUMN signup_platform TEXT');
+  }
   // When someone accepted the terms of use and privacy policy (null: before they were asked, or an older app).
   for (const table of ['users', 'pending_signups']) {
     if (!db.prepare(`PRAGMA table_info(${table})`).all().some(column => column.name === 'terms_at')) {
@@ -664,7 +668,7 @@ export function openDatabase(dataDir) {
   // Profile: a short "about me" (bio), a banner colour, and the app's settings that follow you to every device
   // (settings: JSON, such as the accent colour), and the style of their profile card (card_style; NULL: the plain one).
   // ...and the font their name shows in for everyone (name_font: one of NAME_FONTS in app.mjs; NULL: the app's own).
-  for (const [column, type] of [['bio', 'TEXT'], ['banner_color', 'INTEGER'], ['settings', 'TEXT'], ['card_style', 'TEXT'], ['name_font', 'TEXT']]) {
+  for (const [column, type] of [['bio', 'TEXT'], ['banner_color', 'INTEGER'], ['settings', 'TEXT'], ['card_style', 'TEXT'], ['keep_banner_effect', 'INTEGER NOT NULL DEFAULT 0'], ['name_font', 'TEXT']]) {
     if (!db.prepare('PRAGMA table_info(users)').all().some(c => c.name === column)) db.exec(`ALTER TABLE users ADD COLUMN ${column} ${type}`);
   }
   // A custom status: a short line people see under your name ("Playing Valorant"), with an emoji before it if you
