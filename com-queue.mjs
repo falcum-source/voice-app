@@ -1,70 +1,53 @@
 // A search is one ticket, either a party or a solo player. Its rating is
 // the average of its members' Elo in the requested mode.
 import { randomInt } from 'node:crypto';
+import { core } from './core.mjs';
 
 export const searchLimit = 5 * 60_000;
-export const spread = age => age >= 180_000 ? Infinity : 100 + 100 * Math.floor(Math.max(0, age) / 30_000);
+const widenEvery = 30_000;
+const openRange = 180_000;
+export const spread = age => age >= openRange ? Infinity : 100 + 100 * Math.floor(Math.max(0, age) / widenEvery);
 
-// Require the oldest ticket in this attempt. Try its closest opponents first,
-// skipping parties that can't fit. Keep only the first way to fill each pair
-// of capacities (at most 36 states), independent of how many tickets are waiting.
-function fill(anchor, others, size) {
-  const capacity = size + 1;
-  const ways = new Map([[anchor.players.length * capacity, [anchor]]]);
-  for (const ticket of others) {
-    for (const [key, list] of [...ways]) {
-      const n = ticket.players.length;
-      const left = Math.floor(key / capacity), right = key % capacity;
-      for (const next of [left + n <= size ? key + n * capacity : null, right + n <= size ? key + n : null]) {
-        if (next == null || ways.has(next)) continue;
-        const chosen = [...list, ticket];
-        if (next === capacity * capacity - 1) return chosen;
-        ways.set(next, chosen);
-      }
-    }
+// Until the next widening, repeating a failed search on an unchanged
+// queue cannot form a match. Expiry and roster changes invalidate it too.
+export function nextWidening(rows, now) {
+  let next = now + searchLimit;
+  for (const row of rows) {
+    const age = Math.max(0, now - row.started);
+    if (age < openRange) next = Math.min(next, row.started + (Math.floor(age / widenEvery) + 1) * widenEvery);
   }
-  return null;
-}
-
-// Once the lobby is selected, minimize the Elo gap between the two teams.
-// Enumerate at most 2^10 partitions. Parties never split, including at timeout.
-function balance(tickets, size) {
-  let teams, gap = Infinity;
-  function pick(i, left, right, score) {
-    if (i === tickets.length) {
-      if (Math.abs(score) < gap) {
-        teams = [left, right];
-        gap = Math.abs(score);
-      }
-      return;
-    }
-    const { players, sum } = tickets[i];
-    if (left.length + players.length <= size) pick(i + 1, [...left, ...players], right, score + sum);
-    if (right.length + players.length <= size) pick(i + 1, left, [...right, ...players], score - sum);
-  }
-  pick(0, [], [], 0);
-  if (randomInt(2)) teams.reverse();
-  return teams;
+  return next;
 }
 
 export function matchTeams(rows, size, now) {
   if (rows.length < size * 2) return null;
   const byLeader = new Map();
   for (const p of rows) {
-    if (!byLeader.has(p.leader)) byLeader.set(p.leader, { started: p.started, sum: 0, players: [] });
-    const party = byLeader.get(p.leader);
+    let party = byLeader.get(p.leader);
+    if (!party) {
+      party = { started: p.started, sum: 0, players: [] };
+      byLeader.set(p.leader, party);
+    }
     party.players.push(p);
     party.sum += p.rating;
-    party.average = party.sum / party.players.length;
   }
+  // One synchronous trip to Rust. Names and player IDs stay in Node.
   const tickets = [...byLeader.values()];
-  // A hard-to-place party mustn't block compatible players further down the queue.
-  for (const anchor of tickets) {
-    const limit = spread(now - anchor.started);
-    const distance = other => Math.abs(anchor.average - other.average);
-    const others = tickets.filter(t => t !== anchor && distance(t) <= limit).sort((a, b) => distance(a) - distance(b));
-    const selected = fill(anchor, others, size);
-    if (selected) return balance(selected, size);
+  const offset = core.com_queue_buffer(tickets.length);
+  const input = new Float64Array(core.memory.buffer, offset, tickets.length * 3);
+  let i = 0;
+  for (const t of tickets) {
+    input[i++] = t.players.length;
+    input[i++] = t.sum;
+    input[i++] = spread(now - t.started);
   }
-  return null;
+  const count = core.com_teams(size);
+  if (!count) return null;
+  // Scratch allocations in the matcher may have grown the Wasm memory.
+  const teams = [[], []];
+  for (const index of new Float64Array(core.memory.buffer, offset, count)) {
+    teams[index < 0 ? 1 : 0].push(...tickets[Math.abs(index) - 1].players);
+  }
+  if (randomInt(2)) teams.reverse();
+  return teams;
 }

@@ -1,5 +1,8 @@
 // Invitations stay inside COM's matchmaking channel. Only accepted players
 // can be queued by a leader. Leaving or losing a party member cancels the search.
+export const inviteLifetime = 120_000;
+export const partyLease = 60_000;
+
 export function createParties({ db, now, fail, player, canInvite }) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS com_party (
@@ -14,6 +17,7 @@ export function createParties({ db, now, fail, player, canInvite }) {
       FOREIGN KEY (group_id, sender) REFERENCES members(group_id, user_id) ON DELETE CASCADE,
       FOREIGN KEY (group_id, recipient) REFERENCES members(group_id, user_id) ON DELETE CASCADE
     );
+    CREATE INDEX IF NOT EXISTS com_inbox ON com_invites(recipient,sent DESC);
     CREATE TABLE IF NOT EXISTS com_invite_receipts (
       sender TEXT NOT NULL, recipient TEXT NOT NULL, sent INTEGER NOT NULL, seen INTEGER NOT NULL,
       PRIMARY KEY(sender,recipient),
@@ -98,13 +102,16 @@ export function createParties({ db, now, fail, player, canInvite }) {
   }
   return {
     act, leader, acknowledge, members: id => members.all(id),
-    status: id => ({ party: members.all(leader(id)), pending: pending.all(leader(id)), invites: inbox.all(id).map(invite =>
-      ({ ...invite, remainingMs: Math.max(0, invite.sent + 120_000 - now()) })) }),
+    status(id) {
+      const lead = leader(id), at = now();
+      return { party: members.all(lead), pending: pending.all(lead), invites: inbox.all(id).map(invite =>
+        ({ ...invite, remainingMs: Math.max(0, invite.sent + inviteLifetime - at) })) };
+    },
     clear: id => clear.run(id, id),
     pulse: id => pulse.run(now(), id),
     clean() {
-      expired.run(now() - 120_000);
-      stale.run(now() - 60_000);
+      expired.run(now() - inviteLifetime);
+      stale.run(now() - partyLease);
     },
   };
 }
