@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { createApp } from '../app.mjs';
 import { openDatabase } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
+import { chatWaits } from '../live.mjs';
 
 let server, base, app;
 before(async () => {
@@ -68,6 +69,63 @@ test('one request waits for calls, the server and the channel, and answers when 
   assert.equal(outsider.body.marks[`channel:${channel}`], null);
 
   assert.equal((await api('GET', '/api/live?w=nonsense', { token: ana.token })).status, 400);
+});
+
+test('only repeated interruptions shorten a chat wait, for one sign-in and chat, temporarily', () => {
+  let t = 0;
+  const waits = chatWaits(() => t, 25000);
+  const start = () => waits.start('phone', 'chat');
+  const drop = duration => {
+    const wait = start();
+    t += duration;
+    wait.finish(true);
+    t += 2000;
+  };
+  drop(300); // A quick cancellation.
+  drop(10000);
+  assert.equal(start().ms, 25000);
+  start().finish(false); // A normal reply breaks the streak.
+  drop(8000);
+  assert.equal(start().ms, 25000);
+  drop(10000);
+  assert.equal(start().ms, 6000);
+  assert.equal(waits.start('desktop', 'chat').ms, 25000);
+  assert.equal(waits.start('phone', 'other').ms, 25000);
+  start().finish(false);
+  assert.equal(start().ms, 6000);
+  t += 300e3;
+  assert.equal(start().ms, 25000);
+  waits.prune();
+  drop(6000);
+  t += 61e3;
+  drop(6000);
+  assert.equal(start().ms, 25000);
+});
+
+test('an older iPhone gets a normal quiet reply before the network cuts off a third chat wait', async t => {
+  const { token } = await person('ivy');
+  const { group } = (await api('POST', '/api/groups', { token, body: { name: 'Chat' } })).body;
+  const channel = (await api('GET', `/api/groups/${group.id}`, { token })).body.group.channels[0].id;
+  const marks = (await live(token, { calls: '', [`channel:${channel}`]: '' })).body.marks;
+  const url = base + '/api/live?w=' + encodeURIComponent(JSON.stringify(marks));
+  const headers = { authorization: 'Bearer ' + token, 'x-platform': 'ios' };
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  for (let i = 0; i < 2; i++) {
+    const controller = new AbortController();
+    const closed = new Promise(resolve => server.once('request', (req, res) => {
+      res.once('close', resolve);
+      setImmediate(() => {
+        t.mock.timers.tick(3000);
+        controller.abort();
+      });
+    }));
+    await assert.rejects(fetch(url, { headers, signal: controller.signal }), { name: 'AbortError' });
+    await closed;
+    t.mock.timers.tick(2000);
+  }
+  const response = await fetch(url, { headers, signal: AbortSignal.timeout(3000) });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { marks });
 });
 
 test('a server update answers every waiting request at once and says so, only to those that were waiting', async () => {

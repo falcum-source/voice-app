@@ -68,10 +68,13 @@ family chat:
 - **Starting a call** plays the full join chime in Auto mode. On speakers, the mic waits for the echo to
   fade and Auto shortens the unmute and undeafen sounds. Headphones skip the echo wait. Choose Full or Off under
   **Mic opening sounds**. If playback or the startup filter is unconfirmed, a two-second safety guard remains.
-  On a fresh iPhone call with an 8 or 16 kHz headset and the default settings, RNNoise carries speech
+  On a fresh iPhone call with an 8 or 16 kHz headset, Standard and normal suppression, RNNoise carries speech
   while the Standard model learns the room. It can take over in a pause after the first 800 ms.
-- **Noise removal** defaults to Standard on Windows and iOS, Lighter on 64-bit ARM Android and Speed on
-  other Android devices. Windows and Android use Speed (RNNoise) while downloading a DeepFilterNet model
+- **Noise removal** defaults to Speed (RNNoise) on iPhone, iPad and Android, and Standard on Windows.
+  Saved choices are kept. During a call, phones temporarily use Speed when the system reports that the
+  device is warm. A minute at normal temperature restores the selected model. Phone calls also reduce
+  decorative animation and limit video quality as heat rises. Suppression stays off if you turned it off.
+  Windows and Android use Speed while downloading a DeepFilterNet model
   for the first time. iOS bundles both models. If processing regularly falls behind, the app can use Speed
   until the microphone reopens. Turning off noise suppression also pauses automatic volume.
 - **Browser calls** use RNNoise and a speech gate in `app/web/noise/`. The gate can open on speech after the

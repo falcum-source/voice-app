@@ -86,10 +86,19 @@ int main() {
   mic_denoise_set(&noise, 1);
   int voice = 0;
   float gain = 1;
-  for (int block = 0; block < 410; ++block) {
+  int drained = 0, asleep = 0;
+  for (int block = 0; block < 610; ++block) {
+    // An established call stays open across a two-second software mute.
+    // Compare with the ungated reference on the very first block back.
+    const bool muted = block >= 340 && block < 540;
+    if (mic_cleanup_paused(&drained, muted, block == 0)) {
+      assert(muted);
+      ++asleep;
+      continue;
+    }
     bool touch = block >= 240 && block < 310;
     for (int i = 0; i < 480; ++i) {
-      a[i] = b[i] = block % 25 == 0 && i == 40 ? 30000 : 100 * std::sin(i * 0.1);
+      a[i] = b[i] = muted ? 0 : (block % 25 == 0 && i == 40 ? 30000 : 100 * std::sin(i * 0.1));
     }
     mic_declick_process(&clicks, a, 480, voice > 0, touch);
     mic_denoise_process(&noise, a, 480);
@@ -109,6 +118,9 @@ int main() {
     if (block < 205) continue;
     for (int i = 0; i < 480; ++i) assert(a[i] == b[i]);
   }
+  assert(asleep == 200 - 36 && drained == 0);
+  for (int i = 0; i < 100; ++i) mic_cleanup_paused(&drained, 1, 0);
+  assert(!mic_cleanup_paused(&drained, 1, 1) && drained == 1);
   assert(clicks.clicks > 0);
   mic_denoise_free(&noise);
   mic_cleanup_free(rust);

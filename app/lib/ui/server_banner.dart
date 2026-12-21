@@ -66,6 +66,7 @@ class _ServerBannerState extends State<ServerBanner> {
             // kept the app drawing ~40 frames a second behind a game.
             // Painted on a layer of its own so a moving banner doesn't repaint what's around it.
             builder: (context, constraints) => WhileActive(
+              decorative: true,
               child: RepaintBoundary(
                 child: Image(
                   image: bannerPicture(context, bytes, constraints.maxWidth),

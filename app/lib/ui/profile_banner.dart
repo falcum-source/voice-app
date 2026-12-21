@@ -94,6 +94,7 @@ class _ProfileBannerState extends State<ProfileBanner> {
                 // the app is the window you're using.
                 // On a layer of its own, at a width rounded up to a step of 32 (see ServerBanner).
                 builder: (context, constraints) => WhileActive(
+                  decorative: true,
                   child: RepaintBoundary(
                     child: Image(
                       image: bannerPicture(context, picture, constraints.maxWidth),

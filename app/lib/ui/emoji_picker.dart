@@ -96,32 +96,31 @@ class Glass extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final shape = BorderRadius.circular(radius);
+    final panel = Container(
+      padding: padding,
+      decoration: BoxDecoration(
+        borderRadius: shape,
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: blur
+              ? const [Color(0x38FFFFFF), Color(0x14FFFFFF)]
+              : const [Color(0xFF454548), Color(0xFF303033)],
+        ),
+        border: Border.all(color: const Color(0x33FFFFFF)),
+      ),
+      child: child,
+    );
     return DecoratedBox(
       decoration: BoxDecoration(
         borderRadius: shape,
-        boxShadow: const [BoxShadow(color: Color(0x66000000), blurRadius: 24, offset: Offset(0, 8))],
+        boxShadow: blur
+            ? const [BoxShadow(color: Color(0x66000000), blurRadius: 24, offset: Offset(0, 8))]
+            : const [BoxShadow(color: Color(0x66000000), blurRadius: 8, offset: Offset(0, 3))],
       ),
       child: ClipRRect(
         borderRadius: shape,
-        child: BackdropFilter(
-          enabled: blur,
-          filter: popupBlur(context, mobileSigma: 22),
-          child: Container(
-            padding: padding,
-            decoration: BoxDecoration(
-              borderRadius: shape,
-              gradient: LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: blur
-                    ? const [Color(0x38FFFFFF), Color(0x14FFFFFF)]
-                    : const [Color(0xFF454548), Color(0xFF303033)],
-              ),
-              border: Border.all(color: const Color(0x33FFFFFF)),
-            ),
-            child: child,
-          ),
-        ),
+        child: blur ? BackdropFilter(filter: popupBlur(context, mobileSigma: 22), child: panel) : panel,
       ),
     );
   }
@@ -464,6 +463,7 @@ class _EmojiPickerState extends State<_EmojiPicker> {
           height: screen.height < 560 ? screen.height - 48 : 480,
           child: Glass(
             radius: 20,
+            blur: defaultTargetPlatform != TargetPlatform.android,
             // Nearly solid: the chat behind mustn't show through the emojis.
             child: DecoratedBox(
               decoration: BoxDecoration(color: const Color(0xE6111216), borderRadius: BorderRadius.circular(20)),

@@ -215,32 +215,36 @@ double _c1AnimeOut(double x) => 1 - pow(1 - x.clamp(0.0, 1.0), 3).toDouble();
 /// 0 to 1 as [x] goes from [a] to [b].
 double _c1AnimeRamp(double a, double b, double x) => ((x - a) / (b - a)).clamp(0.0, 1.0);
 
+// The same eight blade profiles recur at different angles and sizes. Cache only the dimensionless samples.
+final _c1BladeProfiles = <(double, int), List<(double, double, double)>>{};
+
+List<(double, double, double)> _c1BladeProfile(double lead, int teeth) =>
+    _c1BladeProfiles[(lead, teeth)] ??= List.generate(31, (i) {
+      final f = i / 30;
+      final g = f < lead ? f / lead : (1 - f) / (1 - lead);
+      final body = pow(sin(g * pi / 2), 1.25).toDouble();
+      final tooth = (f * teeth) % 1;
+      final cut = teeth == 0 ? 1.0 : 1 - .46 * (tooth < .16 ? tooth / .16 : 1 - (tooth - .16) / .84);
+      return (f, body, cut);
+    });
+
 /// A slash as anime draws it: a crescent whose keen edge is the arc of [r] round [c] from [a0] over [sweep]
 /// (radians), up to [thick] deep towards [c], a point at both ends and deepest at [lead] of the way. [teeth] rags its
 /// trailing edge into streaks; [grow] bulges the keen edge outwards.
-Path _c1AnimeCrescent(Offset c, double r, double a0, double sweep, double thick, {double lead = .62, int teeth = 0, double grow = 0, int steps = 30}) {
-  final outer = <Offset>[], inner = <Offset>[];
-  for (var i = 0; i <= steps; i++) {
-    final f = i / steps;
-    final g = f < lead ? f / lead : (1 - f) / (1 - lead);
-    final body = pow(sin(g * pi / 2), 1.25).toDouble();
-    final a = a0 + sweep * f;
-    final d = Offset(cos(a), sin(a));
-    var cut = thick * body;
-    if (teeth > 0) {
-      // Streaks trailing behind the blade: each thickens towards the blade's way, then is cut off on a slope.
-      final tooth = (f * teeth) % 1;
-      cut *= 1 - .46 * (tooth < .16 ? tooth / .16 : 1 - (tooth - .16) / .84);
-    }
-    outer.add(c + d * (r + grow * body));
-    inner.add(c + d * (r - cut));
+Path _c1AnimeCrescent(Offset c, double r, double a0, double sweep, double thick, {double lead = .62, int teeth = 0, double grow = 0}) {
+  final profile = _c1BladeProfile(lead, teeth);
+  final path = Path();
+  final inner = <Offset>[];
+  for (var i = 0; i < profile.length; i++) {
+    final (f, body, cut) = profile[i];
+    final a = a0 + sweep * f, dx = cos(a), dy = sin(a);
+    final outside = r + grow * body, inside = r - thick * body * cut;
+    final x = c.dx + dx * outside, y = c.dy + dy * outside;
+    i == 0 ? path.moveTo(x, y) : path.lineTo(x, y);
+    inner.add(Offset(c.dx + dx * inside, c.dy + dy * inside));
   }
-  final path = Path()..moveTo(outer.first.dx, outer.first.dy);
-  for (final p in outer.skip(1)) {
-    path.lineTo(p.dx, p.dy);
-  }
-  for (final p in inner.reversed) {
-    path.lineTo(p.dx, p.dy);
+  for (var i = inner.length - 1; i >= 0; i--) {
+    path.lineTo(inner[i].dx, inner[i].dy);
   }
   return path..close();
 }
@@ -773,9 +777,10 @@ List<(Offset, Offset, Offset, double, double)> _c1AnimeWaveFace(_C1 k, {double s
   final points = <Offset>[];
   for (var i = 0; i < controls.length - 1; i++) {
     final p0 = controls[max(i - 1, 0)], p1 = controls[i], p2 = controls[i + 1], p3 = controls[min(i + 2, controls.length - 1)];
+    final a = p1 * 2, b = p2 - p0, c = p0 * 2 - p1 * 5 + p2 * 4 - p3, d = p1 * 3 - p0 - p2 * 3 + p3;
     for (var j = 0; j < per; j++) {
       final t = j / per, t2 = t * t, t3 = t2 * t;
-      points.add((p1 * 2 + (p2 - p0) * t + (p0 * 2 - p1 * 5 + p2 * 4 - p3) * t2 + (p1 * 3 - p0 - p2 * 3 + p3) * t3) * .5);
+      points.add((a + b * t + c * t2 + d * t3) * .5);
     }
   }
   points.add(controls.last);
@@ -843,19 +848,21 @@ List<(Offset, Offset, Offset, double, double, double)> _c1AnimeWaveTongues(_C1 k
   return tongues;
 }
 
+// The ten colour bands share the same face and thickness profile each frame.
+typedef _WavePoint = ({Offset at, Offset out, double thick, double taper, double spread, bool lip});
+
 /// One band of the wave as a shape: all of it below [depth] (in u) under its face, with its tongues shrunk to
 /// [band] (1 whole, less for the hotter bands inside them, 0 for none: the bands of its body).
-Path _c1AnimeWaveBand(_C1 k, List<(Offset, Offset, Offset, double, double)> face, List<(Offset, Offset, Offset, double, double, double)> tongues, double depth, double band) {
+Path _c1AnimeWaveBand(_C1 k, List<_WavePoint> profile, List<(Offset, Offset, Offset, double, double, double)> tongues, double depth, double band) {
   final u = k.u;
   final path = Path();
   final back = <Offset>[];
-  for (var i = 0; i < face.length; i++) {
-    final (at, _, out, lip, _) = face[i];
-    // Behind the words the hot bands keep to the card's very edge: only the dark red and the crimson pass there.
-    final thick = _c1AnimeLipThick(u, lip), deep = min(depth * u * min(1.0, thick / (20 * u)) * (1 + 1.5 * _c1AnimeWaveCalm(k, at.dy)), thick * .5);
-    final p = at - out * deep;
-    i == 0 ? path.moveTo(p.dx, p.dy) : path.lineTo(p.dx, p.dy);
-    if (lip > 0) back.add(at - out * (thick - deep));
+  for (var i = 0; i < profile.length; i++) {
+    final point = profile[i];
+    final deep = min(depth * u * point.taper * point.spread, point.thick * .5);
+    final x = point.at.dx - point.out.dx * deep, y = point.at.dy - point.out.dy * deep;
+    i == 0 ? path.moveTo(x, y) : path.lineTo(x, y);
+    if (point.lip) back.add(point.at - point.out * (point.thick - deep));
   }
   for (final p in back.reversed) {
     path.lineTo(p.dx, p.dy);
@@ -894,12 +901,21 @@ void _c1AnimeFirewave(_C1 k) {
 
   // The wave: the heat round it, its outline, then the hotter bands inside.
   final face = _c1AnimeWaveFace(k, swell: k.wave(1));
+  final profile = List<_WavePoint>.generate(face.length, (i) {
+    final (at, _, out, lip, _) = face[i];
+    // Behind the words the hot bands stay at the card's very edge.
+    final thick = _c1AnimeLipThick(u, lip);
+    return (
+      at: at, out: out, thick: thick, lip: lip > 0,
+      taper: min(1.0, thick / (20 * u)), spread: 1 + 1.5 * _c1AnimeWaveCalm(k, at.dy),
+    );
+  });
   final tongues = [..._c1AnimeWaveTongues(k, face, 2), ..._c1AnimeWaveTongues(k, face, 3, count: 4, back: true)];
   final haze = [..._c1AnimeWaveTongues(k, face, 2, tall: 1.4), ..._c1AnimeWaveTongues(k, face, 3, count: 4, back: true, tall: 1.35)];
-  k.fill(_c1AnimeWaveBand(k, face, haze, -2.5, 1), const Color(0x66A8141A));
-  k.fill(_c1AnimeWaveBand(k, face, tongues, -1, 1.06), deep);
+  k.fill(_c1AnimeWaveBand(k, profile, haze, -2.5, 1), const Color(0x66A8141A));
+  k.fill(_c1AnimeWaveBand(k, profile, tongues, -1, 1.06), deep);
   for (final (depth, band, color) in const [(0.0, 1.0, crimson), (2.2, .78, orange), (4.6, .54, yellow), (6.8, .3, white), (9.2, 0.0, yellow), (11.0, 0.0, orange), (15.5, 0.0, Color(0xFFE2440E)), (21.0, 0.0, Color(0xFFB81E10))]) {
-    k.fill(_c1AnimeWaveBand(k, face, tongues, depth, band), color);
+    k.fill(_c1AnimeWaveBand(k, profile, tongues, depth, band), color);
   }
   // The glow in the hollow of the curl.
   k.glow(crest + Offset(-2 * u, 2 * u), 12 * u, const Color(0x59FFD43A));

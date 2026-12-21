@@ -15,14 +15,31 @@ artwork and any required review information. Once a product exists, manage subse
 | --- | --- | --- | --- | --- |
 | Permanent style | `style_royal_flush` | Non-consumable | One-time product | One payment |
 | Permanent bundle | `bundle_glow` | Non-consumable | One-time product | One payment |
-| Membership | `member_monthly` | Auto-renewable, one month | Auto-renewing monthly base plan `monthly` | One payment for 30 days |
+| Supporter | `supporter_monthly` | Auto-renewable, one month | Auto-renewing monthly base plan `monthly` | €2.99 for 30 days |
+| Streamer | `member_monthly` | Auto-renewable, one month | Auto-renewing monthly base plan `monthly` | €3.99 for 30 days |
 
 IDs use `style_` or `bundle_` with hyphens replaced by underscores.
 Use unique IDs and never reuse a retired product. Free and seasonal claims
-need no products. Membership is €3.99 on web and Windows. Select the corresponding
-phone price in each store. Buyers see local store prices. Test on a phone to
-confirm product availability in the shop. Set up one monthly base plan without
-introductory offers.
+need no products. Web and Windows plans are single payments without automatic
+renewal. Select the corresponding phone price in each store. Buyers see local
+store prices. Set up one monthly base plan per product without introductory offers.
+
+The two plans can run together. Keep the existing `member_monthly` product,
+rename it **Streamer** and update its store descriptions. It includes 1440p
+streaming at 60 fps and removes the iPhone watermark. Before a live rollout,
+review the change with existing subscribers because Streamer no longer includes cards.
+
+Create **Supporter** separately in both stores. It includes the current shop
+cards, an optional profile badge and reviewed custom link requests on servers
+under 100 members that the subscriber manages. Previously purchased or claimed
+cards stay owned. Admin-granted Supporter badges alone grant no subscription.
+Check both plans together and separately, including renewal, restore, refund
+and expiry. Verify that ending one plan keeps the other active.
+
+**Settings → Admin → Feature switches → Supporter subscription** controls the
+offer inside the shop, initially for owners, admins and selected accounts.
+Existing subscribers retain access when the offer is hidden. The shop's own
+visibility rules still apply. The test shop can simulate both plans.
 
 ## Automatic drafts for paid cards and packs
 
@@ -103,7 +120,7 @@ store for invalid or reserved IDs and product restrictions.
   first purchases to be submitted with an app version. Follow the iPhone and
   Android sections below for testing, notifications and review.
 - Hidden, beta, off-sale, free, seasonal, removed and expired entries are skipped.
-  A non-removed pack is its own product. Set up the monthly subscription separately.
+  A non-removed pack is its own product. Set up both monthly subscriptions separately.
 - Manually created products are left alone. Later catalog edits never trigger
   automatic store price changes or deletions. Review them in the consoles.
   Status is a record of creation, not current approval or availability. If an
@@ -211,8 +228,9 @@ sessions and leaves existing confirmations and refunds working.
    accept the Paid Apps Agreement. Finish banking and tax forms. Confirm the
    In-App Purchase capability for the app with bundle ID `com.destinovacall.app`.
 2. Under **Apps → Destinova → Monetization**, add the permanent products in
-   **In-App Purchases** and the membership in **Subscriptions** in one subscription
-   group. Set duration to one month. Submit first purchases with the appropriate
+   **In-App Purchases**. In **Subscriptions**, put Supporter and Streamer in
+   separate subscription groups so a user can buy both. Set each duration to
+   one month. Submit first purchases with the appropriate
    app version for Apple review. Coordinate shop visibility for that submission
    with the owner before submitting.
 3. In **App Information → App Store Server Notifications**, select **Version 2**
@@ -236,7 +254,7 @@ sessions and leaves existing confirmations and refunds working.
    Install via the opt-in Play link. The separate test APK uses
    `com.destinovacall.app.test` and would require its own Play listing and products.
 2. Under **Monetize with Play → Products**, activate each one-time product with
-   a buy option and the subscription with base plan ID `monthly`. Use a monthly
+   a buy option and both subscriptions with base plan ID `monthly`. Use a monthly
    auto-renewing plan. Activate the countries and prices for each product.
 3. In [Google Cloud](https://console.cloud.google.com/), enable **Google Play Android
    Developer API** and **Cloud Pub/Sub API**. Create a dedicated service account.

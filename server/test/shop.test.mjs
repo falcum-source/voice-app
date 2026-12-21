@@ -9,12 +9,13 @@ import { createApp } from '../app.mjs';
 import { openDatabase } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
 import { BETA_CLAIMS, styleAllowed } from '../shop.mjs';
+import { createCatalog } from '../card-catalog.mjs';
 
 const servers = [];
 after(() => { for (const s of servers) { s.closeAllConnections(); s.close(); } });
 
-async function start(shop) {
-  const server = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000,
+async function start(shop, db = openDatabase(':memory:')) {
+  const server = createApp({ db, liveKit: liveKit({}), attemptsPerMinute: 1000,
     mail: { ready: false, trustTestOwners: true }, adminEmails: ['boss@example.com'], testersBefore: 0, shop }).listen(0);
   servers.push(server);
   await new Promise(resolve => server.once('listening', resolve));
@@ -110,11 +111,24 @@ test('an admin looking as a new account: trial, then basic, claims, test purchas
   assert.equal(shop.styles.find(s => s.id === 'roulette').usable, true);
   assert.equal(shop.styles.find(s => s.id === 'holo').usable, false);
 
-  // A membership opens every paid style and 1440p; ended, they're gone again (bought ones stay).
+  // Streamer keeps the original membership billing ID and only unlocks streaming extras.
   shop = (await call('POST', '/api/shop/test-buy', t, { kind: 'membership' })).body;
   assert.equal(shop.status, 'member');
+  assert.equal(shop.membership.name, 'Streamer');
+  assert.equal(shop.membership.price, 399);
+  assert.ok(!shop.membership.perks.some(p => /style|card|badge/i.test(p)));
   assert.equal(shop.stream1440, true);
+  assert.equal(shop.noWatermark, true);
+  assert.equal(shop.styles.find(s => s.id === 'holo').usable, false);
+  assert.equal((await call('PUT', '/api/me/card-style', t, { style: 'holo' })).status, 403);
+  assert.ok(!(await call('GET', '/api/me', t)).body.badges.available.includes('supporter'));
+  shop = (await call('POST', '/api/shop/test-buy', t, { kind: 'supporter' })).body;
   assert.equal(shop.styles.find(s => s.id === 'holo').usable, true);
+  assert.equal(shop.noWatermark, true);
+  shop = (await call('POST', '/api/shop/test-end-supporter', t)).body;
+  assert.equal(shop.supporterUntil, null);
+  assert.equal(shop.styles.find(s => s.id === 'holo').usable, false);
+  assert.equal(shop.stream1440, true);
   shop = (await call('POST', '/api/shop/test-end-membership', t)).body;
   assert.equal(shop.status, 'basic');
   assert.equal(shop.styles.find(s => s.id === 'holo').usable, false);
@@ -127,6 +141,97 @@ test('an admin looking as a new account: trial, then basic, claims, test purchas
   shop = (await call('PUT', '/api/shop/preview', t, { as: 'me' })).body;
   assert.equal(shop.status, 'open');
   assert.equal((await call('GET', '/api/me', t)).body.profile.cardStyle, 'mix_midnight_neon_none');
+});
+
+test('Supporter includes the current shop, optional badge and reviewed small-server links until expiry', async () => {
+  let time = Date.now();
+  const now = () => time;
+  const db = openDatabase(':memory:');
+  const { call, signUp, base } = await start({ enabled: true, everyone: true, testMode: true, now }, db);
+  const admin = await signUp('boss@example.com', 'boss');
+  const owner = await signUp('owner@example.com', 'organiser');
+  const viewer = await signUp('viewer@example.com', 'viewer');
+  const t = owner.token;
+  time += 8 * 864e5;
+  createCatalog({ db, now }).edit(data => {
+    data.styles.neon.status = 'off'; // Only in the Glow pack.
+    data.styles.frost.until = now() + 35 * 864e5;
+    data.styles.private = { status: 'hidden' };
+    data.styles.beta = { status: 'beta' };
+    data.styles.soon = { status: 'paid', from: now() + 864e5 };
+    data.styles.retired = { status: 'off' };
+  });
+  const shop = async () => (await call('GET', '/api/shop', t)).body;
+  const buy = () => call('POST', '/api/shop/test-buy', t, { kind: 'supporter' });
+  const wear = style => call('PUT', '/api/me/card-style', t, { style });
+  const badge = show => call('PUT', '/api/me/badges', t, { badges: show ? ['supporter'] : [] });
+  const card = async () => (await call('GET', '/api/users/' + owner.user.id, viewer.token)).body.user;
+  const group = (await call('POST', '/api/groups', t, { name: 'Local' })).body.group;
+  await call('POST', '/api/groups/join', viewer.token, { code: group.inviteCode });
+  const path = '/api/groups/' + group.id;
+  const request = code => call('POST', path + '/invite-request', t, { code });
+  const queue = '/api/admin/invite-requests';
+  const approve = async () => {
+    const [row] = (await call('GET', queue, admin.token)).body.requests;
+    return call('POST', queue + '/' + row.id, admin.token, { approve: true });
+  };
+  const feature = '/api/admin/features/supporter-subscription';
+  assert.equal((await shop()).status, 'basic');
+  assert.equal((await shop()).supporter, undefined);
+  assert.doesNotMatch(await (await fetch(base + '/shop')).text(), /id="supporter"/);
+  assert.equal((await buy()).status, 400);
+  assert.equal((await call('POST', feature + '/people', admin.token, { name: owner.user.username })).status, 200);
+  assert.equal((await shop()).supporter.price, 299);
+  assert.equal((await shop()).supporter.apple, 'supporter_monthly');
+  assert.equal((await request('small')).status, 403);
+  assert.equal((await wear('holo')).status, 403);
+  await call('POST', '/api/shop/test-buy', t, { kind: 'style', item: 'dice' });
+  const active = (await buy()).body;
+  assert.equal(active.supporterUntil, time + 30 * 864e5);
+  assert.equal(active.status, 'supporter');
+  assert.equal(active.stream1440, false);
+  assert.equal(active.noWatermark, false);
+  assert.equal(active.memberUntil, null);
+  assert.ok(active.styles.filter(s => s.state === 'for-sale').every(s => s.usable));
+  assert.equal(active.bundles.find(b => b.id === 'glow').owned, false);
+  assert.equal((await buy()).status, 409);
+  for (const style of ['private', 'beta', 'soon', 'retired']) assert.equal((await wear(style)).status, 403, style);
+  for (const style of ['neon', 'frost', 'mix_midnight_holo_lightning', 'holo'])
+    assert.equal((await wear(style)).status, 200, style);
+  assert.equal((await card()).cardStyle, 'holo');
+  await call('POST', '/api/shop/claim', t, { style: 'frost' });
+  assert.deepEqual((await call('GET', '/api/me', t)).body.badges, { available: ['supporter'], shown: [] });
+  await badge(true);
+  assert.deepEqual((await card()).badges, ['supporter']);
+  await badge(false);
+  assert.equal((await card()).badges, undefined);
+  const other = (await call('POST', '/api/groups', viewer.token, { name: 'Other' })).body.group;
+  await call('POST', '/api/groups/join', t, { code: other.inviteCode });
+  assert.equal((await call('POST', '/api/groups/' + other.id + '/invite-request', t, { code: 'small' })).status, 403);
+  assert.equal((await call('POST', path + '/invite', t, { code: 'small' })).status, 403);
+  assert.equal((await request('small')).body.pendingInvite, 'SMALL');
+  assert.equal((await request('again')).status, 409);
+  assert.equal((await approve()).body.inviteCode, 'SMALL');
+  await badge(true);
+  assert.equal((await request('second')).status, 200);
+  await call('PUT', feature, admin.token, { state: 'off' });
+  time += 864e5;
+  assert.equal((await wear('soon')).status, 200);
+  time = active.supporterUntil;
+  assert.equal((await approve()).status, 403);
+  assert.equal((await request('third')).status, 403);
+  assert.equal((await shop()).supporterUntil, null);
+  assert.equal((await card()).badges, undefined);
+  assert.equal((await card()).cardStyle, undefined);
+  assert.deepEqual((await badge(true)).body.badges.available, []);
+  assert.equal((await wear('neon')).status, 403);
+  assert.equal((await wear('dice')).status, 200);
+  assert.equal((await wear('frost')).status, 200);
+  assert.equal((await call('GET', '/api/invites/small', t)).body.invite.groupId, group.id);
+  await call('POST', '/api/admin/supporters', admin.token, { name: owner.user.username });
+  assert.deepEqual((await card()).badges, ['supporter']);
+  assert.equal((await wear('neon')).status, 403);
+  assert.equal((await approve()).status, 403);
 });
 
 test('no test purchases outside test mode, and seasons end', async () => {
@@ -242,6 +347,23 @@ test('Stripe Checkout binds paid sessions to the server quote, applies once and 
   assert.ok(until > Date.now() + 29 * 864e5);
   assert.equal(await send(session), 200);
   assert.equal((await shop()).memberUntil, until);
+  const supporter = { kind: 'supporter', price: 299 };
+  assert.equal((await buy({ ...supporter, price: 1 })).status, 409);
+  assert.equal((await buy(supporter)).status, 200);
+  assert.equal(await send(session), 200);
+  const expiry = (await shop()).supporterUntil;
+  assert.ok(expiry > Date.now() + 29 * 864e5);
+  assert.equal(await send(session), 200);
+  assert.equal((await shop()).supporterUntil, expiry);
+  assert.equal((await buy(supporter)).status, 409);
+  assert.equal((await buy(style)).status, 409);
+  const report = (await call('GET', '/api/admin/earnings', token)).body;
+  assert.equal(report.supporters, 1);
+  assert.equal(report.byKind.find(k => k.key === 'supporter').gross, 299);
+  assert.equal(await send({ ...session, refunded: true }, 'charge.refunded'), 200);
+  await send(session);
+  assert.equal((await shop()).supporterUntil, null);
+  assert.equal((await shop()).memberUntil, until);
 });
 
 test('Play checks account, product, payment and test status before acknowledging and restoring', async () => {
@@ -289,6 +411,16 @@ test('Play checks account, product, payment and test status before acknowledging
   data.subscriptionState = 'SUBSCRIPTION_STATE_ON_HOLD';
   await submit(true);
   assert.equal((await read()).memberUntil, null);
+  data.lineItems[0].productId = 'supporter_monthly';
+  data.subscriptionState = 'SUBSCRIPTION_STATE_ACTIVE';
+  assert.equal((await submit(true, b.token)).status, 403);
+  assert.equal((await submit(true)).body.supporterUntil, until);
+  assert.deepEqual(calls.at(-1), ['subscription', true, 'supporter_monthly']);
+  data.lineItems[0].expiryTime = new Date(until + 30 * 864e5).toISOString();
+  assert.equal((await submit(true)).body.supporterUntil, until + 30 * 864e5);
+  data.subscriptionState = 'SUBSCRIPTION_STATE_EXPIRED';
+  await submit(true);
+  assert.equal((await read()).supporterUntil, null);
 });
 
 test('PayPal uses only matching modes, verifies approval, captures once and handles refunds', async () => {

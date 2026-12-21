@@ -12,16 +12,13 @@ import ReplayKit
 import OSLog
 
 private enum Constants {
-    // The app sends the screen at 1080p and 30 fps at most, so nothing bigger or faster is passed on: an iPad's
-    // screen is up to 2732x2048, and every frame at full size (as a top-quality JPEG) made iPads overheat.
-    static let maxLongSide = 1920.0
-    static let minFrameGap = 1.0 / 30.0 - 0.004
     static let jpegQuality: Float = 0.7
 }
 
 class SampleUploader {
     
     private static let imageContext = CIContext(options: [.cacheIntermediates: false])
+    private static let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)
     
     // Hold one encoded frame if ReplayKit starts before WebRTC opens its
     // socket. A static screen may not produce another sample on connection.
@@ -30,7 +27,8 @@ class SampleUploader {
   
     private var dataToSend: ScreenPacket?
     private var byteIndex = 0
-    private var lastSent: TimeInterval?
+    private var cadence = ScreenShareCadence()
+    private var thermals = ScreenShareThermals()
 
     init(connection: SocketConnection) {
         self.connection = connection
@@ -42,16 +40,22 @@ class SampleUploader {
         guard isReady else {
             return false
         }
-        // A ReplayKit timestamp reset must not suppress all subsequent frames.
+        // Match the call's sender limit *before* preparing a JPEG, moving it
+        // across the socket and decoding it in the app. Use a monotonic clock
+        // so a ReplayKit timestamp reset can't suppress subsequent frames.
         let now = CACurrentMediaTime()
-        if let lastSent, now - lastSent < Constants.minFrameGap { return false }
+        let fps = thermals.limit(at: now) { ProcessInfo.processInfo.thermalState.rawValue }
+        // Only commit the slot after successful preparation. The next
+        // sample could be the last one shown on a static screen.
+        var candidate = cadence
+        guard candidate.accept(now, fps: fps) else { return false }
         isReady = false
 
         guard let message = autoreleasepool(invoking: { prepare(sample: buffer) }) else {
             isReady = true
             return false
         }
-        lastSent = now
+        cadence = candidate
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.dataToSend = message
@@ -106,10 +110,7 @@ private extension SampleUploader {
         // Core Image consumes the pixel buffer directly. CPU locking would force synchronization.
         let fullWidth = CVPixelBufferGetWidth(imageBuffer)
         let fullHeight = CVPixelBufferGetHeight(imageBuffer)
-        let scale = min(1.0, Constants.maxLongSide / Double(max(fullWidth, fullHeight, 1)))
-        // Even sizes, which the video encoder wants.
-        let width = max(2, Int(Double(fullWidth) * scale) & ~1)
-        let height = max(2, Int(Double(fullHeight) * scale) & ~1)
+        let (width, height) = ScreenPacket.dimensions(fullWidth, fullHeight)
         let orientation = CMGetAttachment(buffer, key: RPVideoSampleOrientationKey as CFString, attachmentModeOut: nil)?.uintValue ?? 0
 
         let scaleTransform = CGAffineTransform(scaleX: CGFloat(width) / CGFloat(fullWidth), y: CGFloat(height) / CGFloat(fullHeight))
@@ -126,7 +127,7 @@ private extension SampleUploader {
     func jpegData(from buffer: CVPixelBuffer, scale scaleTransform: CGAffineTransform) -> Data? {
         let image = CIImage(cvPixelBuffer: buffer).transformed(by: scaleTransform)
         
-        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) else {
+        guard let colorSpace = SampleUploader.colorSpace else {
             return nil
         }
       

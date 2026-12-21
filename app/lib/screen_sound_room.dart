@@ -1,12 +1,42 @@
-// LiveKit internals, used only to mark a shared screen's sound as stereo (see below).
+// Pinned LiveKit internals for track monitoring and stereo screen sound.
 // ignore_for_file: implementation_imports, invalid_use_of_internal_member
 
-import 'package:flutter/foundation.dart';
+import 'dart:async';
+
 import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc show RTCRtpReceiver;
 import 'package:livekit_client/livekit_client.dart';
 import 'package:livekit_client/src/core/engine.dart' show Engine;
 import 'package:livekit_client/src/proto/livekit_models.pb.dart' as lk_models;
 import 'package:livekit_client/src/proto/livekit_rtc.pb.dart' as lk_rtc;
+
+import 'audio_mode.dart' show onPhone;
+
+// A visible shared screen uses VideoReceiverStatsEvent to detect decoder
+// pressure. Remember this across unmute and subscription callbacks.
+final _screenStats = Expando<bool>();
+
+/// LiveKit 2.15 starts an optional bitrate monitor on every track. Keep
+/// only the ones with a consumer. The microphone watchdog, sender checks
+/// and performance recorder read stats independently.
+void syncPhoneTrackStats(Track? track, {bool? watchScreen}) {
+  if (!onPhone || track == null) return;
+  if (watchScreen != null) _screenStats[track] = watchScreen ? true : null;
+  void sync() {
+    if (_screenStats[track] == true && track.isActive) {
+      track.startMonitor();
+    } else {
+      track.stopMonitor();
+    }
+  }
+
+  if (track.isActive) {
+    sync();
+  } else {
+    // TrackSubscribedEvent can arrive just before RemoteTrack.start().
+    // Resolve visibility after that turn's microtasks.
+    Timer.run(sync);
+  }
+}
 
 /// A room as `Room(roomOptions: options)` makes it, except that a shared screen's sound is published as stereo, and
 /// each track is given the stream it's kept in step with.
@@ -29,36 +59,26 @@ Room roomWithStereoScreenSound(RoomOptions options) => Room(
 // extension, so it can't be overridden).
 class _StereoScreenSoundEngine extends Engine {
   _StereoScreenSoundEngine(RoomOptions options)
-    : super(connectOptions: const ConnectOptions(), roomOptions: options) {
-    setLoggingLevel(LoggerLevel.kFINE);
-    logger.onRecord.listen((r) {
-      if (r.message.contains('Track') || r.message.contains('track') || r.level.value >= 900) {
-        debugPrint('AudioTrace ${r.message}');
-      }
-    });
-  }
+    : super(connectOptions: const ConnectOptions(), roomOptions: options);
 
   @override
   Future<String?> getTrackIdForReceiver(rtc.RTCRtpReceiver? receiver) async {
     final mapped = await super.getTrackIdForReceiver(receiver);
-    debugPrint('AudioTrace mapped $mapped');
     final pc = publisher?.pc;
     if (mapped != null || pc == null || subscriber != null || receiver == null) return mapped;
     try {
       final transceivers = await pc.getTransceivers();
       final mid = transceivers.where((t) => t.receiver.receiverId == receiver.receiverId).firstOrNull?.mid;
       final sdp = (await pc.getRemoteDescription())?.sdp;
-      debugPrint('AudioTrace MID $mid remote ${sdp?.length}');
       if (mid != null && sdp != null) {
         for (final section in sdp.split(RegExp(r'\r?\n(?=m=)'))) {
           if (RegExp(r'^a=mid:(\S+)', multiLine: true).firstMatch(section)?.group(1) != mid) continue;
           final sid = RegExp(r'^a=msid:\S+ (TR_\S+)', multiLine: true).firstMatch(section)?.group(1);
-          debugPrint('AudioTrace SDP mapped $sid');
           return sid;
         }
       }
     } catch (e) {
-      debugPrint('AudioTrace error $e');
+      logger.warning('Could not map receiver to a track: $e');
     }
     return null;
   }

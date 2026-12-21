@@ -58,3 +58,15 @@ void setPageIcon(Uint8List png) {
     }
   } catch (_) {}
 }
+
+/// The browser's time zone (e.g. Europe/Brussels), or '' when it can't tell.
+String browserTimeZone() {
+  try {
+    final intl = globalContext['Intl'] as JSObject?;
+    final format = intl?.callMethod<JSObject>('DateTimeFormat'.toJS);
+    final options = format?.callMethod<JSObject>('resolvedOptions'.toJS);
+    return (options?['timeZone'] as JSString?)?.toDart ?? '';
+  } catch (_) {
+    return '';
+  }
+}

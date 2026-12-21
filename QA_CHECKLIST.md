@@ -17,7 +17,13 @@
 - [x] B6. Four simultaneous uploads received distinct IDs. Range reads worked before and after queued compression. The test now checks size without repeatedly downloading each video.
 - [x] B7. Failed and rejected voice removals return a retryable error. A successful retry returns success.
 - [ ] B8. Play a game in a two-person call on iPhone and Android. Switch from headphones to speaker and back. Check that the other person hears only your voice. Share your screen with Share sound on. They should hear the game without hearing themselves. Muting your mic should leave the game audible. Turning Share sound off should silence the game. Turn it back on and stop sharing from the system controls. Check that the game stops immediately. Try leaving during share startup and check for stray sound in the next room.
+- [ ] B9. On both an iPhone and an Android phone, compare 15 minutes watching the same high-motion 1440p60 Windows share on the old and new builds. Start each run cool and unplugged, with the same brightness, network and room temperature. Use Settings → Performance to record the received size, fps, dropped frames, freezes and thermal state where available. Auto should keep motion smooth at up to 720p. Try Full, rotate and zoom, then switch to the mini player and system picture-in-picture. Check video stops behind a locked screen without interrupting voice or shared audio, then resumes on return. Check mute and stop watching. Repeat as the sharer, including an iPad in both orientations if available.
+- [ ] B10. Compare [mobile voice calls](optimizations/15-mobile-calls.md#device-verification) with the old and new defaults on iPhone 17, iPad Pro 2020 and Android. Check 30 minutes of conversation with the screen on and locked, quiet speech, speaker and Bluetooth, and muting while sharing sound. Confirm the saved noise engine returns after cooling. Record thermal state and battery use under the same conditions.
 - [ ] F9. Server settings → Onboarding. Managers set the welcome (title, text, colour, last button), rules, questions whose answers give roles (no roles with permissions), and up to three public "Start here" channels, preview and save. Someone joining goes through it and can't write until they finish; members can change their answers from the server menu. Servers that had the old welcome screen get onboarding with its greeting and rules.
+
+## Critical Ops chat commands
+
+- Open **Settings → Accessibility**. Confirm that `/search` and `/crosshair` start off and are hidden in chat. Manually typing a disabled command should keep it private. Enable each separately, check that only opted-in users get crosshair previews, and switch accounts on the same device to check that the settings are separate.
 
 ## Running the checks
 

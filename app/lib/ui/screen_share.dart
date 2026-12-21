@@ -8,17 +8,19 @@ import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart' show DesktopCapturerSource, SourceType, desktopCapturer;
 import 'package:livekit_client/livekit_client.dart'
-    show MediaDevice, VideoTrack, VideoTrackRenderer, VideoViewFit, VideoViewMirrorMode;
+    show AdaptiveStreamPixelDensity, MediaDevice, TrackSource, VideoRenderMode, VideoTrack, VideoTrackRenderer, VideoViewFit, VideoViewMirrorMode;
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../api.dart' show shownName;
+import '../audio_mode.dart' show isIOS, onPhone;
 import '../desktop.dart';
 import '../hevc_extension.dart';
 import '../main.dart' show AppScope;
 import '../memory_trim.dart';
 import '../page_title.dart' show setPageFullScreen;
+import '../screen_playback.dart';
 import '../stream_out.dart';
 import '../track_volume.dart' show maxStreamVolume;
 import '../visible_timer.dart';
@@ -1132,17 +1134,7 @@ class _ScreenTileState extends State<_ScreenTile> {
               onLongPressStart: screen.isYou ? null : (d) => showStreamMenu(context, voice, screen, d.globalPosition),
               child: ScreensOnView.hidden(context)
                   ? const SizedBox.expand()
-                  : AtChosenCopy(
-                      voice,
-                      screen.isYou ? null : screen.id,
-                      VideoTrackRenderer(
-                        screen.track,
-                        key: ObjectKey(screen.track),
-                        fit: VideoViewFit.contain,
-                        autoCenter: false,
-                        placeholderBuilder: (_) => const SizedBox.expand(),
-                      ),
-                    ),
+                  : ScreenVideo(voice, screen, ScreenSurface.tile),
             ),
             if (!screen.isYou && !docked)
               Positioned(
@@ -1603,7 +1595,7 @@ Future<void> showStreamMenu(BuildContext context, VoiceController voice, SharedS
               const SizedBox(width: 10),
               Flexible(
                 child: Text(
-                  view.note,
+                  view == StreamView.auto && onPhone ? 'Fits the screen, up to 720p' : view.note,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(color: mutedText, fontSize: 12),
                 ),
@@ -1703,6 +1695,90 @@ Widget watchedVideo(Widget child) {
   );
 }
 
+/// One rendering path for tiles, full screen and the floating player.
+/// The iOS texture renderer converts even hardware-decoded frames to I420,
+/// rotates them and writes BGRA on the CPU. The native display layer can
+/// present the decoder's CVPixelBuffer directly, including rotated video.
+class ScreenVideo extends StatelessWidget {
+  const ScreenVideo(this.voice, this.screen, this.surface, {super.key});
+
+  final VoiceController voice;
+  final SharedScreen screen;
+  final ScreenSurface surface;
+
+  @override
+  Widget build(BuildContext context) {
+    if (onPhone && !TickerMode.valuesOf(context).enabled) return const SizedBox.expand();
+    final tile = surface == ScreenSurface.tile;
+    final preview = surface == ScreenSurface.preview;
+    final renderer = VideoTrackRenderer(
+      screen.track,
+      key: ObjectKey(screen.track),
+      fit: VideoViewFit.contain,
+      autoCenter: !tile,
+      renderMode: isIOS ? VideoRenderMode.platformView : VideoRenderMode.auto,
+      adaptiveStreamPixelDensity: onPhone
+          ? AdaptiveStreamPixelDensity.fixed(MediaQuery.devicePixelRatioOf(context).clamp(1.0, preview ? 1.5 : 2.0))
+          : AdaptiveStreamPixelDensity.auto,
+      // Keep the native view mounted as the first frame arrives.
+      placeholderBuilder: tile && !isIOS ? (_) => const SizedBox.expand() : null,
+    );
+    final picture = isIOS ? IgnorePointer(child: renderer) : renderer;
+    final child = preview ? watchedVideo(picture) : AtChosenCopy(voice, screen.isYou ? null : screen.id, picture);
+    if (!onPhone) return child;
+    final playback = voice.phoneScreens;
+    return ValueListenableBuilder(
+      valueListenable: screen.isYou ? windowShown : playback.inline,
+      child: child,
+      builder: (_, inline, video) {
+        if (!inline) return const SizedBox.expand();
+        return screen.isYou ? video! : _PhoneScreenView(playback, screen.track, surface, video!);
+      },
+    );
+  }
+}
+
+class _PhoneScreenView extends StatefulWidget {
+  const _PhoneScreenView(this.playback, this.track, this.surface, this.child);
+  final PhoneScreenPlayback playback;
+  final VideoTrack track;
+  final ScreenSurface surface;
+  final Widget child;
+
+  @override
+  State<_PhoneScreenView> createState() => _PhoneScreenViewState();
+}
+
+class _PhoneScreenViewState extends State<_PhoneScreenView> {
+  late VoidCallback _hide;
+
+  @override
+  void initState() {
+    super.initState();
+    _hide = widget.playback.show(widget.track, widget.surface);
+  }
+
+  @override
+  void didUpdateWidget(_PhoneScreenView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.playback != widget.playback ||
+        !identical(oldWidget.track, widget.track) ||
+        oldWidget.surface != widget.surface) {
+      _hide();
+      _hide = widget.playback.show(widget.track, widget.surface);
+    }
+  }
+
+  @override
+  void dispose() {
+    _hide();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
+}
+
 /// Someone's shared screen at the copy picked under "Watch in" (Full, 720p, 360p) however small it's shown. The voice
 /// service sends the copy that fits the size the picture takes on screen (adaptive stream), which a picked quality
 /// could only lower: here the renderer is laid out at the stream's full size and scaled down to fit, so the size asked
@@ -1783,15 +1859,18 @@ class _FullScreen extends StatelessWidget {
                   child: InteractiveViewer(
                     minScale: 1,
                     maxScale: 5,
-                    child: RepaintBoundary(child: AtChosenCopy(
-                      voice,
-                      stream == null || stream!.isYou ? null : stream!.id,
-                      VideoTrackRenderer(
-                        track,
-                        fit: VideoViewFit.contain,
-                        mirrorMode: mirror ? VideoViewMirrorMode.mirror : VideoViewMirrorMode.off,
-                      ),
-                    )),
+                    child: RepaintBoundary(
+                      child: stream != null
+                          ? ScreenVideo(voice, stream!, ScreenSurface.fullScreen)
+                          : VideoTrackRenderer(
+                              track,
+                              fit: VideoViewFit.contain,
+                              renderMode: isIOS && track.source == TrackSource.screenShareVideo
+                                  ? VideoRenderMode.platformView
+                                  : VideoRenderMode.auto,
+                              mirrorMode: mirror ? VideoViewMirrorMode.mirror : VideoViewMirrorMode.off,
+                            ),
+                    ),
                   ),
                 ),
               ),

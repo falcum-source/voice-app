@@ -1374,6 +1374,20 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     final target = chat;
     var words = _withTokens(input.text.trim());
     final editingNow = editing;
+    if (words.startsWith('/')) {
+      final name = _copsCommand.firstMatch(words)?[1]?.toLowerCase();
+      if (name != null) {
+        if (!widget.state.copsEnabled(name)) {
+          showError(context, 'Enable /$name in Settings → Accessibility.');
+          return;
+        }
+        if (editingNow != null || attached.isNotEmpty || attachedFiles.isNotEmpty) {
+          showError(context, 'Use /$name in a new message without attachments.');
+          return;
+        }
+        words = '/$name${words.substring(name.length + 1)}';
+      }
+    }
     if (editingNow != null) {
       // A refused send has no server message to edit or delete.
       if (editingNow.failed) {
@@ -1411,7 +1425,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     // A moderation command runs instead of being sent; if it can't, the words stay to be fixed.
     var command = pictures.isEmpty && files.isEmpty ? _commandIn(words) : null;
     if (command?.name == 'crosshair') {
-      // /crosshair CODE sends the code itself: every chat draws a message that's only a crosshair code.
+      // Send just the code. Each recipient controls their own preview.
       final code = words.split(RegExp(r'\s+')).skip(1).where((a) => a.isNotEmpty).firstOrNull;
       if (code == null || !isCrosshairCode(code)) {
         showError(
@@ -2069,13 +2083,16 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   }
 
   // ---------- Commands (/search, /levels, /kick, /ban, /mute, /unmute, /clear) ----------
-  /// The commands you may use here: /search in any chat; the others only in a server, and only ones your roles allow.
-  /// Nobody else sees them listed.
+  static final _copsCommand = RegExp(r'^/(search|crosshair)(?:\s|$)', caseSensitive: false);
+
+  /// Only list enabled commands and those your roles allow in this chat.
   List<_Command> get _myCommands {
     final group = _group;
     return [
       for (final c in _commands)
-        if (c.permission == _anyone ||
+        if (c.name == 'search' || c.name == 'crosshair'
+            ? widget.state.copsEnabled(c.name)
+            : c.permission == _anyone ||
             (group != null && (c.permission.isEmpty ? group.levels : group.can(c.permission))))
           c,
     ];
@@ -2202,7 +2219,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         if (mounted) showError(context, 'Say who: /search name');
         return false;
       }
-      await showCopsPlayer(context, widget.state, args.first.replaceFirst('@', ''));
+      final player = words.substring('/search'.length).trim().replaceFirst(RegExp(r'^@'), '');
+      await showCopsPlayer(context, widget.state, player);
       return true;
     }
     final group = _group;
@@ -2759,27 +2777,35 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         : [...extra, ...recent].take(math.max(recent.length, math.min(extra.length, 5))).toList();
     final still = MediaQuery.disableAnimationsOf(context);
     heldId.value = message.id;
-    final picked = await Navigator.of(context).push<Object>(
-      PageRouteBuilder<Object>(
-        opaque: false,
-        barrierDismissible: false,
-        transitionDuration: still ? Duration.zero : const Duration(milliseconds: 240),
-        reverseTransitionDuration: still ? Duration.zero : const Duration(milliseconds: 160),
-        pageBuilder: (context, animation, _) => _HoldLayer(
-          animation: animation,
-          rect: rect,
-          mine: message.mine,
-          reactions: message.deleted ? null : mine,
-          emojis: emojis,
-          actions: actions,
-          sent: reactOnly ? null : 'Sent ${_sentWhen(message.at)}',
-          seen: reactOnly || !message.mine || message.deleted || message.kind != null ? null : _seenInfo(message),
-          bubble: _Bubble(message, chat: chat, lifted: true),
-        ),
+    final route = PageRouteBuilder<Object>(
+      opaque: false,
+      barrierDismissible: false,
+      transitionDuration: still ? Duration.zero : const Duration(milliseconds: 240),
+      reverseTransitionDuration: still ? Duration.zero : const Duration(milliseconds: 160),
+      pageBuilder: (context, animation, _) => _HoldLayer(
+        animation: animation,
+        rect: rect,
+        mine: message.mine,
+        reactions: message.deleted ? null : mine,
+        emojis: emojis,
+        actions: actions,
+        sent: reactOnly ? null : 'Sent ${_sentWhen(message.at)}',
+        seen: reactOnly || !message.mine || message.deleted || message.kind != null ? null : _seenInfo(message),
+        bubble: _Bubble(message, chat: chat, lifted: true),
       ),
     );
+    final picked = await navigator.push(route);
     if (!mounted) return;
-    heldId.value = null;
+    // Restore the original on the frame the lifted copy lands. A pop
+    // returns at the start of the reverse, and route.completed is a frame late.
+    final returning = route.animation;
+    if (defaultTargetPlatform == TargetPlatform.android && returning != null && returning.status == AnimationStatus.reverse) {
+      returning.addStatusListener((status) {
+        if (mounted && status == AnimationStatus.dismissed) heldId.value = null;
+      });
+    } else {
+      heldId.value = null;
+    }
     if (!_stillHere(source)) return;
     try {
       switch (picked) {
@@ -5311,11 +5337,13 @@ class _DeliveryLabelState extends State<_DeliveryLabel> {
   );
 }
 
+enum _BubblePress { idle, squeezing, lifted }
+
 class _MessageRowState extends State<_MessageRow> {
 
   final bubbleKey = GlobalKey();
   bool hovering = false;
-  bool pressing = false;
+  late final press = ValueNotifier(widget.hidden ? _BubblePress.lifted : _BubblePress.idle);
   Timer? squeeze;
 
   // With a mouse, the quick actions float just above the message's outer top corner (like the dashboard), over
@@ -5336,10 +5364,12 @@ class _MessageRowState extends State<_MessageRow> {
     DoubleTapReply.on.addListener(_doubleTapChanged);
   }
 
-  late bool _hidden = widget.hidden;
-
   void _holdChanged() {
-    if (_hidden != widget.hidden) setState(() => _hidden = widget.hidden);
+    final hidden = widget.hidden;
+    if (hidden == (press.value == _BubblePress.lifted)) return;
+    press.value = hidden ? _BubblePress.lifted : _BubblePress.idle;
+    // Only a mouse hover also changes the timestamp and floating tools.
+    if (hovering) setState(() {});
   }
 
   // Double tap to reply was turned on or off in Settings: the row takes double taps again, or stops.
@@ -5350,7 +5380,10 @@ class _MessageRowState extends State<_MessageRow> {
   @override
   void didUpdateWidget(_MessageRow old) {
     super.didUpdateWidget(old);
-    _hidden = widget.hidden;
+    if (old.message.id != widget.message.id || old.heldId != widget.heldId) {
+      squeeze?.cancel();
+      press.value = widget.hidden ? _BubblePress.lifted : _BubblePress.idle;
+    }
     if (old.heldId != widget.heldId) {
       old.heldId.removeListener(_holdChanged);
       widget.heldId.addListener(_holdChanged);
@@ -5366,6 +5399,7 @@ class _MessageRowState extends State<_MessageRow> {
     widget.heldId.removeListener(_holdChanged);
     DoubleTapReply.on.removeListener(_doubleTapChanged);
     squeeze?.cancel();
+    press.dispose();
     leaving?.cancel();
     if (_shown == this) _shown = null;
     if (identical(widget.rows[widget.message.id], context)) widget.rows.remove(widget.message.id);
@@ -5398,12 +5432,14 @@ class _MessageRowState extends State<_MessageRow> {
 
   void _press(bool down) {
     squeeze?.cancel();
+    if (press.value == _BubblePress.lifted) return;
     if (down) {
+      if (MediaQuery.disableAnimationsOf(context)) return;
       squeeze = Timer(const Duration(milliseconds: 120), () {
-        if (mounted) setState(() => pressing = true);
+        if (press.value == _BubblePress.idle) press.value = _BubblePress.squeezing;
       });
-    } else if (pressing) {
-      setState(() => pressing = false);
+    } else {
+      press.value = _BubblePress.idle;
     }
   }
 
@@ -5447,18 +5483,25 @@ class _MessageRowState extends State<_MessageRow> {
       // Lifting the finger or mouse always ends the squeeze. When a double click wins, the long press is dropped
       // without its cancel callback, so without this the bubble stayed shrunk after replying.
       child: Listener(
+        // Measure outside the squeeze so the lift stays anchored even when
+        // the bubble is still scaled down at the long-press threshold.
+        key: bubbleKey,
         onPointerUp: (_) => _press(false),
         onPointerCancel: (_) => _press(false),
-        child: AnimatedScale(
-          scale: pressing ? .95 : 1,
-          duration: Motion.time(context, 260),
-          curve: Curves.easeOut,
-          child: Opacity(
-            opacity: _hidden ? 0 : (m.pending && !widget.showReceipt ? .6 : 1),
-            child: ConstrainedBox(
-              constraints: BoxConstraints(maxWidth: maxBubble),
-              child: _Bubble(m, chat: widget.chat, key: bubbleKey, onReactions: widget.onReactions, onReact: widget.onReact),
+        child: ValueListenableBuilder(
+          valueListenable: press,
+          builder: (context, state, child) => AnimatedScale(
+            scale: state == _BubblePress.squeezing ? .95 : 1,
+            duration: state == _BubblePress.lifted ? Duration.zero : Motion.time(context, 260),
+            curve: Curves.easeOut,
+            child: Opacity(
+              opacity: state == _BubblePress.lifted ? 0 : (m.pending && !widget.showReceipt ? .6 : 1),
+              child: child,
             ),
+          ),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: maxBubble),
+            child: _Bubble(m, chat: widget.chat, onReactions: widget.onReactions, onReact: widget.onReact),
           ),
         ),
       ),
@@ -5504,7 +5547,7 @@ class _MessageRowState extends State<_MessageRow> {
     );
     // When it was sent, beside the message while the pointer is over it.
     final time = Opacity(
-      opacity: hovering && !_hidden ? 1 : 0,
+      opacity: hovering && !widget.hidden ? 1 : 0,
       child: Padding(
         padding: const EdgeInsets.only(bottom: 10),
         child: Text(_clock(m.at), style: const TextStyle(fontSize: 11.5, color: mutedText)),
@@ -5514,7 +5557,7 @@ class _MessageRowState extends State<_MessageRow> {
     return OverlayPortal(
       controller: toolsShown,
       overlayChildBuilder: (overlay) {
-        if (!hovering || !canHold || _hidden || widget.picking) return const SizedBox.shrink();
+        if (!hovering || !canHold || widget.hidden || widget.picking) return const SizedBox.shrink();
         // The bar stays inside the chat's list: it never covers the call panel or anything else above or below
         // the chat. A message right at the top of the list shows its bar below its top edge instead of above it.
         final area = _listArea(overlay);
@@ -5889,7 +5932,7 @@ class _TranslationNote extends StatelessWidget {
 }
 
 class _Bubble extends StatelessWidget {
-  const _Bubble(this.message, {super.key, required this.chat, this.lifted = false, this.onReactions, this.onReact});
+  const _Bubble(this.message, {required this.chat, this.lifted = false, this.onReactions, this.onReact});
   final ChatMessage message;
   final ChannelChat chat;
   final bool lifted;
@@ -5925,6 +5968,16 @@ class _Bubble extends StatelessWidget {
             m.text.contains('@') && (_mentions(m.text, handleName(chat.myName)) || mentionsPlatform()));
     const ink = Colors.white;
     const r = Radius.circular(14);
+    // Keep the moving shadow close to the bubble on high-density phones.
+    final shadow = !lifted
+        ? null
+        : defaultTargetPlatform == TargetPlatform.android
+        ? const [BoxShadow(color: Colors.black54, blurRadius: 8, offset: Offset(0, 3))]
+        : const [BoxShadow(color: Colors.black54, blurRadius: 24, offset: Offset(0, 8))];
+    Widget withShadow(Widget child) => DecoratedBox(
+      decoration: BoxDecoration(borderRadius: const BorderRadius.all(r), boxShadow: shadow),
+      child: child,
+    );
 
     Widget body;
     if (m.deleted) {
@@ -5947,7 +6000,7 @@ class _Bubble extends StatelessWidget {
           color: mine ? _myBubble : _theirBubble,
           borderRadius: const BorderRadius.all(r),
           border: Border.all(color: mine ? _myBorder : _theirBorder),
-          boxShadow: lifted ? const [BoxShadow(color: Colors.black54, blurRadius: 24, offset: Offset(0, 8))] : null,
+          boxShadow: shadow,
         ),
         child: PollCard(m, chat: chat),
       );
@@ -5990,16 +6043,9 @@ class _Bubble extends StatelessWidget {
             ),
         ],
       );
-      if (lifted) {
-        body = DecoratedBox(
-          decoration: const BoxDecoration(
-            borderRadius: BorderRadius.all(r),
-            boxShadow: [BoxShadow(color: Colors.black54, blurRadius: 24, offset: Offset(0, 8))],
-          ),
-          child: body,
-        );
-      }
-    } else if (!m.hasPicture && !m.hasFile && !m.hasVoice && m.more.isEmpty && isCrosshairCode(m.text)) {
+      if (lifted) body = withShadow(body);
+    } else if (!m.hasPicture && !m.hasFile && !m.hasVoice && m.more.isEmpty &&
+        AppScope.of(context).copsEnabled('crosshair') && isCrosshairCode(m.text)) {
       // A message that's only a Critical Ops crosshair code shows the crosshair (with the code to copy), no bubble.
       body = Column(
         crossAxisAlignment: mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
@@ -6014,15 +6060,7 @@ class _Bubble extends StatelessWidget {
             ),
         ],
       );
-      if (lifted) {
-        body = DecoratedBox(
-          decoration: const BoxDecoration(
-            borderRadius: BorderRadius.all(r),
-            boxShadow: [BoxShadow(color: Colors.black54, blurRadius: 24, offset: Offset(0, 8))],
-          ),
-          child: body,
-        );
-      }
+      if (lifted) body = withShadow(body);
     } else if (!m.hasPicture && !m.hasFile && !m.hasVoice && m.more.isEmpty && !m.pending && !m.noEmbeds &&
         isLoneAppLink(m.text, chat.api)) {
       // A message that's only an invite or friend link shows its card alone: no link above it, no bubble around it.
@@ -6040,15 +6078,7 @@ class _Bubble extends StatelessWidget {
             ),
         ],
       );
-      if (lifted) {
-        body = DecoratedBox(
-          decoration: const BoxDecoration(
-            borderRadius: BorderRadius.all(r),
-            boxShadow: [BoxShadow(color: Colors.black54, blurRadius: 24, offset: Offset(0, 8))],
-          ),
-          child: body,
-        );
-      }
+      if (lifted) body = withShadow(body);
     } else if (gif && !m.hasPicture && !m.hasFile && !m.hasVoice && m.more.isEmpty && !m.pending) {
       // A message that's only a GIF's link shows the GIF bare, like a picture, without a bubble: the reply it answers
       // above it. The link (in a bubble) shows only if the GIF can't be loaded.
@@ -6074,15 +6104,7 @@ class _Bubble extends StatelessWidget {
             ),
         ],
       );
-      if (lifted) {
-        body = DecoratedBox(
-          decoration: const BoxDecoration(
-            borderRadius: BorderRadius.all(r),
-            boxShadow: [BoxShadow(color: Colors.black54, blurRadius: 24, offset: Offset(0, 8))],
-          ),
-          child: body,
-        );
-      }
+      if (lifted) body = withShadow(body);
     } else {
       // With a picture, the bubble hugs it (a few pixels around), and the words and the reply get their own padding.
       // A file or voice message sits in the bubble the way a picture does (but always with the bubble around it).
@@ -6102,9 +6124,7 @@ class _Bubble extends StatelessWidget {
               decoration: _bubbleDecoration(
                 mentionsMe: mentionsMe,
                 mine: mine,
-                boxShadow: lifted
-                    ? const [BoxShadow(color: Colors.black54, blurRadius: 24, offset: Offset(0, 8))]
-                    : null,
+                boxShadow: shadow,
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -6797,25 +6817,12 @@ class _TypingRowState extends State<_TypingRow> {
               padding: const EdgeInsets.fromLTRB(10, 6, 12, 4),
               child: Row(
                 children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                    decoration: BoxDecoration(color: _theirBubble, borderRadius: BorderRadius.circular(16)),
-                    child: AnimatedBuilder(
-                      animation: whileShown(context, dots),
-                      builder: (context, _) => Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          for (var i = 0; i < 3; i++)
-                            Transform.translate(
-                              offset: Offset(0, -3 * math.max(0, math.sin((dots.value * 2 * math.pi) - i * .9))),
-                              child: Container(
-                                width: 7,
-                                height: 7,
-                                margin: const EdgeInsets.symmetric(horizontal: 2),
-                                decoration: const BoxDecoration(color: mutedText, shape: BoxShape.circle),
-                              ),
-                            ),
-                        ],
+                  RepaintBoundary(
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(color: _theirBubble, borderRadius: BorderRadius.circular(16)),
+                      child: CustomPaint(
+                        size: const Size(57, 27),
+                        painter: _TypingDots(whileShown(context, dots), Directionality.of(context)),
                       ),
                     ),
                   ),
@@ -6832,6 +6839,26 @@ class _TypingRowState extends State<_TypingRow> {
             ),
     );
   }
+}
+
+// A tick changes only the three dots, not the layout of the typing bubble.
+class _TypingDots extends CustomPainter {
+  _TypingDots(Listenable clock, this.direction) : super(repaint: clock);
+  final TextDirection direction;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final phase = _TypingRowState.dots.value * 2 * math.pi;
+    final paint = Paint()..color = mutedText;
+    for (var i = 0; i < 3; i++) {
+      final x = (direction == TextDirection.ltr ? i : 2 - i) * 11 + 17.5;
+      final lift = 3 * math.max(0, math.sin(phase - i * .9));
+      canvas.drawCircle(Offset(x, 13.5 - lift), 3.5, paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_TypingDots old) => direction != old.direction;
 }
 
 // ---------- The held message ----------
@@ -7007,22 +7034,22 @@ class _HoldLayer extends StatelessWidget {
             left: mine ? left - 1 : left,
             top: bubbleTop,
             width: rect.width + 1,
-            child: AnimatedBuilder(
+            child: MatrixTransition(
               animation: pop,
-              builder: (context, child) {
-                final t = pop.value;
+              alignment: Alignment.topLeft,
+              onTransform: (t) {
                 final lift = 1 + .04 * math.sin(math.pi * t.clamp(0, 1));
-                return Transform.translate(
-                  offset: Offset((rect.left - left) * (1 - t), (rect.top - bubbleTop) * (1 - t)),
-                  child: Transform.scale(
-                    scale: (scale + (1 - scale) * (1 - t)) * lift,
-                    alignment: Alignment.topLeft,
-                    child: child,
-                  ),
-                );
+                final zoom = (scale + (1 - scale) * (1 - t)) * lift;
+                return Matrix4.translationValues((rect.left - left) * (1 - t), (rect.top - bubbleTop) * (1 - t), 0)
+                  ..scaleByDouble(zoom, zoom, 1, 1);
               },
               child: IgnorePointer(
-                child: Align(alignment: mine ? Alignment.topRight : Alignment.topLeft, child: bubble),
+                child: Align(
+                  alignment: mine ? Alignment.topRight : Alignment.topLeft,
+                  child: android
+                      ? AnimateAfterTransition(animation: animation, child: RepaintBoundary(child: bubble))
+                      : bubble,
+                ),
               ),
             ),
           ),
@@ -7048,9 +7075,12 @@ class _HoldLayer extends StatelessWidget {
                             _ReactionChoice(
                               emoji: i < emojis.length ? emojis[i] : null,
                               picked: i < emojis.length && reactions!.contains(emojis[i]),
-                              animation: Tween<double>(begin: .65, end: 1).animate(animation.drive(
-                                CurveTween(curve: Interval(math.min(.06 + i * .04, .36), 1, curve: _spring)),
-                              )),
+                              // Android moves the whole bar as one layer. Picking an emoji still bounces it.
+                              animation: android
+                                  ? kAlwaysCompleteAnimation
+                                  : Tween<double>(begin: .65, end: 1).animate(animation.drive(
+                                      CurveTween(curve: Interval(math.min(.06 + i * .04, .36), 1, curve: _spring)),
+                                    )),
                             ),
                         ],
                       ),
@@ -7273,12 +7303,12 @@ class _ReactionChoice extends StatefulWidget {
 }
 
 class _ReactionChoiceState extends State<_ReactionChoice> with SingleTickerProviderStateMixin {
-  late final bounce = AnimationController(vsync: this, duration: const Duration(milliseconds: 260));
+  AnimationController? bounce;
   bool chosen = false;
 
   @override
   void dispose() {
-    bounce.dispose();
+    bounce?.dispose();
     super.dispose();
   }
 
@@ -7286,40 +7316,44 @@ class _ReactionChoiceState extends State<_ReactionChoice> with SingleTickerProvi
     if (chosen) return;
     setState(() => chosen = true);
     unawaited(HapticFeedback.selectionClick());
-    if (!MediaQuery.disableAnimationsOf(context)) await bounce.forward();
+    if (!MediaQuery.disableAnimationsOf(context)) {
+      final controller = bounce = AnimationController(vsync: this, duration: const Duration(milliseconds: 260));
+      await controller.forward();
+    }
     if (mounted) Navigator.pop(context, widget.emoji ?? _moreEmoji);
   }
 
   @override
   Widget build(BuildContext context) {
     final picked = widget.picked != chosen;
-    return ScaleTransition(
-      scale: widget.animation,
-      child: AnimatedBuilder(
-        animation: bounce,
-        builder: (context, child) => Transform.scale(scale: 1 + .45 * math.sin(math.pi * bounce.value), child: child),
-        child: Tooltip(
-          message: widget.emoji == null ? 'More emoji' : (widget.picked ? 'Take it off' : 'React ${widget.emoji}'),
-          child: InkResponse(
-            onTap: _pick,
-            radius: 22,
-            child: Container(
-              width: 40,
-              height: 40,
-              margin: const EdgeInsets.symmetric(horizontal: 2),
-              alignment: Alignment.center,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: picked ? accent.withValues(alpha: .28) : Colors.transparent,
-              ),
-              child: widget.emoji == null
-                  ? const Icon(Icons.add_rounded, size: 26, color: Colors.white)
-                  : EmojiGlyph(widget.emoji!, size: 26, group: AppScope.of(context).group),
+    final choice = AnimatedBuilder(
+      animation: bounce ?? kAlwaysDismissedAnimation,
+      builder: (context, child) => Transform.scale(
+        scale: 1 + .45 * math.sin(math.pi * (bounce?.value ?? 0)),
+        child: child,
+      ),
+      child: Tooltip(
+        message: widget.emoji == null ? 'More emoji' : (widget.picked ? 'Take it off' : 'React ${widget.emoji}'),
+        child: InkResponse(
+          onTap: _pick,
+          radius: 22,
+          child: Container(
+            width: 40,
+            height: 40,
+            margin: const EdgeInsets.symmetric(horizontal: 2),
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: picked ? accent.withValues(alpha: .28) : Colors.transparent,
             ),
+            child: widget.emoji == null
+                ? const Icon(Icons.add_rounded, size: 26, color: Colors.white)
+                : EmojiGlyph(widget.emoji!, size: 26, group: AppScope.of(context).group),
           ),
         ),
       ),
     );
+    return widget.animation == kAlwaysCompleteAnimation ? choice : ScaleTransition(scale: widget.animation, child: choice);
   }
 }
 

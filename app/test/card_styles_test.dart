@@ -41,6 +41,41 @@ void main() {
     }
   });
 
+  testWidgets('the pixel frame follows changes to size, corners and colours on the same card', (tester) async {
+    final key = GlobalKey();
+    for (final (width, radius, color) in [
+      (160, 0.0, Colors.red),
+      (160, 18.0, Colors.red),
+      (192, 18.0, Colors.blue),
+      (160, 0.0, Colors.green),
+    ]) {
+      await tester.pumpWidget(MaterialApp(
+        home: Center(
+          child: RepaintBoundary(
+            key: key,
+            child: StyledCard(
+              style: CardStyle('test', 'Test', frame: [color], edge: FrameKind.pixel),
+              banner: Colors.black,
+              radius: radius,
+              blur: false,
+              child: SizedBox(width: width.toDouble(), height: 140),
+            ),
+          ),
+        ),
+      ));
+      final boundary = key.currentContext!.findRenderObject() as RenderRepaintBoundary;
+      final data = await tester.runAsync(() async {
+        final image = await boundary.toImage();
+        final bytes = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+        image.dispose();
+        return bytes!;
+      });
+      final edge = (70 * width + width - 1) * 4;
+      expect(data!.getUint8(3), radius == 0 ? 255 : 0);
+      expect(data.getUint32(edge), ((color.toARGB32() & 0xFFFFFF) << 8) | 255);
+    }
+  });
+
   testWidgets('only the frame spills outside the rounded card', (tester) async {
     for (final frame in [null, 'neon', 'glowedge-purple', 'blazeedge']) {
       final key = GlobalKey();
@@ -440,7 +475,13 @@ void main() {
     await tester.pump(const Duration(milliseconds: 200));
     expect(await banner(), isNot([0x33, 0x66, 0x99]), reason: 'the scene first plays over the banner');
     await tester.pump(CardEffectOver.sceneShown);
-    await tester.pump(CardEffectOver.sceneFade + const Duration(milliseconds: 100));
+    final overlay = find.descendant(of: find.byType(CardEffectOver), matching: find.byType(FadeTransition));
+    final fade = tester.widget<FadeTransition>(overlay);
+    await tester.pump(CardEffectOver.sceneFade ~/ 2);
+    expect(tester.widget(overlay), same(fade));
+    expect(fade.opacity.value, closeTo(.5, .01));
+    await tester.pump(CardEffectOver.sceneFade ~/ 2 + const Duration(milliseconds: 100));
+    expect(overlay, findsNothing);
     expect(await banner(), [0x33, 0x66, 0x99], reason: 'then the banner shows');
   });
 

@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:destinova/alerts.dart';
 import 'package:destinova/api.dart';
+import 'package:destinova/avatars.dart';
 import 'package:destinova/main.dart';
 import 'package:destinova/state.dart';
 import 'package:destinova/ui/font_choices.dart';
@@ -13,6 +14,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as img;
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -22,6 +24,7 @@ class _Api extends Api {
   bool enabled = false;
   final attempts = <String>[];
   String? password;
+  String? bannerVersion;
   int loads = 0;
 
   @override
@@ -60,7 +63,7 @@ class _Api extends Api {
 
   @override
   Future<(ProfileLook, Map<String, dynamic>)> myProfileAndSettings() async =>
-      (const ProfileLook(bio: 'This is my profile.'), <String, dynamic>{});
+      (ProfileLook(bio: 'This is my profile.', banner: bannerVersion), <String, dynamic>{});
 
   @override
   Future<({List<String> available, List<String> shown})> myBadges() async =>
@@ -99,6 +102,37 @@ void main() {
     await Future.wait(nameFonts.map(loadNameFont));
   });
   const versions = TargetPlatformVariant({TargetPlatform.android, TargetPlatform.iOS, TargetPlatform.windows});
+  testWidgets('profile and banner buttons line up and share the same shape', (tester) async {
+    final state = await _state(tester);
+    (state.api as _Api).bannerVersion = '1';
+    Avatars.instance.put(state.user!.username, img.encodePng(img.Image(width: 32, height: 32)));
+    addTearDown(Avatars.instance.clear);
+    await tester.pumpWidget(
+      AppScope(
+        state: state,
+        child: MaterialApp(theme: buildTheme(), home: const AccountSettings()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Measure the visible buttons, since tap targets can include invisible padding on phones.
+    Finder surface(Finder label) => find.ancestor(of: label, matching: find.byType(Material)).first;
+    for (final (i, label) in ['Change picture', 'Change banner picture'].indexed) {
+      final change = surface(find.text(label));
+      final remove = surface(find.text('Remove').at(i));
+      final left = tester.getRect(change);
+      final right = tester.getRect(remove);
+      expect(left.height, greaterThanOrEqualTo(40));
+      expect(right.top, left.top);
+      expect(right.bottom, left.bottom);
+      expect(right.left - left.right, closeTo(8, .01));
+      expect(tester.widget<Material>(remove).shape, tester.widget<Material>(change).shape);
+    }
+    state.settingsSync.stop();
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 3));
+  }, variant: versions);
+
   testWidgets('set up, verify and disable optional 2FA in Privacy & Security', (tester) async {
     final state = await _state(tester);
     final api = state.api as _Api;

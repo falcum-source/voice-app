@@ -103,6 +103,37 @@ void main() {
     }, () => MockClient((_) async => http.Response('<html>Log in here</html>', 200)));
   });
 
+  test('a Wi-Fi sign-in or block page cannot expire the session or remove a chat', () async {
+    final api = Api('https://wifi.invalid', token: 'saved');
+    var signedOut = false;
+    api.onSignedOut = () => signedOut = true;
+    var status = 401;
+    final failed = throwsA(isA<ApiException>()
+        .having((e) => e.status, 'status', 0)
+        .having((e) => e.connectionFailed, 'connection failed', isTrue));
+    await http.runWithClient(() async {
+      await expectLater(api.meAndAdmin(), failed);
+      await expectLater(api.groups(), failed);
+      expect(signedOut, isFalse);
+      for (status in [403, 404, 407, 511]) {
+        await expectLater(api.messages('team'), failed);
+      }
+    }, () => MockClient((_) async => http.Response('<html>Wi-Fi sign-in</html>', status)));
+  });
+
+  test('a real session refusal still signs out the current account', () async {
+    final api = Api('https://wifi.invalid', token: 'saved');
+    var signedOut = false;
+    api.onSignedOut = () => signedOut = true;
+    await http.runWithClient(() async {
+      final expired = throwsA(isA<ApiException>().having((e) => e.status, 'status', 401));
+      await expectLater(api.meAndAdmin(), expired);
+      expect(signedOut, isFalse, reason: 'startup handles its own refusal');
+      await expectLater(api.groups(), expired);
+      expect(signedOut, isTrue);
+    }, () => MockClient((_) async => http.Response('{"error":"Please sign in again."}', 401)));
+  });
+
   test('an incomplete login response is reported as an API error', () async {
     final api = Api('https://example.com');
     await http.runWithClient(() async {

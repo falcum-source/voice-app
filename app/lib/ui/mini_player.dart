@@ -4,15 +4,15 @@
 import 'dart:async';
 
 import 'package:flutter/gestures.dart' show DragStartBehavior;
-import 'package:livekit_client/livekit_client.dart' show AdaptiveStreamPixelDensity, VideoTrackRenderer, VideoViewFit;
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../api.dart' show shownName;
+import '../screen_playback.dart' show ScreenSurface;
 import '../state.dart';
 import 'pc_pip.dart';
 import 'snowfall.dart' show SnowShield;
-import 'screen_share.dart' show LiveBadge, screensOnView, watchedVideo;
+import 'screen_share.dart' show LiveBadge, ScreenVideo, screensOnView;
 import '../audio_mode.dart' show isPhone;
 
 class MiniPlayer extends StatefulWidget {
@@ -125,15 +125,7 @@ class _MiniPlayerState extends State<MiniPlayer> {
                             Positioned.fill(
                               child: SnowShield(
                                 child: IgnorePointer(
-                                  child: watchedVideo(VideoTrackRenderer(
-                                    screen.track,
-                                    key: ObjectKey(screen.track),
-                                    fit: VideoViewFit.contain,
-                                    // The phone preview is just 200 logical pixels wide.
-                                    adaptiveStreamPixelDensity: isPhone
-                                        ? AdaptiveStreamPixelDensity.fixed(MediaQuery.devicePixelRatioOf(context).clamp(1.0, 1.5))
-                                        : AdaptiveStreamPixelDensity.auto,
-                                  )),
+                                  child: ScreenVideo(voice, screen, ScreenSurface.preview),
                                 ),
                               ),
                             ),

@@ -61,15 +61,26 @@ Future<void> showProfile(
   Rect? above,
 }) async {
   final wide = MediaQuery.sizeOf(context).width >= 820;
+  final android = defaultTargetPlatform == TargetPlatform.android;
   // Begin before the route transition, including when opened from a menu.
   state.profileCards.prepare(person.id, server?.id);
-  final card = _ProfileCard(
+  final profile = _ProfileCard(
     state: state,
     person: person,
     server: server,
     groupChat: groupChat,
-    animateSize: !MediaQuery.disableAnimationsOf(context),
+    // Resizing the painted frame recalculates the entire rim and scene
+    // at each intermediate height while profile details are arriving.
+    animateSize: !android && !MediaQuery.disableAnimationsOf(context),
   );
+  final card = android
+      ? Builder(
+          builder: (context) => AnimateAfterTransition(
+            animation: ModalRoute.of(context)!.animation!,
+            child: profile,
+          ),
+        )
+      : profile;
   final next = wide && above != null
       ? await _showAbove<_After>(context, above, card)
       : wide
@@ -99,7 +110,7 @@ Future<void> showProfile(
           // The card paints its own box and frame, so the whole of it moves when it's pulled down.
           backgroundColor: Colors.transparent,
           constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * .85),
-          builder: (context) => _PullToClose(child: card),
+          builder: (context) => _PullToClose(child: android ? RepaintBoundary(child: card) : card),
         );
   if (!context.mounted || next == null) return;
   try {
@@ -209,21 +220,20 @@ class _PullToClose extends StatefulWidget {
 }
 
 class _PullToCloseState extends State<_PullToClose> with SingleTickerProviderStateMixin {
-  late final AnimationController back = AnimationController(vsync: this, duration: const Duration(milliseconds: 220))
-    ..addListener(() => setState(() => pulled = from * (1 - Curves.easeOutCubic.transform(back.value))));
+  AnimationController? back;
   double pulled = 0, from = 0;
   bool closing = false;
 
   @override
   void dispose() {
-    back.dispose();
+    back?.dispose();
     super.dispose();
   }
 
   bool _scrolled(ScrollNotification n) {
     if (closing || n.depth != 0) return false;
     if (n is OverscrollNotification && n.dragDetails != null && n.overscroll < 0) {
-      back.stop();
+      back?.stop();
       setState(() => pulled -= n.overscroll);
     } else if (n is OverscrollNotification && n.dragDetails != null && n.overscroll > 0 && pulled > 0) {
       // Pushing back up while pulled, when the contents can't scroll (they fit): the card goes up.
@@ -243,18 +253,24 @@ class _PullToCloseState extends State<_PullToClose> with SingleTickerProviderSta
         setState(() => pulled = 0);
       } else {
         from = pulled;
-        back.forward(from: 0);
+        final controller = back ??= (AnimationController(vsync: this, duration: const Duration(milliseconds: 220))
+          ..addListener(_returnToTop));
+        controller.forward(from: 0);
       }
     }
     return false;
   }
+
+  void _returnToTop() => setState(() => pulled = from * (1 - Curves.easeOutCubic.transform(back!.value)));
 
   @override
   Widget build(BuildContext context) => NotificationListener<ScrollNotification>(
     onNotification: _scrolled,
     child: Transform.translate(
       offset: Offset(0, pulled),
-      child: widget.child,
+      child: defaultTargetPlatform == TargetPlatform.android
+          ? TickerMode(enabled: pulled == 0, child: widget.child)
+          : widget.child,
     ),
   );
 }

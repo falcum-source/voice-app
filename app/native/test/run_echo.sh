@@ -3,6 +3,8 @@ set -euo pipefail
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 base=$(dirname "$0")
+rustc -O --edition 2021 --test "$base/../dfn/src/screen_echo.rs" -o "$out/check_echo"
+"$out/check_echo"
 rustc -O --edition 2021 --cfg test --crate-type staticlib "$base/../dfn/src/screen_echo.rs" -o "$out/echo.a"
 cc -O3 "$base/run_echo.c" "$out/echo.a" -lm -ldl -lpthread -o "$out/run_echo"
 if [ "$#" -eq 0 ]; then

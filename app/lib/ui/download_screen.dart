@@ -6,11 +6,33 @@ import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../page_title.dart';
 import 'app_logo.dart';
 import 'theme.dart';
 
 /// Public TestFlight link for the iPhone beta.
 const testFlightUrl = 'https://testflight.apple.com/join/WqpY9mzN';
+
+/// Destinova on the App Store: the live site's iOS button opens it outside the EU (the test site keeps the beta).
+const appStoreUrl = 'https://apps.apple.com/app/destinova/id6844237112';
+
+/// The live website (destinovacall.com), not the test site or a self-hosted one.
+bool get onLiveSite => const {'destinovacall.com', 'www.destinovacall.com'}.contains(Uri.base.host);
+
+/// Time zones of the EU's 27 countries. Apple is still checking Destinova's EU trader details (Digital Services Act),
+/// so the App Store doesn't have it there yet: visitors in these zones get the TestFlight beta. Once the EU has it,
+/// drop this and send everyone to the App Store.
+const _euTimeZones = {
+  'Europe/Amsterdam', 'Europe/Athens', 'Europe/Berlin', 'Europe/Bratislava', 'Europe/Brussels', 'Europe/Bucharest',
+  'Europe/Budapest', 'Europe/Busingen', 'Europe/Copenhagen', 'Europe/Dublin', 'Europe/Helsinki', 'Europe/Lisbon',
+  'Europe/Ljubljana', 'Europe/Luxembourg', 'Europe/Madrid', 'Europe/Malta', 'Europe/Mariehamn', 'Europe/Nicosia',
+  'Europe/Paris', 'Europe/Prague', 'Europe/Riga', 'Europe/Rome', 'Europe/Sofia', 'Europe/Stockholm',
+  'Europe/Tallinn', 'Europe/Vienna', 'Europe/Vilnius', 'Europe/Warsaw', 'Europe/Zagreb', 'Atlantic/Azores',
+  'Atlantic/Canary', 'Atlantic/Madeira', 'Africa/Ceuta', 'Asia/Nicosia', 'Asia/Famagusta', 'CET', 'EET', 'MET', 'WET',
+};
+
+/// Whether the visitor seems to be in the EU (by the browser's time zone).
+bool inEu([String? zone]) => _euTimeZones.contains(zone ?? browserTimeZone());
 
 /// Destinova's Microsoft Store page. The Store copy gets new versions later than the download (each one goes
 /// through Microsoft's review first).
@@ -174,20 +196,34 @@ class _DownloadScreenState extends State<DownloadScreen> {
       moreButton: 'Open the Google Play test page',
       onMore: () => launchUrl(Uri.parse(playTestOptInUrl)),
     );
-    final ios = _PlatformCard(
-      icon: Icons.phone_iphone,
-      name: 'iOS',
-      detail: 'Beta, through Apple’s TestFlight app.',
-      button: 'Join the iOS beta',
-      onDownload: () => launchUrl(Uri.parse(testFlightUrl)),
-      steps: const [
-        'On your iPhone, install TestFlight from the App Store (it’s Apple’s free app for beta apps).',
-        'Open this page on your iPhone and tap Join the iOS beta.',
-        'In TestFlight, tap Accept, then Install.',
-        'Open Destinova from your home screen and sign in.',
-        'Had the beta before? In TestFlight, open Destinova, tap Stop Testing, then join again with the button.',
-      ],
-    );
+    final ios = onLiveSite && !inEu()
+        ? _PlatformCard(
+            icon: Icons.phone_iphone,
+            name: 'iOS',
+            detail: 'iPhone and iPad, from the App Store.',
+            button: 'Get it on the App Store',
+            onDownload: () => launchUrl(Uri.parse(appStoreUrl)),
+            steps: const [
+              'Open this page on your iPhone or iPad and tap Get it on the App Store.',
+              'Tap Get, then open Destinova from your home screen and sign in.',
+            ],
+          )
+        : _PlatformCard(
+            icon: Icons.phone_iphone,
+            name: 'iOS',
+            detail: onLiveSite
+                ? 'In the EU through Apple’s TestFlight app for now. The App Store follows soon.'
+                : 'Beta, through Apple’s TestFlight app.',
+            button: onLiveSite ? 'Get it on TestFlight' : 'Join the iOS beta',
+            onDownload: () => launchUrl(Uri.parse(testFlightUrl)),
+            steps: [
+              'On your iPhone, install TestFlight from the App Store (it’s Apple’s free app for beta apps).',
+              'Open this page on your iPhone and tap ${onLiveSite ? 'Get it on TestFlight' : 'Join the iOS beta'}.',
+              'In TestFlight, tap Accept, then Install.',
+              'Open Destinova from your home screen and sign in.',
+              'Had the beta before? In TestFlight, open Destinova, tap Stop Testing, then join again with the button.',
+            ],
+          );
     final mine = switch (defaultTargetPlatform) {
       TargetPlatform.windows => windows,
       TargetPlatform.android => android,

@@ -10,6 +10,7 @@ class MobileStore {
   static bool get available => isIOS || isAndroid;
   static bool get play => isAndroid;
   static String get name => play ? 'Google Play' : 'App Store';
+  static const _subscriptions = {'member_monthly', 'supporter_monthly'};
 
   static bool _registered = false;
   static StreamSubscription<List<PurchaseDetails>>? _purchases;
@@ -52,7 +53,7 @@ class MobileStore {
         if (p.status == PurchaseStatus.purchased || p.status == PurchaseStatus.restored) {
           final proof = p.verificationData.serverVerificationData;
           if (proof.isEmpty) throw 'Missing purchase details.';
-          await _send(proof, p.productID == 'member_monthly');
+          await _send(proof, _subscriptions.contains(p.productID));
         }
         // Play is acknowledged by the server after verification and recording.
         if (!play && p.pendingCompletePurchase) await _store.completePurchase(p);
@@ -70,7 +71,7 @@ class MobileStore {
       for (final p in result.productDetails) {
         if (p is GooglePlayProductDetails) {
           final index = p.subscriptionIndex;
-          if ((p.id == 'member_monthly') != (index != null)) continue;
+          if (_subscriptions.contains(p.id) != (index != null)) continue;
           if (index != null) {
             final offer = p.productDetails.subscriptionOfferDetails![index];
             if (offer.basePlanId != 'monthly' || offer.offerId != null) continue;

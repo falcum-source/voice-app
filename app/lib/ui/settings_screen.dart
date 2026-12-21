@@ -112,6 +112,11 @@ class SettingsScreen extends StatelessWidget {
         SettingsSection('App settings', [
           SettingsNavRow(icon: Icons.palette_outlined, title: 'Appearance', onTap: () => open(const AppearanceSettings())),
           SettingsNavRow(
+            icon: Icons.accessibility_new_rounded,
+            title: 'Accessibility',
+            onTap: () => open(const AccessibilitySettings()),
+          ),
+          SettingsNavRow(
             icon: Icons.notifications_none_rounded,
             title: 'Notifications',
             onTap: () => open(const NotificationSettings()),
@@ -566,6 +571,34 @@ class ShortcutSettings extends StatelessWidget {
         if (GameOverlay.available) SettingsSection('In-game', [gameChatKeyTile(context, state.voice)]),
         if (!onPhone) searchKeySection(context, state.voice),
         doubleTapReplySection(),
+      ],
+    );
+  }
+}
+
+class AccessibilitySettings extends StatelessWidget {
+  const AccessibilitySettings({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final state = AppScope.of(context);
+    return SettingsPage(
+      title: 'Accessibility',
+      builder: () => [
+        SettingsSection('Critical Ops', [
+          AppSwitchTile(
+            title: const Text('/search'),
+            subtitle: const Text('Look up a player privately from any chat.'),
+            value: state.copsEnabled('search'),
+            onChanged: (on) => state.setCopsEnabled('search', on),
+          ),
+          AppSwitchTile(
+            title: const Text('/crosshair'),
+            subtitle: const Text('Share crosshair codes and see previews in chat.'),
+            value: state.copsEnabled('crosshair'),
+            onChanged: (on) => state.setCopsEnabled('crosshair', on),
+          ),
+        ]),
       ],
     );
   }
@@ -1904,6 +1937,20 @@ class _ProfileState extends State<_Profile> {
 
   /// The badges you can show on your card (Destinova admin, app tester) and the ones you show; null while loading.
   ({List<String> available, List<String> shown})? badges;
+  late bool _hadSupporter;
+
+  // The shop can open on top of this page from the card customiser.
+  void _shopChanged() {
+    if (_owner.hasSupporter == _hadSupporter || _owner.api.token != _session) return;
+    _hadSupporter = _owner.hasSupporter;
+    _refreshBadges();
+  }
+
+  void _refreshBadges() {
+    _owner.api.myBadges().then((mine) {
+      if (mounted && _owner.api.token == _session) setState(() => badges = mine);
+    }, onError: (Object _) {});
+  }
 
   /// The bio and colour saves, one after another, so they reach the server in the order they were made.
   Future<void> _saves = Future.value();
@@ -1921,12 +1968,15 @@ class _ProfileState extends State<_Profile> {
     _started = true;
     _owner = AppScope.of(context);
     _session = _owner.api.token;
+    _hadSupporter = _owner.hasSupporter;
+    _owner.addListener(_shopChanged);
     bio.addListener(() => setState(() {}));
     _load();
   }
 
   @override
   void dispose() {
+    _owner.removeListener(_shopChanged);
     bio.dispose();
     super.dispose();
   }
@@ -1946,9 +1996,7 @@ class _ProfileState extends State<_Profile> {
       _savedColor = loaded.bannerColor;
       bio.text = loaded.bio;
       // The badges section only shows once this answers (a server from before badges has none to give).
-      state.api.myBadges().then((mine) {
-        if (mounted) setState(() => badges = mine);
-      }, onError: (Object _) {});
+      _refreshBadges();
     } catch (e) {
       if (mounted) setState(() => loadError = e.toString());
     }
@@ -2201,11 +2249,13 @@ class _ProfileState extends State<_Profile> {
             const SizedBox(height: 12),
             Wrap(
               alignment: WrapAlignment.center,
+              crossAxisAlignment: WrapCrossAlignment.center,
               spacing: 8,
               runSpacing: 8,
               children: [
                 FilledButton.icon(
                   onPressed: busy ? null : _choose,
+                  style: _pictureButtonStyle,
                   icon: const Icon(Icons.photo_outlined, size: 18),
                   label: Text(picture == null ? 'Add picture' : 'Change picture'),
                 ),
@@ -2231,17 +2281,19 @@ class _ProfileState extends State<_Profile> {
               )
             else ...[
               Wrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
                 spacing: 8,
                 runSpacing: 8,
                 children: [
                   OutlinedButton.icon(
                     onPressed: bannerBusy ? null : _chooseBanner,
+                    style: _pictureButtonStyle,
                     icon: bannerBusy
-                        ? const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                        ? const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2))
                         : const Icon(Icons.wallpaper_outlined, size: 18),
                     label: Text(look.banner == null ? 'Upload banner picture' : 'Change banner picture'),
                   ),
-                  if (look.banner != null) _removeButton(bannerBusy ? null : _removeBanner, height: 40),
+                  if (look.banner != null) _removeButton(bannerBusy ? null : _removeBanner),
                 ],
               ),
               const SizedBox(height: 14),
@@ -2392,13 +2444,15 @@ class _ProfileState extends State<_Profile> {
     );
   }
 
-  Widget _removeButton(VoidCallback? onPressed, {double height = 48}) => OutlinedButton(
+  static const _pictureButtonStyle = ButtonStyle(
+    visualDensity: VisualDensity.standard,
+    minimumSize: WidgetStatePropertyAll(Size(0, 40)),
+    padding: WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 12, vertical: 8)),
+  );
+
+  Widget _removeButton(VoidCallback? onPressed) => OutlinedButton(
     onPressed: onPressed,
-    style: OutlinedButton.styleFrom(
-      foregroundColor: danger,
-      minimumSize: Size(0, height),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(height == 48 ? 10 : 20)),
-    ),
+    style: _pictureButtonStyle.merge(OutlinedButton.styleFrom(foregroundColor: danger)),
     child: const Text('Remove'),
   );
 
@@ -3725,7 +3779,9 @@ class _NoiseRemovalChoice extends StatelessWidget {
       ),
       if (processing.noiseEngine != 1) ...[
         const SizedBox(height: 8),
-        const Text('If your device struggles to keep up, the app temporarily uses Speed to keep speech smooth.'),
+        Text(isPhone
+            ? 'If your device warms up or struggles to keep up, the app temporarily uses Speed. Your choice stays saved.'
+            : 'If your device struggles to keep up, the app temporarily uses Speed to keep speech smooth.'),
       ],
     ],
   );

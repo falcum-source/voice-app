@@ -1,5 +1,7 @@
 # Performance regression checks
 
+See [Mobile calls](../../../optimizations/15-mobile-calls.md) for the microphone and echo timing checks, ARM64 comparison and device test plan.
+
 Run these commands from `app/` on Linux with the Flutter version in the build
 workflow, stable Rust, a C/C++ compiler, Node and a JDK with `JAVA_HOME` set.
 

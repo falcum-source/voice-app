@@ -34,6 +34,7 @@ public final class MicChainPlugin implements AudioProcessingAdapter.ExternalAudi
   private AudioProcessingController attachedTo;
   private final ScreenSound screenSound = new ScreenSound();
   private volatile boolean voice = true;
+  private int mutedBlocks;
 
   public static void start(Context context, BinaryMessenger messenger) {
     final Context app = context.getApplicationContext();
@@ -163,6 +164,7 @@ public final class MicChainPlugin implements AudioProcessingAdapter.ExternalAudi
   private static final long BREAK_NANOS = 300_000_000L;
 
   private void settleLocked() {
+    mutedBlocks = 0;
     restartChain = true;
     chain = null; // discard the limiter's last 1.5 ms even if the driver didn't reinitialize
     MicCleanupNative.startOver(); // the noise suppression starts fresh too, its gate closed
@@ -217,7 +219,21 @@ public final class MicChainPlugin implements AudioProcessingAdapter.ExternalAudi
       if (buffer.remaining() < numFrames * 4 || buffer.isReadOnly()) return;
       buffer.order(ByteOrder.nativeOrder());
       final boolean chime = chimeUntil != 0 && now - chimeUntil < 0;
-      int flags = MicCleanupNative.processDirect(buffer, numFrames, restartChain, chime);
+      // Capture can stay open to carry screen sound or for push-to-talk.
+      // As on iOS, drain the 30-block speech hold and delayed audio, then
+      // stop before 50 silent blocks would re-arm the startup gate.
+      final boolean sending = voice;
+      if (sending) {
+        mutedBlocks = 0;
+      } else {
+        Arrays.fill(block, 0, numFrames, 0f);
+        if (mutedBlocks >= 36) {
+          writeMix(buffer.asFloatBuffer(), numFrames, (int) rate);
+          return;
+        }
+        ++mutedBlocks;
+      }
+      int flags = sending ? MicCleanupNative.processDirect(buffer, numFrames, restartChain, chime) : -1;
       if (flags >= 0) {
         restartChain = false;
         if ((flags & MicCleanupNative.CLEANED) != 0) settling = false;
@@ -227,7 +243,7 @@ public final class MicChainPlugin implements AudioProcessingAdapter.ExternalAudi
             && !StreamSound.needsTap() && !screenSound.active()) return;
       }
       final FloatBuffer samples = buffer.asFloatBuffer();
-      samples.get(block, 0, numFrames);
+      if (sending) samples.get(block, 0, numFrames);
       if (flags < 0) {
         flags = MicCleanupNative.process(block, numFrames, restartChain, chime);
         restartChain = false;
@@ -241,12 +257,17 @@ public final class MicChainPlugin implements AudioProcessingAdapter.ExternalAudi
       } else {
         settle(numFrames);
       }
-      if (!voice || chime) Arrays.fill(block, 0, numFrames, 0f);
-      // Your voice on a stream to Twitch or YouTube (StreamSound.kt), as the call hears it.
-      StreamSound.tap(block, numFrames, (int) rate);
-      screenSound.mixInto(block, numFrames, (int) rate);
-      samples.position(0);
-      samples.put(block, 0, numFrames);
+      if (!sending || !voice || chime) Arrays.fill(block, 0, numFrames, 0f);
+      writeMix(samples, numFrames, (int) rate);
     }
+  }
+
+  // The broadcast voice tap and shared screen sound keep their timing
+  // while the microphone filter is asleep.
+  private void writeMix(FloatBuffer samples, int numFrames, int rate) {
+    StreamSound.tap(block, numFrames, rate);
+    screenSound.mixInto(block, numFrames, rate);
+    samples.position(0);
+    samples.put(block, 0, numFrames);
   }
 }

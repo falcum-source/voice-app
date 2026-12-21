@@ -1,3 +1,43 @@
+// Older iOS builds refresh an idle chat only after a successful wait. Some networks close the
+// connection before that reply. After two interrupted waits on the same chat and sign-in,
+// answer a little before the observed cutoff for five minutes, then try the usual wait again.
+export function chatWaits(now, usualMs) {
+  const recent = new Map();
+  return {
+    start(session, channel) {
+      const start = now();
+      const last = recent.get(session);
+      const same = last && last.channel === channel && last.until > start;
+      const ms = same ? last.ms : usualMs;
+      return {
+        ms,
+        finish(interrupted) {
+          // A newer wait may already have recorded its own outcome.
+          if (recent.get(session) !== last) return;
+          if (!interrupted) {
+            if (ms === usualMs) recent.delete(session);
+            return;
+          }
+          const end = now();
+          const elapsed = end - start;
+          // Opening another chat or putting the app away also cancels a wait.
+          if (elapsed < 2000 || elapsed >= ms) return;
+          // A failed request backs off for at least 2s. An immediate restart is usually navigation.
+          const repeated = same && start - last.end >= 1000;
+          const cutoff = repeated ? Math.min(last.cutoff, elapsed) : elapsed;
+          if (recent.size >= 10000 && !last) recent.delete(recent.keys().next().value);
+          recent.set(session, { channel, end, cutoff, until: end + (repeated ? 300e3 : 60e3),
+            ms: repeated ? Math.floor(cutoff * 0.75) : usualMs });
+        },
+      };
+    },
+    prune() {
+      const t = now();
+      for (const [session, info] of recent) if (info.until <= t) recent.delete(session);
+    },
+  };
+}
+
 // What long-poll waits follow (a channel, a group, a person's calls): an entry per thing with its version and the
 // requests waiting on it. Entries nobody waits on are dropped after a while (prune), so the map doesn't keep one for
 // every channel, group and person ever followed.

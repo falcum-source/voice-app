@@ -25,14 +25,21 @@ final windowShown = ValueNotifier<bool>(true);
 AppLifecycleListener? _listener;
 AppLifecycleState? _state;
 
-bool get _phone =>
-    !kIsWeb && (defaultTargetPlatform == TargetPlatform.iOS || defaultTargetPlatform == TargetPlatform.android);
+bool get _mobile => defaultTargetPlatform == TargetPlatform.iOS || defaultTargetPlatform == TargetPlatform.android;
+bool get _phone => !kIsWeb && _mobile;
+
+// A transparent route (a held message, profile sheet, etc.) leaves the
+// underlying route's TickerMode on. Pause just its moving pictures and
+// decorative clocks, without rebuilding the chat or muting its controls.
+bool _coveredOnAndroid(BuildContext context) =>
+    defaultTargetPlatform == TargetPlatform.android && ModalRoute.isCurrentOf(context) == false;
 
 // Set by a touch on a phone while the app said it wasn't in front (see [_touched]), until the next real change.
 bool _touchedInFront = false;
 
 void _lifecycle(AppLifecycleState state) {
   _state = state;
+  if (state == AppLifecycleState.resumed) DeviceHeat.call.noteActivity();
   _touchedInFront = false;
   _syncActive();
   _syncShown();
@@ -60,7 +67,9 @@ void _syncShown() {
 // A finger on a phone's screen means the app is in front, whatever the last lifecycle change said: if iOS never sent
 // the one back to "resumed", the first touch gets everything moving again.
 void _touched(PointerEvent event) {
-  if (event is! PointerDownEvent || (windowActive.value && windowShown.value)) return;
+  if (event is! PointerDownEvent) return;
+  DeviceHeat.call.noteActivity();
+  if (!_phone || (windowActive.value && windowShown.value)) return;
   final now = WidgetsBinding.instance.lifecycleState;
   if (now != null && now != _state) _state = now;
   _touchedInFront = true;
@@ -74,7 +83,7 @@ void watchWindowActive() {
     Desktop.watchCovered();
     Desktop.covered.addListener(_syncShown);
   }
-  if (_listener == null && _phone) GestureBinding.instance.pointerRouter.addGlobalRoute(_touched);
+  if (_listener == null && _mobile) GestureBinding.instance.pointerRouter.addGlobalRoute(_touched);
   _listener ??= AppLifecycleListener(onStateChange: _lifecycle);
   final now = WidgetsBinding.instance.lifecycleState;
   if (now != null) _lifecycle(now);
@@ -99,9 +108,12 @@ void noteChatScrolled() {
 /// offscreen cached rows pause even when visible rows keep moving. Flutter
 /// delivers the first image frame even with TickerMode disabled.
 class WhileActive extends StatefulWidget {
-  const WhileActive({super.key, required this.child, this.stillWhileScrolling = false});
+  const WhileActive({super.key, required this.child, this.stillWhileScrolling = false, this.decorative = false});
   final Widget child;
   final bool stillWhileScrolling;
+  /// Avatars, role pictures and banners can hold a frame while a call is
+  /// warming up the device. Leave chat attachments and previews playable.
+  final bool decorative;
 
   @override
   State<WhileActive> createState() => _WhileActiveState();
@@ -173,12 +185,15 @@ class _WhileActiveState extends State<WhileActive> {
       windowShown,
       Appearance.picturesMoveBehind,
       if (widget.stillWhileScrolling) chatScrolling,
+      if (widget.decorative && _mobile) DeviceHeat.call.activity,
     ]),
     builder: (context, child) => TickerMode(
       enabled:
           _visible && windowShown.value &&
           (windowActive.value || Appearance.picturesMoveBehind.value) &&
-          (!widget.stillWhileScrolling || !chatScrolling.value),
+          !(widget.decorative && DeviceHeat.call.pausePictures) &&
+          (!widget.stillWhileScrolling || !chatScrolling.value) &&
+          !_coveredOnAndroid(context),
       child: child!,
     ),
     child: widget.child,
@@ -189,8 +204,11 @@ class _WhileActiveState extends State<WhileActive> {
 /// (Flutter turns [TickerMode] off under it) stops being drawn again for [SlowClock]s, which are plain timers that
 /// [TickerMode] alone doesn't stop. A server chat with sliding role names under an opened profile or settings page was
 /// redrawn 30 times a second for nothing. Depends on [TickerMode], so it's swapped back the moment the page shows.
-Listenable whileShown(BuildContext context, Listenable clock) =>
-    TickerMode.valuesOf(context).enabled && !MediaQuery.disableAnimationsOf(context) ? clock : const _Still();
+Listenable whileShown(BuildContext context, SlowClock clock) {
+  if (!TickerMode.valuesOf(context).enabled || MediaQuery.disableAnimationsOf(context)) return const _Still();
+  if (clock.effect && _coveredOnAndroid(context)) return const _Still();
+  return clock;
+}
 
 class _Still implements Listenable {
   const _Still();
@@ -200,7 +218,7 @@ class _Still implements Listenable {
   void removeListener(VoidCallback listener) {}
 }
 
-/// Reduce decorative redraws after sustained frame misses. A single slow
+/// Reduce decorative redraws after sustained rendering pressure. A single slow
 /// navigation or shader compile should never switch the whole app to low rate.
 class EffectBudget {
   static final shared = EffectBudget();
@@ -228,7 +246,9 @@ class EffectBudget {
   }
 
   void record(int costUs) {
-    if (costUs > 16667) _slow++;
+    // Leave a quarter of a 60 Hz frame for input and transitions on Android.
+    // Wait for repeated expensive frames before lowering the effect rate.
+    if (costUs > (defaultTargetPlatform == TargetPlatform.android ? 12500 : 16667)) _slow++;
     if (++_frames < (reduced.value ? 96 : 24)) return;
     if (!reduced.value && _slow >= 6) {
       reduced.value = true;
@@ -274,6 +294,7 @@ class SlowClock extends ChangeNotifier {
     super.addListener(listener);
     if (_users++ == 0) {
       windowActive.addListener(_sync);
+      if (effect || displaySync) DeviceHeat.call.activity.addListener(_sync);
       if (effect) {
         EffectBudget.shared.watch(_sync);
         DeviceHeat.state.addListener(_sync);
@@ -290,6 +311,7 @@ class SlowClock extends ChangeNotifier {
     super.removeListener(listener);
     if (--_users == 0) {
       windowActive.removeListener(_sync);
+      if (effect || displaySync) DeviceHeat.call.activity.removeListener(_sync);
       if (effect) {
         EffectBudget.shared.unwatch(_sync);
         DeviceHeat.state.removeListener(_sync);
@@ -310,13 +332,32 @@ class SlowClock extends ChangeNotifier {
     return state == null || state == AppLifecycleState.resumed || state == AppLifecycleState.inactive;
   }
 
+  // Keep display sync at 60 Hz. On faster Android screens use a timer at
+  // a whole divisor of the refresh rate (90 → 45, 120 → 60, 144 → 48).
+  // A ticker skipping paints would still wake the engine on every refresh.
+  int? get _androidRate {
+    if (!displaySync || defaultTargetPlatform != TargetPlatform.android) return null;
+    final views = SchedulerBinding.instance.platformDispatcher.views;
+    if (views.isEmpty) return null;
+    final hz = views.first.display.refreshRate.round();
+    return hz > 60 ? hz ~/ (hz / 60).ceil() : null;
+  }
+
   void _sync() {
     final moving = windowActive.value || (effect && !Appearance.instance.effectsOnlyInFront && _shown);
-    final phone = defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS;
-    final run = _users > 0 && moving && !(effect && (DeviceHeat.pauseEffects || (phone && chatScrolling.value)));
+    // Include the display-synchronised avatar decorations, but leave
+    // functional clocks (typing, progress) alone. A full-rate Ticker still
+    // wakes Flutter on every refresh even when the painter skips frames.
+    final inCall = (effect || displaySync) && DeviceHeat.call.active;
+    final run = _users > 0 && moving &&
+        !(effect && (DeviceHeat.pauseEffects || (_mobile && chatScrolling.value))) &&
+        !(inCall && (DeviceHeat.call.idle || DeviceHeat.call.value >= 2));
     final reduced = effect && (DeviceHeat.state.value >= 1 || EffectBudget.shared.reduced.value);
-    final tick = run && displaySync && !reduced;
-    final rate = reduced ? math.min(fps, DeviceHeat.hot ? 10 : 20) : fps;
+    final capped = run && !reduced && !inCall ? _androidRate : null;
+    final tick = run && displaySync && capped == null && !reduced && !inCall;
+    final rate = inCall
+        ? math.min(fps, DeviceHeat.call.warm ? 10 : 15)
+        : reduced ? math.min(fps, DeviceHeat.hot ? 10 : 20) : capped ?? fps;
     final interval = Duration(microseconds: 1000000 ~/ rate);
     if (!tick) {
       _ticker?.dispose();

@@ -10,11 +10,15 @@
 @implementation ScreenPlayerView
 @end
 
+static char suspensionContext;
+
 @interface ScreenPlayer () <AVPictureInPictureControllerDelegate>
 @property(nonatomic, strong) AVPictureInPictureController *player;
 @property(nonatomic, strong) ScreenPlayerView *video;
 @property(nonatomic, strong) RTCVideoTrack *track;
+@property(nonatomic) BOOL inPlayer;
 @property(nonatomic) BOOL rendering;
+@property(nonatomic, strong) FlutterMethodChannel *channel;
 @end
 
 @implementation ScreenPlayer
@@ -23,6 +27,7 @@
   ScreenPlayer *owner = [ScreenPlayer new];
   FlutterMethodChannel *channel = [FlutterMethodChannel methodChannelWithName:@"destinova/screenPlayer"
                                                             binaryMessenger:messenger];
+  owner.channel = channel;
   [channel setMethodCallHandler:^(FlutterMethodCall *call, FlutterResult result) {
     if (![call.method isEqualToString:@"watch"]) {
       result(FlutterMethodNotImplemented);
@@ -36,10 +41,9 @@
 - (void)watch:(NSString *)trackId {
   if (![AVPictureInPictureController isPictureInPictureSupported]) return;
   RTCMediaStreamTrack *track = trackId ? [FlutterWebRTCPlugin.sharedSingleton remoteTrackForId:trackId] : nil;
-  if (_rendering) [_track removeRenderer:_video];
-  _track = nil;
   if (![track isKindOfClass:RTCVideoTrack.class]) {
-    _rendering = NO;
+    [self stopRendering];
+    _track = nil;
     _player.delegate = nil;
     _player.canStartPictureInPictureAutomaticallyFromInline = NO;
     [_player stopPictureInPicture];
@@ -80,25 +84,54 @@
     _player.delegate = self;
     _player.canStartPictureInPictureAutomaticallyFromInline = YES;
   }
+  if (_rendering) [_track removeRenderer:_video];
   _track = (RTCVideoTrack *)track;
   if (_rendering) [_track addRenderer:_video];
 }
 
-// Only render a second copy while the system player is visible.
+// The system can suspend PiP without closing it. Flutter may also stop
+// producing frames in the background, so layout can't tell us this.
+- (void)updateRendering {
+  BOOL visible = _inPlayer && !_player.pictureInPictureSuspended && _track != nil;
+  if (_rendering == visible) return;
+  _rendering = visible;
+  if (visible) [_track addRenderer:_video];
+  else [_track removeRenderer:_video];
+  [_channel invokeMethod:@"active" arguments:@(visible)];
+}
+
+- (void)observeValueForKeyPath:(NSString *)path ofObject:(id)object
+                        change:(NSDictionary *)change context:(void *)context {
+  if (context == &suspensionContext) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (object == self.player) [self updateRendering];
+    });
+    return;
+  }
+  [super observeValueForKeyPath:path ofObject:object change:change context:context];
+}
+
 - (void)pictureInPictureControllerWillStartPictureInPicture:(AVPictureInPictureController *)controller {
-  _rendering = YES;
-  [_track addRenderer:_video];
+  if (controller != _player || _inPlayer || !_track) return;
+  _inPlayer = YES;
+  [controller addObserver:self forKeyPath:@"pictureInPictureSuspended" options:0 context:&suspensionContext];
+  [self updateRendering];
+}
+
+- (void)stopRendering {
+  if (!_inPlayer) return;
+  _inPlayer = NO;
+  [_player removeObserver:self forKeyPath:@"pictureInPictureSuspended" context:&suspensionContext];
+  [self updateRendering];
 }
 
 - (void)pictureInPictureControllerDidStopPictureInPicture:(AVPictureInPictureController *)controller {
-  if (_rendering) [_track removeRenderer:_video];
-  _rendering = NO;
+  if (controller == _player) [self stopRendering];
 }
 
 - (void)pictureInPictureController:(AVPictureInPictureController *)controller
     failedToStartPictureInPictureWithError:(NSError *)error {
-  if (_rendering) [_track removeRenderer:_video];
-  _rendering = NO;
+  if (controller == _player) [self stopRendering];
 }
 
 @end

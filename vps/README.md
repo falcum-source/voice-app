@@ -214,12 +214,12 @@ The apps don't need an update: they use the same addresses.
    Try cancelling first, then pay with Stripe's test card 4242 4242 4242 4242,
    a future expiry and any three-digit CVC. Check webhook delivery in Stripe and
    verify the purchase in the other client signed into the same test account.
-   Resend the event to check that membership time is granted only once.
+   Resend the event to check that Supporter or Streamer time is granted only once.
    Fully refund a test purchase in Stripe to verify removal. The shop's test
    reset button only clears simulated purchases and claims.
 4. No catalog sync is needed. The checkout uses the current EUR price in cents
-   (minimum 50 cents) and the bundle contents at checkout creation. Membership
-   is a single 30-day purchase. Only card payments are enabled. Partial refunds
+   (minimum 50 cents) and the bundle contents at checkout creation. Supporter
+   and Streamer are separate 30-day purchases. Only card payments are enabled. Partial refunds
    keep access. Check disputes manually in Stripe.
 
 Without matching keys the existing simulated test purchases remain available.

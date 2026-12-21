@@ -144,21 +144,22 @@ class _EarningsSectionState extends State<EarningsSection> {
             _Row(_kinds[k['key']] ?? '${k['key']}', _eur(k['gross']), detail: '${k['sales']} sales'),
           if ((d['byKind'] as List).isEmpty) const _Row('No sales yet', ''),
         ]),
-        if ((d['byItem'] as List).any((i) => i['key'] != 'membership'))
+        if ((d['byItem'] as List).any((i) => _cardItem(i['key'])))
           SettingsSection('Best-selling cards and packs', [
             for (final i
-                in (d['byItem'] as List).cast<Map<String, dynamic>>().where((i) => i['key'] != 'membership').take(10))
+                in (d['byItem'] as List).cast<Map<String, dynamic>>().where((i) => _cardItem(i['key'])).take(10))
               _Row(_item(i['key'] as String), _eur(i['gross']), detail: '${i['sales']} sales'),
           ]),
-        SettingsSection('Members and shop', [
-          _Row('Paying members now', '$paidMembers'),
-          if ((members['gift'] as num? ?? 0) > 0) _Row('Given memberships', '${members['gift']}'),
+        SettingsSection('Subscriptions and shop', [
+          _Row('Paid Streamer plans', '$paidMembers'),
+          if (d['supporters'] != null) _Row('Paying Supporters now', '${d['supporters']}'),
+          if ((members['gift'] as num? ?? 0) > 0) _Row('Streamer gifts', '${members['gift']}'),
           _Row('Shop launched', launched == null ? 'Not yet' : _date(launched.toInt())),
         ]),
         SettingsSection('Newest sales', [
           for (final s in (d['latest'] as List).cast<Map<String, dynamic>>())
             _Row(
-              _item(s['kind'] == 'membership' ? 'membership' : '${s['kind']}:${s['item']}'),
+              _item('${s['kind']}:${s['item']}'),
               '${s['currency'] == 'EUR' ? _eur(s['amount']) : '${((s['amount'] as num) / 100).toStringAsFixed(2)} ${s['currency']}'}'
               '${s['refunded'] == true ? ' · refunded' : ''}',
               detail:
@@ -180,7 +181,9 @@ class _EarningsSectionState extends State<EarningsSection> {
 }
 
 const _places = {'stripe': 'Stripe (card)', 'paypal': 'PayPal', 'apple': 'App Store', 'google': 'Google Play'};
-const _kinds = {'style': 'Card styles', 'bundle': 'Card packs', 'membership': 'Memberships'};
+const _kinds = {'style': 'Card styles', 'bundle': 'Card packs', 'membership': 'Streamer', 'supporter': 'Supporter'};
+
+bool _cardItem(String key) => key.startsWith('style:') || key.startsWith('bundle:');
 
 String _eur(Object? cents) {
   final v = ((cents as num?) ?? 0) / 100;
@@ -190,8 +193,9 @@ String _eur(Object? cents) {
 }
 
 String _item(String key) {
-  if (key == 'membership') return 'Membership';
   final parts = key.split(':');
+  if (parts.first == 'membership') return 'Streamer';
+  if (parts.first == 'supporter') return 'Supporter';
   final name = parts.last
       .split(RegExp('[-_]'))
       .map((w) => w.isEmpty ? w : w[0].toUpperCase() + w.substring(1))

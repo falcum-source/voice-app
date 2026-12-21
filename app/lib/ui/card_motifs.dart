@@ -269,6 +269,34 @@ extension _CardMotifs on _Frame {
     }
   }
 
+  static final _leaf = Path()
+      ..moveTo(0, 0)
+      ..quadraticBezierTo(7, -1, 9, 7)
+      ..quadraticBezierTo(1, 8, 0, 0);
+  static final _diamond = Path()
+      ..moveTo(-9, 0)
+      ..lineTo(0, -5)
+      ..lineTo(9, 0)
+      ..lineTo(0, 5)
+      ..close();
+  static final _arrow = Path()
+      ..moveTo(-6, -4)
+      ..lineTo(1, 0)
+      ..lineTo(-6, 4)
+      ..lineTo(0, 4)
+      ..lineTo(7, 0)
+      ..lineTo(0, -4)
+      ..close();
+  static final _petals = List.generate(5, (j) => Offset.fromDirection(j * 2 * pi / 5, 4.2));
+
+  // Stationary motifs share the sampled rim. Different gaps give at most three sets of placements per rim.
+  static final _placements = Expando<Map<int, List<(Offset, double)>>>();
+
+  static (Offset, double) _place(List<(Offset, Offset)> points, double u) {
+    final (p, inward) = _Frame._along(points, u * points.length);
+    return (p, atan2(-inward.dx, inward.dy));
+  }
+
   /// Orient each motif along the rounded rim, with its local Y axis pointing
   /// into the card. Only the pulse travels on the garden and jewellery frames.
   void _motifEdge(Canvas canvas, Size size, List<Color> colors) {
@@ -290,41 +318,30 @@ extension _CardMotifs on _Frame {
     final fill = Paint();
     final rect = (Offset.zero & size).deflate(1.5);
     canvas.drawRRect(RRect.fromRectAndRadius(rect, Radius.circular(radius)), pen);
-    final leaf = Path()
-      ..moveTo(0, 0)
-      ..quadraticBezierTo(7, -1, 9, 7)
-      ..quadraticBezierTo(1, 8, 0, 0);
-    final diamond = Path()
-      ..moveTo(-9, 0)
-      ..lineTo(0, -5)
-      ..lineTo(9, 0)
-      ..lineTo(0, 5)
-      ..close();
-    final arrow = Path()
-      ..moveTo(-6, -4)
-      ..lineTo(1, 0)
-      ..lineTo(-6, 4)
-      ..lineTo(0, 4)
-      ..lineTo(7, 0)
-      ..lineTo(0, -4)
-      ..close();
     final moving = edge == FrameKind.chevron || edge == FrameKind.chain;
+    final positions = moving ? null : (_placements[points] ??= {}).putIfAbsent(
+      count, () => List.generate(count, (i) => _place(points, i / count)),
+    );
+    final pulsing = edge != FrameKind.rosettes && edge != FrameKind.braid;
+    final tinted = pulsing && edge != FrameKind.piano && edge != FrameKind.lotus;
     pen.strokeWidth = 1.7;
     for (var i = 0; i < count; i++) {
       final u = i / count;
-      final (p, inward) = _Frame._along(points, (u + (moving ? turn : 0)) * points.length);
-      final pulse = .5 + .5 * cos((u * 5 - turn * 3) * 2 * pi);
-      final tint = Color.lerp(base, light, pulse)!;
-      fill.color = tint;
-      pen.color = tint;
+      final (p, angle) = positions == null ? _place(points, u + turn) : positions[i];
+      final pulse = pulsing ? .5 + .5 * cos((u * 5 - turn * 3) * 2 * pi) : 0.0;
+      if (tinted) {
+        final tint = Color.lerp(base, light, pulse)!;
+        fill.color = tint;
+        pen.color = tint;
+      }
       canvas.save();
       canvas.translate(p.dx, p.dy);
-      canvas.rotate(atan2(-inward.dx, inward.dy));
+      canvas.rotate(angle);
       canvas.scale(s);
       switch (edge) {
         case FrameKind.diamonds:
-          canvas.drawPath(diamond, fill);
-          canvas.drawPath(diamond, pen..color = light);
+          canvas.drawPath(_diamond, fill);
+          canvas.drawPath(_diamond, pen..color = light);
           canvas.drawLine(const Offset(-6, 0), const Offset(5, 0), pen..color = base);
         case FrameKind.pearls:
           canvas.drawCircle(Offset.zero, 4 + .75 * pulse, fill);
@@ -334,35 +351,35 @@ extension _CardMotifs on _Frame {
           canvas.drawLine(const Offset(5, 0), const Offset(14, 0), pen..color = light);
         case FrameKind.rosettes:
           canvas.rotate(turn * 2 * pi);
-          for (var j = 0; j < 5; j++) {
-            canvas.drawCircle(Offset.fromDirection(j * 2 * pi / 5, 4.2), 3.3, fill..color = base);
+          fill.color = base;
+          for (final petal in _petals) {
+            canvas.drawCircle(petal, 3.3, fill);
           }
           canvas.drawCircle(Offset.zero, 2.7, fill..color = light);
         case FrameKind.beats:
           final h = 3 + 6 * pulse + 3 * sin(i * 1.6 + turn * 12 * pi);
           canvas.drawRRect(RRect.fromRectAndRadius(Rect.fromLTRB(-2, -3, 2, h), const Radius.circular(2)), fill);
         case FrameKind.chevron:
-          canvas.drawPath(arrow, fill);
+          canvas.drawPath(_arrow, fill);
         case FrameKind.piano:
           canvas.drawRect(Rect.fromLTRB(-3, -4, 3, 6 + 2 * pulse), fill..color = light);
           if (i % 7 != 2 && i % 7 != 6) canvas.drawRect(const Rect.fromLTRB(1, -4, 5, 2), fill..color = base);
         case FrameKind.braid:
-          for (final sign in [-1, 1]) {
-            final a = (u * 12 - turn * 2) * 2 * pi;
-            final b = a + 24 * pi / count;
-            canvas.drawLine(Offset(0, sign * 4 * sin(a)), Offset(11, sign * 4 * sin(b)), pen..color = sign == 1 ? base : light);
-          }
+          final a = (u * 12 - turn * 2) * 2 * pi;
+          final y = 4 * sin(a), next = 4 * sin(a + 24 * pi / count);
+          canvas.drawLine(Offset(0, -y), Offset(11, -next), pen..color = light);
+          canvas.drawLine(Offset(0, y), Offset(11, next), pen..color = base);
         case FrameKind.ivy:
           canvas.rotate(.35 * pulse - .2);
-          canvas.drawPath(leaf, fill);
+          canvas.drawPath(_leaf, fill);
           canvas.scale(-1, 1);
-          canvas.drawPath(leaf, fill..color = base);
+          canvas.drawPath(_leaf, fill..color = base);
         case FrameKind.lotus:
-          for (final side in [-1, 1]) {
+          for (final side in const [-1, 1]) {
             canvas.save();
             canvas.scale(side.toDouble(), 1);
             canvas.rotate(.25 * pulse);
-            canvas.drawPath(leaf, fill..color = base);
+            canvas.drawPath(_leaf, fill..color = base);
             canvas.restore();
           }
           canvas.drawOval(Rect.fromLTWH(-2.5, -1, 5, 8 + 4 * pulse), fill..color = light);
@@ -370,7 +387,7 @@ extension _CardMotifs on _Frame {
           canvas.rotate(.22 * sin(i + turn * 4 * pi));
           canvas.drawLine(Offset.zero, const Offset(0, 12), pen);
           for (var j = 0; j < 3; j++) {
-            for (final side in [-1.0, 1.0]) {
+            for (final side in const [-1.0, 1.0]) {
               canvas.drawLine(Offset(0, j * 3.0), Offset(side * (7 - j), j * 3.0 + 4), pen);
             }
           }

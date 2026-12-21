@@ -11,8 +11,9 @@
 // good: never reuse or rename one (cards are saved by them).
 import 'dart:async';
 import 'dart:math';
-import 'dart:ui' show ImageFilter, Picture, PictureRecorder;
+import 'dart:ui' show ClipOp, ImageFilter, Picture, PictureRecorder;
 
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/rendering.dart' show BoxConstraints, PaintingContext, PipelineOwner, RenderBox;
 import 'package:material_ui/material_ui.dart';
 
@@ -277,6 +278,9 @@ enum CardDecor {
   const CardDecor.private(this._privateLabel);
   final String? _privateLabel;
   bool get isPrivate => _privateLabel != null;
+
+  /// The gpt-2 and claude-1 painters account for the actual position of the profile banner.
+  bool get _usesBanner => isPrivate && !name.startsWith('gpt1');
 
   /// A full scene that fills the top of the card (the private batches, gpt1- and claude1-): over a banner it plays
   /// once when the card opens and then fades away, so it doesn't hide the person's banner.
@@ -1233,7 +1237,7 @@ class StyledCard extends StatefulWidget {
 }
 
 class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateMixin {
-  // One display-synchronised clock for all visible cards.
+  // One clock for all visible cards, paced independently of gestures on Android.
   static final _turn = SlowClock(const Duration(seconds: 6), effect: true, displaySync: true);
 
   /// Whether any of the card is inside the list it's in (always true outside one). A card scrolled out of sight
@@ -1244,7 +1248,7 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
 
   /// What plays once each time the card opens (the die's roll, the slot machine's spin...), landing on [_face] (the
   /// die) or what [_seed] picks (the reels, the suit, the number).
-  late final _roll = AnimationController(vsync: this, duration: const Duration(milliseconds: 1500));
+  AnimationController? _roll;
 
   /// Where an effect behind the card's text is drawn: [CardEffectOver] draws its part of it again over the banner.
   final _behind = _EffectArea();
@@ -1280,7 +1284,7 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
 
   /// Looks again once the frame is drawn (a scroll can move the list mid-layout, when nothing may be measured).
   void _queueCheck() {
-    if (_checkQueued) return;
+    if (_checkQueued || !widget.style.moving || _scroll == null) return;
     _checkQueued = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _checkQueued = false;
@@ -1299,31 +1303,34 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
     if (onScreen == _onScreen) return;
     setState(() => _onScreen = onScreen);
     // The opening (a roll, a spin) waits too, and plays on from where it was once the card comes back into sight.
+    final roll = _roll;
+    if (roll == null || widget.style.decor.opening == null) return;
     if (!onScreen) {
-      _roll.stop();
-    } else if (widget.style.decor.opening != null && _roll.value < 1) {
-      _roll.forward();
+      roll.stop();
+    } else if (roll.value < 1) {
+      roll.forward();
     }
   }
 
   void _open() {
     final opening = widget.style.decor.opening;
     if (opening == null) {
-      _roll.stop();
+      _roll?.stop();
       return;
     }
     final random = Random();
     _face = random.nextInt(6) + 1;
     _seed = random.nextInt(1 << 30);
-    _roll.duration = opening;
-    _roll.forward(from: 0);
+    final roll = _roll ??= AnimationController(vsync: this);
+    roll.duration = opening;
+    roll.forward(from: 0);
   }
 
   @override
   void dispose() {
     _scroll?.removeListener(_queueCheck);
     _behind.dispose();
-    _roll.dispose();
+    _roll?.dispose();
     super.dispose();
   }
 
@@ -1380,11 +1387,15 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
     // Only where the card is see-through: behind solid colours the blur can't be seen, and a moving card would have
     // it worked out again for every frame.
     final solid = colors == null ? panelColor.a >= 1 : colors.every((c) => c.a >= 1);
+    // Keep text under a translucent card unreadable without re-blurring
+    // the whole chat on every Android sheet or decoration frame.
     final body = ClipRRect(
       borderRadius: BorderRadius.circular(widget.radius),
-      child: widget.blur && !solid
-          ? BackdropFilter(filter: ImageFilter.blur(sigmaX: 30, sigmaY: 30), child: box)
-          : box,
+      child: !widget.blur || solid
+          ? box
+          : defaultTargetPlatform == TargetPlatform.android
+          ? ColoredBox(color: panelColor.withValues(alpha: 1), child: box)
+          : BackdropFilter(filter: ImageFilter.blur(sigmaX: 30, sigmaY: 30), child: box),
     );
     final frame = style.frame;
     if (frame == null && (decor == CardDecor.none || (behind && !decor.front))) return body;
@@ -1393,7 +1404,11 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
     // Reels can pulse after a win and the wheel keeps spinning. The die
     // and dealt cards only need the opening controller.
     // An effect behind the text with a layer in front of it too ([CardDecor.front]) draws that layer here.
-    final looping = (!behind || decor.front) && decor != CardDecor.none && decor != CardDecor.dice && decor != CardDecor.cards;
+    final looping = (!behind || decor.front) && switch (decor) {
+      CardDecor.none || CardDecor.dice || CardDecor.cards => false,
+      CardDecor.slots => _Frame._slotOutcome(_seed).won,
+      _ => true,
+    };
     final moving = (style.turning && frame != null) || looping;
     // Give the painter real space for the halo without enlarging the card or its hit target.
     final outside = frame != null && (style.glow || (style.edge != FrameKind.line && style.edge != FrameKind.pixel));
@@ -1413,7 +1428,7 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
             child: RepaintBoundary(
               child: CustomPaint(
                 painter: _LiveFrame(
-                  style, widget.radius, _face, _seed, _roll, margin,
+                  style, widget.radius, _face, _seed, _roll ?? kAlwaysCompleteAnimation, margin,
                   moving && _onScreen ? whileShown(context, _turn) : null,
                 ),
               ),
@@ -1428,7 +1443,7 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
 /// Only invalidate paint on a tick. The card contents and widget tree stay put.
 class _LiveFrame extends CustomPainter {
   _LiveFrame(this.style, this.radius, this.face, this.seed, this.roll, this.margin, Listenable? clock)
-      : super(repaint: Listenable.merge([clock, if (style.decor.opening != null) roll]));
+      : super(repaint: style.decor.opening == null ? clock : (clock == null ? roll : Listenable.merge([clock, roll])));
 
   final CardStyle style;
   final double radius;
@@ -1466,6 +1481,7 @@ typedef _Effect = (CardDecor, CardTint?);
 /// picture also lets the banner scroll without rebuilding the scene.
 class _EffectArea {
   final key = GlobalKey();
+  int _overlays = 0;
   Picture? _picture;
   (Size, _Effect, double, double, Rect?)? _last;
 
@@ -1474,21 +1490,28 @@ class _EffectArea {
   /// profile) they're moved down to its bottom edge, and claude-1's leave their backdrop out of the banner.
   Rect? banner;
 
-  /// [banner], told to what's drawn behind the card's words (painted before the banner is known) after the frame.
-  final bannerAt = ValueNotifier<Rect?>(null);
+  /// Notify the background painter after layout, once the new banner position is known.
+  final bannerChanges = ValueNotifier(0);
 
-  void setBanner(Rect at) {
+  void setBanner(Rect at, CardDecor decor) {
     if (banner == at) return;
     banner = at;
-    WidgetsBinding.instance.addPostFrameCallback((_) => bannerAt.value = banner);
+    if (!decor._usesBanner) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) => bannerChanges.value++);
+  }
+
+  void removeOverlay() {
+    if (--_overlays == 0) dispose();
   }
 
   void draw(Canvas canvas, Size size, _Effect decor, double radius, double time) {
-    final next = (size, decor, radius, time, decor.$1.isPrivate ? banner : null);
+    final next = (size, decor, radius, time, decor.$1._usesBanner ? banner : null);
     if (_last != next) {
+      final frame = _Frame(null, 0, glow: false, radius: radius, decor: decor.$1, tint: decor.$2, time: time, banner: next.$5);
+      // A card without a banner, or one whose scene has faded, has no second consumer of the picture.
+      if (_overlays == 0) return frame.paint(canvas, size);
       final recorder = PictureRecorder();
-      _Frame(null, 0, glow: false, radius: radius, decor: decor.$1, tint: decor.$2, time: time, banner: next.$5)
-          .paint(Canvas(recorder), size);
+      frame.paint(Canvas(recorder), size);
       _picture?.dispose();
       _picture = recorder.endRecording();
       _last = next;
@@ -1505,7 +1528,7 @@ class _EffectArea {
 
 class _BehindPainter extends CustomPainter {
   _BehindPainter(this.area, this.decor, this.radius, this.light, Listenable? clock)
-      : super(repaint: Listenable.merge([clock, area.bannerAt]));
+      : super(repaint: decor.$1._usesBanner ? Listenable.merge([clock, area.bannerChanges]) : clock);
   final _EffectArea area;
   final _Effect decor;
   final double radius;
@@ -1572,7 +1595,7 @@ class CardEffectOver extends StatefulWidget {
 }
 
 class _CardEffectOverState extends State<CardEffectOver> with SingleTickerProviderStateMixin {
-  late final AnimationController _fade = AnimationController(vsync: this, duration: CardEffectOver.sceneFade, value: 1);
+  AnimationController? _fade;
   Timer? _wait;
   CardDecor? _scene;
 
@@ -1580,21 +1603,22 @@ class _CardEffectOverState extends State<CardEffectOver> with SingleTickerProvid
     if (scene == _scene) return;
     _scene = scene;
     _wait?.cancel();
-    _fade.value = 1;
-    if (scene == null) return;
-    if (still) {
-      _fade.value = 0;
+    if (scene == null) {
+      _fade?.stop();
       return;
     }
+    final fade = _fade ??= AnimationController(vsync: this, duration: CardEffectOver.sceneFade);
+    fade.value = still ? 0 : 1;
+    if (still) return;
     _wait = Timer(CardEffectOver.sceneShown, () {
-      if (mounted) _fade.reverse();
+      if (mounted) fade.reverse();
     });
   }
 
   @override
   void dispose() {
     _wait?.cancel();
-    _fade.dispose();
+    _fade?.dispose();
     super.dispose();
   }
 
@@ -1612,20 +1636,13 @@ class _CardEffectOverState extends State<CardEffectOver> with SingleTickerProvid
         decor: scope.decor,
         area: scope.area,
         radius: scope.radius,
-        clock: scope.moving && TickerMode.valuesOf(context).enabled && !MediaQuery.disableAnimationsOf(context)
-            ? _StyledCardState._turn
-            : null,
+        clock: scope.moving ? whileShown(context, _StyledCardState._turn) : null,
         // Scrolling inside the card moves the banner over the effect: drawn again then too. Not for the list the
         // whole card is in (that redrew the effect on every scroll step for nothing).
         scroll: scroll == scope.outerScroll ? null : scroll,
       );
       if (_scene != null) {
-        over = AnimatedBuilder(
-          animation: _fade,
-          builder: (context, child) =>
-              _fade.value == 0 ? const SizedBox.shrink() : Opacity(opacity: _fade.value, child: child),
-          child: over,
-        );
+        over = _SceneFade(animation: _fade!, child: over);
       }
     }
     return Stack(
@@ -1638,12 +1655,22 @@ class _CardEffectOverState extends State<CardEffectOver> with SingleTickerProvid
   }
 }
 
+/// Update opacity in the render layer. Remove the overlay and its clock listener when the fade finishes.
+class _SceneFade extends StatusTransitionWidget {
+  const _SceneFade({required super.animation, required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) =>
+      animation.isDismissed ? const SizedBox.shrink() : FadeTransition(opacity: animation, child: child);
+}
+
 class _EffectOver extends LeafRenderObjectWidget {
   const _EffectOver({required this.decor, required this.area, required this.radius, this.clock, this.scroll});
   final _Effect decor;
   final _EffectArea area;
   final double radius;
-  final SlowClock? clock;
+  final Listenable? clock;
   final Listenable? scroll;
 
   @override
@@ -1673,7 +1700,9 @@ class _RenderEffectOver extends RenderBox {
   _EffectArea _area;
   set area(_EffectArea value) {
     if (value == _area) return;
+    if (attached) _area.removeOverlay();
     _area = value;
+    if (attached) _area._overlays++;
     markNeedsPaint();
   }
 
@@ -1684,8 +1713,8 @@ class _RenderEffectOver extends RenderBox {
     markNeedsPaint();
   }
 
-  SlowClock? _clock;
-  set clock(SlowClock? value) {
+  Listenable? _clock;
+  set clock(Listenable? value) {
     if (value == _clock) return;
     if (attached) _clock?.removeListener(markNeedsPaint);
     _clock = value;
@@ -1703,12 +1732,14 @@ class _RenderEffectOver extends RenderBox {
   @override
   void attach(PipelineOwner owner) {
     super.attach(owner);
+    _area._overlays++;
     _clock?.addListener(markNeedsPaint);
     _scroll?.addListener(markNeedsPaint);
   }
 
   @override
   void detach() {
+    _area.removeOverlay();
     _clock?.removeListener(markNeedsPaint);
     _scroll?.removeListener(markNeedsPaint);
     super.detach();
@@ -1739,7 +1770,7 @@ class _RenderEffectOver extends RenderBox {
     // Not smoothed, and a pixel past the banner's bottom: the banner's own half-drawn edge row showed as a line
     // across the scene.
     canvas.clipRect(Rect.fromLTWH(at.dx, at.dy, size.width, size.height + 1), doAntiAlias: false);
-    _area.setBanner(at & size);
+    _area.setBanner(at & size, _decor.$1);
     _area.draw(canvas, card.size, _decor, _radius, time);
     canvas.restore();
   }
@@ -1754,6 +1785,8 @@ enum _DragonKind { water, fire, lightning }
 /// Which part of an effect with a layer in front of the card ([CardDecor.front]) is drawn: what's behind the words,
 /// what passes over them, or both at once (the picker's stills).
 enum _Layer { behind, front, both }
+
+typedef _FlameRoot = ({double phase, double length, double variation, double width, Offset way, Offset outer});
 
 class _Frame extends CustomPainter {
   _Frame(
@@ -2197,17 +2230,24 @@ class _Frame extends CustomPainter {
     }
   }
 
+  static final _flakes = _snowSeeds();
+
+  static List<(double, double, double, int, double)> _snowSeeds() {
+    final random = Random(7);
+    return List.generate(90, (_) => (
+      random.nextDouble(), random.nextDouble(), random.nextDouble(), 1 + random.nextInt(2), 1 + random.nextDouble() * 1.8,
+    ));
+  }
+
   /// Flakes falling, each swaying a little; they come round again where they started, so the loop doesn't jump. Soft
   /// round dots moved smoothly on every tick (the original snow: the hand-drawn, stepped flakes looked laggy).
   void _snow(Canvas canvas, Size size) {
     final scale = (size.width / 360).clamp(.65, 1.4).toDouble();
-    final count = (size.width * size.height / 2600).clamp(14, 90).round();
-    final random = Random(7);
+    final count = (size.width * size.height / 2600).clamp(14, _flakes.length).round();
     final paint = Paint();
     for (var i = 0; i < count; i++) {
-      final x0 = random.nextDouble(), y0 = random.nextDouble(), phase = random.nextDouble();
-      final speed = 1 + random.nextInt(2); // times down the card per loop
-      final r = (1 + random.nextDouble() * 1.8) * scale;
+      final (x0, y0, phase, speed, radius) = _flakes[i];
+      final r = radius * scale;
       final y = ((y0 + time * speed) % 1) * (size.height + 10) - 5;
       final x = x0 * size.width + sin((time * speed + phase) * 2 * pi) * 6 * scale;
       paint.color = Colors.white.withValues(alpha: .35 + .35 * (r / (2.8 * scale)));
@@ -2347,6 +2387,12 @@ class _Frame extends CustomPainter {
     );
   }
 
+  // Every blob uses the same angles and upward stretch, even as its outline ripples.
+  static final _blazeRing = List.generate(23, (j) {
+    final a = j / 22 * 2 * pi, y = sin(a);
+    return (a, cos(a), y, y < 0 ? 1 + .9 * pow(-y, 3) : 1.0);
+  });
+
   /// A blazing anime fire: hard-edged, flat-coloured flames in layers (crimson and magenta outside, then orange,
   /// yellow and a white-hot core) that boil upwards like hand-drawn animation. Heaviest
   /// along the sides and bottom so the middle (the card's text) stays readable, with glowing out-of-focus dots and
@@ -2380,13 +2426,11 @@ class _Frame extends CustomPainter {
     // One flame shape: a lumpy blob, pulled up into a point, its outline rippling from frame to frame.
     Path blob(Offset c, double rx, double ry, double seed) {
       final path = Path();
-      const steps = 22;
-      for (var j = 0; j <= steps; j++) {
-        final a = j / steps * 2 * pi;
+      for (var j = 0; j < _blazeRing.length; j++) {
+        final (a, dx, dy, up) = _blazeRing[j];
         final ripple = 1 + .22 * sin(3 * a + seed * 7 + t * 2 * pi * 3) + .14 * sin(5 * a - seed * 11 + t * 2 * pi * 4);
-        final up = sin(a) < 0 ? 1 + .9 * pow(-sin(a), 3) : 1.0; // the top half drawn out into a tongue
-        final pt = c + Offset(cos(a) * rx * ripple, sin(a) * ry * ripple * up);
-        j == 0 ? path.moveTo(pt.dx, pt.dy) : path.lineTo(pt.dx, pt.dy);
+        final x = c.dx + dx * rx * ripple, y = c.dy + dy * ry * ripple * up;
+        j == 0 ? path.moveTo(x, y) : path.lineTo(x, y);
       }
       return path..close();
     }
@@ -2417,7 +2461,8 @@ class _Frame extends CustomPainter {
       canvas.drawCircle(c, w * 2.7, glow);
     }
     // Then each layer over all the flames, so the colours band like cel shading: outer, orange, yellow, white core.
-    for (final (layer, shrink, lift) in [(0, 1.0, 0.0), (1, .74, .1), (2, .5, .18), (3, .27, .24)]) {
+    final fill = Paint();
+    for (final (layer, shrink, lift) in const [(0, 1.0, 0.0), (1, .74, .1), (2, .5, .18), (3, .27, .24)]) {
       for (final (c, w, hgt, seed, h) in flames) {
         if (w < 1) continue;
         final color = switch (layer) {
@@ -2428,7 +2473,7 @@ class _Frame extends CustomPainter {
         };
         // The inner layers sit lower in the flame, where it's hottest, and fade out higher up.
         if (layer >= 2 && h > (layer == 2 ? .75 : .5)) continue;
-        canvas.drawPath(blob(c + Offset(0, hgt * lift), w * shrink, hgt * shrink, seed + layer), Paint()..color = color);
+        canvas.drawPath(blob(c + Offset(0, hgt * lift), w * shrink, hgt * shrink, seed + layer), fill..color = color);
       }
     }
     // Sparks: small hard bits flung up.
@@ -2445,6 +2490,12 @@ class _Frame extends CustomPainter {
       );
     }
   }
+
+  static const _dragonPoints = 70;
+  static final _taper = List.generate(_dragonPoints + 1, (i) {
+    final t = i / _dragonPoints;
+    return t < .06 ? .75 + t / .06 * .25 : pow(1 - (t - .06) / .94, .8).toDouble();
+  });
 
   /// A long eastern dragon of water, fire or lightning, winding round the card in a figure of eight: a glowing
   /// body that tapers to the tail with fins along its back, a head with horns, whiskers and bright eyes, and spray,
@@ -2465,23 +2516,24 @@ class _Frame extends CustomPainter {
           size.width * (.5 + .38 * sin(2 * pi * u)) + sin(2 * pi * u * 9) * 7 * scale,
           size.height * (.52 + .32 * sin(4 * pi * u + .6)) + cos(2 * pi * u * 9) * 7 * scale,
         );
-    const points = 70, length = .42; // how much of the path the body covers
+    const points = _dragonPoints, length = .42; // how much of the path the body covers
     final spine = [for (var i = 0; i <= points; i++) along(time - i / points * length)];
     final widest = 17 * scale;
-    double widthAt(double t) => widest * (t < .06 ? .75 + t / .06 * .25 : pow(1 - (t - .06) / .94, .8).toDouble()) + .6 * scale;
+    double widthAt(int i) => widest * _taper[i] + .6 * scale;
     final normals = <Offset>[];
     for (var i = 0; i <= points; i++) {
       final d = spine[min(i + 1, points)] - spine[max(i - 1, 0)];
-      final n = d.distance == 0 ? const Offset(0, 1) : Offset(d.dy, -d.dx) / d.distance;
+      final distance = d.distance;
+      final n = distance == 0 ? const Offset(0, 1) : Offset(d.dy, -d.dx) / distance;
       normals.add(n);
     }
     final body = Path()..moveTo(spine[0].dx + normals[0].dx * widthAt(0), spine[0].dy + normals[0].dy * widthAt(0));
     for (var i = 1; i <= points; i++) {
-      final w = widthAt(i / points);
+      final w = widthAt(i);
       body.lineTo(spine[i].dx + normals[i].dx * w, spine[i].dy + normals[i].dy * w);
     }
     for (var i = points; i >= 0; i--) {
-      final w = widthAt(i / points);
+      final w = widthAt(i);
       body.lineTo(spine[i].dx - normals[i].dx * w, spine[i].dy - normals[i].dy * w);
     }
     body.close();
@@ -2494,10 +2546,10 @@ class _Frame extends CustomPainter {
     );
     final fins = Path();
     for (var i = 6; i < points - 6; i += 5) {
-      final w = widthAt(i / points);
+      final w = widthAt(i);
       final back = spine[i] + normals[i] * w;
       final tip = spine[i + 2] + normals[i + 2] * (w + 7 * scale * (1 - i / points));
-      final next = spine[i + 4] + normals[i + 4] * widthAt((i + 4) / points);
+      final next = spine[i + 4] + normals[i + 4] * widthAt(i + 4);
       fins
         ..moveTo(back.dx, back.dy)
         ..lineTo(tip.dx, tip.dy)
@@ -2524,7 +2576,7 @@ class _Frame extends CustomPainter {
       ..strokeWidth = 1.1 * scale
       ..strokeCap = StrokeCap.round;
     for (var i = 4; i < points - 4; i += 3) {
-      final w = widthAt(i / points) * .55 * (i.isEven ? 1 : -1);
+      final w = widthAt(i) * .55 * (i.isEven ? 1 : -1);
       canvas.drawLine(spine[i] + normals[i] * w, spine[i + 2] + normals[i + 2] * w * .7, streak);
     }
     // The head in side view, drawn pointing along +x, turned to face the way it swims and kept upright (flipped
@@ -2544,7 +2596,7 @@ class _Frame extends CustomPainter {
       ..strokeCap = StrokeCap.round;
     // Legs: two pairs, each bent, with three claws.
     for (final i in [12, 34]) {
-      final w = widthAt(i / points);
+      final w = widthAt(i);
       final n = normals[i] * belly;
       final back = (spine[i + 1] - spine[i - 1]);
       final along1 = back.distance == 0 ? const Offset(1, 0) : back / back.distance; // towards the tail
@@ -2715,7 +2767,7 @@ class _Frame extends CustomPainter {
           final p = (time * 4 + phase) % 1;
           final idx = (at * points * .9).round();
           final side = random.nextBool() ? 1.0 : -1.0;
-          final from = spine[idx] + normals[idx] * side * (widthAt(idx / points) + p * 26 * scale);
+          final from = spine[idx] + normals[idx] * side * (widthAt(idx) + p * 26 * scale);
           final dir = normals[idx] * side;
           canvas.drawLine(
             from,
@@ -3156,6 +3208,17 @@ class _Frame extends CustomPainter {
     }
   }
 
+  // The ink outline uses the same sequence of 16 offsets for a given flame and colour band.
+  static final _flameJitters = <int, List<double>>{};
+  static List<double> _jitter(int seed) {
+    final cached = _flameJitters[seed];
+    if (cached != null) return cached;
+    final random = Random(seed);
+    final offsets = List.generate(16, (_) => (random.nextDouble() - .5) * 2.4);
+    if (_flameJitters.length < 96) _flameJitters[seed] = offsets;
+    return offsets;
+  }
+
   /// Flames licking up from the bottom, drawn like a cartoon: flat colours with an ink outline that "boils" (the
   /// lines wobble a little from frame to frame, like hand-drawn animation), and sparks rising.
   void _fire(Canvas canvas, Size size) {
@@ -3176,20 +3239,19 @@ class _Frame extends CustomPainter {
     final gap = 30 * scale;
     final tongues = (size.width / gap).ceil() + 1;
     final base = size.height * (size.height < 100 ? .29 : .15);
-    final flames = [
-      for (var i = 0; i < tongues; i++)
-        (
-          x: i * gap + (random.nextDouble() - .5) * gap * .5,
-          tall: .7 + random.nextDouble() * .6,
-          beat: 2 + random.nextInt(3),
-          phase: random.nextDouble(),
-          lean: random.nextBool() ? 1.0 : -1.0,
-        ),
-    ];
+    final flames = List.generate(tongues, (i) {
+      final x = i * gap + (random.nextDouble() - .5) * gap * .5;
+      final tall = .7 + random.nextDouble() * .6;
+      final beat = 2 + random.nextInt(3), phase = random.nextDouble();
+      final flicker = .78 + .22 * sin((t * beat + phase) * 2 * pi);
+      final sway = sin((t * (beat - 1) + phase * 2) * 2 * pi) * 4 * scale;
+      return (x: x, height: base * tall * flicker, sway: sway, lean: random.nextBool() ? 1.0 : -1.0);
+    });
     final bottom = size.height + 4 * scale;
     // One flame: a teardrop with wavy sides and a curled tip, its points nudged a little each frame.
-    Path tongue(double x, double h, double w, double sway, double lean, Random wobble) {
-      double j() => (wobble.nextDouble() - .5) * 2.4 * scale;
+    Path tongue(double x, double h, double w, double sway, double lean, List<double> wobble) {
+      var index = 0;
+      double j() => wobble[index++] * scale;
       final tip = Offset(x + sway + lean * w * .35 + j(), bottom - h + j());
       return Path()
         ..moveTo(x - w + j(), bottom)
@@ -3206,15 +3268,12 @@ class _Frame extends CustomPainter {
       ..strokeWidth = 2.2 * scale
       ..strokeJoin = StrokeJoin.round
       ..strokeCap = StrokeCap.round;
-    for (final (color, height, width) in [(red, 1.0, 1.0), (orange, .68, .66), (yellow, .38, .4)]) {
+    for (final (color, height, width) in const [(red, 1.0, 1.0), (orange, .68, .66), (yellow, .38, .4)]) {
       final fill = Paint()..color = color;
+      final w = gap * .62 * width, band = (height * 10).round();
       for (var i = 0; i < flames.length; i++) {
         final f = flames[i];
-        final flicker = .78 + .22 * sin((t * f.beat + f.phase) * 2 * pi);
-        final h = base * f.tall * flicker * height;
-        final w = gap * .62 * width;
-        final sway = sin((t * (f.beat - 1) + f.phase * 2) * 2 * pi) * 4 * scale;
-        final path = tongue(f.x, h, w, sway, f.lean, Random(i * 31 + (height * 10).round()));
+        final path = tongue(f.x, f.height * height, w, f.sway, f.lean, _jitter(i * 31 + band));
         canvas.drawPath(path, fill);
         canvas.drawPath(path, outline);
       }
@@ -3389,17 +3448,21 @@ class _Frame extends CustomPainter {
     Color(0xFF2EAE5A),
   ];
 
+  static ({List<int> symbols, bool won}) _slotOutcome(int seed) {
+    final random = Random(seed);
+    final jackpot = random.nextInt(4) == 0;
+    final symbols = [for (var i = 0; i < 3; i++) jackpot ? 0 : random.nextInt(_slotSymbols.length)];
+    return (symbols: symbols, won: symbols[0] == symbols[1] && symbols[1] == symbols[2]);
+  }
+
   /// A little slot machine in the top right corner: its three reels spin when the card opens and stop one by one.
   /// Now and then it's three sevens (or any three alike), and the machine glows.
   void _slots(Canvas canvas, Size size) {
     final scale = _scale(size);
     final rw = 16 * scale, rh = 22 * scale, gap = 3 * scale, pad = 4 * scale;
     final box = Rect.fromLTWH(size.width - (rw * 3 + gap * 2 + pad * 2) - 8 * scale, 8 * scale, rw * 3 + gap * 2 + pad * 2, rh + pad * 2);
-    final random = Random(seed);
-    final jackpot = random.nextInt(4) == 0;
-    final finals = [for (var i = 0; i < 3; i++) jackpot ? 0 : random.nextInt(_slotSymbols.length)];
-    final won = finals[0] == finals[1] && finals[1] == finals[2];
-    if (won && roll >= 1) {
+    final outcome = _slotOutcome(seed);
+    if (outcome.won && roll >= 1) {
       final pulse = .5 + .5 * sin(time * 6 * 2 * pi);
       canvas.drawRRect(
         RRect.fromRectAndRadius(box.inflate(3 * scale), Radius.circular(8 * scale)),
@@ -3441,7 +3504,7 @@ class _Frame extends CustomPainter {
       final e = Curves.easeOutBack.transform((roll / stop).clamp(0.0, 1.0));
       final at = 100 + (10 + i * 4) * (1 - e);
       for (var k = at.floor() - 1; k <= at.ceil() + 1; k++) {
-        final symbol = k == 100 ? finals[i] : (k * 5 + i * 3 + seed) % _slotSymbols.length;
+        final symbol = k == 100 ? outcome.symbols[i] : (k * 5 + i * 3 + seed) % _slotSymbols.length;
         final y = reel.center.dy + (k - at) * rh * .8;
         _glyph(canvas, _slotSymbols[symbol], _slotColors[symbol], 13 * scale, Offset(reel.center.dx, y));
       }
@@ -3811,6 +3874,28 @@ class _Frame extends CustomPainter {
     }
   }
 
+  // The flame roots, directions and variation are fixed for the lifetime of a sampled rim. Use the same bounded
+  // lifetime as _rims, including when a card is resized. Only flicker, length and sway change on each tick.
+  static final _darkRoots = Expando<List<_FlameRoot>>();
+  static final _blazeRoots = Expando<List<_FlameRoot>>();
+
+  List<_FlameRoot> _flameRoots(List<(Offset, Offset)> points, Size size, double scale, {required bool dark}) {
+    final roots = dark ? _darkRoots : _blazeRoots;
+    return roots[points] ??= List.generate(points.length, (i) {
+      final (p, inward) = points[i];
+      final random = Random(dark ? i * 31 + 7 : i * 17 + 3);
+      final low = p.dy / size.height;
+      return (
+        phase: random.nextDouble(),
+        length: ((dark ? 9 : 10) + 30 * low * low) * scale + 4,
+        variation: .7 + random.nextDouble() * (dark ? .6 : .5),
+        width: ((dark ? 7.0 : 7.5) + random.nextDouble() * 4) * scale + 1.5,
+        way: _flameWay(inward, dark ? .9 : .8),
+        outer: _flameWay(-inward, .5),
+      );
+    });
+  }
+
   /// The dark flame frame (goes with the Dark flames): a haze of the frame's colour glowing along the inside of the
   /// edge, a black ink border, tattered black flames licking in from it and up (tallest along the bottom), flickering
   /// and flakes of black ash.
@@ -3822,20 +3907,19 @@ class _Frame extends CustomPainter {
     final edge = RRect.fromRectAndRadius((Offset.zero & size).deflate(1.5), Radius.circular(radius));
     _rimGlow(canvas, edge, haze.withValues(alpha: .6), 14 * scale + 4);
     final points = _edgePoints(size, 0, 10 * scale + 3);
+    final roots = _flameRoots(points, size, scale, dark: true);
     final flames = Path();
     for (var i = 0; i < points.length; i++) {
-      final (p, inward) = points[i];
-      final r = Random(i * 31 + 7);
-      final phase = r.nextDouble();
-      final low = p.dy / size.height; // 0 at the top, 1 at the bottom
+      final p = points[i].$1;
+      final root = roots[i], phase = root.phase;
       final flicker = .65 + .35 * sin((t * 6 + phase) * 2 * pi) + sin(24 * pi * t + i) * .15;
-      final length = ((9 + 30 * low * low) * scale + 4) * flicker * (.7 + r.nextDouble() * .6);
-      final width = (7 + r.nextDouble() * 4) * scale + 1.5;
+      final length = root.length * flicker * root.variation;
+      final width = root.width;
       final sway = sin((t * 4 + phase) * 2 * pi);
       if (i % 3 == 0) {
-        _addFlame(flames, p, _flameWay(-inward, .5), (7 + 10 * flicker) * scale, width * .7, sway);
+        _addFlame(flames, p, root.outer, (7 + 10 * flicker) * scale, width * .7, sway);
       }
-      _addFlame(flames, p, _flameWay(inward, .9), length, width, sway);
+      _addFlame(flames, p, root.way, length, width, sway);
     }
     canvas.drawPath(
       flames,
@@ -3938,6 +4022,7 @@ class _Frame extends CustomPainter {
     final edge = RRect.fromRectAndRadius((Offset.zero & size).deflate(1.5), Radius.circular(radius));
     _rimGlow(canvas, edge, colors[1 % colors.length].withValues(alpha: .45), 14 * scale + 4);
     final points = _edgePoints(size, 0, 11 * scale + 3);
+    final roots = _flameRoots(points, size, scale, dark: false);
     // One path per colour band: each flame again, shorter and thinner, in the next colour.
     const bands = [1.0, .7, .45, .22];
     final layers = [for (final _ in bands) Path()];
@@ -3948,30 +4033,26 @@ class _Frame extends CustomPainter {
         stops: const [0, .22, .52, 1],
       ).createShader(Rect.fromCircle(center: Offset.zero, radius: 1));
     for (var i = 0; i < points.length; i++) {
-      final (p, inward) = points[i];
-      final r = Random(i * 17 + 3);
-      final phase = r.nextDouble();
-      final low = p.dy / size.height;
+      final p = points[i].$1;
+      final root = roots[i], phase = root.phase;
       final boil = .5 + .5 * sin(24 * pi * t + i);
-      final length = ((10 + 30 * low * low) * scale + 4) * (.75 + .25 * sin((t * 6 + phase) * 2 * pi) + boil * .3) *
-          (.7 + r.nextDouble() * .5);
-      final width = (7.5 + r.nextDouble() * 4) * scale + 1.5;
+      final length = root.length * (.75 + .25 * sin((t * 6 + phase) * 2 * pi) + boil * .3) * root.variation;
+      final width = root.width;
       final sway = sin((t * 3 + phase) * 2 * pi) * .8 + (boil - .5) * .4;
-      final way = _flameWay(inward, .8);
       // Fade the outer flames from a hot base into the halo at the tip.
       if (i.isEven) {
         final reach = (8 + 9 * boil + 4 * sway) * scale;
-        final outer = _flameWay(-inward, .5);
         canvas.save();
         canvas.translate(p.dx, p.dy);
         canvas.scale(reach);
         final flame = Path();
-        _addFlame(flame, Offset.zero, outer, 1, width * .7 / reach, sway);
+        _addFlame(flame, Offset.zero, root.outer, 1, width * .7 / reach, sway);
         canvas.drawPath(flame, outerPaint);
         canvas.restore();
       }
-      for (final (k, f) in bands.indexed) {
-        _addFlame(layers[k], p, way, length * f, width * (.35 + .65 * f), sway);
+      for (var k = 0; k < bands.length; k++) {
+        final f = bands[k];
+        _addFlame(layers[k], p, root.way, length * f, width * (.35 + .65 * f), sway);
       }
     }
     for (final (k, layer) in layers.indexed) {
@@ -4204,17 +4285,26 @@ class _Frame extends CustomPainter {
   }
 
   /// The Pixel frame: two rows of blocks along the card's edge, stepping round its corners, with lights running
-  /// round it like a marquee.
-  void _pixelFrame(Canvas canvas, Size size, List<Color> colors) {
-    final p = max(2.0, (4 * _scale(size)).roundToDouble()); // one pixel of the art
-    final paint = Paint()..isAntiAlias = false;
-    final rrect = RRect.fromRectAndRadius(Offset.zero & size, Radius.circular(radius));
-    bool inside(double x, double y) => rrect.contains(Offset(x + p / 2, y + p / 2));
-    final outer = colors.first, inner = colors[1 % colors.length], shine = colors.last;
-    final lights = [
-      for (var i = 0; i < 6; i++)
-        Color.lerp(outer, shine, max(0.0, 1 - ((i - turn * 24 + 3) % 6 - 3).abs()))!,
-    ];
+  /// round it like a marquee. Cache the blocks in draw order, including their light index. Only the six colours
+  /// change each tick. A negative index marks the fixed inner rim.
+  static final _pixelRims = <(Size, double), List<(Rect, int)>>{};
+
+  List<(Rect, int)> _pixelBlocks(Size size) {
+    final key = (size, radius);
+    final cached = _pixelRims[key];
+    if (cached != null) return cached;
+    final blocks = <(Rect, int)>[];
+    final p = max(2.0, (4 * _scale(size)).roundToDouble());
+    final bounds = Offset.zero & size;
+    final rrect = RRect.fromRectAndRadius(bounds, Radius.circular(radius));
+    bool inside(double x, double y) {
+      final center = Offset(x + p / 2, y + p / 2);
+      if (!bounds.contains(center)) return false;
+      // Only a corner needs the rounded-rectangle test, even on the first frame.
+      if (center.dx >= radius && center.dx < size.width - radius) return true;
+      if (center.dy >= radius && center.dy < size.height - radius) return true;
+      return rrect.contains(center);
+    }
     final band = radius + 3 * p;
     final cols = (size.width / p).ceil(), rows = (size.height / p).ceil();
     for (var gy = 0; gy < rows; gy++) {
@@ -4229,16 +4319,25 @@ class _Frame extends CustomPainter {
         if (!inside(x, y)) continue;
         bool edge(double step) =>
             !inside(x - step, y) || !inside(x + step, y) || !inside(x, y - step) || !inside(x, y + step);
-        if (edge(p)) {
-          // A light block every few, running round the border like marquee lights.
-          paint.color = lights[(gx + gy) % 6];
-        } else if (edge(2 * p)) {
-          paint.color = inner.withValues(alpha: .85);
-        } else {
-          continue;
-        }
-        canvas.drawRect(Rect.fromLTWH(x, y, p, p), paint);
+        final outer = edge(p);
+        if (outer || edge(2 * p)) blocks.add((Rect.fromLTWH(x, y, p, p), outer ? (gx + gy) % 6 : -1));
       }
+    }
+    if (_pixelRims.length >= 8) _pixelRims.remove(_pixelRims.keys.first);
+    return _pixelRims[key] = blocks;
+  }
+
+  void _pixelFrame(Canvas canvas, Size size, List<Color> colors) {
+    Paint block(Color color) => Paint()
+      ..isAntiAlias = false
+      ..color = color;
+    final inner = block(colors[1 % colors.length].withValues(alpha: .85));
+    final lights = [
+      for (var i = 0; i < 6; i++)
+        block(Color.lerp(colors.first, colors.last, max(0.0, 1 - ((i - turn * 24 + 3) % 6 - 3).abs()))!),
+    ];
+    for (final (rect, light) in _pixelBlocks(size)) {
+      canvas.drawRect(rect, light < 0 ? inner : lights[light]);
     }
   }
 

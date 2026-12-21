@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:destinova/api.dart';
 import 'package:destinova/audio_mode.dart';
+import 'package:destinova/device_heat.dart';
 import 'package:destinova/main.dart';
 import 'package:destinova/sounds.dart';
 import 'package:destinova/state.dart';
@@ -93,7 +94,7 @@ void main() {
     final prefs = await SharedPreferences.getInstance();
     final mic = AppState.savedMicProcessing(prefs, echoCancellation: true);
     expect(mic.noiseStrength, 2);
-    expect(mic.noiseEngine, isAndroid ? (canChooseNoiseEngine ? 0 : 1) : 2);
+    expect(mic.noiseEngine, isPhone ? 1 : 2);
     expect(mic.chain['level'], isTrue);
     expect(mic.chain['levelMax'], isIOS ? 15 : 12);
     expect(mic.chain['boost'], 1);
@@ -111,6 +112,70 @@ void main() {
     expect(mic.copyWith(noiseStrength: 0).chain['level'], isFalse);
     expect(mic.copyWith(autoGain: false).chain['level'], isFalse);
   }, variant: platforms);
+
+  testWidgets('phone heat changes only the running filter and respects settings edited while warm', (tester) async {
+    final previous = audioEngineReady;
+    addTearDown(() {
+      audioEngineReady = previous;
+      DeviceHeat.call.stop();
+      DeviceHeat.state.value = 0;
+    });
+    final engine = Completer<void>();
+    audioEngineReady = engine.future;
+    final voice = VoiceController();
+    voice.processing = voice.processing.copyWith(noiseEngine: 2);
+    final joining = voice.join(_RoomApi(), roomId: 'room', roomName: 'Room', groupId: 'group', gameAudio: false);
+    await tester.pump();
+    expect(DeviceHeat.call.active, isTrue);
+    final applied = calls.where((c) => c.method == 'set').map((c) => c.arguments['engine']);
+    calls.clear();
+    DeviceHeat.state.value = 1;
+    DeviceHeat.state.value = 2;
+    DeviceHeat.state.value = 3;
+    await tester.pump();
+    expect(applied, [1]);
+    expect(voice.processing.noiseEngine, 2);
+    expect(calls.where((c) => c.method == 'settle' || c.method == 'voice'), isEmpty);
+    await voice.setProcessing(voice.processing.copyWith(noiseEngine: 0));
+    await tester.pump();
+    expect(applied.last, 1);
+    calls.clear();
+    DeviceHeat.state.value = 0;
+    await tester.pump(const Duration(seconds: 59));
+    expect(applied, isEmpty);
+    DeviceHeat.state.value = 1;
+    DeviceHeat.state.value = 0;
+    await tester.pump(const Duration(minutes: 1));
+    expect(applied, [0]);
+    expect(voice.processing.noiseEngine, 0);
+
+    await voice.setProcessing(voice.processing.copyWith(noiseStrength: 0));
+    await tester.pump();
+    calls.clear();
+    DeviceHeat.state.value = 1;
+    DeviceHeat.state.value = 0;
+    await voice.leave();
+    engine.complete();
+    await tester.pump(const Duration(minutes: 2));
+    await joining;
+    expect(DeviceHeat.call.active, isFalse);
+    expect(applied, isEmpty);
+  }, variant: const TargetPlatformVariant({TargetPlatform.android, TargetPlatform.iOS}));
+
+  testWidgets('saved iPhone engines survive upgrades and temporary heat limits', (tester) async {
+    final prefs = await SharedPreferences.getInstance();
+    addTearDown(() => DeviceHeat.state.value = 0);
+    for (final chosen in [0, 1, 2]) {
+      await prefs.setInt('noiseEngine', chosen);
+      DeviceHeat.state.value = 1;
+      final saved = AppState.savedMicProcessing(prefs, echoCancellation: true);
+      expect(saved.noiseEngine, chosen);
+      expect(DeviceHeat.micEngine(saved.noiseEngine), 1);
+      DeviceHeat.state.value = 0;
+      expect(DeviceHeat.micEngine(saved.noiseEngine), chosen);
+      expect(prefs.getInt('noiseEngine'), chosen);
+    }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   testWidgets('native mute silences the mic before queued track changes and keeps it silent', (tester) async {
     final voice = VoiceController();

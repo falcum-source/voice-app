@@ -69,14 +69,7 @@ class _C1 {
     final b = banner;
     if (b == null) return draw();
     canvas.save();
-    // Everything but the banner.
-    canvas.clipPath(
-      Path()
-        ..fillType = PathFillType.evenOdd
-        ..addRect((Offset.zero & size).inflate(1))
-        ..addRect(b),
-      doAntiAlias: false,
-    );
+    canvas.clipRect(b, clipOp: ClipOp.difference, doAntiAlias: false);
     draw();
     canvas.restore();
   }
@@ -231,25 +224,25 @@ class _C1 {
   }
 
   /// A petal or a leaf from [base], [length] long towards [angle], [width] wide, notched at its tip if [notch].
-  static Path petalPath(Offset base, double angle, double length, double width, {bool notch = false}) {
-    final d = Offset.fromDirection(angle), side = Offset(-d.dy, d.dx);
-    final tip = base + d * length;
-    Offset p(double along, double out) => base + d * (length * along) + side * (width * out);
-    final path = Path()..moveTo(base.dx, base.dy);
-    final a = p(.35, -.62), b = p(.85, -.55), c = p(.85, .55), e = p(.35, .62);
+  static Path petalPath(Offset base, double angle, double length, double width, {bool notch = false}) =>
+      addPetal(Path(), base, Offset.fromDirection(angle), length, width, notch: notch);
+
+  // Dense blossoms share a path and direction across petals of different sizes. Write the control points
+  // straight to the destination so we don't allocate and copy a path for every petal.
+  static Path addPetal(Path path, Offset base, Offset d, double length, double width, {bool notch = false}) {
+    double x(double along, double out) => base.dx + d.dx * (length * along) - d.dy * (width * out);
+    double y(double along, double out) => base.dy + d.dy * (length * along) + d.dx * (width * out);
+    path.moveTo(base.dx, base.dy);
+    final tip = notch ? -.2 : 0.0;
+    path.cubicTo(x(.35, -.62), y(.35, -.62), x(.85, -.55), y(.85, -.55), x(1, tip), y(1, tip));
     if (notch) {
-      final l = p(1, -.2), r = p(1, .2), n = p(.86, 0);
       path
-        ..cubicTo(a.dx, a.dy, b.dx, b.dy, l.dx, l.dy)
-        ..lineTo(n.dx, n.dy)
-        ..lineTo(r.dx, r.dy)
-        ..cubicTo(c.dx, c.dy, e.dx, e.dy, base.dx, base.dy);
-    } else {
-      path
-        ..cubicTo(a.dx, a.dy, b.dx, b.dy, tip.dx, tip.dy)
-        ..cubicTo(c.dx, c.dy, e.dx, e.dy, base.dx, base.dy);
+        ..lineTo(x(.86, 0), y(.86, 0))
+        ..lineTo(x(1, .2), y(1, .2));
     }
-    return path..close();
+    return path
+      ..cubicTo(x(.85, .55), y(.85, .55), x(.35, .62), y(.35, .62), base.dx, base.dy)
+      ..close();
   }
 
   /// A crescent (a moon, a blade's sweep): the disc of [r] round [c] less one of [r] × [bite], moved towards [angle].

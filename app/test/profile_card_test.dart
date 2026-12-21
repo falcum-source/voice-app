@@ -9,7 +9,7 @@ import 'package:destinova/ui/home_screen.dart';
 import 'package:destinova/ui/profile_card.dart';
 import 'package:destinova/ui/theme.dart';
 import 'package:destinova/ui/stories.dart';
-import 'package:destinova/ui/window_active.dart' show windowShown;
+import 'package:destinova/ui/window_active.dart' show WhileActive, windowShown;
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -118,6 +118,68 @@ void main() {
     }
     SharedPreferences.setMockInitialValues({});
   }
+
+  testWidgets('Android profile sheet moves before its decorations and pauses pictures behind it', (tester) async {
+    mockDevices(tester);
+    tester.view.physicalSize = const Size(400, 840);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final oldPanel = panelColor;
+    panelColor = const Color(0x80111216);
+    addTearDown(() => panelColor = oldPanel);
+    final api = _Api();
+    final state = AppState(await SharedPreferences.getInstance(), api)..user = User('me', 'me#0001');
+    addTearDown(state.dispose);
+    await tester.pumpWidget(AppScope(
+      state: state,
+      child: MaterialApp(
+        theme: buildTheme(),
+        home: const Scaffold(body: WhileActive(child: Text('open'))),
+      ),
+    ));
+    final home = tester.element(find.text('open'));
+    final panel = find.byType(StyledCard);
+    bool playing(BuildContext context) => TickerMode.valuesOf(context).enabled;
+    expect(playing(home), isTrue);
+    unawaited(showProfile(home, state, friend));
+    await tester.pump();
+    api.requests.single.complete(Profile(
+      look: const ProfileLook(bio: 'Ready', cardStyle: 'mix_plain_neon_fire'),
+      user: friend,
+      joinedAt: DateTime(2023),
+      mutualServers: [],
+      mutualFriends: [],
+      friend: 'friends',
+      blocked: false,
+    ));
+    await tester.pump(const Duration(milliseconds: 60));
+    final card = tester.element(panel);
+    expect(tester.widget<StyledCard>(panel).style.decor, CardDecor.fire);
+    expect(playing(card), isFalse);
+    expect(playing(home), isFalse);
+    expect(find.byType(BackdropFilter), findsNothing);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(tester.element(panel), same(card));
+    expect(playing(card), isTrue);
+    // A short pull springs back and resumes the same card.
+    final pull = await tester.startGesture(tester.getCenter(panel));
+    await pull.moveBy(const Offset(0, 30));
+    await pull.moveBy(const Offset(0, 35));
+    await tester.pump();
+    expect(playing(card), isFalse);
+    await pull.up();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(playing(card), isTrue);
+    await tester.tapAt(const Offset(20, 20));
+    await tester.pump(const Duration(milliseconds: 60));
+    expect(playing(card), isFalse);
+    await tester.pumpAndSettle();
+    expect(panel, findsNothing);
+    expect(playing(home), isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 1));
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   testWidgets('typing on a Windows profile keeps the first letter when the message field gains focus', (tester) async {
     mockDevices(tester);

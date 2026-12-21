@@ -255,9 +255,9 @@ test('what was bought stays owned: a style taken off sale, made seasonal or hidd
   await call('PUT', '/api/admin/cards/styles/neon', boss.token, { status: 'off' });
   let shop = (await call('GET', '/api/shop', boss.token)).body;
   assert.equal(shop.styles.find(s => s.id === 'gold').usable, true);
-  // Not for sale: members don't get it either.
+  // Streamer grants no card styles, even paid ones currently on sale.
   assert.deepEqual(shop.styles.find(s => s.id === 'neon'), { id: 'neon', state: 'not-for-sale', usable: false });
-  assert.equal(shop.styles.find(s => s.id === 'holo').usable, true);
+  assert.equal(shop.styles.find(s => s.id === 'holo').usable, false);
   await call('PUT', '/api/admin/cards/styles/gold', boss.token, { status: 'seasonal', until: clock + 864e5 });
   shop = (await call('GET', '/api/shop', boss.token)).body;
   assert.equal(shop.styles.find(s => s.id === 'gold').usable, true);

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:destinova/api.dart';
 import 'package:destinova/e2ee.dart';
 import 'package:destinova/main.dart' show AppScope;
@@ -43,6 +44,22 @@ class _Keys extends E2ee {
   Future<void> start({String? password}) async {}
 }
 
+class _Networks extends Fake implements Connectivity {
+  final events = StreamController<List<ConnectivityResult>>.broadcast();
+  ConnectivityResult current = ConnectivityResult.mobile;
+
+  @override
+  Stream<List<ConnectivityResult>> get onConnectivityChanged => events.stream;
+
+  @override
+  Future<List<ConnectivityResult>> checkConnectivity() async => [current];
+
+  void switchTo(ConnectivityResult result) {
+    current = result;
+    events.add([result]);
+  }
+}
+
 class _Api extends Api {
   _Api() : super('https://example.com', token: 'first');
   final _keys = _Keys();
@@ -64,6 +81,13 @@ class _Api extends Api {
   int? failure;
   int attempts = 0;
   int calls = 0;
+  int changes = 0;
+  @override
+  void networkChanged() {
+    changes++;
+    super.networkChanged();
+  }
+
   int dmLoads = 0;
   final storyFeed = <Story>[];
   final pendingView = Completer<void>();
@@ -98,6 +122,7 @@ class _Api extends Api {
   @override
   Future<(User, bool)> meAndAdmin() async {
     attempts++;
+    if (failure == 511) throw ApiException.unexpectedResponse();
     if (failure != null) throw ApiException(failure!, 'Offline');
     return (User('me', 'me#0001'), false);
   }
@@ -173,7 +198,7 @@ class _Api extends Api {
   Future<void> signOut() async {}
 }
 
-Future<(AppState, _Api)> _open(WidgetTester tester) async {
+Future<(AppState, _Api)> _open(WidgetTester tester, {Connectivity? connectivity}) async {
   for (final name in ['FlutterWebRTC.Method', 'FlutterWebRTC.Event', 'destinova/audioRoutes', 'destinova/desktop']) {
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
       MethodChannel(name),
@@ -183,7 +208,7 @@ Future<(AppState, _Api)> _open(WidgetTester tester) async {
   FlutterSecureStorage.setMockInitialValues({});
   SharedPreferences.setMockInitialValues({'alerts.notifications': false});
   final api = _Api();
-  final state = AppState(await SharedPreferences.getInstance(), api)..user = User('me', 'me#0001');
+  final state = AppState(await SharedPreferences.getInstance(), api, connectivity: connectivity)..user = User('me', 'me#0001');
   await tester.pump(const Duration(seconds: 1)); // Initial audio device check.
   return (state, api);
 }
@@ -248,6 +273,51 @@ void main() {
     expect(shown, ['other']);
     state.dispose();
   });
+
+  testWidgets('a phone changes networks without losing its session or waiting on the old chat socket', (tester) async {
+    final routes = _Networks();
+    final (state, api) = await _open(tester, connectivity: routes);
+    addTearDown(() => windowActive.value = true);
+    await state.prefs.setString('lastView', 'friends');
+    api.failure = 511;
+    await state.resumeSession();
+    expect(state.connectionHint, contains('Wi-Fi'));
+    routes.switchTo(ConnectivityResult.mobile);
+    routes.switchTo(ConnectivityResult.none);
+    await tester.pump();
+    expect(api.attempts, 1, reason: 'skip the initial report and wait for an available network');
+    api.failure = null;
+    api.connected = true;
+    routes.switchTo(ConnectivityResult.wifi);
+    await tester.pump();
+    expect(api.attempts, 2);
+    expect(state.reconnecting, isFalse);
+    expect(state.connectionHint, isNull);
+    expect(api.calls, 1);
+    state.openDmChat(state.dms.single);
+    await tester.pump();
+    expect(api.pageLoads, 1);
+    routes.switchTo(ConnectivityResult.mobile);
+    await tester.pump();
+    expect(api.calls, 2);
+    expect(api.pageLoads, 2);
+    expect(api.changes, 3);
+    windowActive.value = false;
+    routes.current = ConnectivityResult.wifi; // no event while backgrounded
+    await tester.pump();
+    expect(api.changes, 3);
+    windowActive.value = true;
+    await tester.pump();
+    routes.switchTo(ConnectivityResult.wifi); // a late duplicate
+    await tester.pump();
+    expect(api.changes, 4);
+    expect(api.pageLoads, 3);
+    expect(api.token, 'first');
+    await state.signOut();
+    state.dispose();
+    expect(routes.events.hasListener, isFalse);
+    await routes.events.close();
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
 
   testWidgets('a phone refreshes the open chat immediately on each return to the foreground', (tester) async {
     final (state, api) = await _open(tester);

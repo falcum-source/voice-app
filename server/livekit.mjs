@@ -63,8 +63,11 @@ export function liveKit(config) {
       method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' }, body: JSON.stringify(body),
       signal: AbortSignal.timeout(5000),
     });
-    if (response.status === 404) return null; // room not running
-    if (!response.ok) throw new Error(`LiveKit ${method} answered ${response.status}`);
+    if (!response.ok) {
+      await response.body?.cancel();
+      if (response.status === 404) return null; // room not running
+      throw new Error(`LiveKit ${method} answered ${response.status}`);
+    }
     return response.json();
   }
 
@@ -90,36 +93,59 @@ export function liveKit(config) {
       return await listPeople(room);
     } catch { return []; }
   }
-  // Finds out who's in each of [rooms] that isn't known freshly. A room forgotten while it was being asked about is
-  // asked about again: the answer under way may be from before whatever made it forgotten.
+  // One room needs only ListParticipants. For a list, share discovery across
+  // all readers, then give only the running rooms individual promises. A reader
+  // interested in just one room never waits for a different participant list.
+  function askRooms(rooms) {
+    const batch = { people: new Map(), failed: new Set() };
+    for (const room of rooms) asks.set(room, batch);
+    function save(room, found) {
+      if (asks.get(room) !== batch) return; // forgotten while listing people
+      occupantCache.delete(room); // put the newest answers last for eviction
+      occupantCache.set(room, { at: Date.now(), ids: found.map(p => p.identity),
+        people: found.length ? new Map(found.map(p => [p.identity, p])) : null });
+      asks.delete(room);
+    }
+    function failed(room) {
+      if (asks.get(room) !== batch) return;
+      asks.delete(room);
+      batch.failed.add(room);
+    }
+    function read(room) {
+      batch.people.set(room, listPeople(room).then(found => save(room, found)).catch(() => failed(room)));
+    }
+    if (rooms.length === 1) return read(rooms[0]);
+    batch.listed = call('ListRooms', { names: rooms }, { roomList: true }).then(list => {
+      const busy = new Set((list?.rooms ?? []).map(r => r.name));
+      for (const room of rooms) {
+        if (asks.get(room) !== batch) continue; // forgotten during discovery
+        if (busy.has(room)) read(room);
+        else save(room, []);
+      }
+    }).catch(() => {
+      for (const room of rooms) failed(room);
+    });
+  }
+  // Retry invalidated reads. A failed room stays unknown until the next request.
   async function refresh(rooms) {
     for (let round = 0; round < 3; round++) {
       const fresh = Date.now() - keepMs();
       const needed = rooms.filter(room => !(occupantCache.get(room)?.at > fresh));
       if (!needed.length) return;
       const unasked = needed.filter(room => !asks.has(room));
-      if (unasked.length) {
-        const ask = (async () => {
-          try {
-            const listed = await call('ListRooms', { names: unasked }, { roomList: true });
-            const busy = new Set((listed?.rooms ?? []).map(r => r.name));
-            const results = await Promise.allSettled(unasked.map(async room => {
-              const found = busy.has(room) ? await listPeople(room) : [];
-              if (asks.get(room) !== ask) return; // forgotten meanwhile
-              occupantCache.set(room, { at: Date.now(), ids: found.map(p => p.identity), people: new Map(found.map(p => [p.identity, p])) });
-            }));
-            return results.every(result => result.status === 'fulfilled');
-          } catch {
-            // LiveKit didn't answer: show the rooms as empty rather than not at all.
-            return false;
-          } finally {
-            for (const room of unasked) if (asks.get(room) === ask) asks.delete(room);
-          }
-        })();
-        for (const room of unasked) asks.set(room, ask);
+      if (unasked.length) askRooms(unasked);
+      const batches = needed.map(room => asks.get(room));
+      const active = new Set(batches);
+      await Promise.all([...active].map(batch => batch.listed));
+      const pending = [];
+      for (let i = 0; i < needed.length; i++) {
+        const people = batches[i].people.get(needed[i]);
+        if (people) pending.push(people);
       }
-      const answered = await Promise.all([...new Set(needed.map(room => asks.get(room)).filter(Boolean))]);
-      if (answered.includes(false)) return;
+      await Promise.all(pending);
+      for (const batch of active) {
+        if (batch.failed.size) rooms = rooms.filter(room => !batch.failed.has(room));
+      }
     }
   }
   return {
@@ -167,7 +193,8 @@ export function liveKit(config) {
     // Whether LiveKit tells us of changes itself (it has, in the last ten minutes).
     get pushing() { return pushing(); },
     // Who is in each of these rooms: a map from room to identities (our user ids). One request finds which rooms are
-    // running (most aren't), and only those are asked who's in them. Answers are reused for two seconds, since
+    // running (most aren't), and only those are asked who's in them. A single room is asked directly.
+    // Answers are reused for two seconds, since
     // everyone with the group open asks every few seconds; for fifteen once LiveKit tells us of changes itself (the
     // room is then forgotten the moment anything happens in it).
     // Every running room is asked, whatever its num_participants says: a self-hosted LiveKit can list a room with
@@ -176,17 +203,25 @@ export function liveKit(config) {
     // its answer still comes into the cache for the next ask. Lists that only show who's in voice (the DM list, the
     // server list) use it: a new message's notification waits for those lists, and a slow LiveKit held it back.
     async occupants(rooms, { wait = Infinity } = {}) {
-      const out = new Map(rooms.map(room => [room, []]));
-      if (!ready || !rooms.length) return out;
-      const asking = refresh(rooms);
-      if (wait === Infinity) await asking;
-      else {
-        let timer;
-        await Promise.race([asking, new Promise(resolve => { timer = setTimeout(resolve, wait); })]);
-        clearTimeout(timer);
+      const fresh = Date.now() - keepMs();
+      if (ready && rooms.some(room => !(occupantCache.get(room)?.at > fresh))) {
+        const asking = refresh([...new Set(rooms)]);
+        if (wait === Infinity) await asking;
+        else {
+          let timer;
+          try {
+            await Promise.race([asking, new Promise(resolve => { timer = setTimeout(resolve, wait); })]);
+          } finally {
+            clearTimeout(timer);
+          }
+        }
       }
+      const out = new Map();
       for (const room of rooms) out.set(room, occupantCache.get(room)?.ids ?? []);
-      if (occupantCache.size > 5000) occupantCache.clear();
+      if (occupantCache.size > 5000) {
+        const oldest = occupantCache.keys();
+        while (occupantCache.size > 5000) occupantCache.delete(oldest.next().value);
+      }
       return out;
     },
     // How many people are in voice right now, and in how many rooms and calls (null when LiveKit doesn't answer).

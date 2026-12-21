@@ -28,11 +28,12 @@ bool get isPhone => isAndroid || isIOS;
 bool get appMicrophone => isPhone || (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows);
 bool get canChooseNoiseEngine => appMicrophone && (!isAndroid || androidNoiseModels);
 
-/// Standard on iOS and Windows. Android uses the smaller model to save power,
-/// or the built-in Speed filter on phones without DeepFilterNet.
+/// Speed on phones keeps RNNoise, the speech detector and startup guard
+/// without running a second neural network on every 10 ms block.
+/// Explicit engine choices are restored separately by savedMicProcessing.
 const standardNoiseEngine = 2;
 int get recommendedNoiseEngine {
-  if (isAndroid) return androidNoiseModels ? 0 : 1;
+  if (isPhone) return 1;
   return appMicrophone ? standardNoiseEngine : 0;
 }
 

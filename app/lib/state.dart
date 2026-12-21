@@ -4,6 +4,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart' show WidgetsBinding;
 import 'package:livekit_client/livekit_client.dart' show MediaDevice;
@@ -61,10 +62,17 @@ void _soon(String key, void Function() save) {
 }
 
 class AppState extends ChangeNotifier {
-  AppState(this._prefs, this.api) {
+  AppState(this._prefs, this.api, {this._connectivity}) {
     // Phones in the background: polls slow down (see [_phoneAway]); coming back, everything catches up at once.
     LiveWatch.away = () => _phoneAway;
     windowActive.addListener(_backInFront);
+    // Both phone platforms report the current connection first. Later changes can happen with the app
+    // still open. Keep the normal retries too, since having Wi-Fi doesn't guarantee internet access.
+    _networks = _connectivity?.onConnectivityChanged.listen((routes) {
+      if (!_networkChanged(routes) || routes.contains(ConnectivityResult.none) || _phoneAway) return;
+      if (reconnecting) return retryConnection();
+      if (signedIn && !starting) _refreshAfterResume();
+    }, onError: (Object _) {});
     Features.keys.addListener(_thankBetaTester);
     api.onServerUpdating = serverUpdate.started;
     api.onSignedOut = () {
@@ -325,7 +333,8 @@ class AppState extends ChangeNotifier {
     final server = kIsWeb ? Uri.base.origin : (prefs.getString('server') ?? builtInServer);
     final migrated = await DeviceSecrets.migrate(prefs);
     final token = migrated ? await DeviceSecrets.read('token') : null;
-    final state = AppState(prefs, Api(server, token: token, device: _deviceId(prefs), prefs: prefs));
+    final state = AppState(prefs, Api(server, token: token, device: _deviceId(prefs), prefs: prefs),
+        connectivity: !kIsWeb && onPhone ? Connectivity() : null);
     if (!migrated) {
       state.signInNote = 'Could not move your old sign-in or key to protected storage. Unlock your device and restart '
           'to retry. Signing in again removes the old local copies.';
@@ -441,6 +450,8 @@ class AppState extends ChangeNotifier {
   bool _resuming = false;
 
   bool get reconnecting => _sessionRetry != null || _groupRetry != null;
+  String? _connectionHint;
+  String? get connectionHint => reconnecting ? _connectionHint : null;
 
   void retryConnection() {
     if (_sessionRetry != null) {
@@ -450,10 +461,11 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  Duration _retryDelay() {
+  Timer _retryTimer(Object error) {
+    _connectionHint = error is ApiException && error.connectionFailed ? error.message : null;
     final seconds = _retrySeconds;
     _retrySeconds = min(30, seconds * 2);
-    return Duration(seconds: seconds);
+    return Timer(Duration(seconds: seconds), retryConnection);
   }
 
   /// Opening the app signed in: checks the sign-in and loads everything.
@@ -499,7 +511,7 @@ class AppState extends ChangeNotifier {
       unawaited(dmsLoaded.then((_) {
         if (session == api.token) push.ready();
       }));
-      await _restoreView(dmsLoaded).catchError((Object _) => _retryGroups(session));
+      await _restoreView(dmsLoaded).catchError((Object error) => _retryGroups(session, error));
     } catch (error) {
       if (session != api.token) return;
       if (error is ApiException && error.status == 401) {
@@ -509,7 +521,7 @@ class AppState extends ChangeNotifier {
       }
       // Offline at startup. Keep the saved account and retry the entire
       // setup, including calls, messages and the device's encryption key.
-      _sessionRetry = Timer(_retryDelay(), retryConnection);
+      _sessionRetry = _retryTimer(error);
     } finally {
       _resuming = false;
       if (session == api.token) {
@@ -602,6 +614,21 @@ class AppState extends ChangeNotifier {
   /// Destinova's admins for now, and then nothing is held back (every style, 1440p).
   ShopInfo? shop;
 
+  // Subscribers can request links even if the shop closes. The server rechecks at submission and approval.
+  DateTime? _supporterUntil;
+  Timer? _supporterRefresh;
+  bool get hasSupporter => _supporterUntil?.isAfter(DateTime.now()) == true;
+
+  void _updateSupporter(DateTime? until) {
+    _supporterUntil = until;
+    _supporterRefresh?.cancel();
+    if (until == null || !hasSupporter) return;
+    // Browser timers cannot handle a whole month in one go.
+    final remaining = until.difference(DateTime.now());
+    const limit = Duration(days: 20);
+    _supporterRefresh = Timer(remaining > limit ? limit : remaining + const Duration(seconds: 1), loadShop);
+  }
+
   /// A member (bought or given by an admin): no "Powered by Destinova" on what they stream and record (stream_out.dart).
   bool noWatermark = false;
 
@@ -613,7 +640,7 @@ class AppState extends ChangeNotifier {
     final session = api.token;
     try {
       final json = await api.shopJson();
-      if (session != api.token) return;
+      if (session != api.token || _disposed) return;
       _takeShop(json);
     } catch (_) {
       return;
@@ -636,6 +663,8 @@ class AppState extends ChangeNotifier {
   /// Puts in GET /api/shop's answer (or one like it).
   void _takeShop(Map<String, dynamic> json) {
     shop = ShopInfo.maybe(json);
+    final until = json['supporterUntil'];
+    _updateSupporter(until is num ? DateTime.fromMillisecondsSinceEpoch(until.toInt()) : null);
     noWatermark = json['noWatermark'] == true;
     CardAccess.take(json['cards']);
     BetaClaims.take(json['beta']);
@@ -678,6 +707,7 @@ class AppState extends ChangeNotifier {
   /// Puts in what the shop says now (after a claim, a purchase...).
   void setShop(ShopInfo? info) {
     shop = info;
+    _updateSupporter(info?.supporterUntil);
     if (info != null) noWatermark = info.noWatermark;
     notifyListeners();
   }
@@ -1019,6 +1049,30 @@ class AppState extends ChangeNotifier {
   bool showFriends = false;
   bool gameAudio = true;
 
+  // Critical Ops command preferences are local to this account and device.
+  String? _copsOwner;
+  Set<String> _copsOptions = const {};
+  bool copsEnabled(String key) {
+    final id = user?.id;
+    if (id == null) return false;
+    if (_copsOwner != id) {
+      _copsOwner = id;
+      _copsOptions = {...?_prefs.getStringList('criticalOps.$id')};
+    }
+    return _copsOptions.contains(key);
+  }
+
+  void setCopsEnabled(String key, bool on) {
+    if (user == null || copsEnabled(key) == on) return;
+    if (on) {
+      _copsOptions.add(key);
+    } else {
+      _copsOptions.remove(key);
+    }
+    unawaited(_prefs.setStringList('criticalOps.$_copsOwner', _copsOptions.toList()));
+    notifyListeners();
+  }
+
   /// Asks "Join …?" before joining a voice room. Turned off by "Don't ask again" there, or in Voice & audio settings.
   bool askBeforeJoining = true;
 
@@ -1187,7 +1241,7 @@ class AppState extends ChangeNotifier {
     // Each list loads on its own: one that fails (a slow or dropped connection right after signing in) mustn't
     // leave the others empty, and the servers are tried again until they come.
     await Future.wait([
-      refreshGroups(openFirst: true).catchError((Object _) => _retryGroups(token)),
+      refreshGroups(openFirst: true).catchError((Object error) => _retryGroups(token, error)),
       loadBlocked().catchError((Object _) {}),
       loadFriends().catchError((Object _) {}),
       loadRecentEmojis().catchError((Object _) {}),
@@ -1211,9 +1265,9 @@ class AppState extends ChangeNotifier {
   }
 
   /// Your servers didn't load: tries again every few seconds until they do (or you sign out).
-  void _retryGroups(String session) {
+  void _retryGroups(String session, Object error) {
     if (session != api.token || _groupRetry != null) return;
-    _groupRetry = Timer(_retryDelay(), retryConnection);
+    _groupRetry = _retryTimer(error);
     notifyListeners();
   }
 
@@ -1225,8 +1279,8 @@ class AppState extends ChangeNotifier {
     notifyListeners();
     try {
       await refreshGroups(openFirst: true);
-    } catch (_) {
-      _retryGroups(session);
+    } catch (error) {
+      _retryGroups(session, error);
     }
   }
 
@@ -1293,8 +1347,35 @@ class AppState extends ChangeNotifier {
     });
   }
 
+  final Connectivity? _connectivity;
+  StreamSubscription<List<ConnectivityResult>>? _networks;
+  List<ConnectivityResult>? _routes;
+
+  bool _networkChanged(List<ConnectivityResult> routes) {
+    final before = _routes;
+    _routes = routes;
+    if (before == null || listEquals(before, routes)) return false;
+    api.networkChanged();
+    return true;
+  }
+
+  // iOS can skip network events in the background. Recheck without delaying the foreground refresh.
+  Future<void> _checkNetwork(Connectivity connectivity) async {
+    final before = _routes;
+    try {
+      final routes = await connectivity.checkConnectivity();
+      if (!_disposed && identical(before, _routes)) _networkChanged(routes);
+    } catch (_) {
+      // The app can still use the network without a connectivity report.
+    }
+  }
+
   void _backInFront() {
     if (!kIsWeb && onPhone && windowActive.value) unawaited(_pendingLogout.retry());
+    if (windowActive.value && onPhone) {
+      api.refreshConnection();
+      if (_connectivity case final connectivity?) unawaited(_checkNetwork(connectivity));
+    }
     if (windowActive.value && reconnecting) return retryConnection();
     if (!onPhone || !signedIn) return;
     _syncListPoll();
@@ -1302,11 +1383,13 @@ class AppState extends ChangeNotifier {
       if (_dmPoll != null) _scheduleDms();
       return;
     }
-    // The old wait might be stuck on a socket from before backgrounding.
-    api.refreshConnection();
-    final open = chat;
-    if (open != null && open.active) live.retry('channel:${open.channelId}');
     unawaited(_syncPhoneNotifications(api.token!));
+    _refreshAfterResume();
+  }
+
+  void _refreshAfterResume() {
+    // A previous wait can be stuck on the old network even when no chat is open.
+    live.reconnect();
     if (_friendsOnScreen > 0) unawaited(loadFriends(poll: true).catchError((Object _) {}));
     unawaited(loadDms(poll: true).catchError((Object _) {}));
     if (_pollGroups) unawaited(refreshGroups(poll: true).catchError((Object _) {}));
@@ -1330,11 +1413,13 @@ class AppState extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _supporterRefresh?.cancel();
     activityWatch.dispose();
     _storyExpiry?.cancel();
     _screenAdminRequest++;
     _stopPolls();
     windowActive.removeListener(_backInFront);
+    unawaited(_networks?.cancel());
     Features.keys.removeListener(_thankBetaTester);
     MemoryTrim.trimRequests.removeListener(_trimInactive);
     live.stop();
@@ -1518,6 +1603,7 @@ class AppState extends ChangeNotifier {
     _cardsSent = null;
     voice.setScreenAdmin(admin);
     shop = null;
+    _updateSupporter(null);
     noWatermark = false;
     _stopPolls();
     dms = [];

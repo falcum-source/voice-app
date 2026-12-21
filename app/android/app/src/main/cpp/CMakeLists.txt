@@ -14,7 +14,9 @@ add_library(destinova_mic SHARED mic_cleanup_jni.cpp screen_sound_jni.cpp "${NAT
 target_include_directories(destinova_mic PRIVATE "${NATIVE}")
 # RNNoise is someone else's code: no warnings. Everything optimised, also in debug builds (it runs on every 10 ms of
 # sound).
-set_source_files_properties("${NATIVE}/rnnoise2_all.c" PROPERTIES COMPILE_OPTIONS "-w")
+# Use RNNoise's compact int8 matrices instead of loading their debug float
+# copies on every frame, as on iOS. Float-only layers are unaffected.
+set_source_files_properties("${NATIVE}/rnnoise2_all.c" PROPERTIES COMPILE_OPTIONS "-w" COMPILE_DEFINITIONS DISABLE_DEBUG_FLOAT)
 target_compile_options(destinova_mic PRIVATE -O2)
 
 set(DFN_LIB "${NATIVE}/dfn/out/android/${ANDROID_ABI}/libdestinova_dfn.a")

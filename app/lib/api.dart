@@ -41,6 +41,8 @@ String? serverAddress(String value) {
 class ApiException implements Exception {
   ApiException(this.status, this.message, {this.appeal, this.connectionFailed = false});
   ApiException.unreachable() : this(0, 'Can’t reach the server. Check your connection.', connectionFailed: true);
+  ApiException.unexpectedResponse()
+      : this(0, 'Unexpected server response. Check your Wi-Fi sign-in and server address.', connectionFailed: true);
 
   /// Local validation and encryption errors can also have status zero.
   final bool connectionFailed;
@@ -2690,20 +2692,29 @@ class Api {
       kept?.done();
     }
     current();
-    if (response.statusCode >= 400) {
-      Map<String, dynamic> json = {};
+    final status = response.statusCode;
+    if (status >= 400) {
+      Map<String, dynamic>? json;
       try {
         json = jsonDecode(response.body) as Map<String, dynamic>;
       } catch (_) {}
+      // A Wi-Fi login or filter page can arrive with an error status too. Treat it as a connection problem
+      // before a 401 clears the saved account or a 403/404 removes the open chat. Destinova errors are JSON.
+      final message = json?['error'];
+      final appeal = json?['appeal'];
+      if (status == 407 || status == 511 || (status == 401 && message is! String) ||
+          ((status == 403 || status == 404) && json == null)) {
+        throw ApiException.unexpectedResponse();
+      }
       // Only when it's this sign-in that's no longer valid: a request still out from before signing out (or from
       // another account) mustn't sign out the one now in use.
-      if (response.statusCode == 401 && token != null && token == sentWith && path != '/api/me' && method != 'DELETE') {
+      if (status == 401 && token != null && token == sentWith && path != '/api/me' && method != 'DELETE') {
         onSignedOut?.call();
       }
       throw ApiException(
-        response.statusCode,
-        json['error'] is String ? json['error'] as String : 'Something went wrong (${response.statusCode}).',
-        appeal: json['appeal'] is String ? json['appeal'] as String : null,
+        status,
+        message is String ? message : 'Something went wrong ($status).',
+        appeal: appeal is String ? appeal : null,
       );
     }
     return read(response);
@@ -2724,7 +2735,7 @@ class Api {
     } catch (_) {
       if (status == 204) return {};
       // A captive portal can return its own HTML with status 200.
-      throw ApiException(0, 'Unexpected server response. Check your connection and server address.', connectionFailed: true);
+      throw ApiException.unexpectedResponse();
     }
     learnNames(json);
     return json;
@@ -2737,6 +2748,15 @@ class Api {
   void refreshConnection() {
     _kept?.retire();
     _kept = null;
+  }
+
+  /// A test on mobile data says nothing about a new Wi-Fi connection. Let existing transfers finish,
+  /// but recheck the next one before enabling connection reuse or choosing a transfer size.
+  void networkChanged() {
+    refreshConnection();
+    _network++;
+    _cutNetworks.clear();
+    _wholeNetworks.clear();
   }
 
   /// The connection to read over, or null for one of its own as before: on the website (the browser keeps its own),
@@ -2759,6 +2779,7 @@ class Api {
   // Some networks cut a connection to the server after its first few KB (Russia does this to many foreign servers):
   // small requests work there, but pictures, videos and uploads hang. On such a network they go in pieces of a few KB,
   // each over a new connection (see the server's pieces.mjs). Found once per server by a test download.
+  static int _network = 0;
   static final Map<String, Future<bool>> _cutNetworks = {};
   /// Servers whose test download came whole on this network.
   static final Set<String> _wholeNetworks = {};
@@ -2775,18 +2796,26 @@ class Api {
   Future<bool> get _inPieces => kIsWeb ? Future.value(false) : _cutNetworks[_base] ??= _probe(_base);
 
   static Future<bool> _probe(String base) async {
+    final network = _network;
     final uri = Uri.parse('$base/api/probe');
     try {
-      await _fresh('GET', uri, const {}, null, timeout: const Duration(seconds: 10), tries: 1);
-      _wholeNetworks.add(base);
-      return false; // came whole (or a server from before, without the test download)
+      final response = await _fresh('GET', uri, const {}, null, timeout: const Duration(seconds: 10), tries: 1);
+      if (network != _network) return false;
+      // A tiny login or error page is not evidence that a full transfer worked.
+      if (response.statusCode == 200 && response.bodyBytes.length == 48 * 1024 &&
+          response.headers['content-type']?.split(';').first == 'application/octet-stream') {
+        _wholeNetworks.add(base);
+        return false;
+      }
+      if (response.statusCode == 404) return false; // older server without the probe
     } catch (_) {}
+    if (network != _network) return false;
     try {
       // The whole test download stalled: is it the network cutting it, or just no connection?
       final start = await _fresh('GET', uri, const {'range': 'bytes=0-1023'}, null, tries: 1);
       if (start.statusCode == 206) return true;
     } catch (_) {}
-    _cutNetworks.remove(base); // no connection now: tested again next time
+    if (network == _network) _cutNetworks.remove(base); // no connection now: tested again next time
     return false;
   }
 
@@ -3116,7 +3145,7 @@ class Api {
     return url;
   }
 
-  /// A pretend purchase (test site only): [kind] 'style', 'bundle' or 'membership'.
+  /// A pretend purchase (test site only): [kind] 'style', 'bundle', 'supporter' or 'membership'.
   Future<ShopInfo?> testBuy(String kind, [String? item]) async =>
       ShopInfo.maybe(await _send('POST', '/api/shop/test-buy', {'kind': kind, 'item': ?item}));
 
@@ -3127,8 +3156,9 @@ class Api {
     return result;
   }
 
-  /// Test site: ends your test membership now.
+  /// Test site: end either simulated plan independently.
   Future<ShopInfo?> testEndMembership() async => ShopInfo.maybe(await _send('POST', '/api/shop/test-end-membership'));
+  Future<ShopInfo?> testEndSupporter() async => ShopInfo.maybe(await _send('POST', '/api/shop/test-end-supporter'));
 
   /// Test site: forgets your test purchases and claims.
   Future<ShopInfo?> testResetShop() async => ShopInfo.maybe(await _send('POST', '/api/shop/test-reset'));
@@ -4889,7 +4919,7 @@ class RemovedPicture {
 }
 
 /// A style in the shop: 'free', 'owned', 'for-sale', a seasonal card's 'claimable', 'claimed' or 'gone' (its season is
-/// over), and whether you may use it now ([usable]: a trial or a membership opens paid ones too).
+/// over), and whether you may use it now ([usable]: a trial or Supporter opens shop cards too).
 class ShopStyle {
   const ShopStyle({
     required this.id,
@@ -4952,7 +4982,7 @@ class ShopBundle {
 }
 
 /// The shop as it stands for you (GET /api/shop). [status]: 'open' (nothing is held back: a tester), 'trial', 'member'
-/// or 'basic'.
+/// 'supporter' or 'basic'.
 class ShopInfo {
   const ShopInfo({
     required this.test,
@@ -4966,6 +4996,10 @@ class ShopInfo {
     required this.status,
     required this.trialUntil,
     required this.memberUntil,
+    this.supporterUntil,
+    this.supporterPrice,
+    this.supporterApple,
+    this.supporterPerks = const [],
     required this.stream1440,
     this.noWatermark = false,
     required this.styles,
@@ -4987,6 +5021,10 @@ class ShopInfo {
   final String status;
   final DateTime? trialUntil;
   final DateTime? memberUntil;
+  final DateTime? supporterUntil;
+  final int? supporterPrice;
+  final String? supporterApple;
+  final List<String> supporterPerks;
   final bool stream1440;
   final bool noWatermark; // a member: no "Powered by Destinova" on what they stream and record
   final List<ShopStyle> styles;
@@ -5000,6 +5038,7 @@ class ShopInfo {
   factory ShopInfo.fromJson(Map<String, dynamic> j) {
     DateTime? at(Object? v) => v is num ? DateTime.fromMillisecondsSinceEpoch(v.toInt()) : null;
     final membership = j['membership'] as Map<String, dynamic>? ?? const {};
+    final supporter = j['supporter'] as Map<String, dynamic>? ?? const {};
     return ShopInfo(
       test: j['test'] == true,
       playAccount: j['playAccount'] as String?,
@@ -5012,6 +5051,10 @@ class ShopInfo {
       status: j['status'] as String? ?? 'open',
       trialUntil: at(j['trialUntil']),
       memberUntil: at(j['memberUntil']),
+      supporterUntil: at(j['supporterUntil']),
+      supporterPrice: (supporter['price'] as num?)?.toInt(),
+      supporterApple: supporter['apple'] as String?,
+      supporterPerks: [for (final p in (supporter['perks'] as List?) ?? const []) p as String],
       stream1440: j['stream1440'] != false,
       noWatermark: j['noWatermark'] == true,
       styles: [for (final s in (j['styles'] as List?) ?? const []) ShopStyle.fromJson(s as Map<String, dynamic>)],
@@ -5176,7 +5219,7 @@ class Profile {
   final List<AppSeen>? apps;
 
   /// The badges they chose to show: 'admin' (one of Destinova's admins), 'developer' (given by an owner), 'tester'
-  /// (one of the app's testers) and 'supporter' (given by an admin).
+  /// (one of the app's testers) and 'supporter' (subscribed or given by an admin).
   final List<String> badges;
   final DateTime joinedAt;
 

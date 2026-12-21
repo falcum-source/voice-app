@@ -24,6 +24,17 @@ float mic_cleanup_process(MicCleanupRs *cleanup, float *samples, int n, int stre
                          int reset, int changed, Dfn *model, int low_latency, int call, int touch,
                           int wait_for_chime);
 
+// On software mute, feed silence until the 30-block speech hold and up
+// to five delayed blocks drain. Pause before 50 digital zeros would re-arm
+// the startup gate. A real route reset still starts fresh.
+static inline int mic_cleanup_paused(int *blocks, int muted, int reset) {
+  if (!muted || reset) *blocks = 0;
+  if (!muted) return 0;
+  if (*blocks >= 36) return 1;
+  ++*blocks;
+  return 0;
+}
+
 // Reuse the idle RNNoise pass on a private copy. The original block is
 // unchanged once the device has settled. No model or automatic gain here.
 static inline int mic_cleanup_startup(MicStartup *s, MicCleanupRs *cleanup, float *x, int n, int reset, int blocked) {

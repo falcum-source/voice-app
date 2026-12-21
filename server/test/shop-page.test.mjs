@@ -4,6 +4,7 @@ import { createApp } from '../app.mjs';
 import { openDatabase } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
 import { createCatalog } from '../card-catalog.mjs';
+import { shopPage } from '../shop-page.mjs';
 
 test('public shop follows the current catalog without opening the account shop', async t => {
   const db = openDatabase(':memory:');
@@ -17,10 +18,13 @@ test('public shop follows the current catalog without opening the account shop',
   assert.match(response.headers.get('content-type'), /text\/html/);
   assert.equal(response.headers.get('cache-control'), 'no-store');
   const html = await response.text();
-  for (const part of ['Sakura', '€0.99', 'Glow pack', '€2.99', '€3.99', '30 days', '1440p', 'Every paid style',
+  for (const part of ['Sakura', '€0.99', 'Glow pack', '€2.99', '€3.99', '30 days', '1440p', 'Streamer',
     'Checkout disabled', 'full refund', 'mailto:help@example.com', 'href="/support"', 'href="/terms"', 'href="/privacy"'])
     assert.ok(html.includes(part), part);
   assert.doesNotMatch(html, /<form|<button|\/api\/|stripe\.com|paypal\.com/);
+  assert.doesNotMatch(html, /Every paid style|Membership|id="supporter"/);
+  const withSupporter = shopPage(createCatalog({ db, now }).view(), now(), '', true);
+  assert.match(withSupporter, /id="supporter"[\s\S]*€2\.99[\s\S]*Supporter badge[\s\S]*100 members/);
   assert.equal((await fetch(base + '/api/shop')).status, 401);
 
   createCatalog({ db, now }).edit(data => {

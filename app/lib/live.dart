@@ -54,16 +54,30 @@ class LiveWatch {
   void retry(String key) {
     final followed = _followed[key];
     if (followed == null) return;
+    if (_retry(followed)) _restart();
+  }
+
+  /// Resume all open views together after a network change, even if a retry timer was still pending.
+  void reconnect() {
+    if (_followed.isEmpty) return;
+    _failures = 0;
+    for (final followed in _followed.values) {
+      _retry(followed);
+    }
+    _restart();
+  }
+
+  bool _retry(_Followed followed) {
     // Resuming can close the old socket before its refresh has completed.
     // Coalesce resume events and refresh once the old request settles.
     if (followed.pending != null) {
       followed.retryAfterPending = true;
-      return;
+      return false;
     }
     followed.retry?.cancel();
     followed.retry = null;
     followed.mark = null;
-    _restart();
+    return true;
   }
 
   void unfollow(String key) {
@@ -129,9 +143,20 @@ class LiveWatch {
             _followed[key]?.mark = null;
           }
         }
-      } catch (_) {
+      } catch (error) {
         if (run != _run) return;
-        _reconnect = Timer(_backoff(++_failures), _restart);
+        // Some networks drop the waiting request even though short reads still work. Catch up with
+        // those reads on the existing retry timer, then wait again from the new marks.
+        final dropped = error is ApiException && (error.connectionFailed || const {408, 502, 504}.contains(error.status));
+        _reconnect = Timer(_backoff(++_failures), () {
+          if (dropped) {
+            final background = away();
+            for (final key in want.keys) {
+              if (!background || key == 'calls') _followed[key]?.mark = null;
+            }
+          }
+          _restart();
+        });
         return;
       } finally {
         client.close();

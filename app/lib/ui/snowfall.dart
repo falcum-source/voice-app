@@ -74,7 +74,12 @@ class SeasonalOverlay extends StatelessWidget {
                 child: !snowing
                     ? const SizedBox.shrink()
                     : _onPhone
-                    ? _NativeSnow(pile: look.snowPile)
+                    ? ListenableBuilder(
+                        listenable: DeviceHeat.call.activity,
+                        builder: (context, _) => DeviceHeat.call.pausePictures
+                            ? const SizedBox.shrink()
+                            : _NativeSnow(pile: look.snowPile),
+                      )
                     : RepaintBoundary(child: _Snowfall(pile: look.snowPile)),
               ),
             ),
@@ -385,7 +390,7 @@ class _NativeSnowState extends State<_NativeSnow> {
       'amount': look.snowAmount,
       'size': look.snowSize,
       'speed': look.snowSpeed,
-      'quality': look.snowQuality,
+      'quality': _quality,
       'falling': _falling,
       'shields': shields,
     };
@@ -425,7 +430,7 @@ class _Layer {
 // The fourth, nearest layer: a few big flakes, only at high quality.
 const _layers = [_Layer(34, 1.1, .32, 18), _Layer(24, 1.7, .45, 28), _Layer(12, 2.5, .6, 40), _Layer(5, 3.6, .5, 58)];
 
-String get _quality => Appearance.instance.snowQuality;
+String get _quality => DeviceHeat.call.active ? 'low' : Appearance.instance.snowQuality;
 
 // Phones draw the snow half as often: each frame redraws the whole screen, which is what heats a phone up.
 int get _fps => _onPhone && DeviceHeat.hot ? 10 : switch (_quality) {

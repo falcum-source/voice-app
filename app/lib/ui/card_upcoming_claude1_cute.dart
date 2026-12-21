@@ -328,12 +328,14 @@ List<Path> _c1CuteBlooms() => [Path(), Path(), Path(), Path(), Path(), Path()];
 /// Adds a cherry blossom to [to]: [r] to its petal tips, turned by [turn], five notched petals over a darker copy of
 /// themselves, with stamens if [detail]; [plain]: only the petals and their shadow (all that is drawn far off).
 void _c1CuteBloomAdd(List<Path> to, Offset c, double r, double turn, {bool detail = true, bool plain = false}) {
+  final shadow = c + Offset(r * .06, r * .11);
   for (var i = 0; i < 5; i++) {
     final a = turn + i * 2 * pi / 5;
-    to[0].addPath(_C1.petalPath(c + Offset(r * .06, r * .11), a, r * 1.05, r * .68, notch: true), Offset.zero);
-    to[1].addPath(_C1.petalPath(c, a, r, r * .62, notch: true), Offset.zero);
+    final direction = Offset.fromDirection(a);
+    _C1.addPetal(to[0], shadow, direction, r * 1.05, r * .68, notch: true);
+    _C1.addPetal(to[1], c, direction, r, r * .62, notch: true);
     if (plain) continue;
-    to[2].addPath(_C1.petalPath(c, a, r * .5, r * .28), Offset.zero);
+    _C1.addPetal(to[2], c, direction, r * .5, r * .28);
     if (!detail) continue;
     for (final d in const [-.34, .0, .34]) {
       final tip = c + Offset.fromDirection(a + pi / 5 + d, r * (d == 0 ? .44 : .34));
@@ -511,8 +513,9 @@ void _c1CuteCherry(_C1 k, Offset root, double angle, double length, double bend,
 void _c1CutePetal(Path light, Path dark, Offset c, double size, double turn, double tilt) {
   final base = c - Offset.fromDirection(turn, size / 2);
   final wide = size * .7 * (.25 + .75 * tilt.abs());
-  light.addPath(_C1.petalPath(base, turn, size, wide, notch: true), Offset.zero);
-  dark.addPath(_C1.petalPath(base, turn, size * .55, wide * .5), Offset.zero);
+  final direction = Offset.fromDirection(turn);
+  _C1.addPetal(light, base, direction, size, wide, notch: true);
+  _C1.addPetal(dark, base, direction, size * .55, wide * .5);
 }
 
 const _c1CuteWeepingStrands = [
