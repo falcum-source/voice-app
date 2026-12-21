@@ -205,9 +205,10 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     WHERE p.match_id=? ORDER BY p.team, p.captain DESC, p.rowid`);
   const assigned = db.prepare(`SELECT 1 FROM com_players p JOIN com_matches m ON m.id=p.match_id
     WHERE p.user_id=? AND m.size>1 AND (CASE p.team WHEN 'A' THEN m.room_a ELSE m.room_b END)=? AND m.created>?`);
-  const expired = db.prepare(`SELECT * FROM com_matches m WHERE created<=? OR
+  const staleMatch = `created<=? OR
     (created<=? AND EXISTS (SELECT 1 FROM com_hosts h WHERE h.match_id=m.id AND started IS NULL AND m.lobby IS NULL)) OR
-    (SELECT COUNT(*) FROM com_players WHERE match_id=m.id) != size*2`);
+    (SELECT COUNT(*) FROM com_players WHERE match_id=m.id) != size*2`;
+  const expired = db.prepare(`SELECT * FROM com_matches m WHERE ${staleMatch}`);
   const dropStale = db.prepare(`DELETE FROM com_players WHERE match_id IS NULL AND leader IN (
     SELECT leader FROM com_players WHERE match_id IS NULL GROUP BY leader
     HAVING min(seen)<=? OR min(started)<=? OR count(*)!=max(party_size))`);
@@ -240,6 +241,28 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
   }
   const live = db.prepare(`SELECT count(*) n FROM com_matches m WHERE group_id=?
     AND NOT EXISTS (SELECT 1 FROM com_ready WHERE match_id=m.id AND chosen IS NULL)`);
+  // History has a row per participant. Legacy results lack a shared match ID.
+  const ratedGame = `ended IS NOT NULL AND json_extract(summary,'$.outcome') IN ('win','loss')`;
+  db.exec(`CREATE INDEX IF NOT EXISTS com_dashboard_games ON com_history(match_id, ended) WHERE ${ratedGame}`);
+  const played = db.prepare(`SELECT count(*) total, count(*) FILTER (WHERE ended>=?) period
+    FROM (SELECT max(ended) ended FROM com_history WHERE ${ratedGame} GROUP BY match_id)`);
+  const ongoing = db.prepare(`SELECT count(*) n FROM com_matches m WHERE group_id=? AND NOT (${staleMatch})
+    AND NOT EXISTS (SELECT 1 FROM com_ready WHERE match_id=m.id AND chosen IS NULL)`);
+  const queued = db.prepare(`SELECT coalesce(sum(players),0) n FROM (
+    SELECT count(*) players FROM com_players WHERE group_id=? AND match_id IS NULL GROUP BY leader
+    HAVING min(seen)>? AND min(started)>? AND count(*)=max(party_size))`);
+  const distribution = db.prepare(`SELECT r.size, (r.rating/100)*100 low, count(*) players
+    FROM com_ratings r JOIN members m ON m.user_id=r.user_id
+    WHERE m.group_id=? AND r.wins+r.losses>0 GROUP BY r.size, low ORDER BY low`);
+  function dashboardStats(from) {
+    const group = config.group_id;
+    const at = now();
+    const bands = distribution.all(group);
+    return { ...played.get(from),
+      ongoing: ongoing.get(group, at - gameLifetime, at - 10 * 60_000).n,
+      queued: queued.get(group, at - queueLease, at - searchLimit).n,
+      modes: sizes.map(size => ({ size, bands: bands.filter(b => b.size === size) })) };
+  }
   const board = db.prepare(`WITH ranked AS (
     SELECT r.*, u.username, row_number() OVER (ORDER BY r.rating DESC, r.wins DESC, u.username) place
     FROM com_ratings r JOIN members m ON m.user_id=r.user_id JOIN users u ON u.id=m.user_id
@@ -654,7 +677,7 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       return state(id);
     }));
   }
-  return { provision, profile, routes, groupId: () => config?.group_id ?? null,
+  return { provision, profile, routes, dashboardStats, groupId: () => config?.group_id ?? null,
     limited: (groupId, build) => groupId === config?.group_id && (build ?? 0) < minimumBuild,
     ready: () => Boolean(config && q.member.get(config.group_id, q.group.get(config.group_id)?.owner_id ?? '')),
     canJoin: (room, id) => room.kind === 'com-chat-match'
