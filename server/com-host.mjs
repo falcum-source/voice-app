@@ -79,6 +79,10 @@ export function performanceElo(stats, base) {
   return new Map(changes.map((c,i) => [c.id, c.value + Number(i < remainder)]));
 }
 
+// How long everyone has to be in the room together before the game counts, and how long someone who was in it can be
+// gone when the time to join runs out without being a no-show.
+const togetherFor = 30_000, dropGrace = 60_000;
+
 export function createHosts({ db, cops, now, fail, transaction, complete, canClose, onStart = () => {} }) {
   const api = cops.hosting;
   db.exec(`
@@ -104,6 +108,11 @@ export function createHosts({ db, cops, now, fail, transaction, complete, canClo
     CREATE TABLE IF NOT EXISTS com_owners (
       match_id TEXT NOT NULL REFERENCES com_matches(id) ON DELETE CASCADE,
       game_id INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(match_id, game_id)
+    );
+    -- Before the game counts: when each player was last in the room, and since when everyone has been in it together.
+    CREATE TABLE IF NOT EXISTS com_arrivals (
+      match_id TEXT PRIMARY KEY REFERENCES com_matches(id) ON DELETE CASCADE,
+      last TEXT NOT NULL, together INTEGER
     );
     -- Who is still in a game everyone joined: the latest stats seen of each player, as the
     -- host forgets whoever leaves, and the team that's gone while the other one stayed.
@@ -147,6 +156,8 @@ export function createHosts({ db, cops, now, fail, transaction, complete, canClo
   const ownerFailed = db.prepare('UPDATE com_owners SET tries=tries+1 WHERE match_id=? AND game_id=?');
   const attendanceRow = db.prepare('SELECT * FROM com_attendance WHERE match_id=?');
   const storeAttendance = db.prepare('INSERT OR REPLACE INTO com_attendance VALUES (?,?,?,?,?,?,?)');
+  const arrivalsRow = db.prepare('SELECT * FROM com_arrivals WHERE match_id=?');
+  const storeArrivals = db.prepare('INSERT OR REPLACE INTO com_arrivals VALUES (?,?,?)');
   const overdue = db.prepare('SELECT match_id FROM com_attendance WHERE full=0 AND deadline<=?');
   function attendance(id) {
     const row = attendanceRow.get(id);
@@ -232,8 +243,10 @@ export function createHosts({ db, cops, now, fail, transaction, complete, canClo
     if (scores.length !== 2 || !firstTeam) return null;
     return firstTeam === team ? scores : scores.toReversed();
   }
-  // Start only once the host actually gives us a room. Persist sightings across
-  // restarts. A player who joined and then disconnected is never a no-show.
+  // Start only once the host actually gives us a room. Persist sightings across restarts.
+  // The game counts (`full`, for good) once everyone has been in the room together for a while. Critical Ops plays
+  // rounds before that too, so its own clock and score don't tell. Whoever joins and leaves again before then is as
+  // missing at the deadline as someone who never came, unless they only just dropped out.
   function observe(id, host) {
     const room = game.get(id);
     if (!room?.lobby) return;
@@ -258,18 +271,28 @@ export function createHosts({ db, cops, now, fail, transaction, complete, canClo
     // don't penalise that player for an inconsistent count or duplicate row.
     const unsafe = row?.unreliable || time - lastGood > 30_000 ||
       (!reliable && Array.isArray(roster) && roster.some(p => ids.includes(p?.user_id)));
-    const full = ids.length === 2 * room.size && ids.every(n => seen.has(n));
+    const arrivals = arrivalsRow.get(id), lastHere = JSON.parse(arrivals?.last ?? '{}');
+    let together = arrivals?.together ?? null;
+    if (reliable) {
+      for (const n of present) lastHere[n] = time;
+      if (ids.length !== 2 * room.size || !ids.every(n => present.includes(n))) together = null;
+      // Someone may have been gone while the host couldn't be reached.
+      else if (together == null || time - lastGood > 30_000) together = time;
+      if (!row?.full) storeArrivals.run(id, JSON.stringify(lastHere), together);
+    }
+    const full = ids.length === 2 * room.size && Boolean(row?.full ||
+      (reliable && together != null && (time - together >= togetherFor || time >= deadline)));
     storeAttendance.run(id, deadline, JSON.stringify([...seen]), reliable ? JSON.stringify(present) : null,
       reliable ? time : row?.last_good ?? null, Number(unsafe), Number(full));
     if (full && !row?.full) onStart(id);
     if (full && reliable && room.size === 5 && find.get(id).started) followShort(id, players, present);
     if (full && reliable && follow(id, players, roster)) return complete(id, null);
-    // Count the latest roster before acting on votes. Once everyone has joined,
-    // a later disconnect must never reopen voting.
-    if (!full && reliable && canClose(id)) return complete(id, null);
+    // Count the latest roster before acting on votes. While everyone is in the room no
+    // vote closes it, and once the game counts a later disconnect must never reopen voting.
+    if (!full && reliable && together == null && canClose(id)) return complete(id, null);
     if (!full && time >= deadline) {
       const missing = reliable && !unsafe && ids.length === 2 * room.size
-        ? new Set(ids.filter(n => !seen.has(n))) : null;
+        ? new Set(ids.filter(n => !seen.has(n) || time - (lastHere[n] ?? time) > dropGrace)) : null;
       complete(id, null, false, missing);
     }
   }
