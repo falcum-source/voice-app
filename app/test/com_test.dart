@@ -12,6 +12,7 @@ import 'package:destinova/ui/com_emblem.dart';
 import 'package:destinova/ui/com_recap_motion.dart';
 import 'package:destinova/ui/com_view.dart';
 import 'package:destinova/ui/chat_view.dart';
+import 'package:destinova/ui/game_overlay.dart' show GameChat;
 import 'package:destinova/ui/profile_banner.dart';
 import 'package:destinova/ui/home_screen.dart' show channelIcon, channelLabel;
 import 'package:destinova/ui/theme.dart';
@@ -410,6 +411,24 @@ class _Api extends Api {
   int cooldown = 0;
   final readChannels = <String>[];
   final sent = <(String, String)>[];
+  // What others wrote in the open chat, and how far the app said you've seen it.
+  final written = <ChatMessage>[];
+  final seen = <(String, int)>[];
+
+  void write(int seq) => written.add(
+    ChatMessage(
+      id: 'm$seq',
+      seq: seq,
+      userId: 'other',
+      username: 'Echo#1234',
+      mine: false,
+      text: 'Message $seq',
+      at: DateTime.now(),
+    ),
+  );
+
+  @override
+  Future<void> markRead(String channelId, int seq) async => seen.add((channelId, seq));
 
   @override
   Future<ChatMessage> sendMessage(
@@ -439,7 +458,7 @@ class _Api extends Api {
   @override
   Future<ChannelPage> messages(String channelId, {int? before, String? mark}) async {
     readChannels.add(channelId);
-    return ChannelPage(name: channelId, messages: [], more: false, mark: '', typing: [], reads: [], members: 2);
+    return ChannelPage(name: channelId, messages: [...written], more: false, mark: '', typing: [], reads: [], members: 2);
   }
 
   @override
@@ -2390,6 +2409,73 @@ void main() {
     final count = api.calls.length;
     await tester.pump(const Duration(seconds: 5));
     expect(api.calls.length, count);
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+  testWidgets('a match chat is only seen by someone who is there to see it', (tester) async {
+    final api = _Api()
+      ..match = {..._match, 'chatId': 'match1'}
+      ..write(1);
+    await _open(tester, api, const Size(1400, 980));
+    windowActive.value = true;
+    final state = tester.widget<ComView>(find.byType(ComView)).state;
+    Future<void> arrives(int seq) async {
+      api.write(seq);
+      state.live.retry('channel:match1');
+      await step(tester);
+    }
+
+    // On Play with the chat closed, nothing is read.
+    await step(tester);
+    expect(api.readChannels, isEmpty);
+    expect(api.seen, isEmpty);
+
+    await tester.tap(find.text('Match chat'));
+    await step(tester);
+    expect(find.text('Message 1'), findsOneWidget);
+    expect(api.seen, [('match1', 1)]);
+    await arrives(2);
+    expect(api.seen.last, ('match1', 2));
+
+    // Left open beside Play while they're playing: shown, but nobody has seen it.
+    await tester.pump(const Duration(seconds: 40));
+    await arrives(3);
+    expect(find.text('Message 3'), findsOneWidget);
+    expect(api.seen.last, ('match1', 2));
+
+    // Back at the mouse.
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    addTearDown(mouse.removePointer);
+    await mouse.addPointer(location: const Offset(300, 300));
+    await mouse.moveTo(const Offset(320, 300));
+    await step(tester);
+    expect(api.seen.last, ('match1', 3));
+
+    // A page over it hides it too.
+    final navigator = tester.state<NavigatorState>(find.byType(Navigator).first);
+    unawaited(navigator.push(PageRouteBuilder<void>(pageBuilder: (_, _, _) => const Scaffold(body: Text('Settings')))));
+    await step(tester);
+    await arrives(4);
+    expect(api.seen.last, ('match1', 3));
+    navigator.pop();
+    await step(tester);
+    expect(api.seen.last, ('match1', 4));
+
+    // So does typing in the in-game chat over a game, a window of its own.
+    final box = GameChat.instance
+      ..open = true
+      ..viewId = 99;
+    addTearDown(() => box
+      ..open = false
+      ..viewId = null);
+    await arrives(5);
+    expect(api.seen.last, ('match1', 4));
+    box
+      ..open = false
+      ..viewId = null;
+    await tester.tap(find.text('Message 5'));
+    await step(tester);
+    expect(api.seen.last, ('match1', 5));
     await tester.pumpWidget(const SizedBox.shrink());
   }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
