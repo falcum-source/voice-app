@@ -1853,6 +1853,7 @@ class _MessageDetails {
   String? kind;
   Poll? poll;
   String? aboutId;
+  String? storyId;
   String? failReason;
   String? appealId;
   List<ChatMessage> more = const [];
@@ -1887,6 +1888,7 @@ class ChatMessage {
     bool pingedMe = false,
     bool replyPing = true,
     String? aboutId,
+    String? storyId,
   }) : _flags = (mine ? _mineFlag : 0) |
            (deleted ? _deletedFlag : 0) |
            (pending ? _pendingFlag : 0) |
@@ -1905,6 +1907,7 @@ class ChatMessage {
     if (kind != null) _ensureDetails.kind = kind;
     if (poll != null) _ensureDetails.poll = poll;
     if (aboutId != null) _ensureDetails.aboutId = aboutId;
+    if (storyId != null) _ensureDetails.storyId = storyId;
   }
 
   _MessageDetails? _details;
@@ -1928,6 +1931,19 @@ class ChatMessage {
   /// For a notice about a message (someone pinned or unpinned it): that message's id, to go to it. Null on lines from
   /// before the server kept it.
   String? get aboutId => _details?.aboutId;
+
+  /// For a reply to a story: that story's id, to show it above the words while it's up.
+  String? get storyId => _details?.storyId;
+
+  /// What a story reply's words start with, for apps from before they showed the story.
+  static const storyReplyMark = 'Story reply\n';
+
+  static String _words(Map<String, dynamic> json) {
+    // A file or voice message without words comes with words for apps from before them; they're left out here.
+    if (json['textIsFallback'] == true) return '';
+    final text = json['text'] as String? ?? '';
+    return json['storyId'] != null && text.startsWith(storyReplyMark) ? text.substring(storyReplyMark.length) : text;
+  }
 
   /// A reply that pings the person it answers (off: sent with the reply bar's @ off).
   bool get replyPing => (_flags & _replyPingFlag) != 0;
@@ -2091,8 +2107,7 @@ class ChatMessage {
     userId: _sharedText(json['userId'] as String, senders),
     username: _sharedText(json['username'] as String, senders),
     mine: json['mine'] == true,
-    // A file or voice message without words comes with words for apps from before them; they're left out here.
-    text: json['textIsFallback'] == true ? '' : json['text'] as String? ?? '',
+    text: _words(json),
     at: DateTime.fromMillisecondsSinceEpoch((json['at'] as num).toInt()),
     editedAt: json['editedAt'] == null ? null : DateTime.fromMillisecondsSinceEpoch((json['editedAt'] as num).toInt()),
     deleted: json['deleted'] == true,
@@ -2117,6 +2132,7 @@ class ChatMessage {
     poll: json['poll'] == null ? null : Poll.fromJson(json['poll'] as Map<String, dynamic>),
     pingedMe: json['pingedMe'] == true,
     aboutId: json['aboutId'] as String?,
+    storyId: json['storyId'] as String?,
   );
 }
 
@@ -4688,6 +4704,7 @@ class Api {
     List<String> morePictureIds = const [],
     bool forwarded = false,
     bool replyPing = true,
+    String? storyId,
     String? fallback,
   }) async {
     final session = token, base = baseUrl;
@@ -4707,6 +4724,7 @@ class Api {
       'pictureId': ?pictureId,
       if (morePictureIds.isNotEmpty) 'morePictureIds': morePictureIds,
       if (forwarded) 'forwarded': true,
+      'storyId': ?storyId,
     };
     void checkSession() {
       if (base != baseUrl || session != token) throw ApiException(401, 'Your sign-in changed.');

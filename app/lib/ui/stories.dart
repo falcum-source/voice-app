@@ -437,7 +437,124 @@ class StoryReplay extends StatelessWidget {
   );
 }
 
-void _watch(BuildContext context, AppState state, List<List<Story>> authors, int start, {VoidCallback? onAdd}) {
+/// Above a reply to a story in a DM: whose story it was and a small copy of it, which opens it. Once the story is gone
+/// (its day is over, or it was taken down) it says so instead.
+class StoryReplyPreview extends StatefulWidget {
+  const StoryReplyPreview(this.state, this.storyId, {super.key, required this.mine, this.opens = true});
+  final AppState state;
+  final String storyId;
+
+  /// The reply is yours (so the story is theirs).
+  final bool mine;
+  final bool opens;
+
+  @override
+  State<StoryReplyPreview> createState() => _StoryReplyPreviewState();
+}
+
+class _StoryReplyPreviewState extends State<StoryReplyPreview> {
+  // The last few, so scrolling past one again doesn't fetch it again.
+  static final _loaded = <String, Future<(Uint8List?, List<StoryLayer>)>>{};
+  static const _kept = 6;
+
+  static Future<(Uint8List?, List<StoryLayer>)> _load(Api api, String id) {
+    final had = _loaded.remove(id);
+    if (had != null) return _loaded[id] = had;
+    Future<(Uint8List?, List<StoryLayer>)> fetch() async {
+      var layers = <StoryLayer>[];
+      Uint8List? bytes;
+      try {
+        bytes = await api.storyImage(id, readLayers: (raw) => layers = StoryLayer.decode(raw));
+      } catch (_) {
+        // Shown as an empty frame; it's tried again the next time it's on screen.
+      }
+      if (bytes == null) unawaited(_loaded.remove(id));
+      return (bytes, layers);
+    }
+
+    if (_loaded.length >= _kept) unawaited(_loaded.remove(_loaded.keys.first));
+    return _loaded[id] = fetch();
+  }
+
+  Future<(Uint8List?, List<StoryLayer>)>? _picture;
+
+  @override
+  void didUpdateWidget(StoryReplyPreview old) {
+    super.didUpdateWidget(old);
+    if (old.storyId != widget.storyId) _picture = null;
+  }
+
+  void _open(Story story) {
+    final state = widget.state;
+    final list = state.stories.where((s) => s.author == story.author && s.active).toList();
+    if (list.contains(story)) _watch(context, state, [list], 0, from: story);
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: widget.state,
+    builder: (context, _) {
+      final story = widget.state.stories.where((s) => s.id == widget.storyId && s.active).firstOrNull;
+      const small = TextStyle(fontSize: 12, color: mutedText);
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(4, 0, 4, 4),
+        child: Column(
+          crossAxisAlignment: widget.mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(widget.mine ? context.l10n.storyRepliedToTheirs : context.l10n.storyRepliedToYours, style: small),
+            if (story != null)
+              Padding(padding: const EdgeInsets.only(top: 4), child: _thumbnail(context, story))
+            else if (widget.state.storiesLoaded)
+              Text(context.l10n.storyReplyGone, style: small.copyWith(fontStyle: FontStyle.italic)),
+          ],
+        ),
+      );
+    },
+  );
+
+  Widget _thumbnail(BuildContext context, Story story) {
+    final frame = SizedBox(
+      width: 81,
+      height: 144,
+      child: IgnorePointer(
+        child: FutureBuilder(
+          future: _picture ??= _load(widget.state.api, story.id),
+          builder: (context, result) {
+            final bytes = result.data?.$1;
+            return Stack(
+              fit: StackFit.expand,
+              children: [
+                if (bytes == null)
+                  DecoratedBox(
+                    decoration: BoxDecoration(color: Colors.white10, borderRadius: BorderRadius.circular(10)),
+                  )
+                else
+                  StoryCanvas(
+                    radius: 10,
+                    image: StoryPicture(bytes, cacheWidth: (81 * MediaQuery.devicePixelRatioOf(context)).round()),
+                    layers: result.data!.$2,
+                  ),
+                if (story.video) const Center(child: Icon(Icons.play_circle_fill_rounded, color: Colors.white70, size: 30)),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+    if (!widget.opens) return frame;
+    return Semantics(
+      button: true,
+      label: context.l10n.storyReplyOpen,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(behavior: HitTestBehavior.opaque, onTap: () => _open(story), child: frame),
+      ),
+    );
+  }
+}
+
+void _watch(BuildContext context, AppState state, List<List<Story>> authors, int start, {VoidCallback? onAdd, Story? from}) {
   Navigator.push(
     context,
     PageRouteBuilder<void>(
@@ -446,7 +563,7 @@ void _watch(BuildContext context, AppState state, List<List<Story>> authors, int
       transitionDuration: const Duration(milliseconds: 220),
       // The viewer animates its own way out (see _ViewerState._close).
       reverseTransitionDuration: Duration.zero,
-      pageBuilder: (_, _, _) => _Viewer(state, authors, start, onAdd: onAdd),
+      pageBuilder: (_, _, _) => _Viewer(state, authors, start, onAdd: onAdd, from: from),
       transitionsBuilder: (context, animation, _, child) {
         if (MediaQuery.disableAnimationsOf(context)) return child;
         final eased = animation.drive(CurveTween(curve: surfaceCurve));
@@ -460,10 +577,13 @@ void _watch(BuildContext context, AppState state, List<List<Story>> authors, int
 }
 
 class _Viewer extends StatefulWidget {
-  const _Viewer(this.state, this.authors, this.start, {this.onAdd});
+  const _Viewer(this.state, this.authors, this.start, {this.onAdd, this.from});
   final AppState state;
   final List<List<Story>> authors;
   final int start;
+
+  /// The story to open on; else the first one you haven't watched.
+  final Story? from;
 
   /// Adds to your story (the "Add" button while watching your own).
   final VoidCallback? onAdd;
@@ -511,7 +631,11 @@ class _ViewerState extends State<_Viewer> with TickerProviderStateMixin {
     super.initState();
     author = widget.start;
     // Like other story apps, a friend's stories pick up at the first one you haven't watched yet.
-    index = math.max(0, stories.indexWhere((s) => s.active && !widget.state.watched(s)));
+    final from = widget.from;
+    index = math.max(
+      0,
+      from != null ? stories.indexOf(from) : stories.indexWhere((s) => s.active && !widget.state.watched(s)),
+    );
     session = widget.state.api.token;
     progress.addStatusListener((status) {
       if (status != AnimationStatus.completed) return;
@@ -1084,7 +1208,11 @@ class _StoryReplyState extends State<_StoryReply> {
       error = null;
     });
     try {
-      await widget.state.sendDm(widget.story.author, 'Story reply\n$text');
+      await widget.state.sendDm(
+        widget.story.author,
+        '${ChatMessage.storyReplyMark}$text',
+        storyId: widget.story.id,
+      );
       if (mounted && ModalRoute.of(context)?.isCurrent == true) Navigator.pop(context, true);
     } catch (e) {
       if (!mounted) return;
