@@ -67,7 +67,7 @@ export function createComPoll({ db, queueLease, searchLimit, gameLifetime, lobby
   }
 
   const earliest = db.prepare(`SELECT min(due) deadline FROM (
-    SELECT min(seen)+${queueLease} due FROM com_players WHERE match_id IS NULL
+    SELECT max(seen)+${queueLease} due FROM com_players WHERE match_id IS NULL GROUP BY leader
     UNION ALL SELECT min(started)+${searchLimit} FROM com_players WHERE match_id IS NULL
     UNION ALL SELECT min(sent)+${inviteLifetime} FROM com_invites
     UNION ALL SELECT max(seen)+${partyLease} FROM com_party GROUP BY leader

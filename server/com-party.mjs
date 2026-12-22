@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 // Invitations stay inside COM's matchmaking channel. Only accepted players
-// can be queued by a leader. Leaving or losing a party member cancels the search.
+// can be queued by a leader. A member leaving cancels the search; one whose app goes quiet doesn't.
 export const inviteLifetime = 120_000;
 // Apps only report in while COM is open on screen, so being away is normal: people
 // play Critical Ops on the same phone. A party only ends by itself once nobody in

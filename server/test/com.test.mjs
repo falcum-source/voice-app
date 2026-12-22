@@ -599,6 +599,55 @@ test('a phone that gets a push keeps its search in the background and hears of t
   assert.equal(sent.length, 1);
 });
 
+test('a COM party keeps searching while one of them checks in, and whoever went quiet hears of the match', async t => {
+  const sent = [];
+  const apns = { send: async token => { sent.push(token); return { status: 200, reason: null }; } };
+  const { com, fill, api } = await fixture(t, true, undefined, ':memory:', { apns });
+  const [a,b,c,d] = await fill(4);
+  await com(a, { action:'invite', other:b.user.id });
+  await com(b, { action:'accept', other:a.user.id });
+  // An app that doesn't say it gets the push (`reach`), as the ones from before it don't.
+  await api(b, 'me/push', { token:'b'.repeat(64) });
+  await api(a, 'me/push', { token:'a'.repeat(64) });
+  const join = { action:'join', size:2 }, pulse = { action:'pulse' };
+  const search = async (ms, who) => {
+    for (let at = 0; at < ms; at += 20_000) {
+      t.mock.timers.tick(20_000);
+      await com(who, pulse);
+    }
+  };
+  await com(a, join);
+  await search(10 * 60_000, a);
+  assert.equal((await com(a)).queued, 2);
+  assert.equal((await com(b)).queued, 2);
+  assert.equal((await com(c)).queues.find(q => q.size === 2).waiting, 2);
+  // It doesn't matter which of them is there.
+  await search(5 * 60_000, b);
+  assert.equal((await com(a)).queued, 2);
+  await search(60_000, a);
+  await com(c, join);
+  const { offer } = await com(d, join);
+  assert.equal(offer.size, 2);
+  assert.equal((await com(b)).offer.id, offer.id);
+  assert.deepEqual(sent, ['b'.repeat(64)]);
+  await com(d, { action:'declineMatch', matchId:offer.id });
+
+  // It ends a minute after the last of them was there, and never lasts longer than a search does.
+  await com(a, join);
+  await search(60_000, a);
+  t.mock.timers.tick(59_999);
+  assert.equal((await com(a)).queued, 2);
+  t.mock.timers.tick(1);
+  assert.equal((await com(a)).queued, null);
+  await com(a, pulse);
+  await com(b, pulse);
+  await com(a, join);
+  await search(30 * 60_000 - 20_000, a);
+  assert.equal((await com(a)).queued, 2);
+  await search(20_000, a);
+  assert.equal((await com(a)).queued, null);
+});
+
 test('COM parties outlast members being away, a match and a restart, and only end once everyone is long gone', async t => {
   const { db, com, fill, start } = await fixture(t);
   const [a,b,c,d] = await fill(4);
@@ -641,7 +690,7 @@ test('COM parties outlast members being away, a match and a restart, and only en
   db.exec('DELETE FROM com_penalties');
   t.mock.timers.tick(59_999);
   assert.equal((await com(a, join)).queued, 5);
-  // Someone going away ends the search, not the party.
+  // Everyone going away ends the search, not the party.
   t.mock.timers.tick(60_000);
   assert.equal((await com(a)).queued, null);
   await together();
