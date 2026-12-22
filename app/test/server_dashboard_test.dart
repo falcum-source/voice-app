@@ -18,13 +18,28 @@ class _Api extends Api {
   _Api(this.com) : super('http://test', token: 'test');
   final Map<String, dynamic> com;
 
+  /// The member log's answer after its first page; none here.
+  Map<String, dynamic>? older;
+  bool offline = false;
+
   @override
   Future<Map<String, dynamic>> serverMemberLog(
     String groupId, {
     String filter = 'all',
     int? before,
     String search = '',
-  }) async => {'events': <Object>[]};
+  }) async {
+    if (offline) throw ApiException(0, 'offline');
+    if (older == null) return {'events': <Object>[]};
+    return before != null
+        ? older!
+        : {
+            'events': [
+              {'at': 2000, 'kind': 'join', 'user': {'id': 'a', 'name': 'Alex', 'username': 'alex#0001'}},
+            ],
+            'next': 2000,
+          };
+  }
 
   @override
   Future<Map<String, dynamic>> serverDashboard(String groupId, String range) async => {
@@ -58,7 +73,7 @@ const _com = {
   ],
 };
 
-Future<void> _open(WidgetTester tester, Size size, Map<String, dynamic> com) async {
+Future<void> _open(WidgetTester tester, Size size, Map<String, dynamic> com, {_Api? api}) async {
   tester.view
     ..devicePixelRatio = 1
     ..physicalSize = size;
@@ -70,7 +85,7 @@ Future<void> _open(WidgetTester tester, Size size, Map<String, dynamic> com) asy
       (call) async => call.method == 'getSources' ? <String, Object>{'sources': <Object>[]} : null,
     );
   }
-  final state = AppState(await SharedPreferences.getInstance(), _Api(com))
+  final state = AppState(await SharedPreferences.getInstance(), api ?? _Api(com))
     ..user = User('me', 'me#0001')
     ..group = Group(
       id: 'com',
@@ -149,5 +164,26 @@ void main() {
     expect(find.text('Rated games'), findsOneWidget);
     expect(find.text('Played a game'), findsNothing);
     expect(find.text('Queued for a game'), findsNothing);
+  });
+
+  testWidgets('the member log’s error goes once older entries load', (tester) async {
+    final api = _Api(_com)
+      ..older = {
+        'events': [
+          {'at': 1000, 'kind': 'join', 'user': {'id': 'b', 'name': 'Sam', 'username': 'sam#0001'}},
+        ],
+      };
+    await _open(tester, const Size(900, 5000), _com, api: api);
+    Finder text(String part) => find.textContaining(part, findRichText: true);
+    expect(text('Alex'), findsWidgets);
+    api.offline = true;
+    await tester.tap(find.text('Show older'));
+    await tester.pumpAndSettle();
+    expect(find.text('offline'), findsOneWidget);
+    api.offline = false;
+    await tester.tap(find.text('Try again'));
+    await tester.pumpAndSettle();
+    expect(text('Sam'), findsWidgets);
+    expect(find.text('offline'), findsNothing);
   });
 }
