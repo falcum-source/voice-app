@@ -3756,6 +3756,7 @@ void main() {
       await tap(find.text(s.comResultChange));
       expect(api.resultCalls.single, {'matchId': 'bbbb2222-long'});
       final editor = find.byType(Dialog);
+      expect(tester.widget<Dialog>(editor).backgroundColor, pageDialogColor);
       Finder inside(Finder what) => find.descendant(of: editor, matching: what);
       final review = inside(find.widgetWithText(FilledButton, s.comReview));
       expect(tester.widget<FilledButton>(review).onPressed, isNull); // Nobody won yet.

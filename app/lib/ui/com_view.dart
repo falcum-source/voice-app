@@ -92,10 +92,10 @@ void showComProfile(BuildContext context, AppState state, String groupId, User u
   if (MediaQuery.sizeOf(context).width < 820) {
     Navigator.push(context, SwipeBackRoute<void>(builder: (page) => Scaffold(body: profile(page))));
   } else {
-    showDialog<void>(
+    showAppDialog<void>(
       context: context,
       builder: (page) => Dialog(
-        backgroundColor: panelColor,
+        backgroundColor: pageDialogColor,
         clipBehavior: Clip.antiAlias,
         insetPadding: const EdgeInsets.all(28),
         child: profile(page),
