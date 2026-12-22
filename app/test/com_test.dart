@@ -200,6 +200,19 @@ class _Api extends Api {
     return 'report7';
   }
 
+  @override
+  Future<DmChat> startDm(List<String> userIds, {String? name, bool group = false}) async => DmChat(
+    id: 'dm-${userIds.single}',
+    isGroup: false,
+    title: 'Echo',
+    name: null,
+    ownerId: 'me',
+    isOwner: false,
+    members: [User('me', 'Scout#4567'), User('other', 'Echo#1234')],
+    channelId: 'dm-channel',
+    unread: 0,
+  );
+
   int friendReads = 0;
   bool failFriends = false;
   List<Map<String, dynamic>> friendRows = [
@@ -532,6 +545,8 @@ class _Api extends Api {
       case 'readNotifications':
         if (roomNotice?['id'] == action!['matchId']) roomNotice?['seen'] = 1;
         if (action['invites'] != null) seenInvite = true;
+      case 'invite':
+        pending = true;
       case 'revoke':
         pending = false;
       case 'inviteShown':
@@ -2176,6 +2191,60 @@ void main() {
       final reads = api.friendReads;
       await tester.pump(const Duration(seconds: 10));
       expect(api.friendReads, reads);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  for (final size in [const Size(320, 740), const Size(1450, 980)]) {
+    testWidgets('a friend can be invited to the party from Friends at $size', (tester) async {
+      final api = _Api()
+        ..friendRows = [
+          {..._guest, 'status': 'online', 'member': true},
+          {'id': 'nova', 'username': 'Nova#7729', 'status': 'online', 'member': true, 'activity': 'party', 'party': 3},
+          {'id': 'out', 'username': 'Out#1111', 'status': 'online', 'member': false},
+          {'id': 'zen', 'username': 'Zen#6731', 'status': 'offline', 'member': true},
+        ];
+      await _open(tester, api, size);
+      await tester.tap(find.byTooltip('Friends'));
+      await tester.pumpAndSettle();
+      final row = find.ancestor(of: find.text('Echo'), matching: find.byType(ListTile));
+      final invite = find.descendant(of: find.byType(ListTile), matching: find.byTooltip('Invite to party'));
+      expect(invite, findsOneWidget);
+      expect(find.byTooltip('Message'), findsNWidgets(4));
+      await tester.tap(invite);
+      await tester.pumpAndSettle();
+      expect(api.calls.any((c) => c?['action'] == 'invite' && c?['other'] == 'other'), isTrue);
+      expect(find.descendant(of: row, matching: find.byTooltip('Pending')), findsOneWidget);
+      expect(invite, findsNothing);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('a friend’s DM opens beside COM without leaving the queue at $size', (tester) async {
+      final api = _Api()..queued = 5;
+      await _open(tester, api, size);
+      final state = tester.widget<ComView>(find.byType(ComView)).state;
+      await tester.tap(find.byTooltip('Friends'));
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump(const Duration(milliseconds: 400));
+      // Nobody can be invited while you're searching.
+      expect(find.descendant(of: find.byType(ListTile), matching: find.byTooltip('Invite to party')), findsNothing);
+      final row = find.ancestor(of: find.text('Echo'), matching: find.byType(ListTile));
+      await tester.tap(find.descendant(of: row, matching: find.byTooltip('Message')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(api.readChannels, contains('dm-channel'));
+      expect(state.besideChat?.channelId, 'dm-channel');
+      expect(state.showFriends, isFalse);
+      api.calls.clear();
+      await tester.pump(const Duration(seconds: 5));
+      expect(api.calls.any((c) => c?['action'] == 'pulse'), isTrue);
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(state.besideChat, isNull);
+      expect(find.text('Echo'), findsOneWidget);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
     });

@@ -2869,7 +2869,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           await chat.setPinned(message, picked == _HoldAction.pin);
           if (mounted) showMessage(context, picked == _HoldAction.pin ? 'Pinned' : 'Unpinned');
         case _HoldAction.markUnread:
-          await widget.state.markUnread(message);
+          await widget.state.markUnread(message, beside: widget.chat == widget.state.besideChat);
           if (mounted) showMessage(context, 'Marked unread');
         case _HoldAction.edit:
           _startEdit(message);

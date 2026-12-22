@@ -1,6 +1,6 @@
 part of 'com_view.dart';
 
-enum _Panel { profile, notifications, friends, chat, missions, admin }
+enum _Panel { profile, notifications, friends, dm, chat, missions, admin }
 
 /// Keep the queue and its heartbeat mounted while reading messages or invites.
 class _ComFrame extends StatefulWidget {
@@ -42,6 +42,8 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
   bool closing = false;
   String? selected;
   User? member;
+  // A friend's DM, shown here so that reading it doesn't leave the queue or party.
+  DmChat? dm;
   int? profileMode;
   String? _read, _dismissed;
   bool _reading = false;
@@ -357,6 +359,7 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
   Widget _sidebar(List<TextChannel> chats, {required bool floating}) {
     final strings = context.l10n;
     final inbox = panel == _Panel.notifications;
+    final direct = panel == _Panel.dm ? dm : null;
     final invites = widget.data?.invites ?? const [];
     final notice = _notice;
     final channel = chats.where((c) => c.id == selected).firstOrNull ?? chats.firstOrNull;
@@ -390,13 +393,23 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
               padding: const EdgeInsets.fromLTRB(17, 10, 8, 8),
               child: Row(
                 children: [
+                  if (direct != null)
+                    IconButton(
+                      tooltip: strings.back,
+                      icon: const Icon(Icons.arrow_back_rounded, size: 20),
+                      onPressed: () => _open(_Panel.friends),
+                    ),
                   Expanded(
                     child: Text(
-                      inbox
+                      direct != null
+                          ? direct.title
+                          : inbox
                           ? strings.notifications
                           : panel == _Panel.friends
                           ? strings.friends
                           : strings.comChat,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
                     ),
                   ),
@@ -425,7 +438,21 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
                 ),
             ] else if (panel == _Panel.friends) ...[
               const Divider(height: 1),
-              Expanded(child: _ComFriends(widget.state, widget.groupId)),
+              Expanded(
+                child: _ComFriends(
+                  widget.state,
+                  widget.groupId,
+                  widget.data,
+                  invite: widget.busy ? null : (user) => widget.reply('invite', user.id),
+                  message: (chat) {
+                    dm = chat;
+                    _open(_Panel.dm);
+                  },
+                ),
+              ),
+            ] else if (direct != null) ...[
+              const Divider(height: 1),
+              Expanded(child: _DirectMessages(widget.state, direct, key: ValueKey(direct.id))),
             ] else if (channel != null) ...[
               Padding(
                 padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
@@ -664,7 +691,7 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
                             child: FadeTransition(
                               opacity: _progress,
                               child: ColoredBox(
-                                color: rail && (panel == _Panel.notifications || panel == _Panel.friends)
+                                color: rail && (panel == _Panel.notifications || panel == _Panel.friends || panel == _Panel.dm)
                                     ? Colors.transparent
                                     : floating
                                     ? Colors.black12
@@ -748,6 +775,34 @@ class _ConversationState extends State<_Conversation> {
   void dispose() {
     chat.markRead();
     chat.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      ChatView(widget.state, chat, showHeader: false, showCall: false, key: ObjectKey(chat));
+}
+
+class _DirectMessages extends StatefulWidget {
+  const _DirectMessages(this.state, this.dm, {super.key});
+  final AppState state;
+  final DmChat dm;
+  @override
+  State<_DirectMessages> createState() => _DirectMessagesState();
+}
+
+class _DirectMessagesState extends State<_DirectMessages> {
+  late final ChannelChat chat;
+
+  @override
+  void initState() {
+    super.initState();
+    chat = widget.state.openBeside(widget.dm);
+  }
+
+  @override
+  void dispose() {
+    widget.state.closeBeside(chat);
     super.dispose();
   }
 
