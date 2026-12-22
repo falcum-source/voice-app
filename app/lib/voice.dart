@@ -774,6 +774,30 @@ class ToggleKey {
 
   /// For the Windows app's keyboard hook.
   int get packed => code | mods << 16;
+
+  /// Whether the key never types or edits text (F1 to F24, Print Screen, Scroll Lock, Pause, a mouse button or a media
+  /// key), so its shortcut also works while you type in the app.
+  bool get typesNothing => Desktop.available
+      ? (code >= 0x70 && code <= 0x87) || // F1-F24
+            const {0x04, 0x05, 0x06, 0x13, 0x2c, 0x91}.contains(code) || // middle and side buttons, Pause, PrtSc, ScrLk
+            (code >= 0xa6 && code <= 0xb7) // browser, volume, media and app keys
+      : (code >= LogicalKeyboardKey.f1.keyId && code <= LogicalKeyboardKey.f24.keyId) || _quietKeys.contains(code);
+
+  static final _quietKeys = {
+    for (final key in [
+      LogicalKeyboardKey.pause,
+      LogicalKeyboardKey.printScreen,
+      LogicalKeyboardKey.scrollLock,
+      LogicalKeyboardKey.audioVolumeMute,
+      LogicalKeyboardKey.audioVolumeDown,
+      LogicalKeyboardKey.audioVolumeUp,
+      LogicalKeyboardKey.mediaPlayPause,
+      LogicalKeyboardKey.mediaStop,
+      LogicalKeyboardKey.mediaTrackNext,
+      LogicalKeyboardKey.mediaTrackPrevious,
+    ])
+      key.keyId,
+  };
 }
 
 /// See [VoiceController.speakers].
@@ -1032,8 +1056,9 @@ class VoiceController extends ChangeNotifier {
     }
     final key = which == 0 ? muteKey : deafenKey;
     if (key == null || pickingKey) return;
-    // While you type in the app, no shortcut works (with or without Ctrl, Shift or Alt): the keys are for typing.
-    if (_typingHere() && (!Desktop.available || await Desktop.focused() == true)) return;
+    // While you type in the app, a key that types or edits does only that, with or without Ctrl, Shift or Alt. F1 and
+    // the like still work: with the app open the message box nearly always has the keyboard.
+    if (!key.typesNothing && _typingHere() && (!Desktop.available || await Desktop.focused() == true)) return;
     if (which == 0) {
       await toggleMic();
     } else {
