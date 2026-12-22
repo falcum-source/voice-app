@@ -13,7 +13,7 @@ export function createComPoll({ db, queueLease, searchLimit, gameLifetime, lobby
     ) WITHOUT ROWID;
     DELETE FROM com_poll;
   `);
-  const lobby = "WHERE slot IN ('sweep','counts','1','2','5')";
+  const lobby = "WHERE slot IN ('sweep','counts','1','2','5','fill1','fill2','fill5')";
   function invalidate(table, change, condition = '', slots = lobby) {
     const name = table + '_' + change.split(' ')[0];
     db.exec(`CREATE TEMP TRIGGER IF NOT EXISTS ${name}_poll AFTER ${change} ON main.${table}
@@ -29,7 +29,7 @@ export function createComPoll({ db, queueLease, searchLimit, gameLifetime, lobby
     // An ordinary Elo update doesn't change who has a rating. A new
     // rating may also belong to a former player receiving a refund.
     const roster = change === 'UPDATE' ? " OR (slot='former' AND NEW.user_id!=OLD.user_id)" : " OR slot='former'";
-    invalidate('com_ratings', change, '', "WHERE slot IN ('1','2','5','bands')" + roster);
+    invalidate('com_ratings', change, '', "WHERE slot IN ('1','2','5','fill1','fill2','fill5','bands')" + roster);
     invalidate('com_history', change, '', "WHERE slot='games'");
     const membership = change === 'UPDATE' ? 'UPDATE OF group_id,user_id' : change;
     const groups = change === 'UPDATE' ? 'OLD.group_id,NEW.group_id' : change === 'DELETE' ? 'OLD.group_id' : 'NEW.group_id';
@@ -98,6 +98,15 @@ export function createComPoll({ db, queueLease, searchLimit, gameLifetime, lobby
       const result = read();
       save.run(slot, from, JSON.stringify(result));
       return result;
+    },
+    // Good until the queue changes or a search widens, whichever comes first.
+    fill(size, at, read) {
+      sync();
+      const cached = get.get('fill' + size);
+      if (cached?.deadline > at) return JSON.parse(cached.value);
+      const { until, value } = read();
+      save.run('fill' + size, until, JSON.stringify(value));
+      return value;
     },
     searched: (size, at) => get.get(String(size))?.deadline > at,
     noMatch: (size, until) => save.run(String(size), until, null),

@@ -181,7 +181,7 @@ export function createComAdmin({ db, now, q, fail, transaction, ranks, protected
       p.after -= r.delta;
       if (r.outcome === 'win') p.wins++;
       else p.losses++;
-      if (r.left && r.outcome === 'loss') walkouts.push(row);
+      if (r.leaver || (r.left && r.outcome === 'loss')) walkouts.push(row);
     }
     const user = q.userById.get(target);
     if (action === 'elo') player(target, user.username, size).after = rating;

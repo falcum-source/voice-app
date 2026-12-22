@@ -35,16 +35,17 @@ export function readResult(result, players) {
   return { winner, stats, rounds: count(result.rounds_played), scores: scores.includes(null) ? [] : scores, firstTeam: firstSide(sides) };
 }
 
+// Being removed by the game or a room owner isn't leaving.
+const wasRemoved = row => ['Kicked', 'Banned', 'PingLimit'].includes(row?.leave_reason);
+
 // Going by a finished match, whose list keeps the players who left it: the team that was
-// gone at the end ('A' or 'B'), 'both', or null while each side still had someone. Being
-// removed by the game or a room owner isn't leaving.
+// gone at the end ('A' or 'B'), 'both', or null while each side still had someone.
 export function teamGone(result, players) {
   const rows = new Map((Array.isArray(result?.players) ? result.players : []).map(r => [r?.user_id, r]));
   const left = team => players.filter(p => p.team === team).every(p => rows.get(p.game_id)?.left_match === true);
   const a = left('A'), b = left('B');
   if (!a && !b) return null;
-  const removed = players.some(p => (p.team === 'A' ? a : b)
-    && ['Kicked', 'Banned', 'PingLimit'].includes(rows.get(p.game_id).leave_reason));
+  const removed = players.some(p => (p.team === 'A' ? a : b) && wasRemoved(rows.get(p.game_id)));
   return removed ? null : a && b ? 'both' : a ? 'A' : 'B';
 }
 
@@ -79,6 +80,10 @@ export function performanceElo(stats, base) {
   return new Map(changes.map((c,i) => [c.id, c.value + Number(i < remainder)]));
 }
 
+// How long everyone has to be in the room together before the game counts, and how long someone who was in it can be
+// gone when the time to join runs out without being a no-show.
+const togetherFor = 30_000, dropGrace = 60_000;
+
 export function createHosts({ db, cops, now, fail, transaction, complete, canClose, onStart = () => {} }) {
   const api = cops.hosting;
   db.exec(`
@@ -105,11 +110,22 @@ export function createHosts({ db, cops, now, fail, transaction, complete, canClo
       match_id TEXT NOT NULL REFERENCES com_matches(id) ON DELETE CASCADE,
       game_id INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(match_id, game_id)
     );
+    -- Before the game counts: when each player was last in the room, and since when everyone has been in it together.
+    CREATE TABLE IF NOT EXISTS com_arrivals (
+      match_id TEXT PRIMARY KEY REFERENCES com_matches(id) ON DELETE CASCADE,
+      last TEXT NOT NULL, together INTEGER
+    );
     -- Who is still in a game everyone joined: the latest stats seen of each player, as the
     -- host forgets whoever leaves, and the team that's gone while the other one stayed.
     CREATE TABLE IF NOT EXISTS com_walkouts (
       match_id TEXT PRIMARY KEY REFERENCES com_matches(id) ON DELETE CASCADE,
       stats TEXT NOT NULL, team TEXT, since INTEGER, last INTEGER
+    );
+    -- How long a 5v5 has been played, how long each team was how many players short of the other (added up per
+    -- missing player), and how long each player was gone, all in milliseconds.
+    CREATE TABLE IF NOT EXISTS com_shorthanded (
+      match_id TEXT PRIMARY KEY REFERENCES com_matches(id) ON DELETE CASCADE,
+      last INTEGER NOT NULL, played INTEGER NOT NULL, a INTEGER NOT NULL, b INTEGER NOT NULL, away TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS com_results (
       user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, summary TEXT NOT NULL
@@ -141,6 +157,8 @@ export function createHosts({ db, cops, now, fail, transaction, complete, canClo
   const ownerFailed = db.prepare('UPDATE com_owners SET tries=tries+1 WHERE match_id=? AND game_id=?');
   const attendanceRow = db.prepare('SELECT * FROM com_attendance WHERE match_id=?');
   const storeAttendance = db.prepare('INSERT OR REPLACE INTO com_attendance VALUES (?,?,?,?,?,?,?)');
+  const arrivalsRow = db.prepare('SELECT * FROM com_arrivals WHERE match_id=?');
+  const storeArrivals = db.prepare('INSERT OR REPLACE INTO com_arrivals VALUES (?,?,?)');
   const overdue = db.prepare('SELECT match_id FROM com_attendance WHERE full=0 AND deadline<=?');
   function attendance(id) {
     const row = attendanceRow.get(id);
@@ -176,6 +194,37 @@ export function createHosts({ db, cops, now, fail, transaction, complete, canClo
     storeWalkout.run(id, JSON.stringify(stats), team, since, last);
     return here.size === 1 && time - since >= walkoutGrace;
   }
+  const shortRow = db.prepare('SELECT * FROM com_shorthanded WHERE match_id=?');
+  const storeShort = db.prepare('INSERT OR REPLACE INTO com_shorthanded VALUES (?,?,?,?,?,?)');
+  // Adds up who was missing since the last look at the room. A stretch without a good look counts for nobody.
+  function followShort(id, players, present) {
+    const time = now(), row = shortRow.get(id);
+    const step = row && time - row.last <= 30_000 ? time - row.last : 0;
+    const away = JSON.parse(row?.away ?? '{}'), gone = { A: 0, B: 0 };
+    for (const p of players) {
+      if (present.includes(p.game_id)) continue;
+      gone[p.team]++;
+      away[p.game_id] = (away[p.game_id] ?? 0) + step;
+    }
+    const short = gone.A - gone.B;
+    storeShort.run(id, time, (row?.played ?? 0) + step, (row?.a ?? 0) + Math.max(0, short) * step,
+      (row?.b ?? 0) + Math.max(0, -short) * step, JSON.stringify(away));
+  }
+  // How many players short of the other team this player's was, on average over the whole game. Nothing for whoever
+  // was gone themselves for longer than it takes to join again.
+  function shorthanded(id, { game_id, team }) {
+    const row = shortRow.get(id);
+    if (!row?.played || (JSON.parse(row.away)[game_id] ?? 0) > walkoutGrace) return 0;
+    return (team === 'A' ? row.a : row.b) / row.played;
+  }
+  // Who left a finished 5v5 and wasn't back at the end, gone for longer than the grace altogether. Without Critical
+  // Ops' own list of the game nobody is: they could have been removed.
+  function leavers(id, final, players) {
+    const away = JSON.parse(shortRow.get(id)?.away ?? '{}');
+    const rows = new Map((Array.isArray(final?.players) ? final.players : []).map(r => [r?.user_id, r]));
+    return new Set(players.filter(({ game_id }) => rows.get(game_id)?.left_match === true
+      && !wasRemoved(rows.get(game_id)) && away[game_id] > walkoutGrace).map(p => p.id));
+  }
   // The team that walked out of a match that's over, or null. The room closes when everyone
   // leaves: whoever stayed longest needn't sit out the grace, but one sighting alone could be
   // everyone losing the connection at once.
@@ -203,8 +252,10 @@ export function createHosts({ db, cops, now, fail, transaction, complete, canClo
     if (scores.length !== 2 || !firstTeam) return null;
     return firstTeam === team ? scores : scores.toReversed();
   }
-  // Start only once the host actually gives us a room. Persist sightings across
-  // restarts. A player who joined and then disconnected is never a no-show.
+  // Start only once the host actually gives us a room. Persist sightings across restarts.
+  // The game counts (`full`, for good) once everyone has been in the room together for a while. Critical Ops plays
+  // rounds before that too, so its own clock and score don't tell. Whoever joins and leaves again before then is as
+  // missing at the deadline as someone who never came, unless they only just dropped out.
   function observe(id, host) {
     const room = game.get(id);
     if (!room?.lobby) return;
@@ -229,17 +280,28 @@ export function createHosts({ db, cops, now, fail, transaction, complete, canClo
     // don't penalise that player for an inconsistent count or duplicate row.
     const unsafe = row?.unreliable || time - lastGood > 30_000 ||
       (!reliable && Array.isArray(roster) && roster.some(p => ids.includes(p?.user_id)));
-    const full = ids.length === 2 * room.size && ids.every(n => seen.has(n));
+    const arrivals = arrivalsRow.get(id), lastHere = JSON.parse(arrivals?.last ?? '{}');
+    let together = arrivals?.together ?? null;
+    if (reliable) {
+      for (const n of present) lastHere[n] = time;
+      if (ids.length !== 2 * room.size || !ids.every(n => present.includes(n))) together = null;
+      // Someone may have been gone while the host couldn't be reached.
+      else if (together == null || time - lastGood > 30_000) together = time;
+      if (!row?.full) storeArrivals.run(id, JSON.stringify(lastHere), together);
+    }
+    const full = ids.length === 2 * room.size && Boolean(row?.full ||
+      (reliable && together != null && (time - together >= togetherFor || time >= deadline)));
     storeAttendance.run(id, deadline, JSON.stringify([...seen]), reliable ? JSON.stringify(present) : null,
       reliable ? time : row?.last_good ?? null, Number(unsafe), Number(full));
     if (full && !row?.full) onStart(id);
+    if (full && reliable && room.size === 5 && find.get(id).started) followShort(id, players, present);
     if (full && reliable && follow(id, players, roster)) return complete(id, null);
-    // Count the latest roster before acting on votes. Once everyone has joined,
-    // a later disconnect must never reopen voting.
-    if (!full && reliable && canClose(id)) return complete(id, null);
+    // Count the latest roster before acting on votes. While everyone is in the room no
+    // vote closes it, and once the game counts a later disconnect must never reopen voting.
+    if (!full && reliable && together == null && canClose(id)) return complete(id, null);
     if (!full && time >= deadline) {
       const missing = reliable && !unsafe && ids.length === 2 * room.size
-        ? new Set(ids.filter(n => !seen.has(n))) : null;
+        ? new Set(ids.filter(n => !seen.has(n) || time - (lastHere[n] ?? time) > dropGrace)) : null;
       complete(id, null, false, missing);
     }
   }
@@ -392,7 +454,7 @@ export function createHosts({ db, cops, now, fail, transaction, complete, canClo
     timer.unref();
   }
   return {
-    identify, joining, tick, attendance, walkedOut, tally, score,
+    identify, joining, tick, attendance, walkedOut, tally, score, shorthanded, leavers,
     // The team that's gone right now, and how long it has to come back.
     walkout(id) {
       const row = walkoutRow.get(id);

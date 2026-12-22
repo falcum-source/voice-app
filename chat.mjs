@@ -2572,14 +2572,17 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   // Clips from before fingerprints (or posted while theirs couldn't be made) get one, a while after the server starts.
   if (media?.fingerprint) {
     setTimeout(async () => {
+      if (db.isOpen === false) return;
       for (const clip of gq.noFingerprint.all()) {
         const print = await media.fingerprint(clip.video).catch(() => null);
+        if (db.isOpen === false) return;
         if (print) gq.setFingerprint.run(print, clip.id);
       }
     }, 60e3).unref?.();
   }
   if (media?.hidesKillFeed) {
     setTimeout(() => {
+      if (db.isOpen === false) return;
       for (const clip of gq.pendingFeeds.all()) hideFeed(clip.id, clip.video, clip.channel_id);
     }, 30e3).unref?.();
   }
