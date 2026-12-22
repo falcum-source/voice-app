@@ -749,7 +749,8 @@ test('auto-host creates one private room, checks IDs, scores once without votes 
   assert.deepEqual(scoreboard.find(p => p.id === b.user.id), { id: b.user.id, username: b.user.username, gameName: 'Second',
     team: firstTeam, rating: 983, delta: -17, kills: 7, deaths: 13, assists: 0, damage: 600 });
   const publicGame = (await api(spectator, path + '/com/profiles/' + a.user.id)).history[0];
-  assert.equal(publicGame.scoreboard, undefined);
+  const rows = scoreboard.map(({ gameName, rating, ...row }) => row);
+  assert.deepEqual(publicGame.scoreboard, rows);
   assert.equal(publicGame.rounds, 20);
   assert.equal(publicGame.map, 'Warehouse');
   // The first Missions open already has both players' match totals.
@@ -773,7 +774,11 @@ test('auto-host creates one private room, checks IDs, scores once without votes 
   assert.equal((await com(b)).result.delta, -17);
   assert.equal((await com(b, join)).result, null);
   const history = (await api(a, path + '/com/history')).history;
-  assert.deepEqual(history, [summary]);
+  assert.deepEqual(history, [{ ...summary, team, firstTeam, mode, scoreboard:rows }]);
+  db.exec("UPDATE com_history SET summary=json_remove(summary,'$.team','$.firstTeam','$.mode')");
+  const legacy = (await api(a, path + '/com/history')).history[0];
+  assert.equal(legacy.team, 'W');
+  assert.deepEqual(legacy.scoreboard.map(p => [p.team,p.kills]).sort(), [['L',7],['W',13]]);
   assert.ok(history[0].ended > 0);
   assert.deepEqual((await api(spectator, path + '/com/history')).history, []);
 });

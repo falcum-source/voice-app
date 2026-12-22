@@ -440,7 +440,9 @@ class _ComProfileState extends State<_ComProfile> {
     );
   }
 
-  Widget _row(ComResult r) {
+  Widget _row(ComResult r) => _pastGame(widget.state, r, _summary(r), member: widget.member);
+
+  Widget _summary(ComResult r) {
     final s = context.l10n;
     final locale = MaterialLocalizations.of(context);
     final tone = switch (r.outcome) {
@@ -460,54 +462,51 @@ class _ComProfileState extends State<_ComProfile> {
     final stats = [r.kills, r.deaths, r.assists, r.damage];
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 14),
-      child: LayoutBuilder(
-        builder: (_, space) => Row(
-          children: [
-            Container(
-              height: 38,
-              width: 3,
-              decoration: BoxDecoration(color: tone, borderRadius: BorderRadius.circular(4)),
-            ),
-            const SizedBox(width: 12),
-            if (r.map != null && space.maxWidth >= 560) ...[_mapPreview(r.map!, width: 116), const SizedBox(width: 14)],
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
+      child: Row(
+        children: [
+          Container(
+            height: 38,
+            width: 3,
+            decoration: BoxDecoration(color: tone, borderRadius: BorderRadius.circular(4)),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  [label, if (r.scores.isNotEmpty) r.scores.join(' – '), ?r.map].join('  ·  '),
+                  style: TextStyle(color: tone, fontWeight: FontWeight.w700),
+                ),
+                if (stats.any((n) => n != null))
                   Text(
-                    [label, if (r.scores.isNotEmpty) r.scores.join(' – '), ?r.map].join('  ·  '),
-                    style: TextStyle(color: tone, fontWeight: FontWeight.w700),
-                  ),
-                  if (stats.any((n) => n != null))
-                    Text(
-                      s.comGameStats(
-                        '${r.kills ?? '–'}',
-                        '${r.deaths ?? '–'}',
-                        '${r.assists ?? '–'}',
-                        '${r.damage ?? '–'}',
-                      ),
-                      style: _label,
+                    s.comGameStats(
+                      '${r.kills ?? '–'}',
+                      '${r.deaths ?? '–'}',
+                      '${r.assists ?? '–'}',
+                      '${r.damage ?? '–'}',
                     ),
-                  if (_roundStats(s, r) case final line?) Text(line, style: _label),
-                  if (r.ended != null)
-                    Text(locale.formatShortDate(DateTime.fromMillisecondsSinceEpoch(r.ended!)), style: _label),
+                    style: _label,
+                  ),
+                if (_roundStats(s, r) case final line?) Text(line, style: _label),
+                if (r.ended != null)
+                  Text(locale.formatShortDate(DateTime.fromMillisecondsSinceEpoch(r.ended!)), style: _label),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          if (r.rating != null)
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 112),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Text(s.comEloValue('${r.rating}'), style: const TextStyle(fontWeight: FontWeight.w700)),
+                  if (r.delta != null) Text(_signed(r.delta!), style: TextStyle(color: tone)),
                 ],
               ),
             ),
-            const SizedBox(width: 8),
-            if (r.rating != null)
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 112),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: [
-                    Text(s.comEloValue('${r.rating}'), style: const TextStyle(fontWeight: FontWeight.w700)),
-                    if (r.delta != null) Text(_signed(r.delta!), style: TextStyle(color: tone)),
-                  ],
-                ),
-              ),
-          ],
-        ),
+        ],
       ),
     );
   }

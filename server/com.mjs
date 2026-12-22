@@ -228,7 +228,29 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     db.prepare('INSERT OR REPLACE INTO com_penalties VALUES (?,?,?,?)')
       .run(id, ended, index + 1, ended + minutes[index] * 60_000);
   }
-  const history = db.prepare('SELECT ended, summary FROM com_history WHERE user_id=? ORDER BY ended DESC, rowid DESC LIMIT 50');
+  const history = db.prepare('SELECT match_id, ended, summary FROM com_history WHERE user_id=? ORDER BY ended DESC, rowid DESC LIMIT 50');
+  // One indexed lookup per game. Older summaries only identify winners and
+  // losers, so keep those groups distinct from actual Coalition/Breach sides.
+  const teammates = db.prepare(`SELECT h.user_id id,u.username,h.summary FROM com_history h
+    JOIN users u ON u.id=h.user_id WHERE h.match_id=? AND h.ended=? ORDER BY h.rowid`);
+  function recap(row, game, viewer, groupId) {
+    if (row.match_id === 'legacy' || !['win','loss','void','missed','reverted'].includes(game.outcome)) return {};
+    const teamOf = g => g.team ?? (g.outcome === 'win' ? 'W' : g.outcome === 'loss' ? 'L' : null);
+    const team = teamOf(game);
+    if (!team) return {};
+    const scoreboard = [];
+    for (const { id, username, summary } of teammates.all(row.match_id, row.ended)) {
+      if (id !== viewer && (!q.member.get(groupId,id) || hidesFrom(id,viewer) || hidesFrom(viewer,id))) continue;
+      const player = JSON.parse(summary);
+      const side = teamOf(player);
+      if (!side || !Number.isInteger(player.delta)) continue;
+      const { kills, deaths, assists, damage, delta } = player;
+      scoreboard.push({ id, username, team:side, kills, deaths, assists, damage, delta });
+    }
+    if (scoreboard.length < 2) return {};
+    return { team, mode:game.mode, firstTeam:game.firstTeam, scoreboard };
+  }
+
   // Keep the most recent room failure across requeues. A late read from one
   // device must never acknowledge a different room or another player's notice.
   const notice = db.prepare('SELECT match_id AS id, size, ended, seen FROM com_room_notices WHERE user_id=? AND seen<2');
@@ -456,7 +478,8 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       const outcome = failed ? 'failed' : missing?.has(p.game_id) ? 'missed' : !delta ? 'void' : p.team === winner ? 'win' : 'loss';
       const summary = { size: game.size, map, outcome, rating, delta: change,
         ...(why === 'staff' && { staff: true }), scores: result?.scores ?? [], ...(result?.rounds && { rounds: result.rounds }), ...result?.stats.get(p.game_id) };
-      if (!failed && (delta || game.lobby)) missions.record(p.id, game.id, ended, summary);
+      if (!failed && (delta || game.lobby)) missions.record(p.id, game.id, ended,
+        { ...summary, mode, team:p.team, firstTeam:result?.firstTeam });
       if (delta || hosted || game.lobby) {
         hosts.record(p.id, { ...summary, matchId: game.id, ended, mode, team: p.team,
           ...(adjustments && { performance: rating - Math.max(0, p.rating + (p.team === winner ? delta : -delta)) }),
@@ -911,9 +934,10 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       const recent = [];
       if (historyId && chat.canView(historyId, group.id, viewer)) {
         for (const row of history.all(id)) {
-          const { size, outcome, map, rating, delta, scores, rounds, kills, deaths, assists, damage } = JSON.parse(row.summary);
+          const game = JSON.parse(row.summary);
+          const { size, outcome, map, rating, delta, scores, rounds, kills, deaths, assists, damage } = game;
           if (outcome === 'win' || outcome === 'loss') {
-            recent.push({ size, outcome, map, rating, delta, scores, rounds, kills, deaths, assists, damage, ended:row.ended });
+            recent.push({ ...recap(row, game, viewer, group.id), size, outcome, map, rating, delta, scores, rounds, kills, deaths, assists, damage, ended:row.ended });
           }
         }
       }
@@ -928,7 +952,10 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       const channel = historyChannel.get(group.id);
       if (!channel) fail(404, 'COM is unavailable here.');
       chat.channelFor(req, channel.id);
-      return { history: history.all(req.user.id).map(r => ({ ...JSON.parse(r.summary), ended: r.ended })) };
+      return { history: history.all(req.user.id).map(row => {
+        const game = JSON.parse(row.summary);
+        return { ...game, ...recap(row, game, req.user.id, group.id), ended:row.ended };
+      }) };
     }));
     app.get('/api/groups/:groupId/com/ranks/:size', auth, route(req => {
       const group = check(req);

@@ -657,38 +657,47 @@ class _ComViewState extends State<ComView> {
     final date = r.ended == null ? null : DateTime.fromMillisecondsSinceEpoch(r.ended!);
     return _panel(
       [
-        if (date != null)
-          Text(
-            '${locale.formatShortDate(date)}  ·  ${locale.formatTimeOfDay(TimeOfDay.fromDateTime(date))}',
-            style: _hint,
+        _pastGame(
+          state,
+          r,
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (date != null)
+                Text(
+                  '${locale.formatShortDate(date)}  ·  ${locale.formatTimeOfDay(TimeOfDay.fromDateTime(date))}',
+                  style: _hint,
+                ),
+              Text(
+                ['${r.size}v${r.size}', title, if (r.scores.isNotEmpty) r.scores.join(' – '), ?r.map].join('  ·  '),
+                style: const TextStyle(fontWeight: FontWeight.w700),
+              ),
+              if (r.rating != null && r.delta != null)
+                Text(
+                  '${strings.comEloValue('${r.rating}')}   (${r.delta! > 0 ? '+' : ''}${r.delta})',
+                  style: TextStyle(
+                    color: r.delta! < 0
+                        ? danger
+                        : r.delta! > 0
+                        ? accent
+                        : mutedText,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              if ([r.kills, r.deaths, r.assists, r.damage].any((n) => n != null))
+                Text(
+                  strings.comGameStats(
+                    '${r.kills ?? '–'}',
+                    '${r.deaths ?? '–'}',
+                    '${r.assists ?? '–'}',
+                    '${r.damage ?? '–'}',
+                  ),
+                  style: _hint,
+                ),
+              if (_roundStats(strings, r) case final line?) Text(line, style: _hint),
+            ],
           ),
-        Text(
-          ['${r.size}v${r.size}', title, if (r.scores.isNotEmpty) r.scores.join(' – '), ?r.map].join('  ·  '),
-          style: const TextStyle(fontWeight: FontWeight.w700),
         ),
-        if (r.rating != null && r.delta != null)
-          Text(
-            '${strings.comEloValue('${r.rating}')}   (${r.delta! > 0 ? '+' : ''}${r.delta})',
-            style: TextStyle(
-              color: r.delta! < 0
-                  ? danger
-                  : r.delta! > 0
-                  ? accent
-                  : mutedText,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-        if ([r.kills, r.deaths, r.assists, r.damage].any((n) => n != null))
-          Text(
-            strings.comGameStats(
-              '${r.kills ?? '–'}',
-              '${r.deaths ?? '–'}',
-              '${r.assists ?? '–'}',
-              '${r.damage ?? '–'}',
-            ),
-            style: _hint,
-          ),
-        if (_roundStats(strings, r) case final line?) Text(line, style: _hint),
       ],
       tone: r.outcome == 'win'
           ? accent

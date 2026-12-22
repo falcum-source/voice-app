@@ -438,6 +438,8 @@ class _Api extends Api {
         'ended': 1750000000000,
         'rating': 1016,
         'delta': 16,
+        'team': 'A',
+        'scoreboard': _finalBoard(2)['scoreboard'],
         'scores': [13, 8],
         'map': 'Raid',
         'kills': 12,
@@ -1462,6 +1464,15 @@ void main() {
     expect(find.textContaining('(+16)'), findsOneWidget);
     expect(find.textContaining('12 kills'), findsOneWidget);
     expect(find.textContaining('(-100)'), findsOneWidget);
+    await tester.ensureVisible(find.textContaining('13 – 8'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('13 – 8'));
+    await tester.pumpAndSettle();
+    expect(find.text('Scoreboard'), findsOneWidget);
+    expect(find.text('Echo'), findsOneWidget);
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+    expect(find.text('Scoreboard'), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -1667,6 +1678,15 @@ void main() {
       expect(find.textContaining('Elo change  +2'), findsOneWidget);
       expect(find.textContaining('12 kills'), findsOneWidget);
       expect(find.textContaining('6 kills · – deaths'), findsOneWidget);
+      await tester.ensureVisible(find.textContaining('13 – 8'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.textContaining('13 – 8'));
+      await tester.pumpAndSettle();
+      expect(find.text('Scoreboard'), findsOneWidget);
+      expect(find.text('Echo'), findsOneWidget);
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
+      expect(find.text('Scoreboard'), findsNothing);
       final graph = find.byKey(const ValueKey('com-elo-plot'));
       await tester.ensureVisible(graph);
       await tester.pumpAndSettle();
