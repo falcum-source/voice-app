@@ -7,6 +7,31 @@ import { performanceElo } from './com-host.mjs';
 /** The Elo a win is worth, going by how much higher the winners' average is. */
 export const winValue = difference => Math.max(1, Math.round(32 / (1 + 10 ** (difference / 400))));
 
+/** The extra Elo a win gives in someone's first ten rated games in a mode, going by how many they [played]: 30 in the
+ * first, 3 less after every game, won or lost, and nothing from the eleventh on (the owner wants 30 to 40 at most,
+ * Dec 22, 2026). Whoever played before the boost existed has ten too, from then on (com_boost_start). A fixed amount,
+ * not a multiple of the win: at most 165 altogether, less than the climb to Vanguard, whoever they beat. */
+export const eloBoost = played => Math.max(0, 30 - 3 * played);
+
+/** What the game itself changes everyone's Elo by, in the order of [people]: [value] for a win, with their `boost`
+ * if they have one, as much off for a defeat, and double for the team that [left]. Someone in a party with a higher Elo
+ * than theirs had to play above their own, so theirs counts instead of their team's average: more for a win, less off
+ * for a defeat, never the other way. */
+export function eloChanges(people, { winner, value, left = false }) {
+  return people.map(p => {
+    const win = p.team === winner;
+    if (left && !win) return -2 * value;
+    const change = win ? value : -value, extra = win ? p.boost ?? 0 : 0;
+    if (!p.party || !people.some(o => o.party === p.party && o.rating > p.rating)) return change + extra;
+    const rivals = people.filter(o => o.team !== p.team);
+    const above = rivals.reduce((sum, o) => sum + o.rating, 0) / rivals.length - p.rating;
+    return Math.max(change, win ? winValue(-above) : -winValue(above)) + extra;
+  });
+}
+/** With how well they played. A defeat always costs something, also one that costs a party's lower player little. */
+export const withPerformance = (change, performance = 0) =>
+  change < 0 ? Math.min(-1, change + performance) : change + performance;
+
 const most = { kills: 999, deaths: 999, assists: 999, damage: 999_999 };
 const statsOf = p => Object.fromEntries(Object.keys(most).map(key => [key, p?.[key] ?? null]));
 
@@ -65,7 +90,7 @@ export function createComResults({ db, fail, ranks, gameId, person, log, settled
     const given = new Map(history.all(matchId).map(r => [r.user_id, { ...JSON.parse(r.summary), ended: r.ended }]));
     // Their Elo going into the game decides what it's worth, not what they have by now.
     const people = game.players.map(p => ({ ...person(p.id), team: p.team, had: given.get(p.id),
-      start: p.rating - (p.delta ?? 0), delta: p.delta ?? 0, ...(typed.get(p.id) ?? statsOf(p)) }));
+      party: p.party, boost: p.boost, start: p.rating - (p.delta ?? 0), delta: p.delta ?? 0, ...(typed.get(p.id) ?? statsOf(p)) }));
     const team = side => people.filter(p => p.team === side);
     const sum = side => side.reduce((n, p) => n + p.start, 0);
     const won = team(winner), lost = people.filter(p => p.team !== winner);
@@ -74,12 +99,14 @@ export function createComResults({ db, fail, ranks, gameId, person, log, settled
     const order = people.toSorted((a, b) => (gameId(a.id) ?? 0) - (gameId(b.id) ?? 0));
     const performance = left ? null : performanceElo(new Map(order.map((p, i) => [i, p])), value);
 
+    const base = eloChanges(people.map(p => ({ ...p, rating: p.start })), { winner, value, left });
+
     const changes = [];
-    for (const p of people) {
+    for (const [index, p] of people.entries()) {
       // Whoever never showed up keeps that penalty.
       if (p.had?.outcome === 'missed') continue;
       const win = p.team === winner;
-      const elo = (win ? value : left ? -2 * value : -value) + (performance?.get(order.indexOf(p)) ?? 0);
+      const elo = withPerformance(base[index], performance?.get(order.indexOf(p)));
       p.delta = Math.max(0, p.start + elo) - p.start;
       if (!p.id) continue; // A deleted account.
       const rated = ['win', 'loss'].includes(p.had?.outcome);
@@ -120,7 +147,7 @@ export function createComResults({ db, fail, ranks, gameId, person, log, settled
     }
     log('result', { match: matchId, size: game.size, actor, note: note?.trim() || undefined, ...about, winner,
       ...(left && { left: winner === 'A' ? 'B' : 'A' }),
-      players: people.map(p => ({ id: p.id ?? null, team: p.team, rating: p.rating, delta: p.delta, ...statsOf(p) })) });
+      players: people.map(p => ({ id: p.id ?? null, team: p.team, party: p.party, boost: p.boost, rating: p.rating, delta: p.delta, ...statsOf(p) })) });
     return { applied: true };
   }
   return { read, playedIn, correct };

@@ -92,10 +92,10 @@ void showComProfile(BuildContext context, AppState state, String groupId, User u
   if (MediaQuery.sizeOf(context).width < 820) {
     Navigator.push(context, SwipeBackRoute<void>(builder: (page) => Scaffold(body: profile(page))));
   } else {
-    showDialog<void>(
+    showAppDialog<void>(
       context: context,
       builder: (page) => Dialog(
-        backgroundColor: panelColor,
+        backgroundColor: pageDialogColor,
         clipBehavior: Clip.antiAlias,
         insetPadding: const EdgeInsets.all(28),
         child: profile(page),
@@ -197,14 +197,16 @@ class _ComViewState extends State<ComView> {
 
   void _apply(ComState next, {String? action}) {
     final old = data;
-    final cue = state.comWatch.cues.change(old, next, action: action);
+    final cue = state.comWatch.cues.change(old, next, action: action, play: widget.kind == 'com');
     state.comWatch.follow(widget.groupId, next, target: _playTarget(), cue: cue);
     queueMotion = cue;
     final ended = next.result?.matchId != old?.result?.matchId;
     if (ended) {
       rankCue?.cancel();
       resultCue = cue;
-      freshResult = const [ComCue.win, ComCue.loss, ComCue.missed].contains(cue) ? next.result?.matchId : null;
+      freshResult = const [ComCue.win, ComCue.loss, ComCue.missed, ComCue.cheater].contains(cue)
+          ? next.result?.matchId
+          : null;
     } else if (cue != null) {
       Sounds.instance.matchmaking(cue);
     }
@@ -783,7 +785,7 @@ class _ComViewState extends State<ComView> {
       'loss' => strings.comDefeat,
       'failed' => strings.comAutoFail,
       'missed' => strings.comMissed,
-      'void' => r.staff ? strings.comStaffClosed : strings.comVoid,
+      'void' => _closed(strings, r),
       _ => strings.comNoRating,
     };
     final locale = MaterialLocalizations.of(context);
@@ -1043,7 +1045,11 @@ class _ComViewState extends State<ComView> {
                 child: Align(alignment: Alignment.centerRight, child: _identity(current)),
               ),
             Tooltip(
-              message: current.autoHost ? '${strings.comRatedHint}\n${strings.comJoinRule}' : strings.comElo,
+              message: [
+                if (current.autoHost) ...[strings.comRatedHint, strings.comJoinRule] else strings.comElo,
+                strings.comPartyEloHint,
+                strings.comBoostHint,
+              ].join('\n'),
               triggerMode: TooltipTriggerMode.tap,
               child: const Padding(
                 padding: EdgeInsets.all(8),
@@ -1069,6 +1075,15 @@ class _ComViewState extends State<ComView> {
             );
           },
         ),
+        if (current.boost case final boost?)
+          Padding(
+            padding: const EdgeInsets.only(top: 12),
+            child: Text(
+              '${_boostText(strings, boost.elo, boost.xp)} · ${strings.comBoostUntil(_dateTime(context, boost.until))}',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: accent, fontWeight: FontWeight.w700),
+            ),
+          ),
         if (current.paused)
           Padding(
             padding: const EdgeInsets.only(top: 16),

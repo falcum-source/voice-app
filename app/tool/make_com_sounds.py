@@ -139,6 +139,25 @@ def hit(dec=.3):  # broadcast impact: low hit, crack and a bit of air
     return ends(out, .001, .08)
 
 
+def glitch(dur=.12, step=.012):  # a broken signal: a harsh tone that jumps in pitch and drops out
+    t = T(dur); out = np.zeros_like(t); n = int(R * step)
+    for o in range(0, len(t), n):
+        if rng.random() < .25: continue
+        k = t[o:o + n]; f = 180 * 2 ** rng.uniform(0, 4.2)
+        out[o:o + n] = np.sign(np.sin(2 * np.pi * f * k)) * .6 + rng.uniform(-1, 1, len(k)) * .3
+    return ends(shape(out, 300, 7000), .001, .01)
+
+
+def glass(dur=1.1, pieces=46):  # something shattering, its pieces landing
+    out = np.zeros(int(R * (dur + .5)))
+    for i in range(pieces):
+        at = 0 if i < 8 else dur * rng.random() ** 2.2; dec = rng.uniform(.015, .09) * (1 - .4 * at / dur)
+        t = T(dec * 5); f = rng.uniform(2200, 9500); o = int(R * at)
+        out[o:o + len(t)] += (np.sin(2 * np.pi * f * t) + .5 * np.sin(2 * np.pi * f * 1.53 * t)) * np.exp(-t / dec) * rng.uniform(.3, 1) * (1 - .75 * at / dur)
+    t = T(.12); out[:len(t)] += shape(rng.standard_normal(len(t)), 2500, 11000) * np.exp(-t / .022) * 2.2
+    return ends(out / np.abs(out).max(), .0005, .05)
+
+
 # ---------- mixing ----------
 
 def ir(rt, bright):
@@ -155,7 +174,7 @@ PICKED = {
     'mode': ('mode', 'arena'), 'searching': ('searching', 'arena'), 'leaving': ('leaving', 'arena'),
     'queueEnded': ('queue_ended', 'arena'), 'found': ('found', 'arena'), 'youAccept': ('you_accept', 'arena'),
     'playerAccept': ('player_accept', 'arena'), 'cancelled': ('cancelled', 'arena'), 'accepted': ('accepted', 'arena'),
-    'closed': ('closed', 'tactical'), 'win': ('win', 'arena'), 'loss': ('loss', 'arena'), 'missed': ('missed', 'arena'),
+    'closed': ('closed', 'tactical'), 'cheater': ('cheater', 'arena'), 'win': ('win', 'arena'), 'loss': ('loss', 'arena'), 'missed': ('missed', 'arena'),
     'rankUp': ('rank_up', 'arena'), 'rankDown': ('rank_down', 'arena'), 'invite': ('invite', 'arena'),
     'partyJoin': ('party_join', 'arena'), 'partyLeave': ('party_leave', 'arena'), 'levelUp': ('level_up', 'arena'),
     'rewardClaimed': ('reward_claimed', 'arena'), 'reportSent': ('report_sent', 'arena'),
@@ -228,6 +247,8 @@ SOFT = {
  'join_warning':  ('alert', lambda: seq(K(.2, 1.7), 'A4+D5 A4+D5', .17, .8) + seq(K(.4, 1.7), 'Bb4+Eb5', .1, .8, .34)),
  'close_vote':    ('small', lambda: seq(W(.1), 'A4 F#4', .08, 1) + [(.08, keys('F#4', .2, .6), .4)]),
  'closed':        ('normal', lambda: seq(K(.45), 'D4+A4 D4+G4', .22, .7) + [(0, pad(['D3'], .9, .1), .25)]),
+ # A cheater was banned: a scan closes in, locks on at 1.0 and the ban lands at 1.35 (RecapScene in lib/ui/com_recap_motion.dart).
+ 'cheater':       ('finale', lambda: [(at, keys('A4', .12, 1.4), .5 + .3 * at) for at in (0, .3, .55, .75, .89)] + seq(K(.16, 1.7), 'D5+Eb5 D5+Eb5', .08, .7, 1.0) + [(1.35, thump(170, 55, .25), 1), (1.35, wood('D4', .12), .8)] + seq(K(.8, 1.6), 'D4+A3+D5', .1, .7, 1.35) + seq(K(.7, 1.3), 'F#4+A4 A4+D5', .16, .5, 1.85) + [(1.8, pad(['D3', 'A3', 'F#4'], 1.2, .1), .4)]),
  'win':           ('finale', lambda: seq(K(.35, 1.5), 'D4 F#4 A4 D5', .085, .7, 0, .1) + seq(K(.4, 1.5), 'E5+G4+B4', .1, .6, .4) + seq(K(1.0, 1.6), 'F#5+A4+D5+D4', .1, .6, .62) + [(.62, keys('A5', .9, .9), .45), (.55, pad(['D3', 'A3', 'D4', 'F#4'], 2.0, .1), .5)]),
  'loss':          ('finale', lambda: seq(K(.6, .9), 'A4+D4 F4 E4', .22, .7) + seq(K(1.0, .8), 'D4+A3', .1, .75, .7) + [(.2, pad(['D3', 'F3', 'A3'], 1.8, .4), .4)]),
  'missed':        ('normal', lambda: seq(K(.35), 'F4 F4', .16, .8) + seq(K(.7), 'C4+Eb4', .1, .7, .34)),
@@ -262,6 +283,7 @@ TACTICAL = {
  'join_warning':  ('alert', lambda: seq(B(.1), 'A5 E5 A5 E5', .125, .7) + [(0, thump(160, 70, .12), .6), (.25, thump(160, 70, .12), .6)]),
  'close_vote':    ('small', lambda: [(0, mech(1.5, .014), 1), (.06, beep('E5', .05), .35)]),
  'closed':        ('normal', lambda: [(0, bolt(), .8), (.12, beep('A4', .16), .5), (.1, thump(120, 50, .22), .9), (.1, sweep(3000, 250, .5, .1), .4)]),
+ 'cheater':       ('finale', lambda: [(at, beep('A5', .045), .3 + .25 * at) for at in (0, .3, .55, .75, .89)] + seq(B(.05), 'D6 D6', .08, .6, 1.0) + [(1.0, mech(.9), .6), (.35, sweep(300, 4200, 1.0, .97), .4), (1.35, thump(200, 48, .4), 1.2), (1.35, bolt(), 1), (1.35, glass(.9), .4), (1.44, mech(1.5, .02), .9)] + seq(P(.9, .4), 'D5 F#5+A5', .15, .4, 1.85)),
  'win':           ('finale', lambda: [(0, thump(220, 65, .2), 1), (0, bolt(), .7), (.0, ping('D5', .5, .5), .6), (.17, ping('F#5', .5, .5), .6), (.34, ping('A5', .5, .5), .6), (.56, thump(220, 65, .28), 1), (.56, mech(1.1), .7)] + seq(P(1.0, .4), 'D5+A5+D6', .1, .5, .56) + [(.3, sweep(600, 6000, .28, .95), .35)]),
  'loss':          ('finale', lambda: [(0, thump(120, 45, .3), 1), (0, ping('D5', .6, .3), .55), (.24, ping('Bb4', .6, .3), .55), (.5, ping('G4', .9, .3), .7), (.5, thump(110, 42, .35), .9), (.05, sweep(2200, 200, 1.1, .1), .35)]),
  'missed':        ('normal', lambda: seq(B(.13), 'E5 E5', .2, .55) + [(.42, beep('Bb4', .34), .6), (.42, thump(120, 50, .2), .8)]),
@@ -296,6 +318,10 @@ ARENA = {
  'join_warning':  ('alert', lambda: seq(S(.11, 8000), 'Eb5+A4 D5+A4 Eb5+A4 D5+A4', .125, .65) + [(0, thump(170, 60, .16), .8), (.25, thump(170, 60, .16), .8)]),
  'close_vote':    ('small', lambda: [(0, stab('A4', .12, 4500), .8), (.06, stab('F#4', .16, 3500), .8), (0, thump(170, 80, .06), .5)]),
  'closed':        ('normal', lambda: seq(S(.6, 2600, close=.25), 'D4+A3', .1, .7) + [(0, hit(.3), .7), (.02, sweep(3500, 160, .9, .05), .5)]),
+ 'cheater':       ('finale', lambda: [(at, stab('A5', .05, 7000, voices=3), .6 + .4 * at, (-1) ** i * .5) for i, at in enumerate((0, .3, .55, .75, .89))]
+    + [(.18, glitch(.09), .34, -.6), (.44, glitch(.1), .4, .6), (.68, glitch(.08), .44, -.4), (.82, glitch(.12), .48, .4)] + seq(S(.07, 9000, voices=3), 'D6+Eb6 D6+Eb6', .08, .8, 1.0)
+    + [(.3, sweep(220, 7500, 1.05, .97), .65), (1.16, glitch(.17, .008), .3), (1.35, hit(.6), 1.5), (1.35, thump(120, 40, .5, 2.6), 1.1), (1.35, bolt(), .8), (1.35, glass(1.2), .85)]
+    + seq(S(.7, 5000, shut=260, close=.2, dur=1.6), 'D3+A3+D4', .1, .55, 1.35) + seq(S(.75, 9500, close=.3, dur=1.6), 'F#4+A4 A4+D5+F#5', .14, .42, 1.88)),
  'win':           ('finale', lambda: [(0, hit(.35), .9)] + seq(S(.2, 7500), 'D4+A4 D4+A4', .13, .55) + seq(S(.25, 8000), 'G4+B4+D5', .1, .5, .3) + seq(S(.25, 8500), 'A4+C#5+E5', .1, .5, .52) + [(.45, sweep(400, 6500, .3, .97), .5), (.76, hit(.45), 1)] + seq(S(1.0, 9500, close=.45, dur=2.6), 'D4+A4+D5+F#5+A5', .1, .5, .76)),
  'loss':          ('finale', lambda: [(0, hit(.4), .7)] + seq(S(.5, 3000, close=.2), 'D4+A4 C4+G4', .3, .6) + seq(S(1.1, 2400, close=.4, dur=2.4), 'Bb3+F4+D4', .1, .6, .62) + [(.6, sweep(1600, 140, 1.4, .1), .4)]),
  'missed':        ('normal', lambda: seq(S(.16, 3500), 'F4+B4 F4+B4', .17, .6) + seq(S(.6, 2200, close=.2), 'E4+Bb3', .1, .65, .36) + [(.36, hit(.25), .6)]),

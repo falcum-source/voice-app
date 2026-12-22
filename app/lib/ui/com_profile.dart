@@ -515,8 +515,15 @@ String _outcome(AppLocalizations s, ComResult r) => switch (r.outcome) {
   'win' => s.comVictory,
   'loss' => s.comDefeat,
   'missed' => s.comMissed,
-  _ => r.staff ? s.comStaffClosed : s.comVoid,
+  _ => _closed(s, r),
 };
+
+/// What a game that ended without a winner is called.
+String _closed(AppLocalizations s, ComResult r) => r.cheater
+    ? s.comCheaterBanned
+    : r.staff
+    ? s.comStaffClosed
+    : s.comVoid;
 
 /// Why a game ended before its last round, if a team walked out of it.
 String? _walkout(AppLocalizations s, ComResult r) => !r.left

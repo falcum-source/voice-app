@@ -46,7 +46,7 @@ export const MEMBERSHIP = { name: 'Streamer', price: PRICES.membership, days: ME
   'Stream at 1440p and 60 fps with a bitrate of 16 Mbit/s',
   'Remove “Powered by Destinova” from your streams and replays',
 ] };
-export const SUPPORTER = { name: 'Supporter', price: 299, days: MEMBERSHIP_MS / 864e5, perks: [
+export const SUPPORTER = { name: 'Supporter', price: 2999, days: MEMBERSHIP_MS / 864e5, perks: [
   'Use every card in the shop while subscribed',
   'Show the optional Supporter badge on your profile card',
   'Request custom invite links for servers you manage with fewer than 100 members, subject to admin approval',

@@ -156,3 +156,14 @@ test('COM makes a player an owner of a hosted room', async () => {
   await cops.hosting.addOwner(8, 1234567);
   assert.deepEqual(sent, [['autohost/control', { id: 8, command: 'room_owner_add', user_id: 1234567 }]]);
 });
+
+test('COM asks which players of a room are banned for hacking, and for nothing else', async () => {
+  const bans = { 1: null, 2: { type: 0, reason: 2, days_left: 0 }, 3: { type: 1, reason: 4, days_left: 3 }, 4: { type: 1, reason: 12, days_left: 0 } };
+  let asked;
+  const cops = createCops({ apiKey: 'cops_' + 'c'.repeat(48), fetchImpl: async url => {
+    asked = url.split('/v2/')[1];
+    return Response.json(Object.entries(bans).map(([id, ban]) => ({ basic_info: { user_id: Number(id), name: 'P' + id }, ban })));
+  } });
+  assert.deepEqual(await cops.hosting.hackers([1, 2, 3, 4]), [2]);
+  assert.equal(asked, 'profile?ids=1,2,3,4');
+});
