@@ -1541,7 +1541,6 @@
   "comMember": "A party member is unavailable.",
   "comMembersUnavailable": "{count, plural, =1{{names} is unavailable.} other{These players are unavailable: {names}}}",
   "@comMembersUnavailable": {
-    "x-pendingTranslation": true,
     "placeholders": {
       "count": {
         "type": "int"
@@ -1553,7 +1552,6 @@
   },
   "comMembersTimeout": "{count, plural, =1{{names} has a matchmaking timeout.} other{These players have a matchmaking timeout: {names}}}",
   "@comMembersTimeout": {
-    "x-pendingTranslation": true,
     "placeholders": {
       "count": {
         "type": "int"
@@ -1565,7 +1563,6 @@
   },
   "comMemberPlaying": "{name} is already queued or playing.",
   "@comMemberPlaying": {
-    "x-pendingTranslation": true,
     "placeholders": {
       "name": {
         "type": "String"
