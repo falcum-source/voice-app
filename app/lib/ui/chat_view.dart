@@ -1951,7 +1951,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         : null;
     if (match == null) return false;
     final typed = match[1]!.toLowerCase();
-    final at = selection.baseOffset - typed.length - 1;
+    // By what's in the box: on the website a lower-case İ is a character longer.
+    final at = selection.baseOffset - match[1]!.length - 1;
     if (at != _mentionAt) picked = 0;
     _mentionAt = at;
     if (at == _dismissedAt) {
@@ -6739,7 +6740,13 @@ class _LinkTextState extends State<_LinkText> {
               ),
             ),
           );
-          final rest = url.substring(channel.name.length + 1);
+          // The name ends sooner here than it's long when it has an İ: on the website (and the server, which keeps
+          // the name) a lower-case one is two characters.
+          var end = math.min(channel.name.length + 1, url.length);
+          while (end > 1 && url.substring(1, end - 1).toLowerCase().length >= channel.name.length) {
+            end--;
+          }
+          final rest = url.substring(end);
           if (rest.isNotEmpty) spans.addAll(_words(rest));
         }
         at = match.end;
