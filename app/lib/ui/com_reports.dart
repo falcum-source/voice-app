@@ -173,14 +173,7 @@ class _ComTicketsState extends State<_ComTickets> {
   TextChannel? _channelOf(String? id) =>
       id == null ? null : widget.state.group?.channels.where((c) => c.id == id).firstOrNull;
 
-  /// On a phone the ticket channel is a page of its own: back to the list first, so the report's opens over that.
-  void _openChat(TextChannel channel) {
-    final navigator = Navigator.of(context);
-    final root = navigator.overlay?.context;
-    if (root == null) return;
-    if (MediaQuery.sizeOf(root).width < 820) navigator.popUntil((route) => route.isFirst);
-    openChannel(root, widget.state, channel);
-  }
+  void _openChat(TextChannel channel) => _openFromCom(context, widget.state, channel);
 
   Future<void> _report() async {
     if (opening) return;
