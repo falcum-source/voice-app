@@ -35,6 +35,7 @@ Future<String> downloadTo(File file, Uri url, String sha256Expected, void Functi
   try {
     final response = await client.send(http.Request('GET', url)).timeout(const Duration(seconds: 20));
     if (response.statusCode != 200) throw HttpException('Download answered ${response.statusCode}');
+    await _clearParts(file.parent);
     staging = await file.parent.createTemp('destinova-');
     final pending = File('${staging.path}${Platform.pathSeparator}download');
     final total = response.contentLength ?? 0;
@@ -60,6 +61,22 @@ Future<String> downloadTo(File file, Uri url, String sha256Expected, void Functi
         // A temporary cache file should never prevent a verified update from starting.
       }
     }
+  }
+}
+
+/// The app closed in the middle of a download (by Android, or a restart) leaves the part it had, up to the size of the
+/// whole app, each time. One still being written by another copy of the app is newer than this.
+Future<void> _clearParts(Directory folder) async {
+  try {
+    await for (final entry in folder.list()) {
+      if (entry is! Directory || !entry.path.split(Platform.pathSeparator).last.startsWith('destinova-')) continue;
+      final part = File('${entry.path}${Platform.pathSeparator}download');
+      if (await part.exists() && DateTime.now().difference(await part.lastModified()) > const Duration(hours: 1)) {
+        await entry.delete(recursive: true);
+      }
+    }
+  } on FileSystemException {
+    // Tidying up must never keep the update from coming in.
   }
 }
 
