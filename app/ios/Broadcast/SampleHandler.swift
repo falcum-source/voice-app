@@ -1137,6 +1137,23 @@ func verticalRetryDeadline(attempt: Int, now: DispatchTime = .now()) -> Dispatch
     now + .seconds(min(8, 1 << attempt))
 }
 
+// Five tries in a row to come back. A connection that lasted 30 seconds gets all five again, like the wide stream.
+struct VerticalRetries {
+    private var used = 0
+    private var liveSince: Double?
+
+    mutating func live(at now: Double) { liveSince = now }
+
+    // The number of the next try, or nil when they are used up.
+    mutating func next(at now: Double) -> Int? {
+        if let since = liveSince, now - since >= 30 { used = 0 }
+        liveSince = nil
+        guard used < 5 else { return nil }
+        used += 1
+        return used
+    }
+}
+
 // The second YouTube ingest has its own connection and audio muxer. A lost
 // vertical connection must never stop wide capture or either replay writer.
 private final class VerticalLive: NSObject {
@@ -1154,7 +1171,7 @@ private final class VerticalLive: NSObject {
     private var awaitingKeyframe = true
     private var stopped = false
     private var retrying = false
-    private var retries = 0
+    private var retries = VerticalRetries()
 
     init(url: String, key: String, width: Int, height: Int, fps: Int, bitrate: Int) {
         self.url = url
@@ -1186,6 +1203,7 @@ private final class VerticalLive: NSObject {
             case RTMPStream.Code.publishStart.rawValue:
                 self.awaitingKeyframe = true
                 self.publishing = true
+                self.retries.live(at: CACurrentMediaTime())
                 self.message = "Vertical stream connected to YouTube"
             case RTMPStream.Code.publishBadName.rawValue, RTMPConnection.Code.connectRejected.rawValue:
                 self.finish("YouTube rejected the vertical stream. Check the second key.")
@@ -1205,13 +1223,15 @@ private final class VerticalLive: NSObject {
     private func lost() {
         guard !stopped, !retrying else { return }
         publishing = false
-        guard retries < 5 else { finish("Vertical stream disconnected. Wide stream continues."); return }
-        retries += 1
+        guard let attempt = retries.next(at: CACurrentMediaTime()) else {
+            finish("Vertical stream disconnected. Wide stream continues.")
+            return
+        }
         retrying = true
         message = "Reconnecting vertical stream…"
         stream.close()
         connection.close()
-        queue.asyncAfter(deadline: verticalRetryDeadline(attempt: retries)) { [weak self] in
+        queue.asyncAfter(deadline: verticalRetryDeadline(attempt: attempt)) { [weak self] in
             guard let self, !self.stopped else { return }
             self.retrying = false
             self.connection.connect(self.url)
