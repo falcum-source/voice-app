@@ -185,12 +185,18 @@ class _Api extends Api {
     };
     return {
       'more': before == null,
+      'canCorrect': canCorrect,
       'events': before != null
           ? [row(1, 'found', {'size': 1, 'matchId': 'old-game'})]
           : [
+              if (corrected)
+                row(31, 'result', {
+                  'actor': _me, 'winner': 'B', 'left': 'A', 'size': 5, 'scores': [1, 13], 'matchId': 'bbbb2222-long',
+                  'players': [{..._guest, 'team': 'B', 'rating': 1016, 'delta': 16}],
+                }),
               row(30, 'close', {'actor': _me, 'reason': 'toxicity', 'note': 'Fighting', 'matchId': 'aaaa1111-long', 'size': 5}),
               row(29, 'ended', {
-                'why': 'won', 'winner': 'A', 'size': 1, 'map': 'Warehouse', 'scores': [7, 2],
+                'why': 'won', 'winner': 'A', 'size': 1, 'matchId': 'bbbb2222-long', 'map': 'Warehouse', 'scores': [7, 2],
                 'players': [
                   {..._me, 'team': 'A', 'rating': 1016, 'delta': 16, 'kills': 9, 'deaths': 2, 'assists': 0, 'damage': 900},
                   {'id': null, 'username': null, 'team': 'B', 'rating': 984, 'delta': -16},
@@ -198,6 +204,38 @@ class _Api extends Api {
               }),
               row(28, 'account', {'target': _guest, 'name': 'EchoGame'}),
             ],
+    };
+  }
+
+  bool canCorrect = true, corrected = false;
+  int? resultError;
+  final resultCalls = <Map<String, dynamic>>[];
+
+  @override
+  Future<Map<String, dynamic>> comResult(String groupId, Map<String, dynamic> body) async {
+    resultCalls.add(body);
+    if (resultError case final status?) throw ApiException(status, '');
+    if (body['confirm'] != null) {
+      corrected = true;
+      return {'applied': true};
+    }
+    final players = [
+      for (var i = 0; i < 9; i++)
+        {
+          'id': 'p$i', 'username': 'Player with a long name#$i', 'gameName': 'A long game name', 'team': i < 5 ? 'A' : 'B',
+          'kills': i == 0 ? 3 : null, 'deaths': null, 'assists': null, 'damage': null,
+        },
+      {'id': null, 'username': null, 'team': 'B', 'kills': null, 'deaths': null, 'assists': null, 'damage': null},
+    ];
+    if (body['winner'] == null) {
+      return {'id': body['matchId'], 'size': 5, 'map': 'Bureau', 'winner': null, 'left': false, 'scores': [], 'players': players};
+    }
+    return {
+      'version': 'v1',
+      'changes': [
+        for (final p in players.take(9))
+          {...p, 'before': 1000, 'after': p['team'] == body['winner'] ? 1016 : 968},
+      ],
     };
   }
 
@@ -3300,6 +3338,7 @@ void main() {
       final s = tester.element(find.byType(ComView)).l10n;
       Future<void> tap(Finder what) async {
         await tester.ensureVisible(what);
+        await tester.pump();
         await tester.tap(what);
         await tester.pumpAndSettle();
       }
@@ -3334,13 +3373,95 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
       await tester.pumpAndSettle();
       expect(api.logReads.last, ('player', 'Echo', null));
-      await tester.scrollUntilVisible(find.text(s.more), 100, scrollable: find.byType(Scrollable).last);
+      final list = find.descendant(of: find.byType(ListView).last, matching: find.byType(Scrollable)).first;
+      await tester.scrollUntilVisible(find.text(s.more), 100, scrollable: list);
       await tap(find.text(s.more));
       expect(api.logReads.last, ('player', 'Echo', 28));
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
     });
   }
+
+  for (final (locale, size) in [
+    (const Locale('en'), const Size(1540, 1020)),
+    (const Locale('en'), const Size(320, 640)),
+    (const Locale('de'), const Size(320, 640)),
+  ]) {
+    testWidgets('admins set the result of a finished game from the log ($locale, ${size.width})', (tester) async {
+      final api = _Api()..admin = true;
+      await _open(tester, api, size, kind: 'com-log', locale: locale);
+      final s = tester.element(find.byType(ComView)).l10n;
+      Future<void> tap(Finder what) async {
+        await tester.ensureVisible(what);
+        await tester.pump();
+        await tester.tap(what);
+        await tester.pumpAndSettle();
+      }
+
+      await tap(find.text(s.comStaffEvents));
+      await tap(find.text(s.comLogWon(s.comSideCoalition)));
+      await tap(find.text(s.comResultChange));
+      expect(api.resultCalls.single, {'matchId': 'bbbb2222-long'});
+      final editor = find.byType(Dialog);
+      Finder inside(Finder what) => find.descendant(of: editor, matching: what);
+      final review = inside(find.widgetWithText(FilledButton, s.comReview));
+      expect(tester.widget<FilledButton>(review).onPressed, isNull); // Nobody won yet.
+      await tap(inside(find.widgetWithText(ChoiceChip, s.comSideBreach)));
+      await tap(inside(find.byType(Switch)));
+      await tester.enterText(inside(find.widgetWithText(TextField, s.comSideBreach)), '13');
+      final kills = inside(find.widgetWithText(TextField, 'K'));
+      expect(kills, findsNWidgets(9)); // Not for the deleted account.
+      await tester.ensureVisible(kills.at(5));
+      await tester.enterText(kills.at(5), '15');
+      await tap(review);
+      Map<String, dynamic> stats(int i, int? kills) =>
+          {'id': 'p$i', 'kills': kills, 'deaths': null, 'assists': null, 'damage': null};
+      final result = {
+        'matchId': 'bbbb2222-long', 'winner': 'B', 'left': true, 'scores': [0, 13], 'note': '',
+        'players': [for (var i = 0; i < 9; i++) stats(i, i == 0 ? 3 : i == 5 ? 15 : null)],
+      };
+      expect(api.resultCalls.last, result);
+      expect(inside(find.text('1000 → ${s.comEloValue('1016')}')), findsNWidgets(4));
+      expect(inside(find.text('1000 → ${s.comEloValue('968')}')), findsNWidgets(5));
+      // Back keeps what was filled in.
+      await tap(inside(find.byTooltip(s.back)));
+      expect(inside(find.text('15')), findsOneWidget);
+      await tap(review);
+      await tap(inside(find.widgetWithText(FilledButton, s.comConfirm)));
+      expect(api.resultCalls.last, {...result, 'confirm': 'v1'});
+      expect(editor, findsNothing);
+      expect(find.text(s.comLogResult(s.comSideBreach)), findsOneWidget);
+      expect(find.textContaining(s.comResultLeft), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets('changing a result is only for admins who didn’t play in the game, and the owner', (tester) async {
+    Future<void> open(_Api api, {bool owner = false}) async {
+      await _open(tester, api, const Size(1350, 900), kind: 'com-log', owner: owner);
+      await tester.tap(find.text('Log'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Coalition won'));
+      await tester.pumpAndSettle();
+    }
+
+    await open(_Api()..admin = true);
+    expect(find.text('Change result'), findsNothing); // You played in it.
+    await tester.pumpWidget(const SizedBox.shrink());
+    // Also on a server from before this.
+    await open(_Api()..admin = true..canCorrect = false, owner: true);
+    expect(find.text('Change result'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    final api = _Api()..admin = true;
+    await open(api, owner: true);
+    api.resultError = 409;
+    await tester.tap(find.text('Change result'));
+    await tester.pumpAndSettle();
+    expect(find.text('The details changed. Review the action again.'), findsOneWidget);
+    expect(find.text('Review changes'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets('the staff log stays closed to players', (tester) async {
     await _open(tester, _Api(), const Size(1350, 900), kind: 'com-log');

@@ -1828,5 +1828,21 @@
   "comLogWalkout": "Ended: {side} left the game",
   "@comLogWalkout": {"x-pendingTranslation": true, "placeholders": {"side": {"type": "String"}}},
   "comLogLeftEarly": "{name} left a game early",
-  "@comLogLeftEarly": {"x-pendingTranslation": true, "placeholders": {"name": {"type": "String"}}}
+  "@comLogLeftEarly": {"x-pendingTranslation": true, "placeholders": {"name": {"type": "String"}}},
+  "comResultChange": "Change result",
+  "@comResultChange": {"x-pendingTranslation": true},
+  "comResultHint": "Everyone’s Elo, wins and losses follow the result you set. Leave stats you don’t know empty.",
+  "@comResultHint": {"x-pendingTranslation": true},
+  "comResultWinner": "Who won?",
+  "@comResultWinner": {"x-pendingTranslation": true},
+  "comResultLeft": "The losing team left early",
+  "@comResultLeft": {"x-pendingTranslation": true},
+  "comResultLeftHint": "They lose double Elo.",
+  "@comResultLeftHint": {"x-pendingTranslation": true},
+  "comResultScore": "Score",
+  "@comResultScore": {"x-pendingTranslation": true},
+  "comResultForbidden": "You can only change games you didn’t play in.",
+  "@comResultForbidden": {"x-pendingTranslation": true},
+  "comLogResult": "Result changed: {side} won",
+  "@comLogResult": {"x-pendingTranslation": true, "placeholders": {"side": {"type": "String"}}}
 }
