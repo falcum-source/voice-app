@@ -2128,8 +2128,9 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     newest: db.prepare('SELECT COALESCE(MAX(number), 0) AS n FROM tickets WHERE channel_id = ?'),
     insert: db.prepare(`INSERT INTO tickets (id, channel_id, user_id, number, kind, title, body, status, app_version, platform, created_at, updated_at,
         pictures) VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?)`),
-    replies: db.prepare(`SELECT r.*, u.username FROM ticket_replies r JOIN users u ON u.id = r.user_id WHERE r.ticket_id = ?
-      ORDER BY r.created_at, r.rowid LIMIT 1000`),
+    // The newest 1000, oldest first.
+    replies: db.prepare(`SELECT * FROM (SELECT r.*, r.rowid AS row, u.username FROM ticket_replies r JOIN users u ON u.id = r.user_id
+      WHERE r.ticket_id = ? ORDER BY r.created_at DESC, r.rowid DESC LIMIT 1000) ORDER BY created_at, row`),
     reply: db.prepare('INSERT INTO ticket_replies (id, ticket_id, user_id, kind, text, created_at, pictures) VALUES (?, ?, ?, ?, ?, ?, ?)'),
     setPictures: db.prepare('UPDATE tickets SET pictures = ? WHERE id = ?'),
     replyPictures: db.prepare('SELECT pictures FROM ticket_replies WHERE ticket_id = ? AND pictures IS NOT NULL'),
