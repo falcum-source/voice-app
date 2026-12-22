@@ -5910,6 +5910,11 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     adminAs: [limiter(120, 60e3, req => req.ip), adminAs] });
 
   // ---------- Link cards under messages (see links.mjs) ----------
+  // The key that signs their pictures' addresses is kept, so the cards open apps already have still work after a
+  // restart (and while an update has the old and the new server running at once).
+  db.exec('CREATE TABLE IF NOT EXISTS server_keys (name TEXT PRIMARY KEY, value TEXT NOT NULL)');
+  db.prepare("INSERT OR IGNORE INTO server_keys (name, value) VALUES ('link_pictures', ?)").run(randomBytes(32).toString('base64url'));
+  links.setSecret?.(db.prepare("SELECT value FROM server_keys WHERE name = 'link_pictures'").get().value);
   links.routes(app, { auth, route, fail, limit: limiter(90, 60e3, req => req.user.id),
     imageLimit: limiter(600, 60e3, req => req.user.id) });
   // ---------- The GIF picker (see gifs.mjs) ----------
@@ -5924,7 +5929,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   // Up to 500 GIFs (their links: GIPHY's files as the picker sends them, or any GIF link sent in a chat), each in one
   // of up to 50 folders or in none. They follow your account to every device. Each change answers with all of them:
   // { folders, gifs } (newest first). A GIPHY preview is GIPHY's own link; any other is this server's picture proxy
-  // (made afresh each time, as its signature changes when the server restarts), so the apps load nothing from elsewhere.
+  // (made afresh each time, never stored signed), so the apps load nothing from elsewhere.
   const MAX_FAVOURITE_GIFS = 500;
   const MAX_GIF_FOLDERS = 50;
   const favq = {
