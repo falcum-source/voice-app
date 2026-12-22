@@ -44,6 +44,7 @@ export function createEarnings({ db, now, listPrice }) {
     add: db.prepare(`INSERT OR IGNORE INTO shop_sales (source, payment, user_id, kind, item, amount, currency, estimated, at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`),
     refund: db.prepare('UPDATE shop_sales SET refunded_at = ? WHERE source = ? AND payment = ? AND refunded_at IS NULL'),
+    unrefund: db.prepare('UPDATE shop_sales SET refunded_at = NULL WHERE source = ? AND payment = ?'),
     all: db.prepare('SELECT * FROM shop_sales ORDER BY at'),
   };
 
@@ -58,6 +59,10 @@ export function createEarnings({ db, now, listPrice }) {
   }
   const refund = (source, payment, at = now()) => {
     if (payment) q.refund.run(at, source, String(payment));
+  };
+
+  const unrefund = (source, payment) => {
+    if (payment) q.unrefund.run(source, String(payment));
   };
 
   // Payments from before the ledger, once (INSERT OR IGNORE: what's already written stays as it is).
@@ -152,5 +157,5 @@ export function createEarnings({ db, now, listPrice }) {
     };
   }
 
-  return { record, refund, report, split };
+  return { record, refund, unrefund, report, split };
 }
