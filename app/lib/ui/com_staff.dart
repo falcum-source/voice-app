@@ -20,11 +20,16 @@ class _ComStaffState extends State<_ComStaff> {
   Object? error, logError;
   final events = <_Json>[];
   bool showLog = false, busy = false, polling = false, more = false, paged = false, loaded = false;
+
+  /// A COM admin, on a server that lets them change the result of a finished game.
+  bool canCorrect = false;
+
   // An answer to an older request never replaces a newer one.
   int liveVersion = 0, logVersion = 0;
   String topic = 'all', search = '';
   String? selected;
   Timer? typing;
+  final logScroll = ScrollController();
 
   @override
   void initState() {
@@ -37,6 +42,7 @@ class _ComStaffState extends State<_ComStaff> {
   void dispose() {
     typing?.cancel();
     timer.dispose();
+    logScroll.dispose();
     super.dispose();
   }
 
@@ -80,6 +86,7 @@ class _ComStaffState extends State<_ComStaff> {
         paged = append;
         events.addAll(_rows(result['events']));
         more = result['more'] == true;
+        canCorrect = result['canCorrect'] == true;
         loaded = true;
         logError = null;
       });
@@ -89,6 +96,7 @@ class _ComStaffState extends State<_ComStaff> {
   }
 
   void _filter({String? topic, String? search}) {
+    if (logScroll.hasClients) logScroll.jumpTo(0);
     setState(() {
       this.topic = topic ?? this.topic;
       this.search = search ?? this.search;
@@ -178,6 +186,19 @@ class _ComStaffState extends State<_ComStaff> {
     );
     if (sure != true || !mounted) return;
     await _act({'action': 'close', 'matchId': game['id'], 'reason': reason, 'note': note.text.trim()});
+  }
+
+  Future<void> _correct(String matchId) async {
+    final saved = await showAppDialog<bool>(
+      context: context,
+      builder: (_) => Dialog(
+        backgroundColor: panelColor,
+        insetPadding: const EdgeInsets.all(12),
+        child: _ComResultEditor(widget.state, widget.groupId, matchId),
+      ),
+    );
+    // The change is the newest entry: back to the top.
+    if (saved == true && mounted) _filter();
   }
 
   Future<void> _voice(_Json game, _Json room) async {
@@ -620,7 +641,7 @@ class _ComStaffState extends State<_ComStaff> {
             : events.isEmpty
             ? Center(child: Text(s.comStaffNoEvents, style: _ComViewState._hint))
             : ListView.builder(
-                primary: false,
+                controller: logScroll,
                 itemCount: events.length + (more ? 1 : 0),
                 itemBuilder: (_, i) => i == events.length
                     ? TextButton(onPressed: () => _loadLog(append: true), child: Text(s.more))
@@ -668,6 +689,7 @@ class _ComStaffState extends State<_ComStaff> {
           _ => s.comLogUnrated,
         },
       ),
+      'result' => (Icons.edit_outlined, accent, s.comLogResult(_sideName(s, e['winner'] as String))),
       'watch' => (Icons.login_rounded, mutedText, s.comLogWatch),
       'unwatch' => (Icons.logout_rounded, mutedText, s.comLogUnwatch),
       'close' => (Icons.cancel_outlined, danger, s.comLogClose),
@@ -697,11 +719,17 @@ class _ComStaffState extends State<_ComStaff> {
       if (kind == 'elo' && e['rating'] != null) s.comEloValue('${e['rating']}'),
       if (e['minutes'] != null) s.comForMinutes('${e['minutes']}'),
       if (e['until'] != null) s.comUntil(_date(e['until'] as int)),
+      if (kind == 'result' && e['left'] != null) s.comResultLeft,
       if (e['reason'] != null) _reason(s, e['reason'] as String),
       if (e['previous'] != null) s.comLogPrevious('${e['previous']}'),
       if (e['actor'] != null) s.comLogBy(_name(e['actor'])),
     ];
     final players = _rows(e['players']), changes = _rows(e['changes']), waiting = _rows(e['waiting']);
+    // Not a game you played in yourself, except for the server's owner.
+    final correct = canCorrect &&
+        const ['ended', 'cancelled', 'result'].contains(kind) &&
+        e['matchId'] != null &&
+        (widget.state.group?.isOwner == true || !players.any((p) => p['id'] == widget.state.user?.id));
     final header = Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -750,6 +778,17 @@ class _ComStaffState extends State<_ComStaff> {
                     }),
                   for (final c in changes)
                     _person(c, detail: '${c['size']}v${c['size']}', trailing: '${c['before']} → ${c['after']}'),
+                  if (correct) ...[
+                    const SizedBox(height: 8),
+                    Align(
+                      alignment: AlignmentDirectional.centerStart,
+                      child: OutlinedButton.icon(
+                        onPressed: () => _correct(e['matchId'] as String),
+                        icon: const Icon(Icons.edit_outlined),
+                        label: Text(s.comResultChange),
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),

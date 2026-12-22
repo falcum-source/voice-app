@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io' show File;
+import 'dart:math' show min;
 import 'dart:ui' as ui;
 
 import 'package:destinova/api.dart';
@@ -198,12 +199,23 @@ class _Api extends Api {
     };
     return {
       'more': before == null,
+      'canCorrect': canCorrect,
       'events': before != null
           ? [row(1, 'found', {'size': 1, 'matchId': 'old-game'})]
           : [
+              if (cancelled)
+                row(32, 'cancelled', {
+                  'why': 'expired', 'size': 5, 'matchId': 'cccc3333-long',
+                  'players': [{..._guest, 'team': 'B', 'rating': 1014}], 'waiting': [_guest],
+                }),
+              if (corrected)
+                row(31, 'result', {
+                  'actor': _me, 'winner': 'B', 'left': 'A', 'size': 5, 'scores': [1, 13], 'matchId': 'bbbb2222-long',
+                  'players': [{..._guest, 'team': 'B', 'rating': 1016, 'delta': 16}],
+                }),
               row(30, 'close', {'actor': _me, 'reason': 'toxicity', 'note': 'Fighting', 'matchId': 'aaaa1111-long', 'size': 5}),
               row(29, 'ended', {
-                'why': 'won', 'winner': 'A', 'size': 1, 'map': 'Warehouse', 'scores': [7, 2],
+                'why': 'won', 'winner': 'A', 'size': 1, 'matchId': 'bbbb2222-long', 'map': 'Warehouse', 'scores': [7, 2],
                 'players': [
                   {..._me, 'team': 'A', 'rating': 1016, 'delta': 16, 'kills': 9, 'deaths': 2, 'assists': 0, 'damage': 900},
                   {'id': null, 'username': null, 'team': 'B', 'rating': 984, 'delta': -16},
@@ -211,6 +223,38 @@ class _Api extends Api {
               }),
               row(28, 'account', {'target': _guest, 'name': 'EchoGame'}),
             ],
+    };
+  }
+
+  bool canCorrect = true, corrected = false, cancelled = false;
+  int? resultError;
+  final resultCalls = <Map<String, dynamic>>[];
+
+  @override
+  Future<Map<String, dynamic>> comResult(String groupId, Map<String, dynamic> body) async {
+    resultCalls.add(body);
+    if (resultError case final status?) throw ApiException(status, '');
+    if (body['confirm'] != null) {
+      corrected = true;
+      return {'applied': true};
+    }
+    final players = [
+      for (var i = 0; i < 9; i++)
+        {
+          'id': 'p$i', 'username': 'Player with a long name#$i', 'gameName': 'A long game name', 'team': i < 5 ? 'A' : 'B',
+          'kills': i == 0 ? 3 : null, 'deaths': null, 'assists': null, 'damage': null,
+        },
+      {'id': null, 'username': null, 'team': 'B', 'kills': null, 'deaths': null, 'assists': null, 'damage': null},
+    ];
+    if (body['winner'] == null) {
+      return {'id': body['matchId'], 'size': 5, 'map': 'Bureau', 'winner': null, 'left': false, 'scores': [], 'players': players};
+    }
+    return {
+      'version': 'v1',
+      'changes': [
+        for (final p in players.take(9))
+          {...p, 'before': 1000, 'after': p['team'] == body['winner'] ? 1016 : 968},
+      ],
     };
   }
 
@@ -332,7 +376,8 @@ class _Api extends Api {
         for (final (i, title) in ComEmblem.titles.indexed)
           {
             'title': title,
-            'elo': comRanks[i].elo,
+            'elo': comRanks[min(i, comRanks.length - 1)].elo,
+            if (title == comTopRank) 'top': 100,
             if (i > 1) 'id': 'com-${title.toLowerCase()}',
             'claimed': claims.contains('com-${title.toLowerCase()}'),
             'equipped': equipped == 'com-${title.toLowerCase()}',
@@ -879,7 +924,12 @@ void main() {
       }
 
       await preview('Shield Wall');
-      expect(find.text('Reach Vanguard at 1300 Elo in a rated match'), findsOneWidget);
+      expect(find.text('Reach Vanguard at 1225 Elo in a rated match'), findsOneWidget);
+      expect(find.text('Claim'), findsNothing);
+      expect(find.text('From 1800 Elo'), findsOneWidget);
+      expect(find.text('Top 100 of a queue, from 1800 Elo'), findsOneWidget);
+      await preview('Golden Oath');
+      expect(find.text('Finish a rated match in the top 100 of a queue, with at least 1800 Elo'), findsOneWidget);
       expect(find.text('Claim'), findsNothing);
       await preview('Crossed Steel');
       await tester.ensureVisible(find.text('Claim'));
@@ -893,7 +943,7 @@ void main() {
 
   test('every rank the server can give has a card and an emblem of its own', () {
     final server = File('../server/com-missions.mjs').readAsStringSync();
-    final rows = RegExp(r"\{ title: '(\w+)', elo: \d+(?:, card: '([a-z-]+)')? \}").allMatches(server).toList();
+    final rows = RegExp(r"\{ title: '(\w+)', elo: \d+(?:, top: \d+)?(?:, card: '([a-z-]+)')? \}").allMatches(server).toList();
     expect([for (final m in rows) m[1]], ComEmblem.titles);
     final ids = {for (final s in upcomingComCardStyles) s.id};
     expect([for (final m in rows) ?m[2]], [for (final s in comRankCardStyles) s.id]);
@@ -1288,41 +1338,67 @@ void main() {
   test('the app knows the ranks as the server has them', () {
     final server = File('../server/com-missions.mjs').readAsStringSync();
     final rows = RegExp(r"\{ title: '(\w+)', elo: (\d+)").allMatches(server);
-    expect([for (final r in rows) (r[1], int.parse(r[2]!))], [for (final r in comRanks) (r.rank, r.elo)]);
-    expect(ComEmblem.titles, [for (final r in comRanks) r.rank]);
+    expect(
+      [for (final r in rows) (r[1], int.parse(r[2]!))],
+      [for (final r in comRanks) (r.rank, r.elo), (comTopRank, comRanks.last.elo)],
+    );
+    expect(ComEmblem.titles, [for (final r in comRanks) r.rank, comTopRank]);
+    expect([for (final title in ComEmblem.titles) comRankOrder(title)], [0, 1, 2, 3, 4, 5, 6]);
+    expect(comRankOrder(null), -1);
   });
 
   test('the Elo stops at the new rank until its badge is there', () {
-    final up = RecapScene(from: 1293, to: 1311, outcome: 'win', before: 'Striker', after: 'Vanguard');
-    expect([up.rating(0), up.rating(up.hit), up.rating(up.end)], [1293, 1300, 1311]);
+    final up = RecapScene(from: 1218, to: 1236, outcome: 'win', before: 'Striker', after: 'Vanguard');
+    expect([up.rating(0), up.rating(up.hit), up.rating(up.end)], [1218, 1225, 1236]);
     expect([up.title(up.hit - .01), up.title(up.hit)], ['Striker', 'Vanguard']);
-    expect(up.bar(up.hit - .01).high, 1300);
-    expect(up.bar(up.end), (low: 1300, high: 1650, solid: 0.0, change: 11 / 350));
-    final down = RecapScene(from: 1656, to: 1640, outcome: 'loss', before: 'Ace', after: 'Vanguard');
-    expect([down.rating(0), down.rating(down.hit), down.rating(down.end)], [1656, 1650, 1640]);
-    expect(down.bar(down.end), (low: 1300, high: 1650, solid: 340 / 350, change: 1.0));
+    expect(up.bar(up.hit - .01).high, 1225);
+    expect(up.bar(up.end), (low: 1225, high: 1500, solid: 0.0, change: 11 / 275));
+    final down = RecapScene(from: 1506, to: 1490, outcome: 'loss', before: 'Ace', after: 'Vanguard');
+    expect([down.rating(0), down.rating(down.hit), down.rating(down.end)], [1506, 1500, 1490]);
+    expect(down.bar(down.end), (low: 1225, high: 1500, solid: 265 / 275, change: 1.0));
     final first = RecapScene(from: 1000, to: 984, outcome: 'loss', after: 'Scout');
     expect([first.rises, first.title(0), first.title(first.end)], [true, null, 'Scout']);
     final top = RecapScene(from: 2800, to: 2816, outcome: 'win', before: 'Legend', after: 'Legend');
     expect(top.bar(top.end).change, 1);
   });
 
+  test('entering or leaving the top 100 changes the badge once the Elo is there', () {
+    RecapScene scene(int from, int to, String before, String after) =>
+        RecapScene(from: from, to: to, outcome: to > from ? 'win' : 'loss', before: before, after: after);
+    final up = scene(1810, 1826, 'Elite', 'Legend'), down = scene(1826, 1810, 'Legend', 'Elite');
+    expect([up.rises, up.rating(0), up.rating(up.hit), up.rating(up.end)], [true, 1810, 1826, 1826]);
+    expect([down.rises, down.rating(0), down.rating(down.hit), down.rating(down.end)], [false, 1826, 1810, 1810]);
+    expect(up.bar(up.end), (low: 1800, high: 2000, solid: 10 / 200, change: 26 / 200));
+    expect(down.bar(down.end), (low: 1800, high: 2000, solid: 10 / 200, change: 26 / 200));
+    // Straight from Ace, while fewer than 100 have the Elo, it waits at that Elo as for any rank.
+    expect(scene(1792, 1808, 'Ace', 'Legend').rating(up.hit), 1800);
+    expect(scene(1808, 1792, 'Legend', 'Ace').rating(down.hit), 1800);
+    // Won, but passed by someone else in the same game.
+    expect(scene(1810, 1812, 'Legend', 'Elite').rises, isFalse);
+    final result = {'size': 5, 'outcome': 'win', 'rating': 1826, 'delta': 16};
+    (String?, String?) ranks(Map<String, Object> more) => ComResult.fromJson({...result, ...more}).ranks;
+    expect(ranks({}), ('Elite', 'Elite'));
+    expect(ranks({'legend': [false, true]}), ('Elite', 'Legend'));
+    expect(ranks({'legend': [true, true]}), ('Legend', 'Legend'));
+    expect(ranks({'legend': [false, true], 'rating': 1790}), ('Ace', 'Ace'));
+  });
+
   testWidgets('a game that just ended plays its results once', (tester) async {
     final api = _Api()..games = 3;
     await _open(tester, api, const Size(390, 844));
-    api.result = {..._finalBoard(5), 'rating': 1310, 'delta': 16};
+    api.result = {..._finalBoard(5), 'rating': 1235, 'delta': 16};
     await tester.pump(const Duration(seconds: 4));
     // Not while you're still in the game.
     await tester.pump(const Duration(seconds: 8));
     double seen(String text) =>
         tester.widget<Opacity>(find.ancestor(of: find.text(text), matching: find.byType(Opacity)).first).opacity;
     expect(seen('Victory'), 0);
-    expect(find.text('1294'), findsOneWidget);
+    expect(find.text('1219'), findsOneWidget);
     windowActive.value = true;
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 1200));
     expect(seen('Victory'), 1);
-    expect(find.text('1294'), findsOneWidget);
+    expect(find.text('1219'), findsOneWidget);
     expect(find.text('Striker'), findsOneWidget);
     // You can leave without waiting for it.
     expect(find.text('Exit to Play').hitTestable(), findsOneWidget);
@@ -1330,7 +1406,7 @@ void main() {
     expect(find.text('Striker'), findsNothing);
     expect(find.text('Vanguard'), findsOneWidget);
     expect(find.text('Rank up'), findsOneWidget);
-    expect(find.text('1310'), findsOneWidget);
+    expect(find.text('1235'), findsOneWidget);
     expect(tester.takeException(), isNull);
     // Coming back to it shows where it ended.
     final state = tester.widget<AppScope>(find.byType(AppScope)).state;
@@ -1346,7 +1422,7 @@ void main() {
     );
     await tester.pump();
     await tester.pump();
-    expect(find.text('1310'), findsOneWidget);
+    expect(find.text('1235'), findsOneWidget);
     expect(find.text('Vanguard'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
@@ -1356,12 +1432,12 @@ void main() {
     addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
     final api = _Api()..games = 3;
     await _open(tester, api, const Size(390, 844));
-    api.result = {..._finalBoard(5, won: false), 'rating': 1640, 'delta': -16};
+    api.result = {..._finalBoard(5, won: false), 'rating': 1490, 'delta': -16};
     windowActive.value = true;
     await tester.pump(const Duration(seconds: 4));
     await tester.pump();
     await tester.pump();
-    expect(find.text('1640'), findsOneWidget);
+    expect(find.text('1490'), findsOneWidget);
     expect(find.text('Rank down'), findsOneWidget);
     await tester.pump(const Duration(seconds: 3)); // the sound of the rank
     await tester.pumpWidget(const SizedBox.shrink());
@@ -2346,14 +2422,24 @@ void main() {
       expect(cues.change(ended, ended), isNull);
       expect(cues.change(null, ended), isNull);
     }
-    ComCue? rank(int rating, int delta, {int wins = 3, String outcome = 'win'}) => ComCues.rank(
+    ComCue? rank(int rating, int delta, {int wins = 3, String outcome = 'win', List<bool>? legend}) => ComCues.rank(
       at(
         wins: wins,
-        result: {'matchId': 'a', 'size': 5, 'outcome': outcome, 'rating': rating, 'delta': delta},
+        result: {
+          'matchId': 'a',
+          'size': 5,
+          'outcome': outcome,
+          'rating': rating,
+          'delta': delta,
+          'legend': ?legend,
+        },
       ),
     );
-    expect(rank(1310, 18), ComCue.rankUp);
-    expect(rank(1300, 1), ComCue.rankUp);
+    expect(rank(1235, 18), ComCue.rankUp);
+    expect(rank(1225, 1), ComCue.rankUp);
+    expect(rank(1850, 18, legend: [false, true]), ComCue.rankUp);
+    expect(rank(1850, 1, legend: [true, false]), ComCue.rankDown);
+    expect(rank(1850, 18, legend: [true, true]), isNull);
     expect(rank(990, -16, outcome: 'loss'), ComCue.rankDown);
     expect(rank(1000, -16, outcome: 'loss'), isNull);
     expect(rank(1010, 8), isNull);
@@ -3313,6 +3399,7 @@ void main() {
       final s = tester.element(find.byType(ComView)).l10n;
       Future<void> tap(Finder what) async {
         await tester.ensureVisible(what);
+        await tester.pump();
         await tester.tap(what);
         await tester.pumpAndSettle();
       }
@@ -3347,13 +3434,106 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
       await tester.pumpAndSettle();
       expect(api.logReads.last, ('player', 'Echo', null));
-      await tester.scrollUntilVisible(find.text(s.more), 100, scrollable: find.byType(Scrollable).last);
+      final list = find.descendant(of: find.byType(ListView).last, matching: find.byType(Scrollable)).first;
+      await tester.scrollUntilVisible(find.text(s.more), 100, scrollable: list);
       await tap(find.text(s.more));
       expect(api.logReads.last, ('player', 'Echo', 28));
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
     });
   }
+
+  for (final (locale, size) in [
+    (const Locale('en'), const Size(1540, 1020)),
+    (const Locale('en'), const Size(320, 640)),
+    (const Locale('de'), const Size(320, 640)),
+  ]) {
+    testWidgets('admins set the result of a finished game from the log ($locale, ${size.width})', (tester) async {
+      final api = _Api()..admin = true;
+      await _open(tester, api, size, kind: 'com-log', locale: locale);
+      final s = tester.element(find.byType(ComView)).l10n;
+      Future<void> tap(Finder what) async {
+        await tester.ensureVisible(what);
+        await tester.pump();
+        await tester.tap(what);
+        await tester.pumpAndSettle();
+      }
+
+      await tap(find.text(s.comStaffEvents));
+      await tap(find.text(s.comLogWon(s.comSideCoalition)));
+      await tap(find.text(s.comResultChange));
+      expect(api.resultCalls.single, {'matchId': 'bbbb2222-long'});
+      final editor = find.byType(Dialog);
+      Finder inside(Finder what) => find.descendant(of: editor, matching: what);
+      final review = inside(find.widgetWithText(FilledButton, s.comReview));
+      expect(tester.widget<FilledButton>(review).onPressed, isNull); // Nobody won yet.
+      await tap(inside(find.widgetWithText(ChoiceChip, s.comSideBreach)));
+      await tap(inside(find.byType(Switch)));
+      await tester.enterText(inside(find.widgetWithText(TextField, s.comSideBreach)), '13');
+      final kills = inside(find.widgetWithText(TextField, 'K'));
+      expect(kills, findsNWidgets(9)); // Not for the deleted account.
+      await tester.ensureVisible(kills.at(5));
+      await tester.enterText(kills.at(5), '15');
+      await tap(review);
+      Map<String, dynamic> stats(int i, int? kills) =>
+          {'id': 'p$i', 'kills': kills, 'deaths': null, 'assists': null, 'damage': null};
+      final result = {
+        'matchId': 'bbbb2222-long', 'winner': 'B', 'left': true, 'scores': [0, 13], 'note': '',
+        'players': [for (var i = 0; i < 9; i++) stats(i, i == 0 ? 3 : i == 5 ? 15 : null)],
+      };
+      expect(api.resultCalls.last, result);
+      expect(inside(find.text('1000 → ${s.comEloValue('1016')}')), findsNWidgets(4));
+      expect(inside(find.text('1000 → ${s.comEloValue('968')}')), findsNWidgets(5));
+      // Back keeps what was filled in.
+      await tap(inside(find.byTooltip(s.back)));
+      expect(inside(find.text('15')), findsOneWidget);
+      await tap(review);
+      await tap(inside(find.widgetWithText(FilledButton, s.comConfirm)));
+      expect(api.resultCalls.last, {...result, 'confirm': 'v1'});
+      expect(editor, findsNothing);
+      expect(find.text(s.comLogResult(s.comSideBreach)), findsOneWidget);
+      expect(find.textContaining(s.comResultLeft), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets('changing a result is only for admins who didn’t play in the game, and the owner', (tester) async {
+    Future<void> open(_Api api, {bool owner = false}) async {
+      await _open(tester, api, const Size(1350, 900), kind: 'com-log', owner: owner);
+      await tester.tap(find.text('Log'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Coalition won'));
+      await tester.pumpAndSettle();
+    }
+
+    await open(_Api()..admin = true);
+    expect(find.text('Change result'), findsNothing); // You played in it.
+    await tester.pumpWidget(const SizedBox.shrink());
+    // Also on a server from before this.
+    await open(_Api()..admin = true..canCorrect = false, owner: true);
+    expect(find.text('Change result'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    // One that was cancelled may have been played all the same.
+    final other = _Api()..admin = true..cancelled = true;
+    await _open(tester, other, const Size(1350, 900), kind: 'com-log', owner: false);
+    await tester.tap(find.text('Log'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Cancelled: not everyone accepted'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Change result'));
+    await tester.pumpAndSettle();
+    expect(other.resultCalls.single, {'matchId': 'cccc3333-long'});
+    await tester.pumpWidget(const SizedBox.shrink());
+    final api = _Api()..admin = true;
+    await open(api, owner: true);
+    api.resultError = 409;
+    await tester.tap(find.text('Change result'));
+    await tester.pumpAndSettle();
+    expect(find.text('The details changed. Review the action again.'), findsOneWidget);
+    expect(find.text('Review changes'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets('the staff log stays closed to players', (tester) async {
     await _open(tester, _Api(), const Size(1350, 900), kind: 'com-log');

@@ -2289,15 +2289,17 @@ test('COM rank cards need the Elo from a rated game and stay earned after a drop
   await api(a, url, claim('com-striker'), 409);
   game('1', 'adjusted', 5000);
   await api(a, url, claim('com-legend'), 409);
-  game('2', 'win', 1649);
+  game('2', 'win', 1499);
   await api(a, url, claim('com-ace'), 409);
-  game('3', 'win', 1650);
+  game('3', 'win', 1500);
   game('4', 'loss', 1180);
   const status = await api(a, url);
-  assert.equal(status.peak, 1650);
+  assert.equal(status.peak, 1500);
   assert.deepEqual(status.divisions.map(d => [d.title, d.elo, d.id]), [['Recruit',0,undefined], ['Scout',800,undefined],
-    ['Striker',1000,'com-striker'], ['Vanguard',1300,'com-vanguard'], ['Ace',1650,'com-ace'],
-    ['Elite',2050,'com-elite'], ['Legend',2500,'com-legend']]);
+    ['Striker',1000,'com-striker'], ['Vanguard',1225,'com-vanguard'], ['Ace',1500,'com-ace'],
+    ['Elite',1800,'com-elite'], ['Legend',1800,'com-legend']]);
+  assert.deepEqual(status.divisions.map(d => d.reached), [true,true,true,true,true,false,false]);
+  assert.deepEqual(status.divisions.map(d => d.top).filter(Boolean), [100]);
   await api(a, url, claim('com-ace'));
   await api(a, url, claim('com-elite'), 409);
   await api(b, 'me/card-style', { style:'com-ace' }, 403, 'PUT');
@@ -2308,9 +2310,104 @@ test('COM rank cards need the Elo from a rated game and stay earned after a drop
   assert.equal(worn.divisions.find(d => d.id === 'com-ace').equipped, true);
 });
 
-test('COM names each rank from its first Elo up to Legend at 2500', () => {
-  assert.deepEqual([0,799,800,999,1000,1299,1300,1650,2050,2499,2500,3000].map(n => divisionOf(n).title),
-    ['Recruit','Recruit','Scout','Scout','Striker','Striker','Vanguard','Ace','Elite','Elite','Legend','Legend']);
+test('COM names each rank from its first Elo up to Elite at 1800, and the top 100 from there Legend', () => {
+  assert.deepEqual([0,799,800,999,1000,1224,1225,1499,1500,1799,1800,3000].map(n => divisionOf(n).title),
+    ['Recruit','Recruit','Scout','Scout','Striker','Striker','Vanguard','Vanguard','Ace','Ace','Elite','Elite']);
+  assert.deepEqual([[1800,1],[1800,100],[1800,101],[3000,101],[1799,1],[700,1]].map(r => divisionOf(...r).title),
+    ['Legend','Legend','Elite','Elite','Ace','Recruit']);
+});
+
+// [n] other ranked members of the server with this Elo.
+function rivals({ db, group }, n, size, rating, name = 'rival') {
+  for (let i = 0; i < n; i++) {
+    const id = name + i;
+    db.prepare('INSERT INTO users(id,email,username,password,created_at) VALUES (?,?,?,?,0)').run(id, id+'@example.test', id, 'unused');
+    db.prepare('INSERT INTO members(group_id,user_id,joined_at) VALUES (?,?,0)').run(group.id, id);
+    db.prepare('INSERT INTO com_ratings VALUES (?,?,?,1,0)').run(id, size, rating);
+  }
+}
+
+test('COM shows Legend only for the top 100 of a queue, the same everywhere, and it moves with the leaderboard', async t => {
+  const f = await fixture(t), { db, api, com, fill, path, group } = f;
+  const [a,b] = await fill(2);
+  const rate = (u, size, rating, wins = 1) => db.prepare(`INSERT INTO com_ratings VALUES (?,?,?,?,0) ON CONFLICT DO UPDATE SET
+    rating=excluded.rating,wins=excluded.wins`).run(u.user.id, size, rating, wins);
+  const seen = async size => {
+    const board = (await api(a, path+'/com/ranks/'+size)).leaders.find(p => p.id === a.user.id);
+    const titles = [board, (await api(a, path+'/com/ranks/'+size+'?self=1')).leaders[0],
+      ...[(await com(a)).queues, (await api(b, path+'/com/profiles/'+a.user.id)).queues,
+        (await api(b, 'users/'+a.user.id+'?server='+group.id)).comRanks].map(q => q.find(r => r.size === size))].map(r => r.title);
+    assert.equal(new Set(titles).size, 1, titles.join());
+    return [board.place, titles[0]];
+  };
+  // First of a queue nobody else is good in yet doesn't make a Legend. No rated game doesn't either.
+  rate(a, 1, 1799);
+  assert.deepEqual(await seen(1), [1, 'Ace']);
+  rate(a, 1, 1800);
+  assert.deepEqual(await seen(1), [1, 'Legend']);
+  rate(a, 1, 1800, 0);
+  assert.equal((await com(a)).queues[2].title, 'Unranked');
+  rivals(f, 100, 5, 1900);
+  rate(a, 5, 1850);
+  assert.deepEqual(await seen(5), [101, 'Elite']);
+  assert.ok((await api(a, path+'/com/ranks/5')).leaders.slice(0, 100).every(p => p.title === 'Legend'));
+  // Someone above leaves the server, and comes back.
+  db.prepare("DELETE FROM members WHERE user_id='rival0'").run();
+  assert.deepEqual(await seen(5), [100, 'Legend']);
+  db.prepare("INSERT INTO members(group_id,user_id,joined_at) VALUES (?,'rival0',0)").run(group.id);
+  assert.deepEqual(await seen(5), [101, 'Elite']);
+  // The same Elo with more wins goes first.
+  rate(a, 5, 1900, 2);
+  assert.deepEqual(await seen(5), [1, 'Legend']);
+});
+
+test('COM remembers a game that made someone a Legend, for its results and the card', async t => {
+  const f = await startedGame(t), { db, api, com, a, b, one, host, advance, path } = f;
+  const url = path + '/com/missions?v=2', claim = { action:'claim', reward:'com-legend' };
+  rivals(f, 99, 1, 1900);
+  rivals(f, 1, 1, 1805, 'last');
+  const rate = db.prepare('INSERT INTO com_ratings VALUES (?,1,?,3,3)');
+  rate.run(a.user.id, 1800);
+  rate.run(b.user.id, 1801);
+  await api(a, url, claim, 409);
+  host.players = [one];
+  await advance(130);
+  const won = await com(a), lost = await com(b);
+  assert.deepEqual([won.result.rating, won.result.legend, won.queues[2].title], [1816, [false,true], 'Legend']);
+  assert.deepEqual([lost.result.legend, lost.queues[2].title], [undefined, 'Ace']);
+  assert.deepEqual((await api(a, path+'/com/history')).history[0].legend, [false,true]);
+  assert.deepEqual((await api(b, path+'/com/profiles/'+a.user.id)).history[0].legend, [false,true]);
+  await api(b, url, claim, 409);
+  // Passed by someone else since: no Legend any more, but the card is theirs to claim.
+  db.exec("UPDATE com_ratings SET rating=1850 WHERE user_id='last0'");
+  rivals(f, 1, 1, 1900, 'new');
+  assert.equal((await com(a)).queues[2].title, 'Elite');
+  assert.equal((await api(a, url)).divisions.at(-1).reached, true);
+  const { divisions } = await api(a, url, claim);
+  assert.deepEqual([divisions.at(-1).id, divisions.at(-1).claimed], ['com-legend', true]);
+  // Correcting its result keeps what it says, unless it turns out they lost it.
+  const correct = async (winner, scores) => {
+    const body = { matchId:won.result.matchId, winner, left:false, scores, players:[] };
+    const { version } = await api(a, path+'/com/staff/result', body);
+    await api(a, path+'/com/staff/result', { ...body, confirm:version });
+    return (await api(a, path+'/com/history')).history[0].legend;
+  };
+  const mine = won.result.team, other = mine === 'A' ? 'B' : 'A';
+  assert.deepEqual(await correct(mine, [4,2]), [false,true]);
+  assert.deepEqual(await correct(other, [2,4]), [false,false]);
+  assert.deepEqual((await api(a, url)).divisions.slice(-1).map(d => [d.reached, d.claimed]), [[false,true]]);
+});
+
+test('COM takes the Legend card out of reach when reverted games leave less than its Elo', async t => {
+  const { db, api, fill, path } = await fixture(t);
+  const [a] = await fill(1);
+  const url = path + '/com/missions?v=2';
+  const reached = async () => (await api(a, url)).divisions.at(-1).reached;
+  db.prepare('INSERT INTO com_history VALUES (?,?,1,?)').run(a.user.id, 'g',
+    JSON.stringify({ outcome:'win', rating:1810, delta:16, legend:[false,true], size:1, kills:3 }));
+  assert.equal(await reached(), true);
+  db.exec("UPDATE com_history SET summary=json_set(summary,'$.rating',1794)");
+  assert.equal(await reached(), false);
 });
 
 test('COM member profiles expose only rated results and ranks, never private match or account data', async t => {
@@ -2878,4 +2975,184 @@ test('the staff log reaches an existing COM server once and starts with earlier 
     const { events } = await api(owner, path + '/com/staff/log');
     assert.deepEqual(events.map(e => [e.kind, e.reason, e.minutes]), [['timeout', 'toxicity', 15]]);
   }
+});
+
+test('COM admins set the result of a game that ended without one, and correct it without counting it twice', async t => {
+  const { host, a, b, one, two, advance, com, api, path, db, owner, fill, join } = await startedGame(t);
+  const { match } = await com(a), stayed = match.team, gone = stayed === 'A' ? 'B' : 'A';
+  // Everyone drops out at once: nobody won, and nothing is in anyone's history.
+  Object.assign(host, { status: 'ended', players: [] });
+  await advance(5);
+  assert.equal((await com(a)).result.outcome, 'failed');
+  assert.equal((await api(a, path + '/com/history')).history.length, 0);
+  const endpoint = path + '/com/staff/result', matchId = match.id;
+  const [, , admin, , player] = await fill(5);
+  const grant = async (user, action) => {
+    const body = { action, target: user.user.id };
+    await api(owner, path + '/com/admin', { ...body, confirm: (await api(owner, path + '/com/admin', body)).version });
+  };
+  await api(player, endpoint, { matchId }, 403);
+  await grant(player, 'staff');
+  await api(player, endpoint, { matchId }, 403);
+  assert.equal((await api(player, path + '/com/staff/log')).canCorrect, false);
+  await grant(admin, 'grant');
+  assert.equal((await api(admin, path + '/com/staff/log')).canCorrect, true);
+  await api(admin, endpoint, { matchId: 'none' }, 409);
+
+  const before = await api(admin, endpoint, { matchId });
+  assert.deepEqual([before.winner, before.left, before.size, before.map], [null, false, 1, 'Warehouse']);
+  assert.deepEqual(before.players.map(p => p.id).sort(), [a.user.id, b.user.id].sort());
+  const stats = (u, kills, deaths, assists) => ({ id: u.user.id, kills, deaths, assists, damage: null });
+  const result = { matchId, winner: stayed, left: true, scores: stayed === 'A' ? [13, 1] : [1, 13], note: 'They left',
+    players: [stats(a, 15, 4, 3), stats(b, 3, 14, 2)] };
+  for (const wrong of [{ winner: 'C' }, { left: null }, { scores: [13] }, { scores: [13, -1] }, { scores: [13, null] }, { players: null },
+    { players: [stats(admin, 1, 1, 1)] }, { players: [stats(a, 1.5, 1, 1)] }, { note: 5 }]) {
+    await api(admin, endpoint, { ...result, ...wrong }, 400);
+  }
+  const apply = async (body, by = admin) => {
+    const { version, changes } = await api(by, endpoint, body);
+    await api(by, endpoint, { ...body, confirm: version });
+    return changes;
+  };
+  const rank = async u => { const r = (await com(u)).queues[2]; return [r.rating, r.wins, r.losses]; };
+  const preview = await api(admin, endpoint, result);
+  assert.deepEqual(await rank(a), [1000, 0, 0]); // Only looking changes nothing.
+  await apply(result);
+  await api(admin, endpoint, { ...result, confirm: preview.version }, 409);
+  assert.deepEqual([await rank(a), await rank(b)], [[1016, 1, 0], [968, 0, 1]]);
+  for (const u of [a, b]) {
+    const state = await com(u);
+    assert.deepEqual([state.result, state.roomNotice], [null, undefined]);
+  }
+  const [mine] = (await api(a, path + '/com/history')).history, [theirs] = (await api(b, path + '/com/history')).history;
+  assert.deepEqual([mine.outcome, mine.delta, mine.rating, mine.kills, mine.damage, mine.left, mine.team], ['win', 16, 1016, 15, null, true, stayed]);
+  assert.deepEqual([theirs.outcome, theirs.delta, theirs.deaths, theirs.scoreboard.length], ['loss', -32, 14, 2]);
+  assert.equal((await api(a, path + '/com/missions')).missions.find(m => m.id === 'wins').value, 1);
+  const about = async query => (await api(admin, path + '/com/staff/log?match=' + matchId + query)).events;
+  for (const topic of ['game', 'staff']) {
+    const [event] = await about('&topic=' + topic);
+    assert.deepEqual([event.kind, event.winner, event.left, event.note, event.actor.id], ['result', stayed, gone, 'They left', admin.user.id]);
+  }
+
+  // A game played since keeps what it gave.
+  t.mock.timers.tick(300_000);
+  Object.assign(host, { status: 'open', players: [one, two], results: [] });
+  await join();
+  await advance(5);
+  host.results = [{ ended_at: 100, winning_team: 0, rounds_played: 6, scores: [4, 2], players: [one, two] }];
+  await advance(5);
+  const [later] = await rank(a), won = later - 1016;
+  assert.ok(won > 0);
+  // Not left after all: a normal loss, and as in any game how well they played counts.
+  const now = await api(admin, endpoint, { matchId });
+  assert.deepEqual([now.winner, now.left, now.scores], [stayed, true, result.scores]);
+  assert.equal(now.players.find(p => p.id === a.user.id).kills, 15);
+  await apply({ ...result, left: false });
+  const again = (await api(a, path + '/com/history')).history.find(g => g.kills === 15);
+  assert.ok(again.delta > 16);
+  assert.deepEqual(await rank(a), [1000 + again.delta + won, 2, 0]);
+  // The other team won. Without stats only the result counts.
+  const bare = { matchId, winner: gone, left: false, scores: [], players: [a, b].map(u => stats(u, null, null, null)) };
+  const changes = await apply(bare);
+  assert.deepEqual(await rank(a), [1000 - 16 + won, 1, 1]);
+  assert.deepEqual(changes.map(c => c.wins + c.losses), [0, 0]);
+  assert.equal((await api(a, path + '/com/history')).history.length, 2);
+  // The Elo shown after the later game follows every correction.
+  const shown = async () => (await api(a, path + '/com/history')).history.map(g => g.rating ?? null);
+  assert.deepEqual(await shown(), [1000 - 16 + won, 1000 - 16]);
+  // Reverting the game takes back exactly that, and it can be rated again.
+  const undo = { action: 'revert', target: a.user.id, matchId, reason: 'correction' };
+  await api(owner, path + '/com/admin', { ...undo, confirm: (await api(owner, path + '/com/admin', undo)).version });
+  assert.deepEqual(await rank(a), [1000 + won, 1, 0]);
+  assert.deepEqual(await shown(), [1000 + won, null]);
+  await apply(bare);
+  assert.deepEqual(await rank(a), [1000 - 16 + won, 1, 1]);
+  assert.deepEqual(await shown(), [1000 - 16 + won, 1000 - 16]);
+
+  // Not a game they played in, except for the server's owner.
+  assert.equal(a, owner);
+  await api(owner, endpoint, { matchId });
+  await grant(b, 'grant');
+  await api(b, endpoint, { matchId }, 403);
+  // An account that's gone since doesn't keep the others from getting theirs.
+  db.prepare('DELETE FROM users WHERE id=?').run(b.user.id);
+  await apply({ ...result, players: [stats(a, 15, 4, 3)] });
+  assert.deepEqual(await rank(a), [1016 + won, 2, 0]);
+  assert.equal((await about(''))[0].players.filter(p => p.id === null).length, 1);
+  await apply({ ...result, players: [] });
+  assert.deepEqual(await rank(a), [1016 + won, 2, 0]);
+});
+
+test('correcting a COM game goes by the teams’ Elo back then and leaves a no-show’s penalty alone', async t => {
+  const { api, com, path, owner, db, people, play } = await moderation(t);
+  const players = people.slice(1), endpoint = path + '/com/staff/result';
+  db.prepare('INSERT INTO com_ratings VALUES (?,2,1060,3,1)').run(players[0].user.id);
+  const game = await play(players), rating = async u => (await com(u)).queues[1].rating;
+  const teamOf = u => game.players.find(p => p.id === u.user.id).team;
+  const first = new Map();
+  for (const p of players) first.set(p, await rating(p));
+  // Something else changed their Elo since. The game is still worth what it was.
+  db.prepare('UPDATE com_ratings SET rating=rating+500 WHERE user_id=?').run(players[1].user.id);
+  const same = { matchId: game.id, winner: 'A', left: false, scores: [], players: [] };
+  for (const c of (await api(owner, endpoint, same)).changes) assert.equal(c.before, c.after);
+  const swapped = { ...same, winner: 'B' };
+  const { version, changes } = await api(owner, endpoint, swapped);
+  assert.equal(changes.length, 4);
+  await api(owner, endpoint, { ...swapped, confirm: version });
+  for (const p of players) {
+    const now = await rating(p), change = now - first.get(p) - (p === players[1] ? 500 : 0);
+    assert.equal(change, teamOf(p) === 'B' ? 32 : -32);
+  }
+  const late = players.find(p => teamOf(p) === 'A');
+  db.prepare("UPDATE com_history SET summary=json_set(summary,'$.outcome','missed','$.delta',-100) WHERE user_id=?").run(late.user.id);
+  const review = await api(owner, endpoint, { ...same, left: true });
+  assert.ok(!review.changes.some(c => c.id === late.user.id));
+});
+
+test('a COM match cancelled for not being accepted can still get the result of the game its players had', async t => {
+  const { com, api, path, owner, people } = await moderation(t);
+  const [, a, b] = people, endpoint = path + '/com/staff/result';
+  for (const u of [a, b]) await com(u, { action: 'join', size: 1 });
+  const { offer } = await com(a), matchId = offer.id;
+  // Not while it can still be accepted.
+  await api(owner, endpoint, { matchId }, 409);
+  await com(a, { action: 'acceptMatch', matchId });
+  t.mock.timers.tick(21_000);
+  assert.equal((await com(b)).offer, undefined);
+  const [event] = (await api(owner, path + '/com/staff/log?match=' + matchId)).events;
+  assert.deepEqual([event.kind, event.why], ['cancelled', 'expired']);
+  const game = await api(owner, endpoint, { matchId }), teamOf = u => game.players.find(p => p.id === u.user.id).team;
+  assert.deepEqual([game.winner, game.scores, game.size], [null, [], 1]);
+  const body = { matchId, winner: teamOf(a), left: true, scores: teamOf(a) === 'A' ? [13, 1] : [1, 13],
+    players: [{ id: a.user.id, kills: 15, deaths: 4, assists: 3, damage: null }] };
+  const { version, changes } = await api(owner, endpoint, body);
+  assert.deepEqual(changes.map(c => c.after - c.before).toSorted((x, y) => x - y), [-32, 16]);
+  await api(owner, endpoint, { ...body, confirm: version });
+  assert.deepEqual((({ rating, wins, losses }) => [rating, wins, losses])((await com(a)).queues[2]), [1016, 1, 0]);
+  assert.deepEqual((({ rating, wins, losses }) => [rating, wins, losses])((await com(b)).queues[2]), [968, 0, 1]);
+  const [mine] = (await api(a, path + '/com/history')).history;
+  assert.deepEqual([mine.outcome, mine.rating, mine.kills, mine.scoreboard.length, mine.ended], ['win', 1016, 15, 2, event.at]);
+});
+
+test('a COM walkout corrected to a normal loss takes back its timeout and strike', async t => {
+  const { host, a, b, one, advance, com, api, path } = await startedGame(t);
+  const { match } = await com(a), endpoint = path + '/com/staff/result';
+  host.players = [one];
+  await advance(125);
+  assert.equal((await com(b)).cooldown, 300);
+  const game = await api(a, endpoint, { matchId: match.id });
+  assert.deepEqual([game.winner, game.left, game.scores.toSorted()], [match.team, true, [2, 4]]);
+  const apply = async left => {
+    const body = { matchId: match.id, winner: match.team, left, scores: game.scores, players: [] };
+    const { version } = await api(a, endpoint, body);
+    await api(a, endpoint, { ...body, confirm: version });
+  };
+  await apply(true); // Still a walkout.
+  assert.equal((await com(b)).cooldown, 300);
+  await apply(false);
+  const now = await com(b);
+  assert.deepEqual([now.cooldown, now.queues[2].losses], [0, 1]);
+  assert.ok(now.queues[2].rating > 968);
+  const [mine] = (await api(b, path + '/com/history')).history;
+  assert.deepEqual([mine.left, mine.kills, mine.deaths], [undefined, 2, 4]);
 });

@@ -8,9 +8,10 @@ import { createComPoll } from './com-poll.mjs';
 import { createHosts, performanceElo, readResult } from './com-host.mjs';
 import { createComAdmin } from './com-admin.mjs';
 import { createReady } from './com-ready.mjs';
-import { createMissions, divisionOf } from './com-missions.mjs';
+import { createMissions, divisionOf, legend } from './com-missions.mjs';
 import { createParties } from './com-party.mjs';
 import { createComStaff } from './com-staff.mjs';
+import { createComResults, winValue } from './com-result.mjs';
 
 // First TEST build with the complete ready check, map previews and party cards.
 const minimumBuild = 2255;
@@ -22,10 +23,10 @@ const initialRating = 1000;
 
 export const comRoom = room => room?.id?.startsWith('com-') === true;
 
-function rank(row) {
+function rank(row, place) {
   const wins = row?.wins ?? 0, losses = row?.losses ?? 0;
   const rating = row?.rating ?? initialRating;
-  return { wins, losses, rating, title: wins + losses ? divisionOf(rating).title : 'Unranked' };
+  return { wins, losses, rating, title: wins + losses ? divisionOf(rating, place).title : 'Unranked' };
 }
 
 export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, text, q, chat, dashboard, inviteCode,
@@ -277,8 +278,8 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
   // room details, parties, queue state or the linked numeric player ID.
   function publicGame(row, viewer, groupId, about) {
     const game = JSON.parse(row.summary);
-    const { size, outcome, map, rating, delta, scores, rounds, left, kills, deaths, assists, damage } = game;
-    return { ...recap(row, game, viewer, groupId, about), size, outcome, map, rating, delta, scores, rounds, left, kills, deaths, assists, damage, ended:row.ended };
+    const { size, outcome, map, rating, delta, legend, scores, rounds, left, kills, deaths, assists, damage } = game;
+    return { ...recap(row, game, viewer, groupId, about), size, outcome, map, rating, delta, legend, scores, rounds, left, kills, deaths, assists, damage, ended:row.ended };
   }
 
   // Keep the most recent room failure across requeues. A late read from one
@@ -370,6 +371,12 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     } else if (banned) finish(match.get(me.match_id), closed, { cause: 'banned' });
   }, onAction: (...a) => staff.action(...a) });
   const staff = createComStaff({ db, now });
+  // A result waiting to be looked at, or a notice that the room failed, no longer says how the game ended.
+  const results = createComResults({ db, fail, ranks, gameId: id => id && hosts.account(id)?.game_id,
+    person: staff.person, log: staff.write, forgive, settled(id, matchId) {
+      hosts.dismiss(id, matchId);
+      dismissNotice.run(id, matchId);
+    } });
   const voters = db.prepare(`SELECT p.team,p.user_id FROM com_close_votes v JOIN com_players p
     ON p.user_id=v.user_id AND p.match_id=v.match_id WHERE v.match_id=?`);
   function closeVote(game,id) {
@@ -423,8 +430,15 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
 
   function ranks(id) {
     const rows = ratings.all(id);
-    return sizes.map(size => ({ size, ...rank(rows.find(row => row.size === size)) }));
+    return sizes.map(size => {
+      const row = rows.find(row => row.size === size);
+      return { size, ...rank(row, contender(row) ? place(config.group_id, id, row) : undefined) };
+    });
   }
+  // Only their place tells whether someone with this Elo is a Legend. Nobody else needs it looked up.
+  const contender = row => row?.rating >= legend.elo && row.wins + row.losses > 0;
+  const legends = (people, size) => new Set(people.filter(p => p.rating >= legend.elo
+    && ranks(p.id).find(r => r.size === size).title === legend.title).map(p => p.id));
   // Their ranks only go on a card opened in the COM server ([server]). Their COM card always goes along: the app keeps
   // its own in step from any profile it loads.
   function profile(id, viewer, person, server) {
@@ -535,11 +549,12 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     if (winner !== 'void') {
       if (people.length !== game.size * 2) fail(409, 'A player left. This match can’t be rated.');
       const difference = people.reduce((sum, p) => sum + (p.team === winner ? 1 : -1) * p.rating, 0) / game.size;
-      delta = Math.max(1, Math.round(32 / (1 + 10 ** (difference / 400))));
+      delta = winValue(difference);
     }
     const adjustments = left ? null : result && performanceElo(result.stats, delta);
     const ended = now();
     const { map, mode } = ready.status(game);
+    const legendsBefore = legends(people, game.size);
     // Materialize the final roster before deleting the live match. Only a
     // participant's pending result needs the full board. History, missions
     // and public profiles keep their original, per-player summary.
@@ -557,12 +572,15 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       return { id: p.id, username: p.username, gameName: p.game_name, team: p.team,
         rating, delta: rating - p.rating, ...result?.stats.get(p.game_id) };
     });
+    const legendsAfter = legends(scoreboard, game.size);
     for (const [index, p] of people.entries()) {
       if (failed) saveNotice.run(p.id, game.id, game.size, ended);
       parties.pulse(p.id);
       const { rating, delta: change } = scoreboard[index];
       const outcome = failed ? 'failed' : missing?.has(p.game_id) ? 'missed' : !delta ? 'void' : p.team === winner ? 'win' : 'loss';
       const summary = { size: game.size, map, outcome, rating, delta: change,
+        // Before and after it. The Elo doesn't tell, and the leaderboard moves on.
+        ...((legendsBefore.has(p.id) || legendsAfter.has(p.id)) && { legend: [legendsBefore.has(p.id), legendsAfter.has(p.id)] }),
         ...(why === 'staff' && { staff: true }), ...(left && { left: true }), scores: result?.scores ?? [], ...(result?.rounds && { rounds: result.rounds }), ...result?.stats.get(p.game_id) };
       if (!failed && (delta || game.lobby)) missions.record(p.id, game.id, ended,
         { ...summary, mode, team:p.team, firstTeam:result?.firstTeam });
@@ -951,13 +969,24 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       return overview(req.user.id, group);
     }));
     app.get('/api/groups/:groupId/com/staff/log', auth, limiter(90, 60e3, req => req.user.id), route(req => {
-      staffOnly(req);
+      const group = staffOnly(req);
       const { topic, search, match: game } = req.query;
       const before = req.query.before == null ? null : Number(req.query.before);
       if (before != null && !Number.isSafeInteger(before)) fail(400, 'Invalid page.');
       if (topic != null && !['all', 'game', 'staff', 'player'].includes(topic)) fail(400, 'Invalid page.');
       for (const value of [search, game]) if (value != null && (typeof value !== 'string' || value.length > 64)) fail(400, 'Invalid page.');
-      return staff.read(req.user.id, { before, topic, search: search?.trim(), match: game });
+      return { ...staff.read(req.user.id, { before, topic, search: search?.trim(), match: game }),
+        canCorrect: admin.role(group, req.user.id) === 'admin' };
+    }));
+    // The result of a game that's over. Only its id: the game as it stands. With a result: what that would change,
+    // then the same again with `confirm` to set it.
+    app.post('/api/groups/:groupId/com/staff/result', auth, limiter(45, 60e3, req => req.user.id), route(req => {
+      const group = staffOnly(req), id = req.user.id, body = req.body ?? {};
+      if (admin.role(group, id) !== 'admin') fail(403, 'Only COM admins can change a result.');
+      return transaction(() => {
+        if (group.owner_id !== id && results.playedIn(body.matchId, id)) fail(403, 'You can’t change a game you played in.');
+        return body.winner === undefined ? results.read(body.matchId) : results.correct(group, id, body);
+      });
     }));
     app.post('/api/groups/:groupId/com/staff', auth, limiter(45, 60e3, req => req.user.id), route(req => {
       const group = staffOnly(req), id = req.user.id;
@@ -1063,12 +1092,13 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       const size = Number(req.params.size);
       if (!sizes.includes(size)) fail(400, 'Choose 5v5, 2v2 or 1v1.');
       const leaders = req.query.self === '1' ? [] : board.all(group.id, size).map((r, i) =>
-        ({ id: r.user_id, username: r.username, place: i + 1, size, ...rank(r) }));
+        ({ id: r.user_id, username: r.username, place: i + 1, size, ...rank(r, i + 1) }));
       const id = req.user.id;
       if (!leaders.some(p => p.id === id)) {
         const me = ratings.all(id).find(r => r.size === size);
         if (me && me.wins + me.losses > 0) {
-          leaders.push({ id, username: req.user.username, place: place(group.id, id, me), size, ...rank(me) });
+          const mine = place(group.id, id, me);
+          leaders.push({ id, username: req.user.username, place: mine, size, ...rank(me, mine) });
         }
       }
       return { leaders };

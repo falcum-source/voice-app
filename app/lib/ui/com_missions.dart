@@ -351,7 +351,9 @@ class _ComMissionsState extends State<_ComMissions> {
                           const SizedBox(height: 4),
                           Text(
                             locked
-                                ? current.elo != null
+                                ? current.top != null
+                                      ? s.comTopUnlock(current.elo!, current.top!)
+                                      : current.elo != null
                                       ? s.comRankUnlock(current.elo!, current.title!)
                                       : s.comUnlockStyle(current.level, current.xp)
                                 : current.equipped && current.claimed
@@ -437,7 +439,10 @@ class _ComMissionsState extends State<_ComMissions> {
               children: [
                 Text(rank.title!, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
                 const SizedBox(height: 2),
-                Text(context.l10n.comEloFrom(rank.elo!), style: _label.copyWith(color: reached ? accent : null)),
+                Text(
+                  rank.top != null ? context.l10n.comTopFrom(rank.elo!, rank.top!) : context.l10n.comEloFrom(rank.elo!),
+                  style: _label.copyWith(color: reached ? accent : null),
+                ),
               ],
             ),
           ),
