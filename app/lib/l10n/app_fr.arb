@@ -1015,5 +1015,8 @@
   "comLogDeleted": "Compte supprimé",
   "customBlur": "Flou personnalisé",
   "customBlurNote": "Les fenêtres et le bureau derrière l’app se voient, aussi flous que tu le choisis ci-dessous.",
-  "blurAmount": "Intensité du flou"
+  "blurAmount": "Intensité du flou",
+  "comRankUp": "Rang supérieur",
+  "comRankDown": "Rang inférieur",
+  "comFirstRank": "Premier rang"
 }

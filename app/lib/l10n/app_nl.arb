@@ -1015,5 +1015,8 @@
   "comLogDeleted": "Verwijderd account",
   "customBlur": "Eigen vervaging",
   "customBlurNote": "De vensters en het bureaublad achter de app schijnen door, zo wazig als je hieronder kiest.",
-  "blurAmount": "Mate van vervaging"
+  "blurAmount": "Mate van vervaging",
+  "comRankUp": "Rang omhoog",
+  "comRankDown": "Rang omlaag",
+  "comFirstRank": "Eerste rang"
 }

@@ -1015,5 +1015,8 @@
   "comLogDeleted": "Conta excluída",
   "customBlur": "Desfoque personalizado",
   "customBlurNote": "As janelas e a área de trabalho atrás do app aparecem, tão desfocadas quanto você escolher abaixo.",
-  "blurAmount": "Intensidade do desfoque"
+  "blurAmount": "Intensidade do desfoque",
+  "comRankUp": "Subiu de rank",
+  "comRankDown": "Caiu de rank",
+  "comFirstRank": "Primeiro rank"
 }

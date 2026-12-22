@@ -1015,5 +1015,8 @@
   "comLogDeleted": "Gelöschtes Konto",
   "customBlur": "Eigene Unschärfe",
   "customBlurNote": "Die Fenster und der Desktop hinter der App scheinen durch, so unscharf, wie du es unten einstellst.",
-  "blurAmount": "Stärke der Unschärfe"
+  "blurAmount": "Stärke der Unschärfe",
+  "comRankUp": "Rangaufstieg",
+  "comRankDown": "Rangabstieg",
+  "comFirstRank": "Erster Rang"
 }

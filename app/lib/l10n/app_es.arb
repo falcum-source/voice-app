@@ -1015,5 +1015,8 @@
   "comLogDeleted": "Cuenta eliminada",
   "customBlur": "Desenfoque propio",
   "customBlurNote": "Se ven las ventanas y el escritorio detrás de la app, tan desenfocados como elijas abajo.",
-  "blurAmount": "Cantidad de desenfoque"
+  "blurAmount": "Cantidad de desenfoque",
+  "comRankUp": "Subes de rango",
+  "comRankDown": "Bajas de rango",
+  "comFirstRank": "Primer rango"
 }

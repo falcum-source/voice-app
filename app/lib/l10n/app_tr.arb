@@ -1015,5 +1015,8 @@
   "comLogDeleted": "Silinmiş hesap",
   "customBlur": "Özel bulanıklık",
   "customBlurNote": "Uygulamanın arkasındaki pencereler ve masaüstü, aşağıda seçtiğin kadar bulanık görünür.",
-  "blurAmount": "Bulanıklık miktarı"
+  "blurAmount": "Bulanıklık miktarı",
+  "comRankUp": "Rütbe yükseldi",
+  "comRankDown": "Rütbe düştü",
+  "comFirstRank": "İlk rütbe"
 }

@@ -1015,5 +1015,8 @@
   "comLogDeleted": "Account eliminato",
   "customBlur": "Sfocatura personalizzata",
   "customBlurNote": "Le finestre e il desktop dietro l’app si vedono, sfocati quanto scegli qui sotto.",
-  "blurAmount": "Intensità della sfocatura"
+  "blurAmount": "Intensità della sfocatura",
+  "comRankUp": "Promozione",
+  "comRankDown": "Retrocessione",
+  "comFirstRank": "Primo grado"
 }
