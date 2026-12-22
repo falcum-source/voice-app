@@ -298,13 +298,22 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
   function logCancelled(id, why, by) {
     const game = match.get(id);
     if (!game) return;
+    staff.write('cancelled', { match: id, size: game.size, why, by, players: roster.all(id).map(brief),
+      ...(why === 'expired' && { waiting: unanswered(id) }) });
+  }
+  function unanswered(id) {
     const answered = new Set(ready.ballots(id).map(b => b.user_id));
-    const people = roster.all(id);
-    staff.write('cancelled', { match: id, size: game.size, why, by, players: people.map(brief),
-      ...(why === 'expired' && { waiting: people.filter(p => !answered.has(p.id)).map(p => p.id) }) });
+    return roster.all(id).map(p => p.id).filter(p => !answered.has(p));
+  }
+  // Only whoever declined, or let the time run out. A check the server restarted in is nobody's fault.
+  const startedAt = now();
+  function refused(id, why, by) {
+    if (why === 'declined') return [by];
+    return why === 'expired' && match.get(id).created >= startedAt ? unanswered(id) : [];
   }
   const ready = createReady({ db, now, fail, activate, discard: (id, why, by) => {
     logCancelled(id, why, by);
+    for (const p of refused(id, why, by)) admin.notAccepted(p);
     for (const p of roster.all(id)) parties.pulse(p.id);
     dropMatch.run(id);
   } });

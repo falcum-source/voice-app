@@ -1077,6 +1077,15 @@ class AppState extends ChangeNotifier {
   /// Asks "Join …?" before joining a voice room. Turned off by "Don't ask again" there, or in Voice & audio settings.
   bool askBeforeJoining = true;
 
+  /// Covers the Critical Ops room and its password in COM, for people who stream their screen (ui/com_streamer.dart).
+  /// Kept on this device: the one you stream from.
+  late final streamerMode = ValueNotifier(_prefs.getBool('streamerMode') ?? false);
+
+  void setStreamerMode(bool on) {
+    streamerMode.value = on;
+    unawaited(_prefs.setBool('streamerMode', on));
+  }
+
   /// Set by the home screen: true when the PC/tablet layout (chat beside the lists) is showing.
   bool wideLayout = false;
 
