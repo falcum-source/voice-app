@@ -227,12 +227,17 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
   const penalty = db.prepare('SELECT * FROM com_penalties WHERE user_id=?');
   const cooldown = (id, restriction = admin.active(id)) =>
     Math.max(0, Math.ceil((Math.max(penalty.get(id)?.until ?? 0, restriction?.until ?? 0) - now()) / 1000));
-  function suspend(id, ended) {
+  // No-shows and walkouts count together. Someone who left gets an ordinary timeout with its
+  // reason, so they know what it's for and staff can lift it.
+  function suspend(id, ended, left = false) {
     const previous = penalty.get(id);
     const minutes = [5, 15, 30, 60, 120];
     const index = previous && ended - previous.missed < 86400000 ? Math.min(previous.strikes, minutes.length - 1) : 0;
+    const until = ended + minutes[index] * 60_000;
     db.prepare('INSERT OR REPLACE INTO com_penalties VALUES (?,?,?,?)')
-      .run(id, ended, index + 1, ended + minutes[index] * 60_000);
+      .run(id, ended, index + 1, left ? Math.max(previous?.until ?? 0, ended) : until);
+    if (left) admin.hold(id, until, 'left');
+    return until;
   }
   const history = db.prepare('SELECT match_id, ended, summary FROM com_history WHERE user_id=? ORDER BY ended DESC, rowid DESC LIMIT 50');
   // One indexed lookup per game. Older summaries only identify winners and
@@ -314,10 +319,26 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     if (why === 'declined') return [by];
     return why === 'expired' && match.get(id).created >= startedAt ? unanswered(id) : [];
   }
+  // Everyone else searches on, with the time they had already waited: solo players, and parties in which nobody
+  // declined or let the time run out. One that's no longer complete (someone left the server) doesn't.
+  const seats = db.prepare(`SELECT user_id id, leader, party_size size, started FROM com_players WHERE match_id=?`);
+  const requeue = db.prepare(`UPDATE com_players SET match_id=NULL,team=NULL,captain=NULL,seen=max(seen,?)
+    WHERE leader=? AND match_id=?`);
+  function searchOn(id, why, by) {
+    const { created } = match.get(id), at = now();
+    // After the server was down for longer, nobody may be there any more.
+    if (why === 'paused' || at - created >= queueLease) return;
+    const out = new Set(why === 'declined' ? [by] : why === 'expired' ? unanswered(id) : []);
+    for (const [leader, party] of Map.groupBy(seats.all(id), p => p.leader)) {
+      if (party.length !== party[0].size || party[0].started <= at - searchLimit || party.some(p => out.has(p.id))) continue;
+      requeue.run(created, leader, id);
+    }
+  }
   const ready = createReady({ db, now, fail, activate, discard: (id, why, by) => {
     logCancelled(id, why, by);
     for (const p of refused(id, why, by)) admin.notAccepted(p);
     for (const p of roster.all(id)) parties.pulse(p.id);
+    searchOn(id, why, by);
     dropMatch.run(id);
   } });
   const admin = createComAdmin({ db, now, q, fail, ranks, protectedMember, interrupt(id, banned, closed) {
@@ -472,15 +493,20 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       const game = match.get(id);
       if (!game || !hosts.host(id)) return;
       const people = roster.all(id);
-      const result = people.length === 2 * game.size && now() - game.created < gameLifetime
-        ? readResult(final, people) : null;
-      finish(game, closed, { winner: result?.winner, result, failed, missing: people.length === 2 * game.size ? missing : null });
+      const full = people.length === 2 * game.size;
+      const inTime = full && now() - game.created < gameLifetime;
+      const result = inTime ? readResult(final, people) : null;
+      const left = inTime ? hosts.walkedOut(id, final, people) : null;
+      if (left) return finish(game, closed, { winner: left === 'A' ? 'B' : 'A', left, result: result ?? hosts.tally(id, people) });
+      finish(game, closed, { winner: result?.winner, result, failed, missing: full ? missing : null });
     });
     notify(closed);
   }
 
   // `cause`: why it ended without a winner, when the rest doesn't tell (staff closed it, a ban, out of time).
-  function finish(game, closed, { winner = 'void', result = null, failed = false, missing = null, cause = null } = {}) {
+  // `left`: the team that walked out before the end. It loses double what the defeat would have cost, and can't
+  // queue for a while; the winners get what the win is worth. How well anyone played doesn't count then.
+  function finish(game, closed, { winner = 'void', result = null, failed = false, missing = null, left = null, cause = null } = {}) {
     const people = roster.all(game.id);
     const why = winner !== 'void' ? 'won' : cause === 'expired' && people.length !== game.size * 2 ? 'left' : cause ?? (failed ? 'failed' : missing?.size ? 'missed'
       : closeVote(game).passed ? 'vote' : 'unrated');
@@ -492,7 +518,7 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       const difference = people.reduce((sum, p) => sum + (p.team === winner ? 1 : -1) * p.rating, 0) / game.size;
       delta = Math.max(1, Math.round(32 / (1 + 10 ** (difference / 400))));
     }
-    const adjustments = result && performanceElo(result.stats, delta);
+    const adjustments = left ? null : result && performanceElo(result.stats, delta);
     const ended = now();
     const { map, mode } = ready.status(game);
     // Materialize the final roster before deleting the live match. Only a
@@ -501,11 +527,12 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     const scoreboard = people.map(p => {
       const win = p.team === winner;
       const missed = missing?.has(p.game_id) === true;
-      const base = missed ? -100 : win ? delta : -delta;
+      const walked = p.team === left;
+      const base = missed ? -100 : win ? delta : walked ? -2 * delta : -delta;
       const rating = Math.max(0, p.rating + base + (adjustments?.get(p.game_id) ?? 0));
-      if (missed) {
-        suspend(p.id, ended);
-        staff.write('missed', { match: game.id, size: game.size, target: p.id, until: penalty.get(p.id).until });
+      if (missed || walked) {
+        const until = suspend(p.id, ended, walked);
+        staff.write('missed', { match: game.id, size: game.size, target: p.id, until, ...(walked && { left: true }) });
       }
       if (delta || missed) save.run(p.id, game.size, rating, Number(win), Number(!win && !missed));
       return { id: p.id, username: p.username, gameName: p.game_name, team: p.team,
@@ -517,7 +544,7 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       const { rating, delta: change } = scoreboard[index];
       const outcome = failed ? 'failed' : missing?.has(p.game_id) ? 'missed' : !delta ? 'void' : p.team === winner ? 'win' : 'loss';
       const summary = { size: game.size, map, outcome, rating, delta: change,
-        ...(why === 'staff' && { staff: true }), scores: result?.scores ?? [], ...(result?.rounds && { rounds: result.rounds }), ...result?.stats.get(p.game_id) };
+        ...(why === 'staff' && { staff: true }), ...(left && { left: true }), scores: result?.scores ?? [], ...(result?.rounds && { rounds: result.rounds }), ...result?.stats.get(p.game_id) };
       if (!failed && (delta || game.lobby)) missions.record(p.id, game.id, ended,
         { ...summary, mode, team:p.team, firstTeam:result?.firstTeam });
       if (delta || hosted || game.lobby) {
@@ -527,7 +554,7 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       }
     }
     staff.write('ended', { match: game.id, size: game.size, why, map, mode, since: game.created,
-      ...(winner !== 'void' && { winner }), scores: result?.scores ?? [], firstTeam: result?.firstTeam, rounds: result?.rounds ?? undefined,
+      ...(winner !== 'void' && { winner }), ...(left && { left }), scores: result?.scores ?? [], firstTeam: result?.firstTeam, rounds: result?.rounds ?? undefined,
       players: scoreboard.map(({ username, gameName, ...p }) => p) });
     dropMatch.run(game.id);
     dropChat.run(game.id);
@@ -637,7 +664,7 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     const attendance = hosts.attendance(game.id);
     return { ...common, match: { ...selection,
       closeVote: host && attendance.full ? null : closeVote(game,id),
-      chatId: game.id, joinSeconds: attendance.seconds,
+      chatId: game.id, joinSeconds: attendance.seconds, walkout: hosts.walkout(game.id),
       autoHost: Boolean(host), started: Boolean(host?.started), scores: JSON.parse(host?.scores ?? '[]'),
       id: game.id, size: game.size, team: me.team, captain: Boolean(me.captain),
       players: roster.all(game.id).map(p => ({ id: p.id, username: p.username, team: p.team,
@@ -979,9 +1006,9 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       if (historyId && chat.canView(historyId, group.id, viewer)) {
         for (const row of history.all(id)) {
           const game = JSON.parse(row.summary);
-          const { size, outcome, map, rating, delta, scores, rounds, kills, deaths, assists, damage } = game;
+          const { size, outcome, map, rating, delta, scores, rounds, left, kills, deaths, assists, damage } = game;
           if (outcome === 'win' || outcome === 'loss') {
-            recent.push({ ...recap(row, game, viewer, group.id), size, outcome, map, rating, delta, scores, rounds, kills, deaths, assists, damage, ended:row.ended });
+            recent.push({ ...recap(row, game, viewer, group.id), size, outcome, map, rating, delta, scores, rounds, left, kills, deaths, assists, damage, ended:row.ended });
           }
         }
       }

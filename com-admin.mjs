@@ -31,10 +31,11 @@ export function createComAdmin({ db, now, q, fail, ranks, protectedMember, inter
   const staffRow = db.prepare('SELECT 1 FROM com_staff WHERE group_id=? AND user_id=?');
   const timeout = db.prepare('SELECT * FROM com_timeouts WHERE user_id=? AND until>?');
   const active = id => timeout.get(id, now());
-  const hold = db.prepare(`INSERT INTO com_timeouts VALUES (?,?,'accept') ON CONFLICT(user_id) DO UPDATE SET
+  const setHold = db.prepare(`INSERT INTO com_timeouts VALUES (?,?,?) ON CONFLICT(user_id) DO UPDATE SET
     until=excluded.until, reason=excluded.reason WHERE excluded.until>until`);
-  /// Out of the queue for not accepting a match. An ordinary timeout, so staff can see and lift it.
-  const notAccepted = id => hold.run(id, now() + acceptTimeout);
+  /// Out of the queue for something they did themselves. An ordinary timeout, so staff can see and lift it.
+  const hold = (id, until, reason) => setHold.run(id, until, reason);
+  const notAccepted = id => hold(id, now() + acceptTimeout, 'accept');
   /// Someone's COM role: 'admin' (the owner too), 'staff' or null.
   const role = (g, id) => g.owner_id === id || adminRow.get(g.id, id) ? 'admin' : staffRow.get(g.id, id) ? 'staff' : null;
   const rated = `FROM com_history WHERE user_id=? AND match_id!='legacy'
@@ -179,5 +180,5 @@ export function createComAdmin({ db, now, q, fail, ranks, protectedMember, inter
     onAction(action,actor,target,assigning ? null : reason,details);
     return { applied:true };
   }
-  return { role, active, act, reasons, notAccepted };
+  return { role, active, act, reasons, hold, notAccepted };
 }
