@@ -26,18 +26,19 @@
 #include <mfreadwrite.h>
 #include <wrl/client.h>
 
-#include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
+#include "src/win/wmf_encoder_feed.h"
 #include "src/win/wmf_video_io.h"
-#include "api/video/i420_buffer.h"
+#include "api/video/encoded_image.h"
 #include "api/video/video_frame.h"
 #include "api/video_codecs/video_codec.h"
 #include "api/video_codecs/video_encoder.h"
 #include "common_video/h265/h265_bitstream_parser.h"
-#include "rtc_base/synchronization/mutex.h"
+#include "modules/video_coding/include/video_codec_interface.h"
 
 namespace webrtc {
 
@@ -64,23 +65,22 @@ class WmfH265Encoder : public VideoEncoder {
   HRESULT ConfigureInputType();
   HRESULT ConfigureOutputType();
   HRESULT ConfigureRateControl();
-  HRESULT ProcessInput(const VideoFrame& frame);
-  HRESULT ProcessOutput();
-  // Async (hardware) MFT helpers. Hardware HEVC encoders are asynchronous
-  // MFTs: they must be unlocked and driven through their event queue instead
-  // of the plain ProcessInput()/ProcessOutput() polling loop.
-  HRESULT PumpEvent(bool wait);
-  HRESULT EncodeAsync(const VideoFrame& frame);
-  int32_t NextNaluPosition(uint8_t* buffer, size_t buffer_size,
-                           uint8_t* sc_length);
 
-  // Timing metadata for a frame handed to the MFT, keyed by the sample time
-  // so that output samples can be matched back to their input frame.
-  struct FrameTiming {
-    int64_t timestamp_us = 0;
-    int64_t ntp_time_ms = 0;
-    uint32_t rtp_timestamp = 0;
+  // An encoded frame on its way to WebRTC.
+  struct Encoded {
+    EncodedImage image;
+    CodecSpecificInfo info;
+    bool ready = false;
   };
+
+  HRESULT Collect();
+  HRESULT ProcessOutput(Encoded* encoded);
+  bool StartAgain(HRESULT hr);
+  void SetBitrate(uint32_t bps);
+
+  // Frames go in on WebRTC's encoder thread and come out on Windows' (feed_). This guards what both use: the encoder once
+  // it runs, the parameter sets, the key frames and the names. Not held while WebRTC gets a frame or while feed_ stops.
+  mutable std::mutex lock_;
 
   EncodedImageCallback* callback_ = nullptr;
   VideoCodec codec_settings_;
@@ -100,15 +100,10 @@ class WmfH265Encoder : public VideoEncoder {
 
   // True when the activated MFT is an asynchronous (hardware) transform.
   bool is_async_ = false;
-  // Number of METransformNeedInput events received but not yet consumed.
-  int pending_input_requests_ = 0;
-  std::map<LONGLONG, FrameTiming> frame_timing_;
-  FrameTiming last_timing_;
 
   DWORD input_stream_id_ = 0;
   DWORD output_stream_id_ = 0;
 
-  scoped_refptr<I420Buffer> scaled_;
   WmfOutputBuffer output_buffer_;
   H265BitstreamParser bitstream_parser_;
   // Destinova: the last parameter sets (without start codes), for key frames that come without them.
@@ -123,12 +118,22 @@ class WmfH265Encoder : public VideoEncoder {
   void Trouble(const char* step, HRESULT hr);
   UINT32 mft_index_ = 0;
   UINT32 mft_count_ = 0;
-  int64_t blocked_since_ms_ = -1;
-  bool key_frame_owed_ = false;
+  // Destinova: the key frames asked for, how often the encoder was busy (for its name), and whether it is worth starting
+  // again when it stops working.
+  WmfKeyFrames key_frames_;
+  std::string busy_note_;
+  int busy_noted_ = 0;
+  int64_t busy_noted_ms_ = 0;
+  Settings settings_{Capabilities(false), 1, 0};
+  bool delivered_ = false;
+  int started_again_ = 0;
+  int64_t started_again_ms_ = -1;
   std::string gop_note_;
   std::string mft_name_;
   std::string trouble_;
   bool dead_ = false;
+
+  WmfEncoderFeed feed_{lock_};  // last: stopped before anything it uses goes
 };
 
 }  // namespace webrtc

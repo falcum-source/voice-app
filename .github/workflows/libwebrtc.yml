@@ -47,6 +47,8 @@ jobs:
         run: |
           g++ -std=c++17 -Wall -Wextra -Werror native/libwebrtc/tests/wmf_rate_cap_test.cc -o /tmp/wmf_rate_test
           /tmp/wmf_rate_test
+          g++ -std=c++17 -Wall -Wextra -Werror native/libwebrtc/tests/wmf_frame_queue_test.cc -o /tmp/wmf_frame_queue_test
+          /tmp/wmf_frame_queue_test
           g++ -std=c++17 -Wall -Wextra -Werror native/libwebrtc/tests/screen_sharpen_test.cc -o /tmp/screen_sharpen_test
           /tmp/screen_sharpen_test
           g++ -std=c++17 -Wall -Wextra -Werror native/libwebrtc/tests/screen_fit_test.cc -o /tmp/screen_fit_test
@@ -75,7 +77,11 @@ jobs:
         run: |
           call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
           cl /std:c++17 /EHsc destinova\native\libwebrtc\tests\wmf_video_io_test.cpp mfplat.lib ole32.lib mfuuid.lib || exit /b 1
-          wmf_video_io_test.exe
+          wmf_video_io_test.exe || exit /b 1
+          rem The encoders' own way in and out of Windows, with a pretend encoder.
+          xcopy /E /I /Q destinova\native\libwebrtc\src fake\src\win || exit /b 1
+          cl /std:c++17 /EHsc /DNOMINMAX /I destinova\native\libwebrtc\tests\fake_webrtc /I fake destinova\native\libwebrtc\tests\wmf_encoder_feed_test.cpp mfplat.lib ole32.lib oleaut32.lib mfuuid.lib uuid.lib winmm.lib || exit /b 1
+          wmf_encoder_feed_test.exe
       - name: Add the hardware H.264 encoder
         run: python destinova/native/libwebrtc/apply.py libwebrtc
       - name: Build

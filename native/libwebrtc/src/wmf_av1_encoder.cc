@@ -14,14 +14,12 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
-#include <iterator>
 #include <span>
 #include <string>
 #include <utility>
 
 #include "api/transport/rtp/dependency_descriptor.h"
 #include "api/video/encoded_image.h"
-#include "api/video/i420_buffer.h"
 #include "api/video/render_resolution.h"
 #include "api/video/video_codec_type.h"
 #include "api/video_codecs/scalability_mode.h"
@@ -32,8 +30,6 @@
 #include "rtc_base/logging.h"
 #include "rtc_base/string_utils.h"
 #include "rtc_base/time_utils.h"
-#include "third_party/libyuv/include/libyuv/convert_from.h"
-#include "third_party/libyuv/include/libyuv/planar_functions.h"
 
 #pragma comment(lib, "mfplat.lib")
 #pragma comment(lib, "mfuuid.lib")
@@ -48,7 +44,6 @@ std::string HrStr(HRESULT hr) {
   return std::string(buf);
 }
 
-constexpr size_t kMaxPendingFrameTimings = 64;
 // NVIDIA's PCI vendor id, as Media Foundation reports it for a hardware encoder.
 constexpr wchar_t kNvidiaVendor[] = L"VEN_10DE";
 
@@ -290,9 +285,6 @@ HRESULT WmfAv1Encoder::StartEncoder(bool settings_first) {
   if (FAILED(hr)) return hr;
   ConfigureCodecApi();
 
-  input_queue_ = {};
-  frame_timing_.clear();
-  last_timing_ = FrameTiming();
   sequence_header_.clear();
 
   encoder_->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
@@ -311,7 +303,7 @@ HRESULT WmfAv1Encoder::StartEncoder(bool settings_first) {
   if (SUCCEEDED(encoder_.As(&api))) {
     start_note_ += "; " + ScreenGopNote(api.Get());
   }
-  return S_OK;
+  return feed_.Start(encoder_.Get(), event_generator_.Get(), input_stream_id_, [this] { return Collect(); });
 }
 
 // What may go out at most while WebRTC wants [wanted_bps]: half as much again (the encoder's own swings fit), never
@@ -354,7 +346,8 @@ int WmfAv1Encoder::InitEncode(const VideoCodec* codec_settings,
   target_bitrate_bps_ = codec_settings->startBitrate * 1000;
   cap_.Reset();
   cap_.SetLimit(CapLimit(target_bitrate_bps_), target_bitrate_bps_);
-  key_frame_owed_ = false;
+  key_frames_ = {};
+  started_again_ms_ = -1;
   cap_note_.clear();
   cap_noted_ = 0;
   cap_noted_ms_ = 0;
@@ -377,60 +370,22 @@ int WmfAv1Encoder::InitEncode(const VideoCodec* codec_settings,
   return WEBRTC_VIDEO_CODEC_OK;
 }
 
-HRESULT WmfAv1Encoder::ProcessInput(const VideoFrame& frame) {
-  scoped_refptr<I420BufferInterface> i420 = frame.video_frame_buffer()->ToI420();
-  if (!i420) return E_FAIL;
-  if (i420->width() != width_ || i420->height() != height_) {
-    if (!scaled_ || scaled_->width() != width_ || scaled_->height() != height_)
-      scaled_ = I420Buffer::Create(width_, height_);
-    scaled_->ScaleFrom(*i420);
-    i420 = scaled_;
+// Takes one encoded frame out and hands it to WebRTC, which sends it on straight away.
+HRESULT WmfAv1Encoder::Collect() {
+  Encoded encoded;
+  EncodedImageCallback* callback = nullptr;
+  {
+    std::lock_guard<std::mutex> hold(lock_);
+    const HRESULT hr = ProcessOutput(&encoded);
+    if (FAILED(hr)) return hr;
+    callback = callback_;
   }
-
-  const DWORD size = width_ * height_ * 3 / 2;
-  Microsoft::WRL::ComPtr<IMFMediaBuffer> buffer;
-  HRESULT hr = MFCreateMemoryBuffer(size, &buffer);
-  if (FAILED(hr)) return hr;
-  BYTE* dst = nullptr;
-  hr = buffer->Lock(&dst, nullptr, nullptr);
-  if (FAILED(hr)) return hr;
-  // Straight into the encoder's buffer: one copy, no extra frame in between.
-  const int converted = libyuv::I420ToNV12(i420->DataY(), i420->StrideY(), i420->DataU(),
-                     i420->StrideU(), i420->DataV(), i420->StrideV(), dst,
-                     width_, dst + width_ * height_, width_, width_, height_);
-  hr = buffer->Unlock();
-  if (FAILED(hr)) return hr;
-  if (converted != 0) return E_FAIL;
-  hr = buffer->SetCurrentLength(size);
-  if (FAILED(hr)) return hr;
-
-  Microsoft::WRL::ComPtr<IMFSample> sample;
-  hr = MFCreateSample(&sample);
-  if (FAILED(hr)) return hr;
-  hr = sample->AddBuffer(buffer.Get());
-  if (FAILED(hr)) return hr;
-  LONGLONG sample_time = frame.timestamp_us() * 10;
-  sample->SetSampleTime(sample_time);
-  sample->SetSampleDuration(static_cast<LONGLONG>(10000000.0 / frame_rate_));
-
-  hr = encoder_->ProcessInput(input_stream_id_, sample.Get(), 0);
-  if (FAILED(hr)) return hr;
-
-  FrameTiming timing;
-  timing.timestamp_us = frame.timestamp_us();
-  timing.ntp_time_ms = frame.ntp_time_ms();
-  timing.rtp_timestamp = frame.rtp_timestamp();
-  timing.encoder_bps = rate_.applied();
-  timing.color_space = frame.color_space();
-  frame_timing_[sample_time] = timing;
-  last_timing_ = timing;
-  while (frame_timing_.size() > kMaxPendingFrameTimings) {
-    frame_timing_.erase(frame_timing_.begin());
-  }
+  if (encoded.ready && callback) callback->OnEncodedImage(encoded.image, &encoded.info);
   return S_OK;
 }
 
-HRESULT WmfAv1Encoder::ProcessOutput() {
+// With lock_ held.
+HRESULT WmfAv1Encoder::ProcessOutput(Encoded* encoded) {
   MFT_OUTPUT_DATA_BUFFER output_data = {};
   output_data.dwStreamID = output_stream_id_;
 
@@ -498,21 +453,15 @@ HRESULT WmfAv1Encoder::ProcessOutput() {
     qp = static_cast<int>(encode_qp & 0xFFFF);  // the first of up to four: the picture's own
     if (qp > 255) qp = -1;
   }
-  if (length > 0) Deliver(data, length, sample_time, clean_point != 0, qp);
+  if (length > 0) Finish(data, length, sample_time, clean_point != 0, qp, encoded);
   contiguous->Unlock();
   return S_OK;
 }
 
-void WmfAv1Encoder::Deliver(const uint8_t* data, size_t size, LONGLONG sample_time,
-                            bool clean_point, int qp) {
-  if (!callback_) return;
-
-  FrameTiming timing = last_timing_;
-  auto it = frame_timing_.find(sample_time);
-  if (it != frame_timing_.end()) {
-    timing = it->second;
-    frame_timing_.erase(frame_timing_.begin(), std::next(it));
-  }
+// With lock_ held.
+void WmfAv1Encoder::Finish(const uint8_t* data, size_t size, LONGLONG sample_time,
+                           bool clean_point, int qp, Encoded* encoded) {
+  const WmfFrameTiming timing = feed_.TimingOf(sample_time);
 
   // A key frame says so at the start of its frame header (shown now, frame type 0). When the bytes can't be read
   // as OBUs, what the encoder marked the frame as counts.
@@ -543,7 +492,7 @@ void WmfAv1Encoder::Deliver(const uint8_t* data, size_t size, LONGLONG sample_ti
     payload_size = out_.size();
   }
 
-  EncodedImage image;
+  EncodedImage& image = encoded->image;
   image.SetEncodedData(EncodedImageBuffer::Create(payload, payload_size));
   image._encodedWidth = width_;
   image._encodedHeight = height_;
@@ -557,7 +506,7 @@ void WmfAv1Encoder::Deliver(const uint8_t* data, size_t size, LONGLONG sample_ti
 
   // One layer, each frame built on the one before (L1T1): told to WebRTC the way its own AV1 encoder does, so the
   // frames go out with the description the voice server reads to pass AV1 on.
-  CodecSpecificInfo info;
+  CodecSpecificInfo& info = encoded->info;
   info.codecType = kVideoCodecAV1;
   info.scalability_mode = ScalabilityMode::kL1T1;
   GenericFrameInfo frame_info;
@@ -586,127 +535,89 @@ void WmfAv1Encoder::Deliver(const uint8_t* data, size_t size, LONGLONG sample_ti
   if (is_keyframe) {
     recovery_.KeyFrame(webrtc::TimeMillis(), timing.encoder_bps, codec_settings_.maxBitrate * 1000);
   }
+  if (is_keyframe) key_frames_.Sent();
   delivered_ = true;
-  callback_->OnEncodedImage(image, &info);
-}
-
-HRESULT WmfAv1Encoder::PumpEvent() {
-  Microsoft::WRL::ComPtr<IMFMediaEvent> event;
-  HRESULT hr =
-      event_generator_->GetEvent(MF_EVENT_FLAG_NO_WAIT, &event);
-  if (FAILED(hr)) return hr;
-  MediaEventType type = MEUnknown;
-  hr = event->GetType(&type);
-  if (FAILED(hr)) return hr;
-  switch (type) {
-    case METransformNeedInput:
-      input_queue_.Request();
-      return S_OK;
-    case METransformHaveOutput:
-      hr = ProcessOutput();
-      return hr == MF_E_TRANSFORM_NEED_MORE_INPUT ? S_OK : hr;
-    case MEError: {
-      HRESULT status = S_OK;
-      event->GetStatus(&status);
-      RTC_LOG(LS_ERROR) << name_ << ": MEError " << HrStr(status);
-      return FAILED(status) ? status : E_FAIL;
-    }
-    default:
-      return S_OK;
-  }
+  encoded->ready = true;
 }
 
 int WmfAv1Encoder::Encode(const VideoFrame& input_image,
-                           const std::vector<VideoFrameType>* frame_types) {
-  if (!initialized_ || !callback_) return WEBRTC_VIDEO_CODEC_UNINITIALIZED;
-
-  bool key_frame = key_frame_owed_;
-  if (frame_types) {
-    for (VideoFrameType type : *frame_types) {
-      if (type == VideoFrameType::kVideoFrameKey) key_frame = true;
-    }
-  }
+                          const std::vector<VideoFrameType>* frame_types) {
+  if (!initialized_) return WEBRTC_VIDEO_CODEC_UNINITIALIZED;
 
   // The hard limit on what goes out (wmf_rate_cap.h): leave this frame out when too much went out just before, and
   // ask the encoder for less while it makes more than it may. A key frame asked for meanwhile comes with the next
-  // frame that goes in. What the limit did shows in the encoder's name, brought up to date every half minute.
+  // frame that goes in. What the limit did, and how often the encoder was busy, shows in the encoder's name, brought up
+  // to date every half minute.
   const int64_t now_ms = webrtc::TimeMillis();
-  const bool room = cap_.Allow(now_ms);
-  UpdateEncoderRate();
-  if (cap_.Count() != cap_noted_ && now_ms - cap_noted_ms_ >= 30000) {
-    cap_noted_ = cap_.Count();
-    cap_noted_ms_ = now_ms;
-    cap_note_ = cap_.Note();
-  }
-  if (!room) {
-    key_frame_owed_ = key_frame;
-    return WEBRTC_VIDEO_CODEC_OK;
-  }
-  key_frame_owed_ = false;
-
-  // Force an IDR only once the transform is ready to consume the frame.
-  auto submit = [&]() {
+  bool key_frame = false;
+  uint32_t encoder_bps = 0;
+  {
+    std::lock_guard<std::mutex> hold(lock_);
+    if (!callback_) return WEBRTC_VIDEO_CODEC_UNINITIALIZED;
+    if (frame_types) {
+      for (VideoFrameType type : *frame_types) {
+        if (type == VideoFrameType::kVideoFrameKey) key_frames_.Ask();
+      }
+    }
+    const bool room = cap_.Allow(now_ms);
+    UpdateEncoderRate();
+    const int noted = cap_.Count() + feed_.Count();
+    if (noted != cap_noted_ && now_ms - cap_noted_ms_ >= 30000) {
+      cap_noted_ = noted;
+      cap_noted_ms_ = now_ms;
+      cap_note_ = cap_.Note() + feed_.Note();
+    }
+    if (!room) return WEBRTC_VIDEO_CODEC_OK;
+    key_frame = key_frames_.Due(now_ms);
     if (!key_frame) {
       key_frame = recovery_.Request(now_ms, std::min(rate_.applied(), target_bitrate_bps_),
                                     codec_settings_.maxBitrate * 1000, cap_.HasHeadroom());
     }
-    if (key_frame) {
-      Microsoft::WRL::ComPtr<ICodecAPI> api;
-      if (SUCCEEDED(encoder_.As(&api))) {
-        SetCodecValue(api.Get(), CODECAPI_AVEncVideoForceKeyFrame, 1);
-      }
-    }
-    return ProcessInput(input_image);
-  };
+    encoder_bps = rate_.applied();
+  }
 
-  HRESULT hr;
-  if (is_async_) {
-    hr = input_queue_.Encode(now_ms, [this] { return PumpEvent(); }, submit);
+  const HRESULT hr = feed_.Encode(input_image, width_, height_, frame_rate_, encoder_bps, key_frame);
+  if (hr == S_FALSE && key_frame) {
+    std::lock_guard<std::mutex> hold(lock_);
+    key_frames_.Ask();
+  }
+  if (SUCCEEDED(hr) || StartAgain(hr)) return WEBRTC_VIDEO_CODEC_OK;
+  // Hand over to the CPU encoder for the rest of this share (see wmf_av1_factory.cc).
+  RTC_LOG(LS_ERROR) << name_ << ": encode failed (" << HrStr(hr)
+                    << "), using the software encoder.";
+  return WEBRTC_VIDEO_CODEC_FALLBACK_SOFTWARE;
+}
+
+// The encoder stopped working: starts it once more before the processor has to take over, which is far heavier and not
+// as sharp. False when that didn't help. The frame it failed on is left out.
+bool WmfAv1Encoder::StartAgain(HRESULT hr) {
+  feed_.Stop();
+  bool settings_first = settings_first_;
+  if (!delivered_) {
+    // Started with the settings before the formats and no frame ever came out: the way it always started.
+    if (!settings_first_) return false;
+    settings_first = false;
   } else {
-    hr = submit();
-    if (hr == MF_E_NOTACCEPTING) {
-      while (true) {
-        HRESULT out = ProcessOutput();
-        if (out == MF_E_TRANSFORM_NEED_MORE_INPUT || FAILED(out)) break;
-      }
-      hr = submit();
-    }
-    if (SUCCEEDED(hr)) {
-      while (true) {
-        HRESULT out = ProcessOutput();
-        if (out == MF_E_TRANSFORM_NEED_MORE_INPUT || FAILED(out)) break;
-      }
-    }
+    // It worked until now: the graphics driver started again, for one. Not over and over.
+    const int64_t now_ms = webrtc::TimeMillis();
+    if (started_again_ms_ >= 0 && now_ms - started_again_ms_ < 30000) return false;
+    started_again_ms_ = now_ms;
   }
-  if (hr == MF_E_NOTACCEPTING) {
-    key_frame_owed_ = key_frame;
-    return WEBRTC_VIDEO_CODEC_OK;
-  }
-  if (FAILED(hr) && settings_first_ && !delivered_) {
-    // Started with the settings before the formats and no frame ever came out: once more the way it always started,
-    // before handing over to the processor.
-    RTC_LOG(LS_WARNING) << name_ << ": encode failed (" << HrStr(hr)
-                        << ") before any frame, starting again without the key frame settings first.";
+  RTC_LOG(LS_WARNING) << name_ << ": encode failed (" << HrStr(hr) << "), starting it again.";
+  Release();
+  if (FAILED(StartEncoder(settings_first))) {
     Release();
-    if (SUCCEEDED(StartEncoder(/*settings_first=*/false))) {
-      initialized_ = true;
-      key_frame_owed_ = true;
-      return WEBRTC_VIDEO_CODEC_OK;  // this frame is left out
-    }
-    Release();
-    return WEBRTC_VIDEO_CODEC_FALLBACK_SOFTWARE;
+    return false;
   }
-  if (FAILED(hr)) {
-    // Hand over to the CPU encoder for the rest of this share (see wmf_av1_factory.cc).
-    RTC_LOG(LS_ERROR) << name_ << ": encode failed (" << HrStr(hr)
-                      << "), using the software encoder.";
-    return WEBRTC_VIDEO_CODEC_FALLBACK_SOFTWARE;
-  }
-  return WEBRTC_VIDEO_CODEC_OK;
+  initialized_ = true;
+  std::lock_guard<std::mutex> hold(lock_);
+  key_frames_.Ask();
+  return true;
 }
 
 int WmfAv1Encoder::RegisterEncodeCompleteCallback(
     EncodedImageCallback* callback) {
+  std::lock_guard<std::mutex> hold(lock_);
   callback_ = callback;
   return WEBRTC_VIDEO_CODEC_OK;
 }
@@ -718,6 +629,7 @@ void WmfAv1Encoder::SetRates(const RateControlParameters& parameters) {
     frame_rate_ = static_cast<uint32_t>(parameters.framerate_fps + 0.5);
   }
   if (bps == 0) return;  // the layer is paused
+  std::lock_guard<std::mutex> hold(lock_);
   // The limit follows what WebRTC wants to go out (before it corrects for an encoder that makes too much).
   const uint32_t wanted = parameters.target_bitrate.get_sum_bps();
   const uint32_t requested = wanted > 0 ? wanted : bps;
@@ -727,6 +639,7 @@ void WmfAv1Encoder::SetRates(const RateControlParameters& parameters) {
 }
 
 VideoEncoder::EncoderInfo WmfAv1Encoder::GetEncoderInfo() const {
+  std::lock_guard<std::mutex> hold(lock_);
   EncoderInfo info;
   info.implementation_name = "WMF_AV1 (" + name_ + start_note_ + cap_note_ + ")";
   info.is_hardware_accelerated = true;
@@ -737,6 +650,8 @@ VideoEncoder::EncoderInfo WmfAv1Encoder::GetEncoderInfo() const {
 }
 
 int WmfAv1Encoder::Release() {
+  feed_.Stop();  // no frame goes out after this
+  std::lock_guard<std::mutex> hold(lock_);
   if (encoder_) {
     encoder_->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
     encoder_->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
@@ -747,14 +662,10 @@ int WmfAv1Encoder::Release() {
     encoder_.Reset();
   }
   event_generator_.Reset();
-  scaled_ = nullptr;
   output_buffer_.Reset();
   input_type_.Reset();
   output_type_.Reset();
   is_async_ = false;
-  input_queue_ = {};
-  frame_timing_.clear();
-  last_timing_ = FrameTiming();
   if (mf_started_) {
     MFShutdown();
     mf_started_ = false;

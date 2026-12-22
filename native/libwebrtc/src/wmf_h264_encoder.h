@@ -13,19 +13,19 @@
 #include <mfreadwrite.h>
 #include <wrl/client.h>
 
-#include <map>
-#include <optional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
-#include "api/video/color_space.h"
-#include "api/video/i420_buffer.h"
+#include "api/video/encoded_image.h"
 #include "api/video/video_frame.h"
 #include "api/video_codecs/video_codec.h"
 #include "api/video_codecs/video_encoder.h"
 #include "src/win/wmf_rate_cap.h"
+#include "src/win/wmf_encoder_feed.h"
 #include "src/win/wmf_video_io.h"
+#include "modules/video_coding/include/video_codec_interface.h"
 #include "common_video/h264/h264_bitstream_parser.h"
 
 namespace webrtc {
@@ -56,21 +56,24 @@ class WmfH264Encoder : public VideoEncoder {
   void ConfigureCodecApi();
   uint32_t CapLimit(uint32_t wanted_bps) const;
   void UpdateEncoderRate();
-  HRESULT ProcessInput(const VideoFrame& frame);
-  HRESULT ProcessOutput();
-  HRESULT PumpEvent();
-  void Deliver(const uint8_t* data, size_t size, LONGLONG sample_time);
-
-  struct FrameTiming {
-    int64_t timestamp_us = 0;
-    int64_t ntp_time_ms = 0;
-    uint32_t rtp_timestamp = 0;
-    std::optional<ColorSpace> color_space;
+  // An encoded frame on its way to WebRTC.
+  struct Encoded {
+    EncodedImage image;
+    CodecSpecificInfo info;
+    bool ready = false;
   };
+
+  HRESULT Collect();
+  HRESULT ProcessOutput(Encoded* encoded);
+  void Finish(const uint8_t* data, size_t size, LONGLONG sample_time, Encoded* encoded);
+  bool StartAgain(HRESULT hr);
+
+  // Frames go in on WebRTC's encoder thread and come out on Windows' (feed_). This guards what both use: the encoder once
+  // it runs, the bitrate limit, the key frames and the names. Not held while WebRTC gets a frame or while feed_ stops.
+  mutable std::mutex lock_;
 
   EncodedImageCallback* callback_ = nullptr;
   VideoCodec codec_settings_;
-  scoped_refptr<I420Buffer> scaled_;  // Only used until conversion into the MF sample.
   int32_t width_ = 0;
   int32_t height_ = 0;
   uint32_t target_bitrate_bps_ = 0;
@@ -86,10 +89,7 @@ class WmfH264Encoder : public VideoEncoder {
   Microsoft::WRL::ComPtr<IMFMediaType> output_type_;
 
   bool is_async_ = false;
-  WmfInputQueue input_queue_;
   WmfOutputBuffer output_buffer_;
-  std::map<LONGLONG, FrameTiming> frame_timing_;
-  FrameTiming last_timing_;
 
   DWORD input_stream_id_ = 0;
   DWORD output_stream_id_ = 0;
@@ -99,18 +99,21 @@ class WmfH264Encoder : public VideoEncoder {
   std::vector<uint8_t> pps_;
   std::vector<uint8_t> out_;
 
-  // The hard limit on what goes out (wmf_rate_cap.h): the bitrate the encoder is asked for now, a key
-  // frame that was asked for while frames were left out, and what the limit did so far, for the encoder's name.
+  // The hard limit on what goes out (wmf_rate_cap.h), the bitrate the encoder is asked for now, the key frames asked
+  // for, and what the limit and a busy encoder did so far, for the encoder's name.
   WmfRateCap cap_;
   bool settings_first_ = false;
   bool delivered_ = false;
   std::string start_note_;
   WmfEncoderRate rate_;
-  bool key_frame_owed_ = false;
+  WmfKeyFrames key_frames_;
+  int64_t started_again_ms_ = -1;
   std::string cap_note_;
   int cap_noted_ = 0;
   int64_t cap_noted_ms_ = 0;
   H264BitstreamParser bitstream_parser_;
+
+  WmfEncoderFeed feed_{lock_};  // last: stopped before anything it uses goes
 };
 
 }  // namespace webrtc

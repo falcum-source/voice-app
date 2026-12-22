@@ -5,13 +5,14 @@
 #include <mferror.h>
 #include <mfidl.h>
 #include <wrl/client.h>
-#include <cstdint>
+#include <cstddef>
+#include <vector>
 
 namespace webrtc {
 
 // Only for caller-provided ProcessOutput storage. Each sample has fresh
 // timestamps and attributes. Deliver copies the bytes before the next drain.
-// ProcessInput, in contrast, may retain its buffer across many submissions.
+// ProcessInput, in contrast, may retain its buffer across many submissions (see WmfInputBuffers).
 class WmfOutputBuffer {
  public:
   HRESULT Attach(IMFSample* sample, DWORD bytes) {
@@ -36,43 +37,40 @@ class WmfOutputBuffer {
   DWORD size_ = 0;
 };
 
-// Poll only ready events. A temporary stall leaves the keyframe request
-// with the caller. A stuck transform goes through the normal fallback path.
-class WmfInputQueue {
+// The buffers frames go to the encoder in. A new one for every frame meant 3 MB of fresh memory (and Windows clearing it)
+// 60 times a second. The encoder may keep one for as long as it likes: only those nobody holds any more are used again.
+class WmfInputBuffers {
  public:
-  void Request() { ++requests_; }
-
-  template <typename Poll, typename Submit>
-  HRESULT Encode(int64_t now_ms, Poll poll, Submit submit) {
-    int budget = 256;
-    while (!requests_ && budget > 0) {
-      --budget;
-      HRESULT hr = poll();
-      if (hr == MF_E_NO_EVENTS_AVAILABLE) break;
-      if (FAILED(hr)) return hr;
+  HRESULT Take(DWORD bytes, Microsoft::WRL::ComPtr<IMFMediaBuffer>* out) {
+    if (bytes != size_) {
+      Reset();
+      size_ = bytes;
     }
-    if (!requests_) return Busy(now_ms);
-    --requests_;
-    HRESULT hr = submit();
-    if (hr == MF_E_NOTACCEPTING) return Busy(now_ms);
+    for (const auto& buffer : buffers_) {
+      buffer->AddRef();
+      if (buffer->Release() == 1) {
+        *out = buffer;
+        return buffer->SetCurrentLength(0);
+      }
+    }
+    Microsoft::WRL::ComPtr<IMFMediaBuffer> fresh;
+    const HRESULT hr = MFCreateAlignedMemoryBuffer(bytes, MF_64_BYTE_ALIGNMENT, &fresh);
     if (FAILED(hr)) return hr;
-    blocked_since_ = -1;
-    while (budget-- > 0) {
-      hr = poll();
-      if (hr == MF_E_NO_EVENTS_AVAILABLE) break;
-      if (FAILED(hr)) return hr;
-    }
+    if (buffers_.size() < kMost) buffers_.push_back(fresh);
+    *out = fresh;
     return S_OK;
   }
 
- private:
-  HRESULT Busy(int64_t now_ms) {
-    if (blocked_since_ < 0) blocked_since_ = now_ms;
-    return now_ms - blocked_since_ >= 2000 ? E_FAIL : MF_E_NOTACCEPTING;
+  void Reset() {
+    buffers_.clear();
+    size_ = 0;
   }
 
-  int requests_ = 0;
-  int64_t blocked_since_ = -1;
+ private:
+  static constexpr size_t kMost = 8;
+
+  std::vector<Microsoft::WRL::ComPtr<IMFMediaBuffer>> buffers_;
+  DWORD size_ = 0;
 };
 
 }  // namespace webrtc

@@ -14,21 +14,17 @@
 #include <algorithm>
 #include "rtc_base/time_utils.h"
 #include <cstdio>
-#include <iterator>
 #include <span>
 #include <string>
 
 #include "api/video/encoded_image.h"
-#include "api/video/i420_buffer.h"
 #include "api/video/video_codec_type.h"
-#include "common_video/libyuv/include/webrtc_libyuv.h"
 #include "media/base/media_constants.h"
 #include "modules/video_coding/include/video_codec_interface.h"
 #include "modules/video_coding/include/video_error_codes.h"
 #include "rtc_base/checks.h"
 #include "rtc_base/logging.h"
 #include "rtc_base/string_utils.h"
-#include "third_party/libyuv/include/libyuv/convert.h"
 
 #pragma comment(lib, "mfplat.lib")
 #pragma comment(lib, "mfuuid.lib")
@@ -43,12 +39,6 @@ std::string HrStr(HRESULT hr) {
   std::snprintf(buf, sizeof(buf), "0x%08lX", static_cast<unsigned long>(hr));
   return std::string(buf);
 }
-
-// Upper bound on events serviced in a single Encode() call, so a misbehaving
-// MFT can never spin the encoder thread forever.
-constexpr int kMaxEventsPerEncode = 256;
-// Upper bound on frames in flight inside the MFT that we keep timing for.
-constexpr size_t kMaxPendingFrameTimings = 64;
 
 }  // namespace
 
@@ -381,6 +371,15 @@ int WmfH265Encoder::InitEncode(const VideoCodec* codec_settings,
   if (!codec_settings) {
     return WEBRTC_VIDEO_CODEC_ERR_PARAMETER;
   }
+  Release();
+  key_frames_ = {};
+  busy_note_.clear();
+  busy_noted_ = 0;
+  busy_noted_ms_ = 0;
+  settings_ = settings;
+  delivered_ = false;
+  started_again_ = 0;
+  started_again_ms_ = -1;
   trouble_.clear();
   mft_name_.clear();
   dead_ = false;
@@ -409,8 +408,6 @@ int WmfH265Encoder::InitEncodeOnce(const VideoCodec* codec_settings,
                                     const Settings& settings) {
   Release();
 
-  blocked_since_ms_ = -1;
-  key_frame_owed_ = false;
   gop_note_.clear();
   codec_settings_ = *codec_settings;
   width_ = codec_settings->width;
@@ -469,11 +466,6 @@ int WmfH265Encoder::InitEncodeOnce(const VideoCodec* codec_settings,
     return WEBRTC_VIDEO_CODEC_ERROR;
   }
 
-  scaled_ = nullptr;
-
-  pending_input_requests_ = 0;
-  frame_timing_.clear();
-  last_timing_ = FrameTiming();
   vps_.clear();
   sps_.clear();
   pps_.clear();
@@ -488,6 +480,11 @@ int WmfH265Encoder::InitEncodeOnce(const VideoCodec* codec_settings,
     Trouble("start of stream", hr);
     return WEBRTC_VIDEO_CODEC_ERROR;
   }
+  hr = feed_.Start(encoder_.Get(), event_generator_.Get(), input_stream_id_, [this] { return Collect(); });
+  if (FAILED(hr)) {
+    Trouble("its events", hr);
+    return WEBRTC_VIDEO_CODEC_ERROR;
+  }
 
   initialized_ = true;
   RTC_LOG(LS_INFO) << "WMF H.265 encoder initialized: " << width_ << "x"
@@ -497,97 +494,22 @@ int WmfH265Encoder::InitEncodeOnce(const VideoCodec* codec_settings,
   return WEBRTC_VIDEO_CODEC_OK;
 }
 
-HRESULT WmfH265Encoder::ProcessInput(const VideoFrame& frame) {
-  webrtc::scoped_refptr<I420BufferInterface> i420_buffer =
-      frame.video_frame_buffer()->ToI420();
-
-  if (!i420_buffer) return E_FAIL;
-  if (i420_buffer->width() != width_ || i420_buffer->height() != height_) {
-    if (!scaled_) scaled_ = I420Buffer::Create(width_, height_);
-    scaled_->ScaleFrom(*i420_buffer);
-    i420_buffer = scaled_;
+// Takes one encoded frame out and hands it to WebRTC, which sends it on straight away.
+HRESULT WmfH265Encoder::Collect() {
+  Encoded encoded;
+  EncodedImageCallback* callback = nullptr;
+  {
+    std::lock_guard<std::mutex> hold(lock_);
+    const HRESULT hr = ProcessOutput(&encoded);
+    if (FAILED(hr)) return hr;
+    callback = callback_;
   }
-  int y_stride = i420_buffer->StrideY();
-  int u_stride = i420_buffer->StrideU();
-  int v_stride = i420_buffer->StrideV();
-
-  // Create NV12 buffer
-  int nv12_size = width_ * height_ * 3 / 2;
-
-  // Create MF sample
-  Microsoft::WRL::ComPtr<IMFSample> sample;
-  HRESULT hr = MFCreateSample(&sample);
-  if (FAILED(hr)) return hr;
-
-  Microsoft::WRL::ComPtr<IMFMediaBuffer> buffer;
-  hr = MFCreateMemoryBuffer(nv12_size, &buffer);
-  if (FAILED(hr)) return hr;
-
-  BYTE* buffer_data = nullptr;
-  hr = buffer->Lock(&buffer_data, nullptr, nullptr);
-  if (FAILED(hr)) return hr;
-
-  if (libyuv::I420ToNV12(
-          i420_buffer->DataY(), y_stride, i420_buffer->DataU(), u_stride,
-          i420_buffer->DataV(), v_stride, buffer_data, width_,
-          buffer_data + width_ * height_, width_, width_, height_) != 0) {
-    buffer->Unlock();
-    return E_FAIL;
-  }
-
-  hr = buffer->Unlock();
-  if (FAILED(hr)) return hr;
-
-  hr = buffer->SetCurrentLength(nv12_size);
-  if (FAILED(hr)) return hr;
-
-  hr = sample->AddBuffer(buffer.Get());
-  if (FAILED(hr)) return hr;
-
-  // Set sample time (100-nanosecond units)
-  LONGLONG sample_time = frame.timestamp_us() * 10;
-  sample->SetSampleTime(sample_time);
-  sample->SetSampleDuration(static_cast<LONGLONG>(10000000.0 / frame_rate_));
-
-  hr = encoder_->ProcessInput(input_stream_id_, sample.Get(), 0);
-  if (FAILED(hr)) return hr;
-
-  // Remember the frame timing so the matching output sample can carry the
-  // upstream RTP timestamp even while the MFT keeps frames in flight.
-  FrameTiming timing;
-  timing.timestamp_us = frame.timestamp_us();
-  timing.ntp_time_ms = frame.ntp_time_ms();
-  timing.rtp_timestamp = frame.rtp_timestamp();
-  frame_timing_[sample_time] = timing;
-  last_timing_ = timing;
-  while (frame_timing_.size() > kMaxPendingFrameTimings) {
-    frame_timing_.erase(frame_timing_.begin());
-  }
+  if (encoded.ready && callback) callback->OnEncodedImage(encoded.image, &encoded.info);
   return S_OK;
 }
 
-int32_t WmfH265Encoder::NextNaluPosition(uint8_t* buffer,
-                                          size_t buffer_size,
-                                          uint8_t* sc_length) {
-  if (buffer_size < 3) return -1;
-
-  *sc_length = 0;
-  for (size_t i = 0; i < buffer_size - 3; i++) {
-    if (buffer[i] == 0 && buffer[i + 1] == 0) {
-      if (buffer[i + 2] == 1) {
-        *sc_length = 3;
-        return static_cast<int32_t>(i);
-      }
-      if (i < buffer_size - 4 && buffer[i + 2] == 0 && buffer[i + 3] == 1) {
-        *sc_length = 4;
-        return static_cast<int32_t>(i);
-      }
-    }
-  }
-  return -1;
-}
-
-HRESULT WmfH265Encoder::ProcessOutput() {
+// With lock_ held.
+HRESULT WmfH265Encoder::ProcessOutput(Encoded* encoded) {
   MFT_OUTPUT_DATA_BUFFER output_data = {};
   output_data.dwStreamID = output_stream_id_;
 
@@ -654,18 +576,11 @@ HRESULT WmfH265Encoder::ProcessOutput() {
   // Match the output sample back to the frame it was produced from; the MFT
   // may hold several frames in flight, so the newest input is not necessarily
   // the frame coming out here.
-  FrameTiming timing = last_timing_;
-  LONGLONG out_sample_time = 0;
-  if (SUCCEEDED(result_sample->GetSampleTime(&out_sample_time))) {
-    auto it = frame_timing_.find(out_sample_time);
-    if (it != frame_timing_.end()) {
-      timing = it->second;
-      // Anything older was dropped by the encoder and will never come out.
-      frame_timing_.erase(frame_timing_.begin(), std::next(it));
-    }
-  }
+  LONGLONG out_sample_time = -1;
+  if (FAILED(result_sample->GetSampleTime(&out_sample_time))) out_sample_time = -1;
+  const WmfFrameTiming timing = feed_.TimingOf(out_sample_time);
 
-  if (data_length > 0 && callback_) {
+  if (data_length > 0) {
     bool is_keyframe = false;
     // Destinova: parameter sets before every key frame.
     const uint8_t* payload = data;
@@ -733,7 +648,7 @@ HRESULT WmfH265Encoder::ProcessOutput() {
     }
 
     // Create encoded image
-    EncodedImage encoded_image;
+    EncodedImage& encoded_image = encoded->image;
     encoded_image.SetEncodedData(
         EncodedImageBuffer::Create(payload, payload_size));
     encoded_image._encodedWidth = width_;
@@ -756,10 +671,10 @@ HRESULT WmfH265Encoder::ProcessOutput() {
     if (qp.has_value()) {
       encoded_image.qp_ = *qp;
     } 
-    CodecSpecificInfo codec_info;
-    codec_info.codecType = kVideoCodecH265;
-
-    callback_->OnEncodedImage(encoded_image, &codec_info);
+    encoded->info.codecType = kVideoCodecH265;
+    if (is_keyframe) key_frames_.Sent();
+    delivered_ = true;
+    encoded->ready = true;
   }
 
   result_buffer->Unlock();
@@ -771,141 +686,71 @@ HRESULT WmfH265Encoder::ProcessOutput() {
   return S_OK;
 }
 
-HRESULT WmfH265Encoder::PumpEvent(bool wait) {
-  Microsoft::WRL::ComPtr<IMFMediaEvent> event;
-  HRESULT hr =
-      event_generator_->GetEvent(wait ? 0 : MF_EVENT_FLAG_NO_WAIT, &event);
-  if (FAILED(hr)) return hr;  // Includes MF_E_NO_EVENTS_AVAILABLE.
-
-  MediaEventType type = MEUnknown;
-  hr = event->GetType(&type);
-  if (FAILED(hr)) return hr;
-
-  switch (type) {
-    case METransformNeedInput:
-      ++pending_input_requests_;
-      return S_OK;
-    case METransformHaveOutput:
-      hr = ProcessOutput();
-      // The MFT is allowed to retract an output request; not an error.
-      return hr == MF_E_TRANSFORM_NEED_MORE_INPUT ? S_OK : hr;
-    case MEError: {
-      HRESULT status = S_OK;
-      event->GetStatus(&status);
-      RTC_LOG(LS_ERROR) << "HEVC MFT reported MEError: " << HrStr(status);
-      return FAILED(status) ? status : E_FAIL;
-    }
-    default:
-      // METransformDrainComplete, METransformMarker, ... nothing to do.
-      return S_OK;
-  }
-}
-
-HRESULT WmfH265Encoder::EncodeAsync(const VideoFrame& frame) {
-  int serviced = 0;
-
-  while (!pending_input_requests_ && ++serviced <= kMaxEventsPerEncode) {
-    HRESULT event = PumpEvent(/*wait=*/false);
-    if (event == MF_E_NO_EVENTS_AVAILABLE) break;
-    if (FAILED(event)) return event;
-  }
-  if (!pending_input_requests_) {
-    const int64_t now = webrtc::TimeMillis();
-    if (blocked_since_ms_ < 0) blocked_since_ms_ = now;
-    return now - blocked_since_ms_ >= 2000 ? E_FAIL : MF_E_NOTACCEPTING;
-  }
-  blocked_since_ms_ = -1;
-
-  --pending_input_requests_;
-  HRESULT hr = ProcessInput(frame);
-  if (FAILED(hr)) return hr;
-
-  // Collect everything already queued, without blocking.
-  while (++serviced <= kMaxEventsPerEncode) {
-    hr = PumpEvent(/*wait=*/false);
-    if (hr == MF_E_NO_EVENTS_AVAILABLE) break;
-    if (FAILED(hr)) return hr;
-  }
-  return S_OK;
-}
-
 int WmfH265Encoder::Encode(const VideoFrame& input_image,
                             const std::vector<VideoFrameType>* frame_types) {
   // Destinova: no encoder could be started (its name says why); nothing goes out.
   if (dead_) return WEBRTC_VIDEO_CODEC_OK;
-  if (!initialized_ || !callback_) {
-    return WEBRTC_VIDEO_CODEC_UNINITIALIZED;
-  }
+  if (!initialized_) return WEBRTC_VIDEO_CODEC_UNINITIALIZED;
 
-  // Check for keyframe request
-  bool force_key_frame = key_frame_owed_;
-  key_frame_owed_ = false;
-  if (frame_types) {
-    for (const auto& frame_type : *frame_types) {
-      if (frame_type == VideoFrameType::kVideoFrameKey) {
-        force_key_frame = true;
-        break;
+  const int64_t now_ms = webrtc::TimeMillis();
+  bool key_frame = false;
+  {
+    std::lock_guard<std::mutex> hold(lock_);
+    if (!callback_) return WEBRTC_VIDEO_CODEC_UNINITIALIZED;
+    if (frame_types) {
+      for (const auto& frame_type : *frame_types) {
+        if (frame_type == VideoFrameType::kVideoFrameKey) key_frames_.Ask();
       }
     }
-  }
-
-  if (force_key_frame) {
-    // Request IDR from MFT via CODECAPI
-    Microsoft::WRL::ComPtr<ICodecAPI> codec_api;
-    HRESULT hr = encoder_.As(&codec_api);
-    if (SUCCEEDED(hr)) {
-      VARIANT var;
-      VariantInit(&var);
-      var.vt = VT_UI4;
-      var.ulVal = 1;
-      codec_api->SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &var);
+    key_frame = key_frames_.Due(now_ms);
+    if (feed_.Count() != busy_noted_ && now_ms - busy_noted_ms_ >= 30000) {
+      busy_noted_ = feed_.Count();
+      busy_noted_ms_ = now_ms;
+      busy_note_ = feed_.Note();
     }
   }
 
-  if (is_async_) {
-    HRESULT async_hr = EncodeAsync(input_image);
-    if (async_hr == MF_E_NOTACCEPTING) {
-      key_frame_owed_ = force_key_frame;
-      return WEBRTC_VIDEO_CODEC_OK;
-    }
-    if (FAILED(async_hr)) {
-      RTC_LOG(LS_ERROR) << "Async HEVC encode failed: " << HrStr(async_hr);
-      return WEBRTC_VIDEO_CODEC_ERROR;
-    }
-    return WEBRTC_VIDEO_CODEC_OK;
+  const HRESULT hr = feed_.Encode(input_image, width_, height_, frame_rate_, 0, key_frame);
+  if (hr == S_FALSE && key_frame) {
+    std::lock_guard<std::mutex> hold(lock_);
+    key_frames_.Ask();
   }
-
-  // Process input
-  HRESULT hr = ProcessInput(input_image);
-  if (hr == MF_E_NOTACCEPTING) {
-    // MFT input buffer full — drain output first, then retry
-    while (true) {
-      HRESULT out_hr = ProcessOutput();
-      if (out_hr == MF_E_TRANSFORM_NEED_MORE_INPUT || FAILED(out_hr)) break;
-    }
-    hr = ProcessInput(input_image);
-  }
-  if (FAILED(hr)) {
-    RTC_LOG(LS_ERROR) << "ProcessInput failed: " << HrStr(hr);
-    return WEBRTC_VIDEO_CODEC_ERROR;
-  }
-
-  // Try to get output
-  while (true) {
-    hr = ProcessOutput();
-    if (hr == MF_E_TRANSFORM_NEED_MORE_INPUT) {
-      break;  // Need more input before getting output
-    }
-    if (FAILED(hr)) {
-      break;
-    }
-  }
-
+  if (FAILED(hr)) StartAgain(hr);
   return WEBRTC_VIDEO_CODEC_OK;
+}
+
+// Destinova: the encoder stopped working. Every frame after that used to fail, so viewers kept looking at a still
+// picture. Starts it again; after three times in short order, or when that doesn't work either, it stays quiet and its
+// name says why, for the app to share in H.264 instead. WebRTC isn't told: it would send VP8, as when starting fails.
+bool WmfH265Encoder::StartAgain(HRESULT hr) {
+  feed_.Stop();
+  const int64_t now_ms = webrtc::TimeMillis();
+  if (started_again_ms_ >= 0 && now_ms - started_again_ms_ > 60000) started_again_ = 0;
+  started_again_ms_ = now_ms;
+  RTC_LOG(LS_ERROR) << "H.265 encode failed: " << HrStr(hr);
+  trouble_.clear();
+  Trouble("stopped working", hr);
+  // An encoder that never made a frame won't the second time.
+  const bool again = delivered_ && started_again_ < 3;
+  ++started_again_;
+  const uint32_t bps = target_bitrate_bps_;
+  const VideoCodec codec = codec_settings_;
+  if (again && InitEncodeOnce(&codec, settings_) == WEBRTC_VIDEO_CODEC_OK) {
+    std::lock_guard<std::mutex> hold(lock_);
+    SetBitrate(bps);
+    delivered_ = false;
+    key_frames_.Ask();
+    return true;
+  }
+  Release();
+  std::lock_guard<std::mutex> hold(lock_);
+  dead_ = true;
+  return false;
 }
 
 int WmfH265Encoder::RegisterEncodeCompleteCallback(
     EncodedImageCallback* callback) {
+  std::lock_guard<std::mutex> hold(lock_);
   callback_ = callback;
   return WEBRTC_VIDEO_CODEC_OK;
 }
@@ -915,7 +760,12 @@ void WmfH265Encoder::SetRates(const RateControlParameters& parameters) {
 
   if (parameters.framerate_fps >= 1)
     frame_rate_ = static_cast<uint32_t>(parameters.framerate_fps + 0.5);
-  const uint32_t bps = parameters.bitrate.get_sum_bps();
+  std::lock_guard<std::mutex> hold(lock_);
+  SetBitrate(parameters.bitrate.get_sum_bps());
+}
+
+// Destinova: with lock_ held.
+void WmfH265Encoder::SetBitrate(uint32_t bps) {
   if (!bps || bps == target_bitrate_bps_) return;
 
   // Update bitrate via CODECAPI
@@ -932,6 +782,7 @@ void WmfH265Encoder::SetRates(const RateControlParameters& parameters) {
 }
 
 VideoEncoder::EncoderInfo WmfH265Encoder::GetEncoderInfo() const {
+  std::lock_guard<std::mutex> hold(lock_);
   EncoderInfo info;
   const char* params =
       params_state_ == 1   ? "key frames come with parameter sets"
@@ -954,6 +805,7 @@ VideoEncoder::EncoderInfo WmfH265Encoder::GetEncoderInfo() const {
     if (!trouble_.empty()) note("started after: " + trouble_);
   }
   info.implementation_name = dead_ ? "H265 encoder not running" : "WMF_H265";
+  if (!dead_) notes += busy_note_;
   if (!notes.empty()) info.implementation_name += " (" + notes + ")";
   info.is_hardware_accelerated = true;
   info.supports_native_handle = false;
@@ -963,9 +815,9 @@ VideoEncoder::EncoderInfo WmfH265Encoder::GetEncoderInfo() const {
 }
 
 int WmfH265Encoder::Release() {
+  feed_.Stop();  // no frame goes out after this
+  std::lock_guard<std::mutex> hold(lock_);
   if (encoder_) {
-    // Flush before ending the stream so no trailing output is handed to a
-    // callback that may already be gone.
     encoder_->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
     encoder_->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
     encoder_->ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
@@ -977,14 +829,10 @@ int WmfH265Encoder::Release() {
 
   event_generator_.Reset();
   output_buffer_.Reset();
-  scaled_ = nullptr;
   input_type_.Reset();
   output_type_.Reset();
 
   is_async_ = false;
-  pending_input_requests_ = 0;
-  frame_timing_.clear();
-  last_timing_ = FrameTiming();
   vps_.clear();
   sps_.clear();
   pps_.clear();

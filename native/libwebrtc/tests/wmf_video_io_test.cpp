@@ -4,30 +4,6 @@
 #include <cassert>
 
 int main() {
-  webrtc::WmfInputQueue queue;
-  int submitted = 0;
-  auto submit = [&]() -> HRESULT { ++submitted; return S_OK; };
-  auto empty = []() -> HRESULT { return MF_E_NO_EVENTS_AVAILABLE; };
-  assert(queue.Encode(0, empty, submit) == MF_E_NOTACCEPTING);
-  assert(queue.Encode(1999, empty, submit) == MF_E_NOTACCEPTING);
-  assert(!submitted);
-  int events = 0;
-  auto ready = [&]() -> HRESULT {
-    if (++events == 2) queue.Request();
-    return events <= 3 ? S_OK : MF_E_NO_EVENTS_AVAILABLE;
-  };
-  assert(queue.Encode(2000, ready, submit) == S_OK);
-  assert(submitted == 1 && events == 4);
-  assert(queue.Encode(2010, empty, submit) == MF_E_NOTACCEPTING);
-  assert(queue.Encode(4010, empty, submit) == E_FAIL);
-  queue = {};
-  int polls = 0;
-  assert(queue.Encode(5000, [&]() -> HRESULT { ++polls; return S_OK; }, submit) == MF_E_NOTACCEPTING);
-  assert(polls == 256 && submitted == 1);
-  queue.Request();
-  assert(queue.Encode(5010, empty, submit) == S_OK);
-  assert(submitted == 2);
-
   assert(SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED)));
   assert(SUCCEEDED(MFStartup(MF_VERSION)));
   {
@@ -45,6 +21,24 @@ int main() {
       assert(SUCCEEDED(buffer->SetCurrentLength(size)));
       previous = buffer;
     }
+  }
+  {
+    // An encoder may keep a frame's buffer: only one nobody holds is used again.
+    webrtc::WmfInputBuffers buffers;
+    Microsoft::WRL::ComPtr<IMFMediaBuffer> first, second, third;
+    assert(SUCCEEDED(buffers.Take(4096, &first)));
+    assert(SUCCEEDED(buffers.Take(4096, &second)));
+    assert(first.Get() != second.Get());
+    IMFMediaBuffer* let_go = first.Get();
+    assert(SUCCEEDED(first->SetCurrentLength(4096)));
+    first.Reset();
+    assert(SUCCEEDED(buffers.Take(4096, &third)));
+    assert(third.Get() == let_go);
+    DWORD used = 1, room = 0;
+    assert(SUCCEEDED(third->GetCurrentLength(&used)) && used == 0);
+    second.Reset();
+    assert(SUCCEEDED(buffers.Take(8192, &second)));  // a new size: none of the old ones
+    assert(SUCCEEDED(second->GetMaxLength(&room)) && room >= 8192);
   }
   MFShutdown();
   CoUninitialize();

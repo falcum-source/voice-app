@@ -13,7 +13,8 @@ here = os.path.dirname(os.path.abspath(__file__))
 
 # Our H.264 encoder, and our H.265 encoder and decoder in place of the library's (which showed shared screens black
 # or at about a frame a second; see wmf_h265_encoder.h and wmf_h265_decoder.h).
-for name in ('wmf_frame_headers.h', 'wmf_video_io.h', 'screen_fit.h', 'game_cursor_composer.h', 'wmf_screen_gop.h', 'screen_sharpen.h', 'wmf_rate_cap.h', 'wmf_h264_encoder.h', 'wmf_h264_encoder.cc', 'wmf_h264_factory.h', 'wmf_h264_factory.cc',
+for name in ('wmf_frame_headers.h', 'wmf_video_io.h', 'wmf_input.h', 'wmf_frame_queue.h', 'wmf_event_pump.h',
+             'wmf_encoder_feed.h', 'screen_fit.h', 'game_cursor_composer.h', 'wmf_screen_gop.h', 'screen_sharpen.h', 'wmf_rate_cap.h', 'wmf_h264_encoder.h', 'wmf_h264_encoder.cc', 'wmf_h264_factory.h', 'wmf_h264_factory.cc',
              'wmf_av1_encoder.h', 'wmf_av1_encoder.cc', 'wmf_av1_factory.h', 'wmf_av1_factory.cc', 'wmf_av1_recovery.h',
              'wmf_h265_encoder.h', 'wmf_h265_encoder.cc', 'wmf_h265_decoder.h', 'wmf_h265_decoder.cc'):
     shutil.copy2(os.path.join(here, 'src', name), os.path.join(lib, 'src', 'win', name))
@@ -41,6 +42,10 @@ replace_once(os.path.join(lib, 'BUILD.gn'),
              '      "src/win/wmf_rate_cap.h",\n'
              '      "src/win/wmf_frame_headers.h",\n'
              '      "src/win/wmf_video_io.h",\n'
+             '      "src/win/wmf_input.h",\n'
+             '      "src/win/wmf_frame_queue.h",\n'
+             '      "src/win/wmf_event_pump.h",\n'
+             '      "src/win/wmf_encoder_feed.h",\n'
              '      "src/win/wmf_h264_factory.cc",\n'
              '      "src/win/wmf_h264_factory.h",\n'
              '      "src/win/wmf_av1_encoder.cc",\n'
