@@ -1241,7 +1241,15 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     // Normal enrollment is independent of the shop. Retain the legacy cutoff for explicitly configured servers.
     testersBefore: () => testersBefore == null ? features.testersBefore()
       : Math.min(testersBefore, shopLaunch.at() ?? Number.MAX_SAFE_INTEGER),
-    mediaDir: media.dir, evidenceDir: `${media.dir}-evidence`, canSee: (...a) => chat.canView(...a) });
+    mediaDir: media.dir, evidenceDir: `${media.dir}-evidence`, canSee: (...a) => chat.canView(...a),
+    // Out of every call at once, and their open apps ask again now (and are signed out): the pass for a call would
+    // otherwise keep them talking in it until then, or for hours with an app that doesn't ask.
+    suspended: userId => {
+      clearSignedOutActivity(userId);
+      settingsChanged(userId);
+      void Promise.all([...q.groupsOf.all(userId).flatMap(g => q.rooms.all(g.id)).map(room => voiceRoom(room.id)),
+        ...q.chatsOf.all(userId).map(c => callRoom(c.id))].map(name => liveKit.removeParticipant(name, userId))).catch(() => {});
+    } });
 
   // The owners hear when the disk or this month's traffic is getting full (see size-alerts.mjs): on the live site.
   if (sizeAlerts && machine?.snapshot) {
@@ -2195,7 +2203,8 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     const username = validName(req.body.username);
     const password = validPassword(req.body.password);
     const id = randomUUID();
-    q.insertUser.run(id, `guest-${id}@guest.test`, newHandle(username), await hashPassword(password), now(), now(), platformOf(req));
+    const stored = await hashPassword(password);
+    q.insertUser.run(id, `guest-${id}@guest.test`, newHandle(username), stored, now(), now(), platformOf(req));
     joinEveryoneServer(id, { welcome: true });
     return { token: startSession(id), user: publicUser(q.userById.get(id)) };
   }));
@@ -3211,6 +3220,8 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
       try { await moderation.checkPicture(bytes, type, req.user, { where: 'a role icon from a Discord import' }); } catch { return null; }
       return { bytes, type };
     }));
+    // Others may have been made while Discord was answering.
+    if (q.ownedCount.get(req.user.id).n >= MAX_GROUPS_OWNED) fail(400, `You can own up to ${MAX_GROUPS_OWNED} servers.`);
     transaction(() => {
       q.insertGroup.run(id, plan.name, req.user.id, inviteCode(), now());
       q.insertMember.run(id, req.user.id, now());
