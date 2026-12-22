@@ -52,8 +52,9 @@ export function createReady({ db, now, fail, activate, discard }) {
   }
   function finish(game, row) {
     // Never open an unattended room (and start a no-show clock) after a long outage.
-    if (!row.options || now() - row.deadline >= 300_000 || count.get(game.id).n !== game.size * 2) {
-      discard(game.id);
+    const left = count.get(game.id).n !== game.size * 2;
+    if (!row.options || now() - row.deadline >= 300_000 || left) {
+      discard(game.id, left ? 'left' : 'expired');
       return false;
     }
     const options = choices(row, list.all(game.id));
@@ -67,7 +68,7 @@ export function createReady({ db, now, fail, activate, discard }) {
     const row = get.get(game.id);
     if (!row || row.chosen || row.deadline <= now()) fail(409, 'This match has ended.');
     if (!row.options && action === 'declineMatch') {
-      discard(game.id);
+      discard(game.id, 'declined', id);
       return false;
     }
     if (!row.options && action === 'acceptMatch') {
@@ -101,10 +102,10 @@ export function createReady({ db, now, fail, activate, discard }) {
     pending: id => get.get(id)?.chosen === null,
     cancelPending() {
       const pending = db.prepare('SELECT match_id FROM com_ready WHERE chosen IS NULL').all();
-      for (const row of pending) discard(row.match_id);
+      for (const row of pending) discard(row.match_id, 'paused');
     },
     overdue: () => due.all(now()),
     expire: game => finish(game, get.get(game.id)),
-    act, status,
+    act, status, ballots: id => list.all(id),
   };
 }

@@ -181,6 +181,7 @@ class ComResult {
       scoreboard = [for (final p in json['scoreboard'] as List? ?? const []) ComScoreRow.fromJson(p)],
       size = json['size'] as int,
       outcome = json['outcome'] as String,
+      staff = json['staff'] == true,
       ended = json['ended'] as int?,
       delta = json['delta'] as int?,
       rating = json['rating'] as int?,
@@ -209,6 +210,9 @@ class ComResult {
   }
 
   final List<ComScoreRow> scoreboard;
+
+  /// COM's staff closed the game.
+  final bool staff;
   bool get showRecap => matchId != null && outcome != 'failed';
   final List<int> scores;
   final int? kills, deaths, assists, damage, ended, delta, rating;
