@@ -286,6 +286,7 @@ class ComResult {
       team = json['team'] as String?,
       firstTeam = json['firstTeam'] as String?,
       performance = json['performance'] as int?,
+      boost = json['boost'] as int? ?? 0,
       _rounds = json['rounds'] as int?,
       scoreboard = [for (final p in json['scoreboard'] as List? ?? const []) ComScoreRow.fromJson(p)],
       size = json['size'] as int,
@@ -306,6 +307,9 @@ class ComResult {
   final String outcome;
   final String? matchId, map, mode, team, firstTeam;
   final int? performance, _rounds;
+
+  /// What this win gave on top because they're new to the mode. Only right after the game.
+  final int boost;
   // Older matches saved only the score. Never divide by zero or invent
   // a round count for a host that supplied neither.
   int get rounds => _rounds ?? (scores.length == 2 ? scores.first + scores.last : 0);

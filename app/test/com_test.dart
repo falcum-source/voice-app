@@ -1399,6 +1399,23 @@ void main() {
   });
 
   for (final width in [320.0, 1440.0]) {
+    testWidgets('a new player sees what the boost added to their win at $width', (tester) async {
+      final api = _Api()..result = {..._finalBoard(1), 'rating': 1036, 'delta': 38, 'boost': 20};
+      await _open(tester, api, Size(width, 800), inFront: true);
+      expect(find.text('+38 Elo'), findsOneWidget);
+      expect(find.text('Match +16  ·  Performance +2'), findsOneWidget);
+      expect(find.text('New player boost +20'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      // Without it, or from an older server, there's no such line.
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _open(tester, _Api()..result = _finalBoard(1), Size(width, 800), inFront: true);
+      expect(find.text('Match +14  ·  Performance +2'), findsOneWidget);
+      expect(find.textContaining('New player boost'), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  for (final width in [320.0, 1440.0]) {
     testWidgets('5v5 recap restores both teams on a defeat with aligned stats at $width', (tester) async {
       final api = _Api()..result = _finalBoard(5, won: false);
       await _open(tester, api, Size(width, 800), inFront: true);
