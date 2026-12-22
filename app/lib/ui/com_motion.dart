@@ -78,3 +78,166 @@ class _ComChoiceState extends State<_ComChoice> {
     );
   }
 }
+
+double _findHeight(bool wide, bool tall) => tall
+    ? 74
+    : wide
+    ? 56
+    : 48;
+
+const _findShape = BeveledRectangleBorder(
+  borderRadius: BorderRadius.only(topRight: Radius.circular(16), bottomLeft: Radius.circular(16)),
+);
+
+TextStyle _findText(bool wide, bool tall) => TextStyle(
+  fontSize: tall
+      ? 21
+      : wide
+      ? 18
+      : 16,
+  fontWeight: FontWeight.w800,
+  letterSpacing: wide ? .7 : 0,
+);
+
+/// Find a match while it searches: the same button, with a gradient flowing
+/// through it until a match is found or the search ends.
+class _SearchingButton extends StatelessWidget {
+  const _SearchingButton(this.label, {required this.wide, required this.tall, this.deadline});
+  final String label;
+  final bool wide, tall;
+  final DateTime? deadline;
+
+  // One clock, so the flow carries on from the pressed button into the panel.
+  static final _clock = SlowClock(const Duration(milliseconds: 4200), effect: true, displaySync: true);
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Appearance.instance,
+    builder: (context, _) {
+      final look = Appearance.instance;
+      final glass = look.glassy;
+      final ink = glass ? Colors.white : accentInk;
+      final colors = searchColors(accent, look.seasonGlows);
+      final shape = wide ? _findShape : Theme.of(context).filledButtonTheme.style!.shape!.resolve(const {})!;
+      return RepaintBoundary(
+        child: ClipPath(
+          clipper: ShapeBorderClipper(shape: shape),
+          child: CustomPaint(
+            painter: _SearchFlow(
+              _clock,
+              whileShown(context, _clock),
+              glass ? colors : searchTones(colors, ink),
+              shape,
+              // As see-through as the glass slider says.
+              glass ? .46 - .2 * look.glassLevel : null,
+            ),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(minHeight: _findHeight(wide, tall)),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+                child: DefaultTextStyle.merge(
+                  style: _findText(wide, tall).copyWith(color: ink),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(Icons.search_rounded, size: 22, color: ink),
+                      const SizedBox(width: 8),
+                      Flexible(child: Text(label, textAlign: TextAlign.center)),
+                      if (deadline != null) ...[const SizedBox(width: 12), _Countdown(deadline!)],
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    },
+  );
+}
+
+/// The colors that flow while searching: the seasonal theme's own, else the
+/// accent and its neighbouring hues. Starts and ends on the same color.
+@visibleForTesting
+List<Color> searchColors(Color accent, List<Color>? season) {
+  if (season != null) return [season[0], season[1], season[0], season[2], season[0]];
+  final base = HSLColor.fromColor(accent);
+  Color turn(double by) => base.withHue((base.hue + by) % 360).toColor();
+  return [accent, turn(42), accent, turn(-26), accent];
+}
+
+/// [colors], each kept readable under [ink] whatever accent someone picked.
+@visibleForTesting
+List<Color> searchTones(List<Color> colors, Color ink) {
+  final away = ink.computeLuminance() > .5 ? Colors.black : Colors.white;
+  Color readable(Color raw) {
+    for (var mix = 0.0; mix < 1; mix += .05) {
+      final color = Color.lerp(raw, away, mix)!;
+      final a = color.computeLuminance() + .05, b = ink.computeLuminance() + .05;
+      if (math.max(a, b) / math.min(a, b) >= 4.5) return color;
+    }
+    return away;
+  }
+
+  return [for (final color in colors) readable(color)];
+}
+
+class _SearchFlow extends CustomPainter {
+  _SearchFlow(this.clock, Listenable repaint, this.tones, this.shape, this.glass) : super(repaint: repaint);
+  final SlowClock clock;
+  final List<Color> tones;
+  final ShapeBorder shape;
+
+  /// How strong the colors are in the glass look; null for the solid button.
+  final double? glass;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    // A repeating slant that moves by exactly its own length each turn, so
+    // the loop has no seam.
+    final length = size.width.clamp(260.0, 1000.0);
+    const slant = Offset(.94, .34);
+    final from = slant * (length * clock.value);
+    ui.Shader flow(double alpha) => ui.Gradient.linear(
+      from,
+      from + slant * length,
+      [for (final tone in tones) tone.withValues(alpha: alpha)],
+      const [0, .25, .5, .75, 1],
+      TileMode.repeated,
+    );
+    final area = Offset.zero & size;
+    final strength = glass;
+    if (strength == null) {
+      canvas.drawRect(area, Paint()..shader = flow(1));
+      return;
+    }
+    // Tinted glass: a little shade for the white text, the colors drifting
+    // through it, light along the top and a rim in the same colors. No blur
+    // of what's behind: the window already does that, and it would cost
+    // every frame.
+    canvas.drawRect(area, Paint()..color = Colors.black.withValues(alpha: .3));
+    canvas.drawRect(area, Paint()..shader = flow(strength));
+    canvas.drawRect(
+      area,
+      Paint()
+        ..shader = ui.Gradient.linear(
+          area.topCenter,
+          area.bottomCenter,
+          [Colors.white.withValues(alpha: .2), Colors.white.withValues(alpha: .03), Colors.white.withValues(alpha: 0)],
+          const [0, .45, 1],
+        ),
+    );
+    // Half of the stroke falls outside and is clipped away.
+    canvas.drawPath(
+      shape.getOuterPath(area),
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 3
+        ..shader = flow(.85),
+    );
+  }
+
+  @override
+  bool shouldRepaint(_SearchFlow old) =>
+      !listEquals(old.tones, tones) || old.shape != shape || old.glass != glass;
+}
