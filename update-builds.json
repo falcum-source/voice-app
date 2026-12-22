@@ -1,8 +1,8 @@
 {
   "web": {
-    "id": "1.0.2-web-roles",
-    "version": "1.0.4-test.2317",
-    "text": "## Added\n- The shop: card styles, card packs and membership, pay by card or PayPal\n- Manage someone's roles from their profile menu\n  Their roles show next to their name; hover a role to remove it\n- Servers with 100 members can ask for a custom invite link in Moderation\n## Fixed\n- Chat suggestions stay on the top match while you type\n- Long card names fit on one line\n## To test\n- Buying from the shop\n- Adding and removing roles from a profile"
+    "id": "1.0.4-web-video-stories",
+    "version": "1.0.4-test.2321",
+    "text": "## Added\n- Stories can be videos, up to 30 seconds with sound\n  Add text, links and stickers on top, like on a picture\n- Destinova is now in Portuguese, Turkish, French, Dutch, German, Spanish and Italian\n  Pick it in Settings → Accessibility\n## Fixed\n- GIFs and link pictures keep loading after an update\n- Role gradients cover the whole letters in every name font\n## To test\n- Posting a video story and watching a friend's\n- Switching language"
   },
   "windows": {
     "id": "1.0.3-windows-final",
