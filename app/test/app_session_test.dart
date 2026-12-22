@@ -666,6 +666,33 @@ void main() {
     await state.signOut();
   });
 
+  testWidgets('COM opens on Play, whatever channel is first or was open last', (tester) async {
+    final (state, api) = await _open(tester);
+    state.wideLayout = true;
+    await state.prefs.setString('lastChannel.team', 'news');
+    api.pending.complete(Group(id: 'team', name: 'COM', isOwner: false, inviteCode: '', rooms: [], members: [], channels: [
+      TextChannel('news', 'announcements', kind: 'announcement'),
+      TextChannel('play-id', 'play', kind: 'com'),
+      TextChannel('ranks', 'rank-leaderboards', kind: 'com-ranks'),
+    ]));
+    await state.openGroup('team');
+    expect(state.chat?.channelId, 'play-id');
+    await state.signOut();
+  });
+
+  testWidgets('other servers still open on the channel open there last', (tester) async {
+    final (state, api) = await _open(tester);
+    state.wideLayout = true;
+    await state.prefs.setString('lastChannel.team', 'other');
+    api.pending.complete(Group(id: 'team', name: 'Team', isOwner: false, inviteCode: '', rooms: [], members: [], channels: [
+      TextChannel('main', 'main'),
+      TextChannel('other', 'other'),
+    ]));
+    await state.openGroup('team');
+    expect(state.chat?.channelId, 'other');
+    await state.signOut();
+  });
+
   testWidgets('a server sent to an old session is not reused by the next one', (tester) async {
     final (state, api) = await _open(tester);
     final old = state.openGroup('team');
