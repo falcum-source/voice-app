@@ -122,8 +122,11 @@ class _GuessViewState extends State<GuessView> {
   /// Clips still to guess: oldest first (so a busy channel is played in order), skipped ones last.
   List<GuessClip> get _toGuess {
     final open = (list?.clips ?? const <GuessClip>[]).where((c) => !c.mine && !c.revealed).toList().reversed.toList();
-    open.sort((a, b) => _skipped.indexOf(a.id).compareTo(_skipped.indexOf(b.id)));
-    return open;
+    // Not List.sort: it mixes up clips that compare the same once there are more than 32.
+    return [
+      ...open.where((c) => !_skipped.contains(c.id)),
+      for (final id in _skipped) ...open.where((c) => c.id == id),
+    ];
   }
 
   GuessClip? get _current {
@@ -767,13 +770,17 @@ class _GuessCardState extends State<_GuessCard> {
       Row(
         children: [
           if (widget.onSkip != null) TextButton(onPressed: widget.onSkip, child: const Text('Skip for now')),
-          const Spacer(),
-          FilledButton.icon(
-            onPressed: picked == null || sending ? null : _lockIn,
-            icon: sending
-                ? const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2))
-                : const Icon(Icons.lock_outline, size: 18),
-            label: Text(picked == null ? 'Pick a rank' : 'Lock in ${widget.ranks[picked!]}'),
+          Expanded(
+            child: Align(
+              alignment: Alignment.centerRight,
+              child: FilledButton.icon(
+                onPressed: picked == null || sending ? null : _lockIn,
+                icon: sending
+                    ? const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Icon(Icons.lock_outline, size: 18),
+                label: Text(picked == null ? 'Pick a rank' : 'Lock in ${widget.ranks[picked!]}'),
+              ),
+            ),
           ),
         ],
       ),
@@ -1306,6 +1313,23 @@ class _PostClipDialogState extends State<_PostClipDialog> {
   bool looking = false;
 
   @override
+  void initState() {
+    super.initState();
+    draft.addListener(_onlyAClip);
+  }
+
+  /// A picture or another video that came with the clip goes again: it isn't shown here, and would only keep the clip
+  /// from being posted.
+  void _onlyAClip() {
+    if (draft.adding) return;
+    final clip = draft.added.where((p) => p.video).firstOrNull;
+    final rest = draft.added.where((p) => p != clip).toList();
+    if (rest.isEmpty) return;
+    rest.forEach(draft.removeAdded);
+    showMessage(context, 'Add one video clip.');
+  }
+
+  @override
   void dispose() {
     draft.dispose();
     note.dispose();
@@ -1509,6 +1533,18 @@ class _PostClipDialogState extends State<_PostClipDialog> {
       );
     }
     final mb = added.bytes.length / (1024 * 1024);
+    final actions = [
+      _Ghost(
+        'Replace',
+        sending
+            ? null
+            : () {
+                draft.clear();
+                draft.pick(context);
+              },
+      ),
+      _Ghost('Remove', sending ? null : draft.clear),
+    ];
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
@@ -1516,47 +1552,55 @@ class _PostClipDialogState extends State<_PostClipDialog> {
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: Colors.white.withValues(alpha: .08)),
       ),
-      child: Row(
-        children: [
-          Container(
-            width: 112,
-            height: 64,
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(11),
-              gradient: LinearGradient(
-                colors: [accent.withValues(alpha: .35), const Color(0xFF0D0E11)],
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
+      child: LayoutBuilder(
+        builder: (context, box) {
+          // On a phone there's no room for them beside the clip.
+          final wide = box.maxWidth >= 380;
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: 112,
+                    height: 64,
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(11),
+                      gradient: LinearGradient(
+                        colors: [accent.withValues(alpha: .35), const Color(0xFF0D0E11)],
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                      ),
+                    ),
+                    child: const Icon(Icons.play_circle_fill_rounded, size: 30, color: Colors.white),
+                  ),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Row(
+                          children: [
+                            Icon(Icons.check_circle_rounded, size: 16, color: Color(0xFF4CD787)),
+                            SizedBox(width: 6),
+                            Expanded(child: Text('Clip ready', style: TextStyle(fontWeight: FontWeight.w700))),
+                          ],
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          '${added.width}×${added.height} · ${mb < 10 ? mb.toStringAsFixed(1) : mb.round()} MB',
+                          style: const TextStyle(color: mutedText, fontSize: 12),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (wide) ...actions,
+                ],
               ),
-            ),
-            child: const Icon(Icons.play_circle_fill_rounded, size: 30, color: Colors.white),
-          ),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Row(
-                  children: [
-                    Icon(Icons.check_circle_rounded, size: 16, color: Color(0xFF4CD787)),
-                    SizedBox(width: 6),
-                    Text('Clip ready', style: TextStyle(fontWeight: FontWeight.w700)),
-                  ],
-                ),
-                const SizedBox(height: 3),
-                Text(
-                  '${added.width}×${added.height} · ${mb < 10 ? mb.toStringAsFixed(1) : mb.round()} MB',
-                  style: const TextStyle(color: mutedText, fontSize: 12),
-                ),
-              ],
-            ),
-          ),
-          _Ghost('Replace', () {
-            draft.clear();
-            draft.pick(context);
-          }),
-          _Ghost('Remove', draft.clear),
-        ],
+              if (!wide) Wrap(children: actions),
+            ],
+          );
+        },
       ),
     );
   }
@@ -1840,7 +1884,7 @@ class _Pill extends StatelessWidget {
 class _Ghost extends StatelessWidget {
   const _Ghost(this.label, this.onTap);
   final String label;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) => TextButton(

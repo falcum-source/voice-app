@@ -340,6 +340,44 @@ void main() {
     await tester.pumpAndSettle();
   });
 
+  testWidgets('a level in a server with a long name stays inside a phone’s card', (tester) async {
+    mockDevices(tester);
+    tester.view
+      ..physicalSize = const Size(360, 800)
+      ..devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final me = User('me', 'me#0001');
+    const name = 'The friendly late night gaming community';
+    final api = _Api();
+    final state = AppState(await SharedPreferences.getInstance(), api)
+      ..user = me
+      ..group = Group(
+        id: 'server',
+        name: name,
+        ownerId: me.id,
+        isOwner: true,
+        inviteCode: '',
+        rooms: [],
+        members: [me, User(friend.id, friend.username, level: 12)],
+        levels: true,
+      );
+    addTearDown(state.dispose);
+    await tester.pumpWidget(AppScope(
+      state: state,
+      child: MaterialApp(theme: buildTheme(), home: const Scaffold(body: Text('open'))),
+    ));
+    final context = tester.element(find.text('open'));
+    unawaited(showProfile(context, state, friend, server: state.group));
+    await tester.pump();
+    api.requests.single.complete(card('Hello'));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('Level 12 in $name'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    Navigator.pop(tester.element(find.text('Hello')));
+    await tester.pumpAndSettle();
+  });
+
   testWidgets('game history updates while visible, preserves the selected period and clears every cached card', (tester) async {
     mockDevices(tester);
     final api = _Api();

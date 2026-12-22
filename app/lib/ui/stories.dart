@@ -17,6 +17,7 @@ import 'profile_card.dart' show showProfile;
 import 'theme.dart';
 import 'story_editor.dart';
 import 'video_view.dart' show VideoVolume, readyVideo, videoLengthOf, videoSizeOf;
+import 'window_active.dart' show windowShown;
 
 /// Whether a camera can be opened for a story here: phones (apps and phone browsers) and browsers, which offer the
 /// camera or fall back to choosing a file. Computers without a camera picker choose a picture instead.
@@ -641,11 +642,27 @@ class _ViewerState extends State<_Viewer> with TickerProviderStateMixin {
       if (status != AnimationStatus.completed) return;
       if (clip == null) return _move(1);
       // The bar can be done a moment before the video is.
+      clipEnd?.cancel();
       clipEnd = Timer(const Duration(milliseconds: 1500), () {
         if (mounted && !paused) _move(1);
       });
     });
+    windowShown.addListener(_shownChanged);
     _load();
+  }
+
+  /// Whether the bar runs by itself: for a picture, or a video that can't be played (else it follows the video).
+  bool get _bySelf => shown && (!current.video || clipFailed);
+
+  /// A picture's time stands still while the app is in the background: the bar's clock doesn't, so coming back after a
+  /// few seconds went straight on to the next story. (Videos: their player pauses by itself.)
+  void _shownChanged() {
+    if (closing || clip != null) return;
+    if (!windowShown.value) {
+      progress.stop();
+    } else if (_bySelf && !paused) {
+      progress.forward();
+    }
   }
 
   void _load() {
@@ -710,7 +727,7 @@ class _ViewerState extends State<_Viewer> with TickerProviderStateMixin {
     });
     progress.duration = _still;
     if (shown) {
-      if (!paused) progress.forward();
+      if (!paused && windowShown.value) progress.forward();
     } else if (posterShown) {
       _displayed(story);
     }
@@ -731,7 +748,10 @@ class _ViewerState extends State<_Viewer> with TickerProviderStateMixin {
     if (!shown) _displayed(current);
     final length = value.duration.inMilliseconds;
     final at = value.position.inMilliseconds / length;
-    if ((progress.value - at).abs() * length > 350) progress.value = at.clamp(0, .999);
+    if ((progress.value - at).abs() * length > 350) {
+      progress.value = at.clamp(0, .999);
+      clipEnd?.cancel(); // the bar was done, but the video isn't
+    }
     if (!progress.isAnimating && !progress.isCompleted) progress.forward();
   }
 
@@ -762,7 +782,7 @@ class _ViewerState extends State<_Viewer> with TickerProviderStateMixin {
       _move(1);
     } else if (clip != null) {
       unawaited(clip.play());
-    } else if (shown && (!current.video || clipFailed)) {
+    } else if (_bySelf && windowShown.value) {
       progress.forward();
     }
   }
@@ -973,7 +993,7 @@ class _ViewerState extends State<_Viewer> with TickerProviderStateMixin {
     shown = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || story != current || !story.active) return;
-      if (!paused && clip == null) progress.forward();
+      if (!paused && clip == null && windowShown.value) progress.forward();
       unawaited(
         widget.state.markWatched(story).catchError((Object _) {
           if (mounted) showMessage(context, 'Couldn’t save your viewing progress.');
@@ -984,6 +1004,7 @@ class _ViewerState extends State<_Viewer> with TickerProviderStateMixin {
 
   @override
   void dispose() {
+    windowShown.removeListener(_shownChanged);
     expiry?.cancel();
     _releaseClip();
     progress.dispose();

@@ -1112,7 +1112,12 @@ class _ProfileCardState extends State<_ProfileCard> {
                           children: [
                             Icon(Icons.military_tech, size: 18, color: _accent),
                             const SizedBox(width: 6),
-                            Text('Level $level in ${widget.server!.name}', style: const TextStyle(fontWeight: FontWeight.w600)),
+                            Expanded(
+                              child: Text(
+                                'Level $level in ${widget.server!.name}',
+                                style: const TextStyle(fontWeight: FontWeight.w600),
+                              ),
+                            ),
                           ],
                         ),
                       ]),
