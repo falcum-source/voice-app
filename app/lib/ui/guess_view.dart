@@ -1313,6 +1313,23 @@ class _PostClipDialogState extends State<_PostClipDialog> {
   bool looking = false;
 
   @override
+  void initState() {
+    super.initState();
+    draft.addListener(_onlyAClip);
+  }
+
+  /// A picture or another video that came with the clip goes again: it isn't shown here, and would only keep the clip
+  /// from being posted.
+  void _onlyAClip() {
+    if (draft.adding) return;
+    final clip = draft.added.where((p) => p.video).firstOrNull;
+    final rest = draft.added.where((p) => p != clip).toList();
+    if (rest.isEmpty) return;
+    rest.forEach(draft.removeAdded);
+    showMessage(context, 'Add one video clip.');
+  }
+
+  @override
   void dispose() {
     draft.dispose();
     note.dispose();

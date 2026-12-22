@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:destinova/api.dart';
 import 'package:destinova/chat.dart';
 import 'package:destinova/guess.dart';
@@ -12,9 +14,33 @@ class _Api extends Api {
   _Api() : super('http://test', token: 'me');
   int clips = 0;
   List<String> ranks = ['Iron', 'Bronze', 'Silver'];
+  final posted = <(String, int)>[];
+
+  @override
+  Future<ChatPicture> uploadPicture(String channelId, OutgoingPicture picture) async =>
+      ChatPicture(picture.type, picture.width, picture.height, video: picture.video);
+
+  @override
+  Future<GuessClip> postGuessClip(
+    String channelId, {
+    required String videoId,
+    required int rank,
+    String note = '',
+    String? ign,
+  }) async {
+    posted.add((videoId, rank));
+    return GuessClip.fromJson({
+      'id': 'new',
+      'number': 1,
+      'author': {'id': 'me', 'username': 'me#0001'},
+      'createdAt': 0,
+      'mine': true,
+    });
+  }
 
   @override
   Future<GuessList> guessClips(String channelId) async => GuessList.fromJson({
+    'canPost': true,
     'settings': {'ranks': ranks},
     'clips': [
       for (var n = clips; n > 0; n--)
@@ -93,5 +119,41 @@ void main() {
       expect(tester.takeException(), isNull, reason: '$width wide, text × $text');
       chat.dispose();
     }
+  });
+
+  // Opens "Post clip" and picks [files] for it.
+  Future<void> pickFor(WidgetTester tester, List<String> files) async {
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('plugins.flutter.io/image_picker'),
+      (call) async => files,
+    );
+    await tester.tap(find.text('Post clip').first);
+    await tester.pumpAndSettle();
+    await tester.runAsync(() async {
+      await tester.tap(find.text('Drop a clip here, or click to choose'));
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+    });
+    await tester.pumpAndSettle();
+  }
+
+  final folder = Directory.systemTemp.createTempSync('guess_view_test');
+  tearDownAll(() => folder.deleteSync(recursive: true));
+  final video = File('${folder.path}/clip.mp4')
+    ..writeAsBytesSync(Uint8List(64)..setAll(4, 'ftypisom'.codeUnits));
+
+  testWidgets('a photo picked along with the clip doesn’t keep it from being posted', (tester) async {
+    final api = _Api();
+    final chat = _Chat();
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: GuessView(_State(api), chat))));
+    await tester.pumpAndSettle();
+    await pickFor(tester, ['assets/ranks/gold.png', video.path]);
+    expect(find.text('Clip ready'), findsOneWidget);
+    await tester.ensureVisible(find.text('Bronze').last);
+    await tester.tap(find.text('Bronze').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Post clip').last);
+    await tester.pumpAndSettle();
+    expect(api.posted, [('video/mp4', 1)]);
+    chat.dispose();
   });
 }
