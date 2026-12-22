@@ -239,6 +239,7 @@ class ComState {
       paused = json['paused'] == true,
       canReview = json['canReview'] == true,
       isAdmin = json['isAdmin'] == true,
+      isStaff = json['isStaff'] == true,
       timeoutReason = json['timeoutReason'] as String?,
       queues = ComRank.list(json['queues']),
       queued = json['queued'] as int?,
@@ -263,7 +264,10 @@ class ComState {
   final int? queued, secondsLeft, range;
   final int liveMatches;
   final String? gameName;
-  final bool autoHost, needsNames, canReview, isAdmin, readyCheck, paused;
+  final bool autoHost, needsNames, canReview, isAdmin, isStaff, readyCheck, paused;
+
+  /// Whether they get the management page: staff see only what staff can do there.
+  bool get canManage => isAdmin || isStaff;
   final String? timeoutReason;
   final ComResult? result;
   final ComRoomNotice? roomNotice;
@@ -290,16 +294,30 @@ class ComMission {
   int get target => done ? targets.last : targets[completed];
 }
 
+/// A card to earn: at a level of the mission track, or ([elo]) by reaching a rank. The lowest ranks have no card.
 class ComReward {
   ComReward.fromJson(Map<String, dynamic> json)
-    : id = json['id'] as String,
-      xp = json['xp'] as int,
-      level = json['level'] as int,
+    : id = json['id'] as String? ?? '',
+      xp = json['xp'] as int? ?? 0,
+      level = json['level'] as int? ?? 0,
+      title = json['title'] as String?,
+      elo = json['elo'] as int?,
       claimed = json['claimed'] == true,
       equipped = json['equipped'] == true;
   final String id;
+  final String? title;
+  final int? elo;
   final int xp, level;
   final bool claimed, equipped;
+}
+
+/// A separate style for someone's player card in COM ([cardStyle] null: the plain card).
+class ComCard {
+  const ComCard(this.cardStyle, this.keepBannerEffect);
+  final String? cardStyle;
+  final bool keepBannerEffect;
+  static ComCard? maybe(Object? json) =>
+      json is Map ? ComCard(json['cardStyle'] as String?, json['keepBannerEffect'] == true) : null;
 }
 
 class ComMissions {
@@ -307,16 +325,46 @@ class ComMissions {
     : level = json['level'] as int,
       xp = json['xp'] as int,
       xpPerTier = json['xpPerTier'] as int,
+      peak = json['peak'] as int? ?? 0,
+      ranks = [for (final r in json['divisions'] as List? ?? const []) ComReward.fromJson(r as Map<String, dynamic>)],
       profile = json['profile'] as Map<String, dynamic>?,
+      comCard = ComCard.maybe(json['comCard']),
       rewards = [for (final r in json['rewards'] as List) ComReward.fromJson(r as Map<String, dynamic>)],
       missions = [for (final m in json['missions'] as List) ComMission.fromJson(m as Map<String, dynamic>)];
-  final int level, xp, xpPerTier;
+
+  /// [peak]: the best Elo after a rated game, in any mode.
+  final int level, xp, xpPerTier, peak;
   final Map<String, dynamic>? profile;
-  final List<ComReward> rewards;
+  final ComCard? comCard;
+  final List<ComReward> rewards, ranks;
   final List<ComMission> missions;
 
+  bool reached(ComReward r) => switch (r.elo) {
+    final elo? => peak >= elo,
+    _ => xp >= r.xp,
+  };
+  ComReward? card(String? id) => [...rewards, ...ranks].where((r) => r.id == id && id != '').firstOrNull;
   ComReward get featured => rewards.where((r) => !r.claimed).firstOrNull ?? rewards.last;
   ComReward? get next => rewards.where((r) => r.xp > xp).firstOrNull;
+}
+
+enum ComActivity { match, queue, party }
+
+/// A friend, whether they're online, and what they're doing in COM (null: nothing, or they look offline).
+class ComFriend {
+  ComFriend.fromJson(Map<String, dynamic> json)
+    : user = User(json['id'] as String, json['username'] as String),
+      status = json['status'] as String,
+      member = json['member'] == true,
+      activity = ComActivity.values.asNameMap()[json['activity']],
+      size = json['size'] as int?,
+      party = json['party'] as int?;
+  final User user;
+  final String status;
+  final bool member;
+  final ComActivity? activity;
+  final int? size, party;
+  bool get online => status != 'offline';
 }
 
 /// Someone you can report: an opponent, with the matches you played against them.

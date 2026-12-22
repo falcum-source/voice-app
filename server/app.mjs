@@ -2784,13 +2784,14 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   // What a profile card shows besides the name: a short bio, a banner colour, and when the banner picture last
   // changed (base 36, for GET /api/banners/:userId; absent without one).
   // [viewer]: who looks (themselves by default); a style the owner keeps hidden shows as plain to others.
+  // A style they may no longer use after a trial or Supporter expires shows as the plain card.
+  const shownCardStyle = (row, style, viewer) => style && shop.cardStyleAllowed(row, style)
+    && (!viewer || viewer.id === row.id || shop.cardStyleVisibleTo(viewer, style, row.id)) ? style : null;
   function profileShape(userId, viewer = null) {
     const row = q.profileOf.get(userId) ?? {};
     const bannerAt = q.bannerAt.get(userId)?.updated_at;
     const badges = shownBadges(row);
-    // A style they may no longer use after a trial or Supporter expires shows as the plain card.
-    const cardStyle = row.card_style && shop.cardStyleAllowed(row, row.card_style)
-      && (!viewer || viewer.id === userId || shop.cardStyleVisibleTo(viewer, row.card_style, userId)) ? row.card_style : null;
+    const cardStyle = shownCardStyle(row, row.card_style, viewer);
     return { ...(row.bio && { bio: row.bio }), ...(row.banner_color != null && { bannerColor: row.banner_color }),
       ...(bannerAt && { banner: bannerAt.toString(36) }), ...(cardStyle && { cardStyle }),
       ...(row.keep_banner_effect && { keepBannerEffect: true }),
@@ -2823,13 +2824,16 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   }));
   // The style of your profile card: one of the app's styles by name, or one put together in its Customise menu
   // (mix_<colours>_<frame>_<effect>); apps show ones they don't know as the plain card. Null for the plain one.
-  app.put('/api/me/card-style', auth, limiter(120, 3600e3, req => req.user.id), route(req => {
+  function cardChoice(req) {
     const style = req.body?.style ?? null;
     if (style !== null && !(typeof style === 'string' && /^[a-z0-9_-]{1,64}$/.test(style))) fail(400, 'Unknown card style.');
     if (style !== null && !shop.cardStyleAllowed(req.user, style)) fail(403, 'Get this style in the shop first.');
     const keep = req.body?.keepBannerEffect;
     if (keep !== undefined && typeof keep !== 'boolean') fail(400, 'Bad request.');
-    q.setCardStyle.run(style === 'plain' ? null : style, keep === undefined ? null : Number(keep), req.user.id);
+    return [style === 'plain' ? null : style, keep === undefined ? null : Number(keep)];
+  }
+  app.put('/api/me/card-style', auth, limiter(120, 3600e3, req => req.user.id), route(req => {
+    q.setCardStyle.run(...cardChoice(req), req.user.id);
     return { profile: profileShape(req.user.id) };
   }));
   app.put('/api/me/profile', auth, limiter(60, 3600e3, req => req.user.id), route(req => {
@@ -2968,7 +2972,9 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
 
   // Test and live both run COM. On live, who can use it is the COM feature switch (comLimited above).
   com = comOwnerEmailHash ? createCom({
-    db, cops, ownerEmailHash: comOwnerEmailHash, profileShape, hidesFrom, now, transaction, fail, text, q, chat, dashboard, inviteCode,
+    db, cops, ownerEmailHash: comOwnerEmailHash, profileShape, cardChoice, hidesFrom, withStatus,
+    shownCardStyle: (id, style, viewer) => shownCardStyle(q.profileOf.get(id) ?? {}, style, viewer),
+    now, transaction, fail, text, q, chat, dashboard, inviteCode,
     groupChanged, mutedUntil, maxRooms: MAX_ROOMS,
     canBan: (group, id) => powers(group, id).perms.has('ban'),
     protectedMember: (group, id) => powers(group, id).perms.has('admin'),
@@ -3717,7 +3723,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
         // The Twitch and YouTube channels they linked and chose to show.
         ...(channels.length && { channels }) },
       ...gameHistory(other, me),
-      ...com?.profile(other.id, me),
+      ...com?.profile(other.id, me, req.user),
       mutualServers: other.id === me ? [] : q.mutualServers.all(me, other.id)
         .map(g => ({ id: g.id, name: g.name, ...(g.icon_at && { icon: g.icon_at.toString(36) }) })),
       mutualFriends: other.id === me ? [] : q.mutualFriends.all(other.id, me),

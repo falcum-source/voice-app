@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show File;
 import 'dart:ui' as ui;
 
 import 'package:destinova/api.dart';
@@ -7,12 +8,13 @@ import 'package:destinova/l10n/language.dart';
 import 'package:destinova/main.dart';
 import 'package:destinova/state.dart';
 import 'package:destinova/ui/card_styles.dart';
+import 'package:destinova/ui/com_emblem.dart';
 import 'package:destinova/ui/com_view.dart';
 import 'package:destinova/ui/chat_view.dart';
 import 'package:destinova/ui/profile_banner.dart';
 import 'package:destinova/ui/home_screen.dart' show channelIcon, channelLabel;
 import 'package:destinova/ui/theme.dart';
-import 'package:destinova/ui/window_active.dart' show windowShown;
+import 'package:destinova/ui/window_active.dart' show windowActive, windowShown;
 import 'package:flutter/services.dart';
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter_test/flutter_test.dart';
@@ -196,6 +198,23 @@ class _Api extends Api {
     return 'report7';
   }
 
+  int friendReads = 0;
+  bool failFriends = false;
+  List<Map<String, dynamic>> friendRows = [
+    {'id': 'zen', 'username': 'Zen#6731', 'status': 'offline', 'member': true},
+    {'id': 'ace', 'username': 'Ace#1477', 'status': 'idle', 'member': true},
+    {'id': 'nova', 'username': 'Nova#7729', 'status': 'online', 'member': true, 'activity': 'party', 'party': 3},
+    {'id': 'other', 'username': 'Echo#1234', 'status': 'online', 'member': true, 'activity': 'queue', 'size': 5},
+    {'id': 'orion', 'username': 'Orion#2222', 'status': 'dnd', 'member': true, 'activity': 'match', 'size': 2},
+  ];
+
+  @override
+  Future<List<ComFriend>> comFriends(String groupId) async {
+    friendReads++;
+    if (failFriends) throw ApiException.unreachable();
+    return [for (final f in friendRows) ComFriend.fromJson(f)];
+  }
+
   @override
   Future<List<ComOpponent>> comOpponents(String groupId) async => [
     ComOpponent(User('third', 'Nova#1111'), [
@@ -249,7 +268,7 @@ class _Api extends Api {
     };
     return ComMissions.fromJson({
       'xp': 1500,
-      'level': 3,
+      'level': 5,
       'xpPerTier': 100,
       if (equipped != null) 'profile': {'cardStyle': equipped},
       'missions': [
@@ -262,25 +281,41 @@ class _Api extends Api {
           },
       ],
       'rewards': [
-        for (final (i, name) in ['tide', 'ascent', 'neon', 'frost', 'eclipse'].indexed)
+        for (final (i, name) in [
+          'tide', 'dune', 'ascent', 'temple', 'neon', 'storm', 'frost', 'orbit', 'eclipse', 'glass',
+        ].indexed)
           {
             'id': 'com-$name',
-            'xp': [200, 600, 1200, 2000, 3000][i],
+            'xp': [200, 400, 600, 900, 1200, 1600, 2000, 2500, 3000, 3500][i],
             'level': i + 1,
             'claimed': claims.contains('com-$name'),
             'equipped': equipped == 'com-$name',
+          },
+      ],
+      'peak': 1088,
+      'divisions': [
+        for (final (i, title) in ComEmblem.titles.indexed)
+          {
+            'title': title,
+            'elo': i == 0 ? 0 : 600 + 200 * i,
+            if (i > 1) 'id': 'com-${title.toLowerCase()}',
+            'claimed': claims.contains('com-${title.toLowerCase()}'),
+            'equipped': equipped == 'com-${title.toLowerCase()}',
           },
       ],
     });
   }
 
   final adminCalls = <Map<String, dynamic>>[];
+  String? targetRole;
+  bool staff = false;
   @override
   Future<Map<String, dynamic>> comAdmin(String groupId, Map<String, dynamic> action) async {
     adminCalls.add(action);
     if (action['action'] == 'inspect') {
       return {
-        'admin': false,
+        'admin': targetRole == 'admin',
+        'role': targetRole,
         'queues': [
           for (final size in [5, 2, 1]) {'size': size, 'title': 'Unranked', 'rating': 1000, 'wins': 0, 'losses': 0},
         ],
@@ -314,6 +349,13 @@ class _Api extends Api {
   bool hosted = false, fullParty = false;
   final profiles = <String>[];
   String? peerStyle;
+  ComCard? comCard, peerComCard;
+
+  @override
+  Future<ComCard?> setComCard(String groupId, {String? style, bool? keepBannerEffect, bool same = false}) async {
+    calls.add({'comStyle': style, 'cover': keepBannerEffect, 'same': same});
+    return comCard = same ? null : ComCard(style, keepBannerEffect ?? false);
+  }
 
   @override
   Future<Profile> profile(String userId, {String? serverId}) async {
@@ -327,10 +369,12 @@ class _Api extends Api {
       mutualServers: [],
       friend: null,
       blocked: false,
-      look: ProfileLook(cardStyle: style),
+      look: ProfileLook(cardStyle: style, banner: bannerVersion),
+      comCard: userId == 'me' ? comCard : userId == 'other' ? peerComCard : null,
     );
   }
 
+  String? bannerVersion;
   int historyReads = 0, officialReads = 0;
   bool rated = false, noHistory = false;
   @override
@@ -497,7 +541,8 @@ class _Api extends Api {
       'autoHost': hosted,
       'readyCheck': readyCheck,
       'isAdmin': admin,
-      'canReview': admin,
+      'isStaff': staff,
+      'canReview': admin || staff,
       'paused': paused,
       'result': result,
       'roomNotice': roomNotice,
@@ -577,6 +622,9 @@ Future<void> _open(
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
+  // Hold the endless search gradient still, so pumpAndSettle can settle.
+  windowActive.value = false;
+  addTearDown(() => windowActive.value = true);
   SharedPreferences.setMockInitialValues({});
   for (final name in ['FlutterWebRTC.Method', 'FlutterWebRTC.Event', 'destinova/audioRoutes', 'destinova/desktop']) {
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
@@ -644,7 +692,7 @@ void main() {
     await tester.pump();
     final preview = find.byWidgetPredicate((w) => w is StyledCard && w.style.id == 'com-tide');
     final tiles = find.byWidgetPredicate((w) => w is CustomPaint && w.painter is ComCardThumbnail);
-    expect(tiles, findsNWidgets(5));
+    expect(tiles, findsNWidgets(15));
     expect(TickerMode.valuesOf(tester.element(preview)).enabled, isFalse);
     await step(tester);
     expect(TickerMode.valuesOf(tester.element(preview)).enabled, isTrue);
@@ -722,6 +770,51 @@ void main() {
     await step(tester);
     expect(find.text('Moonwake'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final size in [const Size(320, 740), const Size(1540, 1020)]) {
+    testWidgets('Missions lists every rank with its emblem and hands out the cards reached on $size', (tester) async {
+      final api = _Api();
+      await _open(tester, api, size);
+      await tester.tap(find.byTooltip('Missions'));
+      await step(tester);
+      final list = find.descendant(of: find.byType(CustomScrollView).last, matching: find.byType(Scrollable)).first;
+      for (final title in ComEmblem.titles) {
+        final emblem = find.byWidgetPredicate((w) => w is ComEmblem && w.title == title && w.size == 40);
+        await tester.scrollUntilVisible(emblem, 160, scrollable: list);
+        expect(emblem, findsOneWidget);
+      }
+      Future<void> preview(String name) async {
+        final tile = find.byTooltip('Preview $name');
+        await tester.ensureVisible(tile);
+        await tester.pump();
+        await tester.tap(tile);
+        await step(tester);
+      }
+
+      await preview('Shield Wall');
+      expect(find.text('Reach Vanguard at 1200 Elo in a rated match'), findsOneWidget);
+      expect(find.text('Claim'), findsNothing);
+      await preview('Crossed Steel');
+      await tester.ensureVisible(find.text('Claim'));
+      await tester.pump();
+      await tester.tap(find.text('Claim'));
+      await step(tester);
+      expect(api.claims, {'com-striker'});
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  test('every rank the server can give has a card and an emblem of its own', () {
+    final server = File('../server/com-missions.mjs').readAsStringSync();
+    final rows = RegExp(r"\{ title: '(\w+)', elo: \d+(?:, card: '([a-z-]+)')? \}").allMatches(server).toList();
+    expect([for (final m in rows) m[1]], ComEmblem.titles);
+    final ids = {for (final s in upcomingComCardStyles) s.id};
+    expect([for (final m in rows) ?m[2]], [for (final s in comRankCardStyles) s.id]);
+    for (final m in RegExp(r"\['(com-[a-z]+)', \d+\]").allMatches(server)) {
+      expect(ids, contains(m[1]));
+    }
+    expect(ids.length, 15);
   });
 
   testWidgets('Missions leaves queue heartbeats and new matches active', (tester) async {
@@ -878,6 +971,8 @@ void main() {
     expect(find.text('6 in queue'), findsOneWidget);
     expect(find.text('4 more needed for 10 players'), findsOneWidget);
     expect(api.calls.last?['action'], 'pulse');
+    await tester.ensureVisible(find.text('Leave queue'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Leave queue'));
     await tester.pumpAndSettle();
     expect(find.text('Find a match'), findsOneWidget);
@@ -1101,6 +1196,54 @@ void main() {
     expect(tester.widgetList<StyledCard>(find.byType(StyledCard)).elementAt(1).style.id, 'com-ascent');
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  testWidgets('party seats wear the COM card, the profile card stays as it is', (tester) async {
+    tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    final api = _Api()
+      ..fullParty = true
+      ..comCard = const ComCard('com-neon', false)
+      ..peerComCard = const ComCard(null, false);
+    await _open(tester, api, const Size(940, 780));
+    final styles = tester.widgetList<StyledCard>(find.byType(StyledCard)).map((w) => w.style.id);
+    expect(styles, ['midnight', cardStyleOf(null).id, 'com-neon', 'forest', 'sunset']);
+    final cards = AppScope.of(tester.element(find.byType(StyledCard).first)).profileCards;
+    expect(cards.myLook!.cardStyle, 'sakura');
+    expect(cards.myComLook!.cardStyle, 'com-neon');
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final size in [const Size(320, 740), const Size(1540, 900)]) {
+    testWidgets('your COM profile sets and resets a separate card at ${size.width}', (tester) async {
+      tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
+      addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+      final api = _Api()
+        ..comCard = const ComCard('com-neon', true)
+        ..bannerVersion = 'v1';
+      await _open(tester, api, size, phoneRoute: size.width < 700);
+      await tester.tap(find.byTooltip('Profile'));
+      await tester.pumpAndSettle();
+      final id = find.byType(StyledCard);
+      expect(tester.widgetList<StyledCard>(id).last.style.id, 'com-neon');
+      final show = find.text('Show my banner');
+      await tester.ensureVisible(show);
+      await tester.pumpAndSettle();
+      await tester.tap(show);
+      await tester.pumpAndSettle();
+      expect(api.calls.last, {'comStyle': 'com-neon', 'cover': false, 'same': false});
+      final reset = find.text('Use my profile card');
+      await tester.ensureVisible(reset);
+      await tester.pumpAndSettle();
+      await tester.tap(reset);
+      await tester.pumpAndSettle();
+      expect(api.calls.last!['same'], true);
+      expect(reset, findsNothing);
+      expect(find.text('Show my banner'), findsNothing);
+      expect(tester.widgetList<StyledCard>(id).last.style.id, 'sakura');
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
 
   testWidgets('room details and result reference the current match', (tester) async {
     final api = _Api()..match = _match;
@@ -1612,7 +1755,7 @@ void main() {
   });
 
   for (final reduced in [false, true]) {
-    testWidgets('one entrance sweep with a responsive leave button, reduced motion $reduced', (tester) async {
+    testWidgets('the search button flows until the search ends, reduced motion $reduced', (tester) async {
       if (reduced) {
         final platform = tester.binding.platformDispatcher;
         platform.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
@@ -1620,36 +1763,80 @@ void main() {
       }
       final api = _Api();
       await _open(tester, api, const Size(1350, 1020));
-      final paint = find
-          .descendant(of: find.byKey(const ValueKey(('com-search', 5))), matching: find.byType(CustomPaint))
-          .first;
+      windowActive.value = true;
+      final flow = find.byWidgetPredicate((w) => w is CustomPaint && '${w.painter.runtimeType}' == '_SearchFlow');
+      expect(flow, findsNothing);
       await tester.tap(find.text('Find a match'));
       await tester.pump();
+      expect(flow, findsOneWidget);
       await tester.pump(const Duration(milliseconds: 330));
-      expect(tester.widget<CustomPaint>(paint).foregroundPainter, reduced ? isNull : isNotNull);
+      final button = tester.renderObject(flow);
+      var paints = 0;
+      final painter = tester.widget<CustomPaint>(flow).painter!;
+      void count() => paints++;
+      painter.addListener(count);
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(paints, reduced ? 0 : greaterThan(5));
+      painter.removeListener(count);
+      expect(tester.renderObject(flow), same(button));
       expect(find.text('Leave queue').hitTestable(), findsOneWidget);
-      await tester.pumpAndSettle();
-      expect(tester.widget<CustomPaint>(paint).foregroundPainter, isNull);
-      await tester.pump(const Duration(seconds: 4));
-      expect(tester.widget<CustomPaint>(paint).foregroundPainter, isNull);
       await tester.tap(find.text('Leave queue'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 330));
-      final leavePaint = find
-          .descendant(of: find.byKey(const ValueKey('com-leave')), matching: find.byType(CustomPaint))
-          .first;
-      expect(tester.widget<CustomPaint>(leavePaint).foregroundPainter, reduced ? isNull : isNotNull);
+      expect(flow, findsNothing);
       expect(find.text('Find a match').hitTestable(), findsOneWidget);
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Find a match'));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
-      await tester.tap(find.text('Leave queue'));
       await tester.pumpAndSettle();
       expect(api.queued, isNull);
       await tester.pumpWidget(const SizedBox.shrink());
     });
   }
+
+  testWidgets('the search button turns to glass with the look, and back', (tester) async {
+    final look = Appearance.instance;
+    addTearDown(() => look.setFrosted(false));
+    final api = _Api();
+    await _open(tester, api, const Size(1350, 1020));
+    await tester.tap(find.text('Find a match'));
+    await tester.pumpAndSettle();
+    Color? ink() => DefaultTextStyle.of(tester.element(find.text('Searching 5v5'))).style.color;
+    expect(ink(), accentInk);
+    look.setFrosted(true);
+    await tester.pumpAndSettle();
+    expect(ink(), Colors.white);
+    look.setFrosted(false);
+    await tester.pumpAndSettle();
+    expect(ink(), accentInk);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  test('search gradient takes the accent, or the seasonal colors while a season is on', () {
+    for (final (_, accent) in accentChoices) {
+      expect(searchColors(accent, null).first, accent);
+    }
+    for (final season in seasonalThemes) {
+      expect(searchColors(season.accent, season.glows).toSet(), season.glows.toSet());
+      for (final tone in searchTones(searchColors(season.accent, season.glows), const Color(0xFF182509))) {
+        expect(tone.computeLuminance(), greaterThan(.2));
+      }
+    }
+  });
+
+  test('search gradient stays readable and loops without a seam on any accent', () {
+    for (var hue = 0; hue < 360; hue += 15) {
+      for (final light in [.25, .5, .75]) {
+        final accent = HSLColor.fromAHSL(1, hue.toDouble(), .8, light).toColor();
+        final ink = accent.computeLuminance() > .35 ? Color.lerp(Colors.black, accent, .14)! : Colors.white;
+        final tones = searchTones(searchColors(accent, null), ink);
+        expect(tones.first, tones.last);
+        for (final tone in tones) {
+          final a = tone.computeLuminance() + .05, b = ink.computeLuminance() + .05;
+          expect(a > b ? a / b : b / a, greaterThanOrEqualTo(4.49), reason: '$accent');
+        }
+      }
+    }
+  });
 
   test('ready sounds are distinct and never replay on repeated state or channel changes', () async {
     final cues = ComCues();
@@ -1777,6 +1964,50 @@ void main() {
     expect(find.text('Global'), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  for (final size in [const Size(320, 740), const Size(412, 850), const Size(1450, 980)]) {
+    testWidgets('Friends shows who is in a match, queue or party and keeps up while open at $size', (tester) async {
+      final api = _Api()..admin = true;
+      await _open(tester, api, size);
+      await tester.pump(const Duration(seconds: 6));
+      expect(api.friendReads, 0);
+      await tester.tap(find.byTooltip('Friends'));
+      await tester.pumpAndSettle();
+      final order = [
+        'In COM  ·  3',
+        'In game  ·  2v2',
+        'In queue  ·  5v5',
+        'In party  ·  3/5',
+        'Online  ·  1',
+        'Ace',
+        'Offline  ·  1',
+        'Zen',
+      ].map((text) => tester.getTopLeft(find.text(text)).dy).toList();
+      expect(order, [...order]..sort());
+      api.friendRows = [
+        {..._guest, 'status': 'online', 'member': true},
+      ];
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pump();
+      expect(find.text('In queue  ·  5v5'), findsNothing);
+      expect(find.text('Online  ·  1'), findsOneWidget);
+      api.failFriends = true;
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pump();
+      expect(find.text('Echo'), findsNothing);
+      api.failFriends = false;
+      await tester.tap(find.text('Retry'));
+      await tester.pump();
+      await tester.tap(find.text('Echo'));
+      await tester.pumpAndSettle();
+      expect(api.viewed, 'other');
+      final reads = api.friendReads;
+      await tester.pump(const Duration(seconds: 10));
+      expect(api.friendReads, reads);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
 
   testWidgets('a covered Windows queue still detects a match and stops polling after cancellation', (tester) async {
     final api = _Api()..queued = 5;
@@ -1950,6 +2181,58 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     });
   }
+
+  testWidgets('COM staff only get queue timeouts', (tester) async {
+    final api = _Api()..staff = true;
+    await _open(tester, api, const Size(320, 715), owner: false);
+    Future<void> tap(Finder f) async {
+      await tester.ensureVisible(f);
+      await tester.tap(f);
+      await tester.pumpAndSettle();
+    }
+
+    expect(find.byTooltip('COM Admin'), findsNothing);
+    await tap(find.byTooltip('COM Staff'));
+    await tap(find.widgetWithText(ListTile, 'Echo#1234'));
+    expect(find.text('Queue timeout'), findsOneWidget);
+    for (final label in ['Ban from COM', 'Set Elo', 'Revert a game', 'Make COM Staff', 'Grant COM Admin']) {
+      expect(find.text(label), findsNothing);
+    }
+    await tap(find.text('Review changes'));
+    expect(api.adminCalls.last, {'action': 'timeout', 'reason': 'toxicity', 'minutes': 15, 'target': 'other'});
+    api.staff = false;
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('COM Staff'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('The COM owner gives and removes the staff role', (tester) async {
+    final api = _Api()..admin = true;
+    await _open(tester, api, const Size(1500, 1000));
+    Future<void> tap(Finder f) async {
+      await tester.ensureVisible(f);
+      await tester.tap(f);
+      await tester.pumpAndSettle();
+    }
+
+    await tap(find.byTooltip('COM Admin'));
+    await tap(find.widgetWithText(ListTile, 'Echo#1234'));
+    expect(find.text('Grant COM Admin'), findsOneWidget);
+    await tap(find.text('Make COM Staff'));
+    expect(find.textContaining('COM staff can handle reports'), findsOneWidget);
+    await tap(find.text('Review changes'));
+    expect(api.adminCalls.last, {'action': 'staff', 'target': 'other'});
+    await tap(find.text('Confirm changes'));
+    api.targetRole = 'staff';
+    await tap(find.widgetWithText(ListTile, 'Echo#1234'));
+    expect(find.text('Make COM Staff'), findsNothing);
+    expect(find.text('Grant COM Admin'), findsOneWidget);
+    await tap(find.text('Remove COM Staff'));
+    await tap(find.text('Review changes'));
+    expect(api.adminCalls.last, {'action': 'revoke', 'target': 'other'});
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets('desktop card hover and clicks skip the cut corners for all five seats', (tester) async {
     await _open(tester, _Api()..fullParty = true, const Size(1800, 1200));

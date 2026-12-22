@@ -1,5 +1,6 @@
 import 'dart:async' show Timer, unawaited;
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart' show listEquals, defaultTargetPlatform, TargetPlatform;
 import 'package:flutter/services.dart';
@@ -13,8 +14,10 @@ import '../state.dart';
 import '../sounds.dart';
 import '../visible_timer.dart';
 import 'chat_view.dart' show ChatView;
+import 'card_customiser.dart' show customiseCard;
 import 'card_styles.dart';
 import 'beta_cards_view.dart' show CardOnMyProfile;
+import 'com_emblem.dart';
 import 'com_lineup.dart';
 import 'cops_view.dart' show CopsPlayerDetails;
 import 'custom_emoji.dart' show ServerAvatar;
@@ -24,11 +27,12 @@ import 'home_screen.dart' show openChannel, showInvite;
 import 'profile_banner.dart';
 import 'profile_card.dart' show showProfile;
 import 'theme.dart';
-import 'window_active.dart' show windowShown;
+import 'window_active.dart' show SlowClock, whileShown, windowShown;
 
 part 'com_admin.dart';
 part 'com_reports.dart';
 part 'com_channels.dart';
+part 'com_friends.dart';
 part 'com_missions.dart';
 part 'com_motion.dart';
 part 'com_profile.dart';
@@ -98,6 +102,8 @@ class _ComViewState extends State<ComView> {
   Object? error;
   String Function(AppLocalizations)? summary;
   bool busy = false, polling = false;
+  // Between pressing Find a match and the server's answer.
+  bool joining = false;
   ComCue? queueMotion;
   int revision = 0, mode = 5;
   DateTime? deadline, joinDeadline, timeout;
@@ -230,7 +236,10 @@ class _ComViewState extends State<ComView> {
   }) async {
     if (!mounted || busy) return;
     revision++;
-    setState(() => busy = true);
+    setState(() {
+      busy = true;
+      joining = action == 'joinReady';
+    });
     try {
       final next = await state.api.matchmaking(widget.groupId, {
         'action': action,
@@ -246,7 +255,7 @@ class _ComViewState extends State<ComView> {
     } catch (e) {
       if (mounted) showError(context, _errorText(e));
     } finally {
-      if (mounted) setState(() => busy = false);
+      if (mounted) setState(() => busy = joining = false);
     }
   }
 
@@ -394,8 +403,13 @@ class _ComViewState extends State<ComView> {
             Row(
               children: [
                 if (widget.showBack) const BackButton(),
-                const Spacer(),
-                ?controls,
+                // Six buttons and Back don't fit side by side on the narrowest phones.
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    child: FittedBox(fit: BoxFit.scaleDown, child: controls),
+                  ),
+                ),
               ],
             ),
           Expanded(
@@ -421,7 +435,7 @@ class _ComViewState extends State<ComView> {
       builder: (context, space) {
         final tall = wide && space.maxHeight >= 930;
         final split =
-            controls != null && space.maxWidth < (widget.showBack ? 440 : 366) + (current?.isAdmin == true ? 50 : 0);
+            controls != null && space.maxWidth < (widget.showBack ? 488 : 414) + (current?.canManage == true ? 50 : 0);
         final inset = wide ? (space.maxWidth * .046).clamp(24.0, 98.0) : 16.0;
         final maxWidth = past || ranks || tickets || match != null ? 1120.0 : (space.maxHeight * 1.4).clamp(900.0, 1660.0);
         final vertical = tall
@@ -472,7 +486,7 @@ class _ComViewState extends State<ComView> {
                                       fontStyle: FontStyle.italic,
                                     ),
                                   ),
-                                  if (controls == null || space.maxWidth > 410 || ranks || past || tickets)
+                                  if (controls == null || space.maxWidth > 458 || ranks || past || tickets)
                                     Text(
                                       past
                                           ? strings.comHistory
@@ -513,7 +527,7 @@ class _ComViewState extends State<ComView> {
                           ..._game(match, matchChat)
                         else if (current != null && selected != null) ...[
                           if (past || ranks || tickets) ...[
-                            if (current.queued != null) _searching(current, selected),
+                            if (current.queued != null) _searching(current, selected, wide, tall),
                           ] else ...[
                             if (summary != null)
                               Padding(
@@ -522,7 +536,7 @@ class _ComViewState extends State<ComView> {
                               ),
                             if (group != null) ..._party(context, current, group, selected, wide, tall),
                             if (current.queued != null)
-                              _searching(current, selected)
+                              _searching(current, selected, wide, tall)
                             else
                               _queueTransition(_modes(current, selected, wide, tall), selected.size, leaving: true),
                             SizedBox(height: tall ? 18 : 10),
@@ -964,44 +978,27 @@ class _ComViewState extends State<ComView> {
         Center(
           child: SizedBox(
             width: wide ? 520 : 350,
-            child: FilledButton.icon(
-              style: FilledButton.styleFrom(
-                minimumSize: Size(
-                  0,
-                  tall
-                      ? 74
-                      : wide
-                      ? 56
-                      : 48,
-                ),
-                shape: wide
-                    ? const BeveledRectangleBorder(
-                        borderRadius: BorderRadius.only(topRight: Radius.circular(16), bottomLeft: Radius.circular(16)),
-                      )
-                    : null,
-              ),
-              icon: Icon(identify ? Icons.sports_esports_outlined : Icons.search_rounded, size: 22),
-              label: Text(
-                identify ? strings.comGameName : strings.comFind,
-                style: TextStyle(
-                  fontSize: tall
-                      ? 21
-                      : wide
-                      ? 18
-                      : 16,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: wide ? .7 : 0,
-                ),
-                textAlign: TextAlign.center,
-              ),
-              onPressed: busy
-                  ? null
-                  : identify
-                  ? () => _identify(current)
-                  : canStart && !waitingForNames
-                  ? () => _act('joinReady', size: selected.size)
-                  : null,
-            ),
+            child: joining
+                ? _SearchingButton(strings.comSearching(selected.mode), wide: wide, tall: tall)
+                : FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      minimumSize: Size(0, _findHeight(wide, tall)),
+                      shape: wide ? _findShape : null,
+                    ),
+                    icon: Icon(identify ? Icons.sports_esports_outlined : Icons.search_rounded, size: 22),
+                    label: Text(
+                      identify ? strings.comGameName : strings.comFind,
+                      style: _findText(wide, tall),
+                      textAlign: TextAlign.center,
+                    ),
+                    onPressed: busy
+                        ? null
+                        : identify
+                        ? () => _identify(current)
+                        : canStart && !waitingForNames
+                        ? () => _act('joinReady', size: selected.size)
+                        : null,
+                  ),
           ),
         ),
       ],
@@ -1073,18 +1070,40 @@ class _ComViewState extends State<ComView> {
               ],
             ),
             const SizedBox(height: 9),
-            Text(
-              narrow ? strings.comEloValue('${q.rating}') : strings.comRating('${q.rating}', title),
-              style: TextStyle(
-                fontSize: narrow
-                    ? 11
-                    : tall
-                    ? 16
-                    : 13,
-                fontWeight: FontWeight.w600,
-              ),
+            Row(
+              children: [
+                ComEmblem.of(
+                  q,
+                  size: narrow
+                      ? 20
+                      : tall
+                      ? 34
+                      : 24,
+                ),
+                SizedBox(width: narrow ? 4 : 8),
+                Expanded(
+                  child: narrow
+                      ? FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: Alignment.centerLeft,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                strings.comEloValue('${q.rating}'),
+                                style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
+                              ),
+                              Text(title, style: const TextStyle(fontSize: 11, color: mutedText)),
+                            ],
+                          ),
+                        )
+                      : Text(
+                          strings.comRating('${q.rating}', title),
+                          style: TextStyle(fontSize: tall ? 16 : 13, fontWeight: FontWeight.w600),
+                        ),
+                ),
+              ],
             ),
-            if (narrow) Text(title, style: const TextStyle(fontSize: 11, color: mutedText)),
             const Spacer(),
             const SizedBox(height: 16),
             _meter(q, tone),
@@ -1109,17 +1128,10 @@ class _ComViewState extends State<ComView> {
     );
   }
 
-  Widget _searching(ComState current, ComRank q) {
+  Widget _searching(ComState current, ComRank q, bool wide, bool tall) {
     final needed = 2 * q.size - q.waiting;
     final panel = _panel([
-      Row(
-        children: [
-          Icon(Icons.radar, color: accent),
-          const SizedBox(width: 8),
-          Expanded(child: Text(context.l10n.comSearching(q.mode), style: _heading)),
-          if (deadline != null) _Countdown(deadline!),
-        ],
-      ),
+      _SearchingButton(context.l10n.comSearching(q.mode), deadline: deadline, wide: wide, tall: tall),
       const SizedBox(height: 18),
       Semantics(
         liveRegion: true,
@@ -1140,7 +1152,7 @@ class _ComViewState extends State<ComView> {
         current.range == null ? context.l10n.comOpen : context.l10n.comRange('${current.range}'),
         style: const TextStyle(fontWeight: FontWeight.w700),
       ),
-      Text(context.l10n.comRangeHint, style: _hint),
+      Text(context.l10n.comSearchHint, style: _hint),
       const SizedBox(height: 14),
       OutlinedButton(onPressed: busy ? null : () => _act('leave'), child: Text(context.l10n.comLeaveQueue)),
     ], tone: accent);
@@ -1148,18 +1160,11 @@ class _ComViewState extends State<ComView> {
   }
 
   Widget _queueTransition(Widget panel, int size, {bool leaving = false}) {
-    final duration = Motion.time(context, 920);
-    final animate = queueMotion == (leaving ? ComCue.leaving : ComCue.searching) && duration != Duration.zero;
-    return TweenAnimationBuilder<double>(
+    return MotionIn(
       key: leaving ? const ValueKey('com-leave') : ValueKey(('com-search', size)),
-      duration: duration,
-      tween: Tween(begin: animate ? 0 : 1, end: 1),
-      curve: Curves.easeInOutSine,
-      builder: (_, progress, child) => CustomPaint(
-        foregroundPainter: progress < 1 ? _QueueSweep(leaving ? 1 - progress : progress, accent, leaving) : null,
-        child: child,
-      ),
-      child: MotionIn(onMount: animate, rise: leaving ? -12 : 12, child: panel),
+      onMount: queueMotion == (leaving ? ComCue.leaving : ComCue.searching),
+      rise: leaving ? -12 : 12,
+      child: panel,
     );
   }
 
@@ -1388,67 +1393,6 @@ class _ComViewState extends State<ComView> {
       ),
     ],
   );
-}
-
-// One wave from the radar when the queue opens. Keep the meter, timer and
-// leave button live beneath it. No repeating animation while the player waits.
-class _QueueSweep extends CustomPainter {
-  const _QueueSweep(this.progress, this.tone, this.leaving);
-  final bool leaving;
-  final double progress;
-  final Color tone;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final bounds = Rect.fromLTWH(0, 0, size.width, size.height - (leaving ? 0 : 12));
-    final clip = RRect.fromRectAndRadius(bounds, const Radius.circular(15));
-    const origin = Offset(29, 29);
-    final strength = math.sin(math.pi * progress);
-    final width = (size.width * .3).clamp(124.0, 360.0);
-    final x = (size.width + width) * progress - width * .5;
-    final beam = Rect.fromLTWH(x - width * .8, 0, width, bounds.height);
-    canvas.save();
-    canvas.clipRRect(clip, doAntiAlias: true);
-    canvas.drawRect(
-      bounds,
-      Paint()
-        ..shader = LinearGradient(
-          colors: [
-            tone.withValues(alpha: 0),
-            tone.withValues(alpha: .06 * strength),
-            tone.withValues(alpha: .18 * strength),
-            tone.withValues(alpha: 0),
-          ],
-          stops: const [0, .5, .8, 1],
-          begin: const Alignment(-1, -.16),
-          end: const Alignment(1, .16),
-        ).createShader(beam),
-    );
-    for (final delay in [0.0, .13, .29]) {
-      final t = progress - delay;
-      if (t <= 0) continue;
-      final r = 14.0 + Motion.enter.transform(t) * math.min(bounds.height, size.width * .55);
-      canvas.drawCircle(
-        origin,
-        r,
-        Paint()
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.5
-          ..color = tone.withValues(alpha: .44 * strength * (1 - t)),
-      );
-    }
-    canvas.drawRRect(
-      clip,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 3
-        ..color = tone.withValues(alpha: strength * .72),
-    );
-    canvas.restore();
-  }
-
-  @override
-  bool shouldRepaint(_QueueSweep old) => old.progress != progress || old.tone != tone || old.leaving != leaving;
 }
 
 class _Countdown extends StatefulWidget {
