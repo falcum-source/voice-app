@@ -234,6 +234,15 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
     }
   });
 
+  /// Someone a report is about: the COM admin page for admins, else their profile.
+  void _review(User user) {
+    if (widget.data?.isAdmin == true) {
+      _open(_Panel.admin, player: user);
+    } else {
+      showProfile(context, widget.state, user, server: widget.state.group);
+    }
+  }
+
   Widget _button(_Panel target, IconData icon, String label, int count) {
     final active = panel == target && !closing;
     return IconButton(
@@ -480,13 +489,7 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
               const Divider(height: 1),
               Expanded(
                 child: channel.kind == 'com-tickets'
-                    ? _ComTickets(widget.state, widget.groupId, (user) {
-                        if (widget.data?.isAdmin == true) {
-                          _open(_Panel.admin, player: user);
-                        } else {
-                          showProfile(context, widget.state, user, server: widget.state.group);
-                        }
-                      })
+                    ? _ComTickets(widget.state, widget.groupId, staff: true)
                     : _Conversation(widget.state, channel, key: ValueKey(channel.id)),
               ),
             ] else

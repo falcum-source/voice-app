@@ -211,7 +211,7 @@ test('COM is provisioned once for the owner email and available only by membersh
   assert.deepEqual(group.channels.map(c => [c.kind, c.name]), [
     ['com', 'play'], ['com-ranks', 'rank-leaderboards'], ['com-history', 'history'],
     ...['global','eu','na','sa','tr','asia'].map(region => ['com-chat-' + region, region]),
-    ['text', 'update-required'],
+    ['com-ticket', 'ticket'], ['text', 'update-required'],
   ]);
   assert.equal(group.members.length, 1);
   assert.ok(group.icon);
@@ -221,7 +221,7 @@ test('COM is provisioned once for the owner email and available only by membersh
   const other = (await api(guest, 'groups', { name: 'COM' })).group;
   await api(guest, 'groups/' + other.id + '/com', null, 404);
   await api(guest, 'groups/' + other.id + '/channels', { name: 'copy', kind: 'com' }, 400);
-  for (const ch of group.channels.slice(0, 3)) {
+  for (const ch of group.channels.filter(c => ['com', 'com-ranks', 'com-history', 'com-ticket'].includes(c.kind))) {
     await api(owner, 'channels/' + ch.id, null, 403, 'DELETE');
     await api(owner, 'channels/' + ch.id + '/messages', { text: 'test' }, 400);
     await api(guest, 'groups/' + other.id + '/channels', { name: 'copy', kind: ch.kind }, 400);
@@ -583,7 +583,7 @@ test('COM upgrades the existing pilot once without replacing its channel, member
   for (let i = 0; i < 2; i++) {
     await start();
     const upgraded = (await api(owner, path)).group;
-    assert.deepEqual(upgraded.channels.map(c => c.name), ['play','rank-leaderboards','history','global','eu','na','sa','tr','asia','update-required']);
+    assert.deepEqual(upgraded.channels.map(c => c.name), ['play','rank-leaderboards','history','global','eu','na','sa','tr','asia','ticket','update-required']);
     assert.equal(upgraded.channels[0].id, play.id);
     assert.deepEqual(upgraded.rooms.map(r => r.name), ['Custom room']);
     assert.equal(upgraded.channels[3].id, global.id);
@@ -1626,7 +1626,7 @@ test('only the owner can pause COM, clearing queues and pending games while acti
 });
 
 test('COM reports verify opponents, keep evidence private and require staff review', async t => {
-  const {people,owner,api,path,play,apply} = await moderation(t);
+  const {people,owner,api,path,play,apply,start} = await moderation(t);
   const [,a,b,c,d] = people;
   const game = await play([a,b,c,d]);
   const team = p => game.players.find(x=>x.id===p.user.id).team;
@@ -1638,14 +1638,75 @@ test('COM reports verify opponents, keep evidence private and require staff revi
   await api(a,reports,{...body,target:mate.user.id},403);
   await api(a,reports,{...body,proof:' '},400);
   await api(owner,reports,body,403);
-  await api(a,reports,body);
+  assert.ok((await api(a,path+'/com/opponents')).opponents.some(p=>p.id===body.target && p.games[0].id===game.id));
+  assert.ok(!(await api(a,path+'/com/opponents')).opponents.some(p=>p.id===mate.user.id));
+  const { chatId } = await api(a,reports,body);
   await api(a,reports,body,409);
-  await api(a,tickets,{},403);
+  assert.ok(!(await api(a,path+'/com/opponents')).opponents.some(p=>p.id===body.target));
+  await api(a,tickets,{close:1},403);
   const [ticket] = (await api(owner,tickets,{})).tickets;
   assert.equal(ticket.proof,body.proof);
   assert.equal(ticket.target,body.target);
   await api(target,tickets,{close:ticket.id},403);
   await apply(owner,mate,{action:'grant'});
   assert.equal((await api(mate,tickets,{})).tickets.length,1);
+  assert.equal(ticket.chatId,chatId);
+
+  // The report is its own channel under ticket, for its reporter and staff only.
+  const channels = async who => (await api(who,path)).group.channels.filter(c=>['com-ticket','com-report'].includes(c.kind));
+  const messages = 'channels/'+chatId+'/messages';
+  for (const who of [a,owner,mate]) {
+    const [entry,report] = await channels(who);
+    assert.equal(entry.name,'ticket');
+    assert.equal(report.id,chatId);
+    assert.equal(report.categoryId,entry.categoryId);
+    assert.ok(report.position>entry.position);
+  }
+  assert.equal((await channels(owner))[1].unread,1);
+  const other = [b,c,d].find(p=>p!==target && p!==mate);
+  for (const who of [target,other]) {
+    assert.deepEqual((await channels(who)).map(c=>c.kind),['com-ticket']);
+    await api(who,messages,null,404);
+    await api(who,messages,{text:'No'},404);
+    assert.deepEqual((await api(who,tickets,{})).tickets,[]);
+  }
+  assert.match((await api(owner,messages)).messages[0].text,/clip at 00:45/);
+  await api(owner,messages,{text:'Do you have a longer clip?'});
+  await api(a,messages,{text:'Yes'});
+  assert.equal((await api(mate,messages)).messages.length,3);
+  await api(owner,'channels/'+(await channels(a))[0].id+'/messages',{text:'No'},400);
+  await api(owner,'channels/'+chatId,{name:'x'},403,'PATCH');
+  await api(owner,'channels/'+chatId,null,403,'DELETE');
+
+  // Staff never see a report about themselves.
+  await apply(owner,target,{action:'grant'});
+  await api(target,messages,null,404);
+  assert.deepEqual((await api(target,tickets,{close:ticket.id})).tickets,[]);
+  await start();
+  assert.equal((await channels(a)).length,2);
+
   assert.deepEqual((await api(mate,tickets,{close:ticket.id})).tickets,[]);
+  for (const who of [a,owner,mate]) {
+    assert.equal((await channels(who)).length,1);
+    await api(who,messages,null,404);
+  }
+  const [mine] = (await api(a,tickets,{})).tickets;
+  assert.equal(mine.closed,true);
+  assert.equal(mine.chatId,undefined);
+});
+
+test('COM gives reports from before channels their own one, and drops it with the reported account', async t => {
+  const {people,owner,api,path,play,db,start} = await moderation(t);
+  const [,a,b] = people;
+  const game = await play([a,b]);
+  await api(a,path+'/com/reports',{target:b.user.id,game:game.id,proof:'clip'});
+  db.exec("UPDATE com_reports SET chat_id=NULL; DELETE FROM channels WHERE kind IN ('com-report','com-ticket'); DELETE FROM categories WHERE name='Report'");
+  await start();
+  await start();
+  const { categories, channels } = (await api(owner,path)).group;
+  assert.equal(categories.filter(c=>c.name==='Report').length,1);
+  assert.equal(channels.filter(c=>c.kind==='com-ticket').length,1);
+  assert.equal(channels.filter(c=>c.kind==='com-report').length,1);
+  db.prepare('DELETE FROM users WHERE id=?').run(b.user.id);
+  assert.equal(db.prepare("SELECT count(*) n FROM channels WHERE kind='com-report'").get().n,0);
 });
