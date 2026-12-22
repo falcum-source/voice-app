@@ -1,12 +1,16 @@
 import 'package:destinova/api.dart';
 import 'package:destinova/main.dart';
 import 'package:destinova/state.dart';
+import 'package:destinova/ui/earnings_view.dart';
 import 'package:destinova/ui/stats_view.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 class _StatsApi extends Fake implements Api {
   _StatsApi({this.owner = false});
+
+  // What everyone paid together, in cents, and how many they were.
+  (int, int) paid = (123456, 40);
 
   @override
   bool owner;
@@ -29,7 +33,7 @@ class _StatsApi extends Fake implements Api {
       'week': f(398, 300, 2),
       'month': f(398, 300, 2),
       'thisMonth': f(398, 300, 2),
-      'all': {...f(123456, 100000, 40), 'refunds': 1, 'refunded': 399},
+      'all': {...f(paid.$1, 100000, paid.$2), 'refunds': 1, 'refunded': 399},
       'months': [
         {'key': '2026-12', ...f(398, 300, 2)},
       ],
@@ -203,5 +207,20 @@ void main() {
     expect(find.text('4'), findsOneWidget);
     expect(find.text('Paying Supporters now'), findsOneWidget);
     expect(find.text('7'), findsOneWidget);
+  });
+
+  testWidgets('Earnings: the average per buyer is rounded to the nearest cent', (tester) async {
+    final state = _State(owner: true)..api.paid = (599, 3);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AppScope(
+          state: state,
+          child: const Scaffold(body: SingleChildScrollView(child: EarningsSection())),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('€5,99'), findsWidgets);
+    expect(find.text('€2,00'), findsOneWidget);
   });
 }
