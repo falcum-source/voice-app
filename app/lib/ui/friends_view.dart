@@ -397,7 +397,9 @@ class _FriendLinkState extends State<_FriendLink> {
       if (mounted) setState(() {});
       if (fresh && mounted) showMessage(context, 'New friend link made. The old one doesn’t work anymore.');
     } catch (e) {
-      if (mounted) setState(() => error = '$e');
+      if (!mounted) return;
+      setState(() => error = '$e');
+      if (fresh) showError(context, e); // the old link still shows, and still works
     }
   }
 
