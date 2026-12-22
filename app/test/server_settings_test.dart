@@ -1,5 +1,6 @@
 // Server settings: what you change while an earlier change is still being saved isn't lost.
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:destinova/api.dart';
 import 'package:destinova/main.dart';
@@ -21,6 +22,9 @@ class _Api extends Api {
   List<String> words = [];
   Onboarding onboarding = const Onboarding();
   Map<String, List<String>> answers = const {};
+  List<TextChannel> channels = [];
+  List<User> members = [User('me', 'me#0001')];
+  ServerSettings? settings;
 
   Group get server => Group(
     id: 'g',
@@ -29,10 +33,10 @@ class _Api extends Api {
     ownerId: 'me',
     inviteCode: 'test',
     rooms: [],
-    channels: [],
-    members: [User('me', 'me#0001')],
+    channels: channels,
+    members: members,
     roles: roles,
-    settings: ServerSettings(blockedWords: words),
+    settings: settings ?? ServerSettings(blockedWords: words),
     onboarding: onboarding,
     onboardingAnswers: answers,
   );
@@ -66,10 +70,10 @@ class _Api extends Api {
   }
 }
 
-Future<_Api> _open(WidgetTester tester, String page) async {
+Future<_Api> _open(WidgetTester tester, String page, {_Api? server, Size size = const Size(900, 1600), double text = 1}) async {
   tester.view
     ..devicePixelRatio = 1
-    ..physicalSize = const Size(900, 1600);
+    ..physicalSize = size;
   addTearDown(tester.view.reset);
   SharedPreferences.setMockInitialValues({});
   for (final name in ['FlutterWebRTC.Method', 'FlutterWebRTC.Event', 'destinova/audioRoutes', 'destinova/desktop']) {
@@ -78,7 +82,7 @@ Future<_Api> _open(WidgetTester tester, String page) async {
       (call) async => call.method == 'getSources' ? <String, Object>{'sources': <Object>[]} : null,
     );
   }
-  final api = _Api();
+  final api = server ?? _Api();
   final state = AppState(await SharedPreferences.getInstance(), api)
     ..user = User('me', 'me#0001')
     ..group = api.server;
@@ -86,10 +90,19 @@ Future<_Api> _open(WidgetTester tester, String page) async {
   await tester.pumpWidget(
     AppScope(
       state: state,
-      child: MaterialApp(theme: buildTheme(), home: const ServerSettingsScreen()),
+      child: MaterialApp(
+        theme: buildTheme(),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(text)),
+          child: child!,
+        ),
+        home: const ServerSettingsScreen(),
+      ),
     ),
   );
   await tester.pump(const Duration(seconds: 1));
+  await tester.ensureVisible(find.text(page));
+  await tester.pumpAndSettle();
   await tester.tap(find.text(page));
   await tester.pumpAndSettle();
   return api;
@@ -203,4 +216,40 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.widget<FilledButton>(finish).onPressed, isNotNull);
   });
+
+  for (final page in ['Members', 'Welcome & goodbye', 'Levels', 'Word filter', 'Onboarding']) {
+    testWidgets('$page fits a narrow phone with large text and long names', (tester) async {
+      const name = 'announcements-and-server-updates'; // (as long as they can be)
+      final api = _Api()
+        ..roles = [Role('A', name, 0x3FB950)]
+        ..members = [
+          User('me', 'me#0001', roleIds: ['A'], mutedUntil: DateTime.now().add(const Duration(days: 20))),
+        ]
+        ..channels = [TextChannel('c', name)]
+        ..settings = ServerSettings(
+          welcomeChannelId: 'c',
+          welcomeText: 'Hi {user}',
+          levelsOn: true,
+          levelChannelId: 'c',
+          filterPunish: const FilterPunishment(mute: true, kickAfter: 2),
+        )
+        ..onboarding = const Onboarding(enabled: true, questions: [OnboardingQuestion(id: 'q', title: 'What do you play?')]);
+      await _open(tester, page, server: api, size: const Size(360, 640), text: 1.5);
+      final scroll = tester
+          .state<ScrollableState>(find.descendant(of: find.byType(Scaffold).last, matching: find.byType(Scrollable)).first)
+          .position;
+      while (scroll.extentAfter > 0) {
+        scroll.jumpTo(math.min(scroll.pixels + 400, scroll.maxScrollExtent));
+        await tester.pump();
+      }
+      expect(tester.takeException(), isNull);
+      if (page == 'Levels') {
+        await tester.ensureVisible(find.text('Add a role reward'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Add a role reward'));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+      }
+    });
+  }
 }
