@@ -8,7 +8,7 @@ import { createComPoll } from './com-poll.mjs';
 import { createHosts, performanceElo, readResult } from './com-host.mjs';
 import { createComAdmin } from './com-admin.mjs';
 import { createReady } from './com-ready.mjs';
-import { createMissions, divisionOf } from './com-missions.mjs';
+import { createMissions, divisionOf, legend } from './com-missions.mjs';
 import { createParties } from './com-party.mjs';
 import { createComStaff } from './com-staff.mjs';
 import { createComResults, winValue } from './com-result.mjs';
@@ -23,10 +23,10 @@ const initialRating = 1000;
 
 export const comRoom = room => room?.id?.startsWith('com-') === true;
 
-function rank(row) {
+function rank(row, place) {
   const wins = row?.wins ?? 0, losses = row?.losses ?? 0;
   const rating = row?.rating ?? initialRating;
-  return { wins, losses, rating, title: wins + losses ? divisionOf(rating).title : 'Unranked' };
+  return { wins, losses, rating, title: wins + losses ? divisionOf(rating, place).title : 'Unranked' };
 }
 
 export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, text, q, chat, dashboard, inviteCode,
@@ -256,14 +256,15 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
   // losers, so keep those groups distinct from actual Coalition/Breach sides.
   const teammates = db.prepare(`SELECT h.user_id id,u.username,h.summary FROM com_history h
     JOIN users u ON u.id=h.user_id WHERE h.match_id=? AND h.ended=? ORDER BY h.rowid`);
-  function recap(row, game, viewer, groupId) {
+  // Someone in the game who left the server or blocked the viewer isn't in it, unless it's [about] them.
+  function recap(row, game, viewer, groupId, about) {
     if (row.match_id === 'legacy' || !['win','loss','void','missed'].includes(game.outcome)) return {};
     const teamOf = g => g.team ?? (g.outcome === 'win' ? 'W' : g.outcome === 'loss' ? 'L' : null);
     const team = teamOf(game);
     if (!team) return {};
     const scoreboard = [];
     for (const { id, username, summary } of teammates.all(row.match_id, row.ended)) {
-      if (id !== viewer && (!q.member.get(groupId,id) || hidesFrom(id,viewer) || hidesFrom(viewer,id))) continue;
+      if (id !== viewer && id !== about && (!q.member.get(groupId,id) || hidesFrom(id,viewer) || hidesFrom(viewer,id))) continue;
       const player = JSON.parse(summary);
       const side = teamOf(player);
       if (!side || !Number.isInteger(player.delta)) continue;
@@ -272,6 +273,13 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     }
     if (scoreboard.length < 2) return {};
     return { team, mode:game.mode, firstTeam:game.firstTeam, scoreboard };
+  }
+  // Public COM results only. Never return private notices, moderation,
+  // room details, parties, queue state or the linked numeric player ID.
+  function publicGame(row, viewer, groupId, about) {
+    const game = JSON.parse(row.summary);
+    const { size, outcome, map, rating, delta, legend, scores, rounds, left, kills, deaths, assists, damage } = game;
+    return { ...recap(row, game, viewer, groupId, about), size, outcome, map, rating, delta, legend, scores, rounds, left, kills, deaths, assists, damage, ended:row.ended };
   }
 
   // Keep the most recent room failure across requeues. A late read from one
@@ -422,8 +430,15 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
 
   function ranks(id) {
     const rows = ratings.all(id);
-    return sizes.map(size => ({ size, ...rank(rows.find(row => row.size === size)) }));
+    return sizes.map(size => {
+      const row = rows.find(row => row.size === size);
+      return { size, ...rank(row, contender(row) ? place(config.group_id, id, row) : undefined) };
+    });
   }
+  // Only their place tells whether someone with this Elo is a Legend. Nobody else needs it looked up.
+  const contender = row => row?.rating >= legend.elo && row.wins + row.losses > 0;
+  const legends = (people, size) => new Set(people.filter(p => p.rating >= legend.elo
+    && ranks(p.id).find(r => r.size === size).title === legend.title).map(p => p.id));
   // Their ranks only go on a card opened in the COM server ([server]). Their COM card always goes along: the app keeps
   // its own in step from any profile it loads.
   function profile(id, viewer, person, server) {
@@ -539,6 +554,7 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     const adjustments = left ? null : result && performanceElo(result.stats, delta);
     const ended = now();
     const { map, mode } = ready.status(game);
+    const legendsBefore = legends(people, game.size);
     // Materialize the final roster before deleting the live match. Only a
     // participant's pending result needs the full board. History, missions
     // and public profiles keep their original, per-player summary.
@@ -556,12 +572,15 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       return { id: p.id, username: p.username, gameName: p.game_name, team: p.team,
         rating, delta: rating - p.rating, ...result?.stats.get(p.game_id) };
     });
+    const legendsAfter = legends(scoreboard, game.size);
     for (const [index, p] of people.entries()) {
       if (failed) saveNotice.run(p.id, game.id, game.size, ended);
       parties.pulse(p.id);
       const { rating, delta: change } = scoreboard[index];
       const outcome = failed ? 'failed' : missing?.has(p.game_id) ? 'missed' : !delta ? 'void' : p.team === winner ? 'win' : 'loss';
       const summary = { size: game.size, map, outcome, rating, delta: change,
+        // Before and after it. The Elo doesn't tell, and the leaderboard moves on.
+        ...((legendsBefore.has(p.id) || legendsAfter.has(p.id)) && { legend: [legendsBefore.has(p.id), legendsAfter.has(p.id)] }),
         ...(why === 'staff' && { staff: true }), ...(left && { left: true }), scores: result?.scores ?? [], ...(result?.rounds && { rounds: result.rounds }), ...result?.stats.get(p.game_id) };
       if (!failed && (delta || game.lobby)) missions.record(p.id, game.id, ended,
         { ...summary, mode, team:p.team, firstTeam:result?.firstTeam });
@@ -716,6 +735,9 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     VALUES (?,?,?,?,'com-report','',?,?)`);
   const ticketChannel = db.prepare("SELECT category_id,position FROM channels WHERE group_id=? AND kind='com-ticket'");
   const reportOf = db.prepare('SELECT reporter,target FROM com_reports WHERE chat_id=? AND closed_by IS NULL');
+  const reportChat = db.prepare(`SELECT r.reporter,r.target,r.game,r.context,t.username,u.username reportedBy FROM com_reports r
+    JOIN users t ON t.id=r.target JOIN users u ON u.id=r.reporter WHERE r.chat_id=?`);
+  const gameOf = db.prepare('SELECT match_id,ended,summary FROM com_history WHERE user_id=? AND match_id=?');
   function seesReport(chatId, id) {
     const r = reportOf.get(chatId);
     return Boolean(r) && (r.reporter === id || (r.target !== id && reviewer(q.group.get(config.group_id), id)));
@@ -877,6 +899,17 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       groupChanged(group.id);
       return { ok:true, chatId };
     }));
+    // What a report's channel is about: the reported player and how their game went. Only for who sees the channel.
+    app.get('/api/groups/:groupId/com/reports/:chatId', auth, limiter(60, 60e3, req => req.user.id), route(req => {
+      const group = check(req), viewer = req.user.id, { chatId } = req.params;
+      if (!seesReport(chatId, viewer)) fail(404, 'COM report unavailable.');
+      const r = reportChat.get(chatId), played = gameOf.get(r.target, r.game);
+      return { target: { id: r.target, username: r.username, gameName: hosts.account(r.target)?.name ?? null },
+        reporter: { id: r.reporter, username: r.reportedBy }, game: JSON.parse(r.context),
+        // Reported during the game: its stats come once it's over.
+        live: Boolean(match.get(r.game)),
+        result: played ? publicGame(played, viewer, group.id, r.target) : null };
+    }));
     app.get('/api/groups/:groupId/com/opponents', auth, limiter(45, 60e3, req => req.user.id), route(req => {
       check(req);
       return { opponents: opponentList(req.user.id) };
@@ -1004,7 +1037,7 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       // progress and any claim together without an intervening await.
       for (;;) {
         check(req);
-        const result = transaction(() => missions.read(req.user.id, body, req.query.v === '2'));
+        const result = transaction(() => missions.read(req.user.id, body, Number(req.query.v) || 1));
         if (result) return result;
         await yieldToLoop();
       }
@@ -1029,16 +1062,10 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       const historyId = historyChannel.get(group.id)?.id;
       const rankId = rankChannel.get(group.id)?.id;
       const ranked = rankId && chat.canView(rankId, group.id, viewer);
-      // Public COM results only. Never return private notices, moderation,
-      // room details, parties, queue state or the linked numeric player ID.
       const recent = [];
       if (historyId && chat.canView(historyId, group.id, viewer)) {
         for (const row of history.all(id)) {
-          const game = JSON.parse(row.summary);
-          const { size, outcome, map, rating, delta, scores, rounds, left, kills, deaths, assists, damage } = game;
-          if (outcome === 'win' || outcome === 'loss') {
-            recent.push({ ...recap(row, game, viewer, group.id), size, outcome, map, rating, delta, scores, rounds, left, kills, deaths, assists, damage, ended:row.ended });
-          }
+          if (['win','loss'].includes(JSON.parse(row.summary).outcome)) recent.push(publicGame(row, viewer, group.id));
         }
       }
       const queues = ranks(id).map(r => ({ ...r, place: ranked && r.wins+r.losses > 0
@@ -1065,12 +1092,13 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       const size = Number(req.params.size);
       if (!sizes.includes(size)) fail(400, 'Choose 5v5, 2v2 or 1v1.');
       const leaders = req.query.self === '1' ? [] : board.all(group.id, size).map((r, i) =>
-        ({ id: r.user_id, username: r.username, place: i + 1, size, ...rank(r) }));
+        ({ id: r.user_id, username: r.username, place: i + 1, size, ...rank(r, i + 1) }));
       const id = req.user.id;
       if (!leaders.some(p => p.id === id)) {
         const me = ratings.all(id).find(r => r.size === size);
         if (me && me.wins + me.losses > 0) {
-          leaders.push({ id, username: req.user.username, place: place(group.id, id, me), size, ...rank(me) });
+          const mine = place(group.id, id, me);
+          leaders.push({ id, username: req.user.username, place: mine, size, ...rank(me, mine) });
         }
       }
       return { leaders };
