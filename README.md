@@ -1,4 +1,4 @@
 # Destinova server, ready to run
 
-Made automatically from main (8bbab56) for the test site. Do not edit here.
+Made automatically from main (fd33edd) for the test site. Do not edit here.
 Start: npm install && npm start

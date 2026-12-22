@@ -11,7 +11,7 @@ import { createReady } from './com-ready.mjs';
 import { createMissions, divisionOf, legend } from './com-missions.mjs';
 import { createParties } from './com-party.mjs';
 import { createComStaff } from './com-staff.mjs';
-import { createComResults, eloChanges, winValue, withPerformance } from './com-result.mjs';
+import { createComResults, eloChanges, eloBoost, winValue, withPerformance } from './com-result.mjs';
 
 // First TEST build with the complete ready check, map previews and party cards.
 const minimumBuild = 2255;
@@ -63,6 +63,15 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
   if (!db.prepare('PRAGMA table_info(com_setup)').all().some(c => c.name === 'paused')) {
     db.exec('ALTER TABLE com_setup ADD COLUMN paused INTEGER NOT NULL DEFAULT 0');
   }
+  // Everyone gets the Elo boost (eloBoost) for ten games, also whoever played before it existed: the games they had
+  // in each mode by then, taken once, don't count towards it. Nobody's Elo changes here.
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='com_boost_start'").get()) transaction(() => {
+    db.exec(`CREATE TABLE com_boost_start (
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, size INTEGER NOT NULL, games INTEGER NOT NULL,
+        PRIMARY KEY (user_id, size)
+      );
+      INSERT INTO com_boost_start SELECT user_id, size, wins + losses FROM com_ratings WHERE wins + losses > 0;`);
+  });
   const setup = db.prepare('SELECT * FROM com_setup');
   const setPaused = db.prepare('UPDATE com_setup SET paused=? WHERE singleton=1');
   let config = setup.get();
@@ -299,9 +308,10 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     LEFT JOIN com_ratings r ON r.user_id=p.user_id AND r.size=p.size
     WHERE p.match_id IS NULL AND p.size=? ORDER BY p.started, p.rowid`);
   const roster = db.prepare(`SELECT p.user_id id, p.team, p.captain, u.username, a.game_id, a.name game_name, coalesce(r.rating, 1000) rating,
-      CASE WHEN p.party_size>1 THEN p.leader END party
+      max(0, coalesce(r.wins + r.losses, 0) - coalesce(s.games, 0)) played, CASE WHEN p.party_size>1 THEN p.leader END party
     FROM com_players p JOIN users u ON u.id=p.user_id LEFT JOIN com_accounts a ON a.user_id=p.user_id
     LEFT JOIN com_ratings r ON r.user_id=p.user_id AND r.size=p.size
+    LEFT JOIN com_boost_start s ON s.user_id=p.user_id AND s.size=p.size
     WHERE p.match_id=? ORDER BY p.team, p.captain DESC, p.rowid`);
   const assigned = db.prepare(`SELECT 1 FROM com_players p JOIN com_matches m ON m.id=p.match_id
     WHERE p.user_id=? AND m.size>1 AND (CASE p.team WHEN 'A' THEN m.room_a ELSE m.room_b END)=? AND m.created>?`);
@@ -322,8 +332,10 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
   const assign = db.prepare('UPDATE com_players SET match_id=?,team=?,captain=? WHERE user_id=?');
   const counts = db.prepare('SELECT size, count(*) n FROM com_players WHERE match_id IS NULL GROUP BY size');
 
-  // `party`: who they searched with, by its leader. A corrected result needs it too.
-  const brief = p => ({ id: p.id, team: p.team, rating: p.rating, party: p.party ?? undefined });
+  // `party`: who they searched with, by its leader. `boost`: what a win in this game is worth on top (eloBoost),
+  // whether they won it or not. A corrected result needs both too.
+  const terms = p => ({ party: p.party ?? undefined, boost: eloBoost(p.played) || undefined });
+  const brief = p => ({ id: p.id, team: p.team, rating: p.rating, ...terms(p) });
   // A game that never got a room: who turned it down, or who hadn't accepted.
   function logCancelled(id, why, by) {
     const game = match.get(id);
@@ -546,7 +558,7 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
   // queue for a while; the winners get what the win is worth. How well anyone played doesn't count then.
   // `cheater`: who was banned for cheating, which closed it. The others are told that it was a cheater, never who.
   function finish(game, closed, { winner = 'void', result = null, failed = false, missing = null, left = null, cause = null, cheater = null } = {}) {
-    const people = roster.all(game.id);
+    const people = roster.all(game.id).map(p => ({ ...p, ...terms(p) }));
     const why = winner !== 'void' ? 'won' : cause === 'expired' && people.length !== game.size * 2 ? 'left' : cause ?? (failed ? 'failed' : missing?.size ? 'missed'
       : closeVote(game).passed ? 'vote' : 'unrated');
     const hosted = hosts.host(game.id);
@@ -594,12 +606,13 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       if (delta || hosted || game.lobby) {
         hosts.record(p.id, { ...summary, matchId: game.id, ended, mode, team: p.team,
           ...(adjustments && { performance: rating - Math.max(0, p.rating + changes[index]) }),
+          ...(outcome === 'win' && p.boost && { boost: p.boost }),
           ...(delta && { scoreboard, firstTeam: result?.firstTeam }) });
       }
     }
     staff.write('ended', { match: game.id, size: game.size, why, map, mode, since: game.created,
       ...(winner !== 'void' && { winner }), ...(left && { left }), ...(cheater && { cheater }), scores: result?.scores ?? [], firstTeam: result?.firstTeam, rounds: result?.rounds ?? undefined,
-      players: scoreboard.map(({ username, gameName, ...p }, index) => ({ ...p, party: people[index].party ?? undefined })) });
+      players: scoreboard.map(({ username, gameName, ...p }, index) => ({ ...p, party: people[index].party, boost: people[index].boost })) });
     dropMatch.run(game.id);
     dropChat.run(game.id);
     const rooms = game.size === 1 ? [] : [game.room_a, game.room_b];
@@ -685,7 +698,8 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     // 2255 already disables search when readyCheck is false. Later builds
     // can also explain why, without treating a pause as a player timeout.
     const paused = Boolean(setup.get().paused);
-    const common = { partyChatId: parties.chatId(id), partyVoiceId: parties.roomId(id), queues, roomNotice, isAdmin: role === 'admin', isStaff: role === 'staff', canReview: reviewer(group, id), paused, readyCheck: !paused };
+    const partyChatId = parties.chatId(id);
+    const common = { partyChatId, partyUnread: partyChatId ? chat.unreadIn(partyChatId, id) : 0, partyVoiceId: parties.roomId(id), queues, roomNotice, isAdmin: role === 'admin', isStaff: role === 'staff', canReview: reviewer(group, id), paused, readyCheck: !paused };
     if (!me?.match_id) {
       const elapsed = me && now() - me.started;
       const status = parties.status(id);
@@ -872,7 +886,7 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
 
   // What your friends are doing in COM. Someone who looks offline to you (their own
   // choice, or because they blocked or restricted you) never shows a queue, party or match.
-  const doing = db.prepare(`SELECT p.size, p.match_id, (SELECT count(*) FROM com_party c WHERE c.leader=party.leader) party
+  const doing = db.prepare(`SELECT p.size, p.match_id, p.team, (SELECT count(*) FROM com_party c WHERE c.leader=party.leader) party
     FROM members m LEFT JOIN com_players p ON p.user_id=m.user_id LEFT JOIN com_party party ON party.user_id=m.user_id
     WHERE m.group_id=? AND m.user_id=?`);
   function friends(id) {
@@ -882,7 +896,10 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       const friend = { id: row.id, username, status, member: Boolean(com) };
       if (!com || status === 'offline') return friend;
       // Until everyone accepts and the map is chosen, a found match can still fall through.
-      if (com.match_id && !ready.pending(com.match_id)) return { ...friend, activity: 'match', size: com.size };
+      if (com.match_id && !ready.pending(com.match_id)) {
+        const score = hosts.score(com.match_id, com.team);
+        return { ...friend, activity: 'match', size: com.size, ...(score && { score }) };
+      }
       if (com.size) return { ...friend, activity: 'queue', size: com.size };
       return com.party ? { ...friend, activity: 'party', party: com.party } : friend;
     });

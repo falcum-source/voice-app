@@ -196,6 +196,13 @@ export function createHosts({ db, cops, now, fail, transaction, complete, canClo
     }
     return { stats, rounds: null, scores: JSON.parse(find.get(id)?.scores ?? '[]'), firstTeam: firstSide(sides) };
   }
+  // The score of a game everyone has joined, `team`'s own rounds first. Null while it isn't known whose is whose.
+  function score(id, team) {
+    if (!attendanceRow.get(id)?.full) return null;
+    const { scores, firstTeam } = tally(id, expected.all(id));
+    if (scores.length !== 2 || !firstTeam) return null;
+    return firstTeam === team ? scores : scores.toReversed();
+  }
   // Start only once the host actually gives us a room. Persist sightings across
   // restarts. A player who joined and then disconnected is never a no-show.
   function observe(id, host) {
@@ -385,7 +392,7 @@ export function createHosts({ db, cops, now, fail, transaction, complete, canClo
     timer.unref();
   }
   return {
-    identify, joining, tick, attendance, walkedOut, tally,
+    identify, joining, tick, attendance, walkedOut, tally, score,
     // The team that's gone right now, and how long it has to come back.
     walkout(id) {
       const row = walkoutRow.get(id);
