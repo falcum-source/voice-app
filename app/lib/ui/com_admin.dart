@@ -9,6 +9,17 @@ String _reason(AppLocalizations s, String reason) => switch (reason) {
   _ => s.comOtherReason,
 };
 
+String _adminLabel(AppLocalizations s, String key) => switch (key) {
+  'timeout' => s.comRestrict,
+  'lift' => s.comLift,
+  'ban' => s.comBan,
+  'elo' => s.comSetElo,
+  'revert' => s.comUndoGame,
+  'grant' => s.comGrant,
+  'revoke' => s.comRemoveAdmin,
+  _ => s.comInvalid,
+};
+
 class _ComAdmin extends StatefulWidget {
   const _ComAdmin(this.state, this.groupId, this.close, {this.reported, required this.paused, required this.setMatchmaking});
   final User? reported;
@@ -58,17 +69,6 @@ class _ComAdminState extends State<_ComAdmin> {
     elo.dispose();
     super.dispose();
   }
-
-  String _label(AppLocalizations s, String key) => switch (key) {
-    'timeout' => s.comRestrict,
-    'lift' => s.comLift,
-    'ban' => s.comBan,
-    'elo' => s.comSetElo,
-    'revert' => s.comUndoGame,
-    'grant' => s.comGrant,
-    'revoke' => s.comRemoveAdmin,
-    _ => s.comInvalid,
-  };
 
   Future<void> _send(Map<String, dynamic> request, void Function(Map<String, dynamic>) done) async {
     if (busy) return;
@@ -342,7 +342,7 @@ class _ComAdminState extends State<_ComAdmin> {
               if (!self && owner) info['admin'] == true ? 'revoke' : 'grant',
             ])
               ChoiceChip(
-                label: Text(_label(s, key)),
+                label: Text(_adminLabel(s, key)),
                 selected: key == action,
                 onSelected: (_) => setState(() => _choose(key)),
               ),
@@ -440,7 +440,7 @@ class _ComAdminState extends State<_ComAdmin> {
             children: [
               Text(
                 [
-                  _label(s, action),
+                  _adminLabel(s, action),
                   if (action == 'timeout') s.comForMinutes('$duration'),
                   if (!roleChange) _reason(s, reason),
                 ].join(' · '),
