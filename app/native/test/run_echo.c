@@ -318,6 +318,41 @@ static void check_viewer(void) {
   puts("Viewer echo test passed");
 }
 
+// The sound moves to other headphones some time after a lost packet: the new delay must still be found.
+static void check_moved(void) {
+  ScreenEcho *e = screen_echo_new();
+  assert(e);
+  float *ring = calloc(kRate, sizeof(float));
+  static float past[32][kBlock];
+  float mic[kBlock];
+  uint64_t written = 0;
+  unsigned rng = 7;
+  double input = 0, residual = 0;
+  screen_echo_start(e, written);
+  for (int k = 0; k < 1800; ++k) {
+    const int delay = k < 900 ? 18 : 30;
+    for (int i = 0; i < kBlock; ++i) {
+      rng = rng * 1664525u + 1013904223u;
+      past[k % 32][i] = ((int)(rng >> 16) - 32768) * 0.2f;
+      ring[written++ % kRate] = k < delay ? 0 : past[(k - delay) % 32][i];
+    }
+    if (k == 600) written -= kBlock;
+    screen_echo_played(e, past[k % 32], kBlock, kRate);
+    memset(mic, 0, sizeof(mic));
+    screen_echo_mix(e, ring, written, mic, kBlock, 1);
+    for (int i = 0; i < kBlock && k >= 1500; ++i) {
+      input += past[k % 32][i] * past[k % 32][i];
+      residual += mic[i] * mic[i];
+    }
+  }
+  const ScreenEchoStats stats = screen_echo_take_stats(e);
+  assert(stats.locked && fabs(stats.delayMs - 300) < 5);
+  assert(input > 0 && residual < 0.001 * input);
+  screen_echo_free(e);
+  free(ring);
+  puts("Moved sound test passed");
+}
+
 // A quiet room after speech used to cost much more than a busy one.
 // Timings are informational. The Rust test checks the actual filter state.
 static void playback_timing(void) {
@@ -349,6 +384,7 @@ int main(int argc, char **argv) {
   }
   check_mix();
   check_viewer();
+  check_moved();
   if (argc == 2 && !strcmp(argv[1], "--mix")) return 0;
   if (argc < 2) {
     fprintf(stderr, "usage: run_echo voice.raw [-v]\n");

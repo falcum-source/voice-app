@@ -374,6 +374,21 @@ for (index, seconds) in [2, 4, 8, 8, 8].enumerated() {
     let deadline = verticalRetryDeadline(attempt: index + 1, now: retryStart)
     precondition(deadline == retryStart + .seconds(seconds))
 }
+var drops = VerticalRetries()
+precondition((0..<6).map { drops.next(at: Double($0)) } == [1, 2, 3, 4, 5, nil])
+// Ten short drops in a five-hour stream, each time back for half an hour.
+drops = VerticalRetries()
+for hour in 0..<10 {
+    drops.live(at: Double(hour) * 1800)
+    precondition(drops.next(at: Double(hour) * 1800 + 1790) == 1)
+}
+// Up for a second each time is no way back.
+drops = VerticalRetries()
+let flapping = (0..<6).map { i -> Int? in
+    drops.live(at: Double(i) * 10)
+    return drops.next(at: Double(i) * 10 + 1)
+}
+precondition(flapping == [1, 2, 3, 4, 5, nil])
 print("Vertical retry deadlines passed")
 
 let demand = VerticalDemand()

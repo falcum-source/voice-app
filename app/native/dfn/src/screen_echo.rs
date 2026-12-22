@@ -193,7 +193,10 @@ impl Writer {
 struct Search {
     band: Band,
     low: [f32; WINDOW],
+    // Every sample since the start. This is also the place in time, so it never goes back.
     count: usize,
+    // The samples before this one have the timing from before a lost packet.
+    fresh: usize,
     scan: [f32; WINDOW],
     first: i64,
     energy: f64,
@@ -209,6 +212,7 @@ impl Search {
             band: Band::new(),
             low: [0.0; WINDOW],
             count: 0,
+            fresh: 0,
             scan: [0.0; WINDOW],
             first: 0,
             energy: 0.0,
@@ -233,7 +237,7 @@ impl Search {
     fn look(&mut self, r: &Reference, played: i64, anchor: i64, n: usize) -> Option<(i64, f32)> {
         if self.lag == LAGS {
             let loud = r.loud.load(Relaxed) as i64;
-            if self.count < WINDOW
+            if self.count < self.fresh + WINDOW
                 || loud == 0
                 || played > loud + ((LAGS + WINDOW + WINDOW / 2) * STEP) as i64
             {
@@ -601,7 +605,7 @@ impl Mixer {
                 f.delay = previous;
                 // Invalidate comparisons that straddle the timing change.
                 self.search.lag = LAGS;
-                self.search.count = 0;
+                self.search.fresh = self.search.count;
                 self.search.last = None;
                 self.locks += 1;
             }

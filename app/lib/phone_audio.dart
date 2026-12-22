@@ -114,6 +114,9 @@ class PhoneAudio extends ChangeNotifier {
   bool _inputChosen = false;
   bool _outputMissing = false;
 
+  /// Android: an output was picked in a call. It's kept for the next one, so "Automatic" has to be said too.
+  bool _outputSent = false;
+
   /// iPhone: the microphone was set by choosing a headset as the output (it goes back with "Automatic").
   bool _inputFromOutput = false;
 
@@ -254,7 +257,7 @@ class PhoneAudio extends ChangeNotifier {
     if (isAndroid) await Future<void>.delayed(const Duration(milliseconds: 800));
     if (session != _session) return;
     try {
-      if (output != null || isIOS) await _applyOutput();
+      if (output != null || _outputSent || isIOS) await _applyOutput();
       if (session != _session) return;
       if (isIOS && input != null) await _applyInput();
     } catch (e) {
@@ -416,6 +419,7 @@ class PhoneAudio extends ChangeNotifier {
         final after = (AudioManager.instance.isSpeakerOutputPreferred, AudioManager.instance.isSpeakerOutputForced);
         if (before != after) await Future<void>.delayed(const Duration(milliseconds: 300));
         if (!_inVoice || _session != session || output != selected) return;
+        _outputSent = selected != null;
         await _android.invokeMethod<bool>('setOutput', {
           'kind': switch (kind) {
             null => 'auto',

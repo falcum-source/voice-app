@@ -85,6 +85,9 @@ object AudioRoutes {
         val app = context.applicationContext
         val routes = MethodChannel(messenger, "destinova/audioRoutes")
         channel = routes
+        // The app was closed and opened again with its process still running: it starts at "Automatic".
+        VoiceCall.wantedRoute = null
+        VoiceCall.wantedBluetooth = null
         routes.setMethodCallHandler { call, result ->
             try {
                 when (call.method) {

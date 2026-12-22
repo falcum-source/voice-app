@@ -74,6 +74,17 @@ class ClipBubble(private val context: Context, private val onClip: () -> Boolean
         }
     }
 
+    /// The screen turned (or got another size): to the side it was left at, as high as it was where that still fits.
+    fun turned() {
+        val p = params ?: return
+        if (view == null) return
+        val edge = (4 * density).toInt()
+        val left = prefs.getInt("x", Int.MAX_VALUE) <= edge
+        p.x = if (left) edge else context.resources.displayMetrics.widthPixels - size - edge
+        p.y = prefs.getInt("y", p.y)
+        keep(p)
+    }
+
     /// Keeps the button on the screen (after a rotation or a smaller screen).
     private fun keep(p: WindowManager.LayoutParams) {
         val screen = context.resources.displayMetrics

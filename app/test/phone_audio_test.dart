@@ -149,6 +149,38 @@ void main() {
     expect(selected.last, isNull);
   }, variant: ios);
 
+  testWidgets('Automatic picked between two Android calls ends the earpiece picked in the first', (tester) async {
+    final previous = gameAudioAtStart;
+    gameAudioAtStart = false;
+    final picks = <Object?>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(_android, (call) async {
+      if (call.method != 'setOutput') return <String, Object?>{};
+      picks.add(call.arguments['kind']);
+      return true;
+    });
+    final audio = PhoneAudio.forTesting();
+    addTearDown(() {
+      audio.left();
+      gameAudioAtStart = previous;
+    });
+    Future<void> settled(Future<void> change) async {
+      await tester.pump(const Duration(milliseconds: 800));
+      await tester.pump(const Duration(milliseconds: 300));
+      await change;
+    }
+
+    await settled(audio.joined());
+    expect(picks, isEmpty, reason: 'Android and the call decide by themselves until something was picked');
+    await settled(audio.setOutput(const PhoneAudioDevice(id: 'earpiece', name: 'Earpiece', kind: PhoneAudioKind.earpiece)));
+    audio.left();
+    await audio.setOutput(null);
+    await settled(audio.joined());
+    expect(picks, ['earpiece', 'auto']);
+    audio.left();
+    await settled(audio.joined());
+    expect(picks, ['earpiece', 'auto']);
+  }, variant: android);
+
   testWidgets('on Android a new room does not inherit a delayed device reset from the old room', (tester) async {
     var loads = 0;
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(_android, (call) async {
