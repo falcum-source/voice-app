@@ -48,6 +48,20 @@ test('earnings: payments from before the ledger are filled in from what people h
   assert.equal(r.latest[0].estimated, true);
 });
 
+test('earnings: a Google Play membership counts once, also after the server restarts', () => {
+  const db = openDatabase(':memory:');
+  const now = () => Date.UTC(2026, 11, 20);
+  const start = () => createShop({ db, now, fail: m => { throw new Error(m); }, isAdmin: () => false, isTester: () => false });
+  const shop = start();
+  db.prepare("INSERT INTO users (id, email, username, password, created_at) VALUES ('u', 'u@example.com', 'u', '', 0)").run();
+  // As google-play.mjs keeps it: the membership under the purchase's hash, each payment under its order's id.
+  db.prepare(`INSERT INTO shop_items (user_id, kind, item, source, created_at, until, ref)
+    VALUES ('u', 'membership', 'member', 'google', ?, ?, 'purchase hash')`).run(now(), now() + 30 * DAY);
+  shop.earnings.record({ source: 'google', payment: 'GPA.1', userId: 'u', kind: 'membership', item: 'member' });
+  assert.equal(shop.earnings.report().all.sales, 1);
+  assert.equal(start().earnings.report().all.sales, 1);
+});
+
 test('only the owners get the earnings', async () => {
   const db = openDatabase(':memory:');
   const routes = new Map();
