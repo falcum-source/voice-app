@@ -1110,7 +1110,7 @@
   "comBoostElo": "Elo boost {boost}",
   "@comBoostElo": {"placeholders": {"boost": {"type": "String"}}},
   "comShortBonusElo": "Fewer players bonus {bonus}",
-  "@comShortBonusElo": {"x-pendingTranslation": true, "placeholders": {"bonus": {"type": "String"}}},
+  "@comShortBonusElo": {"placeholders": {"bonus": {"type": "String"}}},
   "comRoundDamage": "Damage / round",
   "comRoundKills": "Kills / round",
   "comRoundStats": "{damage} damage / round · {kills} kills / round",
@@ -1430,7 +1430,6 @@
   },
   "comMatchFill": "{count} of {total} players found",
   "@comMatchFill": {
-    "x-pendingTranslation": true,
     "placeholders": {
       "count": {
         "type": "String"
@@ -1849,9 +1848,7 @@
   "comOpponentsLeft": "The other team left",
   "comLeftEarly": "Left early, double Elo lost",
   "comLeftNoElo": "Left early, no Elo",
-  "@comLeftNoElo": {"x-pendingTranslation": true},
   "comLeaverRule": "If you leave and don’t come back, you lose double Elo, or get none if your team wins, and can’t queue for a while.",
-  "@comLeaverRule": {"x-pendingTranslation": true},
   "comLeftReason": "Left a game early",
   "comLogWalkout": "Ended: {side} left the game",
   "@comLogWalkout": {"placeholders": {"side": {"type": "String"}}},
