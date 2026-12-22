@@ -1943,6 +1943,12 @@ class _ProfileState extends State<_Profile> {
   int? _savedColor;
   int _colorTaps = 0;
 
+  /// The same for the card's style (with whether its effect stays on the banner) and the badges.
+  (String?, bool) _savedStyle = (null, false);
+  int _styleTaps = 0;
+  List<String>? _savedBadges;
+  int _badgeTaps = 0;
+
   /// The badges you can show on your card (Destinova admin, app tester) and the ones you show; null while loading.
   ({List<String> available, List<String> shown})? badges;
   late bool _hadSupporter;
@@ -1956,7 +1962,9 @@ class _ProfileState extends State<_Profile> {
 
   void _refreshBadges() {
     _owner.api.myBadges().then((mine) {
-      if (mounted && _owner.api.token == _session) setState(() => badges = mine);
+      if (!mounted || _owner.api.token != _session) return;
+      _savedBadges = mine.shown;
+      setState(() => badges = mine);
     }, onError: (Object _) {});
   }
 
@@ -2002,6 +2010,7 @@ class _ProfileState extends State<_Profile> {
       _remember(loaded);
       setState(() => look = loaded);
       _savedColor = loaded.bannerColor;
+      _savedStyle = (loaded.cardStyle, loaded.keepBannerEffect);
       bio.text = loaded.bio;
       // The badges section only shows once this answers (a server from before badges has none to give).
       _refreshBadges();
@@ -2161,6 +2170,7 @@ class _ProfileState extends State<_Profile> {
     if (before == null) return;
     final keep = keepBannerEffect ?? before.keepBannerEffect;
     if (value == before.cardStyle && keep == before.keepBannerEffect) return;
+    final tap = ++_styleTaps;
     final api = AppScope.of(context).api;
     ProfileLook styled(ProfileLook l, String? s, bool persistent) =>
         ProfileLook(bio: l.bio, bannerColor: l.bannerColor, banner: l.banner, cardStyle: s, keepBannerEffect: persistent);
@@ -2168,12 +2178,13 @@ class _ProfileState extends State<_Profile> {
     try {
       final saved = await _inTurn(() => api.setCardStyle(value, keepBannerEffect: keep));
       _remember(saved);
-      if (mounted && look?.cardStyle == value && look?.keepBannerEffect == keep) {
+      _savedStyle = (saved.cardStyle, saved.keepBannerEffect);
+      if (mounted && tap == _styleTaps) {
         setState(() => look = styled(look!, saved.cardStyle, saved.keepBannerEffect));
       }
     } catch (e) {
-      if (mounted && look?.cardStyle == value && look?.keepBannerEffect == keep) {
-        setState(() => look = styled(look!, before.cardStyle, before.keepBannerEffect));
+      if (mounted && tap == _styleTaps) {
+        setState(() => look = styled(look!, _savedStyle.$1, _savedStyle.$2));
         showError(context, e);
       }
     }
@@ -2184,15 +2195,17 @@ class _ProfileState extends State<_Profile> {
     final before = badges;
     if (before == null) return;
     final shown = [for (final b in before.available) if (b == badge ? on : before.shown.contains(b)) b];
+    final tap = ++_badgeTaps;
     final api = AppScope.of(context).api;
     setState(() => badges = (available: before.available, shown: shown));
     try {
       final saved = await _inTurn(() => api.setBadges(shown));
+      _savedBadges = saved.shown;
       if (look != null) _remember(look!);
-      if (mounted) setState(() => badges = saved);
+      if (mounted && tap == _badgeTaps) setState(() => badges = saved);
     } catch (e) {
-      if (mounted) {
-        setState(() => badges = before);
+      if (mounted && tap == _badgeTaps) {
+        setState(() => badges = (available: before.available, shown: _savedBadges ?? before.shown));
         showError(context, e);
       }
     }
@@ -2353,6 +2366,8 @@ class _ProfileState extends State<_Profile> {
                 onUsed: (now) {
                   final before = this.look;
                   if (!mounted) return;
+                  _styleTaps++;
+                  _savedStyle = (now.cardStyle, now.keepBannerEffect);
                   setState(
                     () => this.look = ProfileLook(
                       bio: before?.bio ?? '',
@@ -3156,6 +3171,8 @@ class _SavedLooksState extends State<_SavedLooks> {
   List<ProfileSave>? saves;
   int max = 12;
   int? cycle; // minutes between switching by itself; null: off
+  int? _savedCycle; // ...as the server has it
+  int _cycleTaps = 0;
   String? error;
   String? working; // the save being used or deleted; '+' while saving a new one
   final pictures = <String, Uint8List?>{}; // '<id>/avatar', '<id>/banner'
@@ -3175,7 +3192,7 @@ class _SavedLooksState extends State<_SavedLooks> {
       setState(() {
         saves = list;
         max = most;
-        cycle = every;
+        cycle = _savedCycle = every;
       });
       for (final save in list) {
         _fetch(save);
@@ -3265,20 +3282,21 @@ class _SavedLooksState extends State<_SavedLooks> {
   }
 
   Future<void> _setCycle(int? minutes) async {
-    final before = cycle;
-    if (minutes == before) return;
+    if (minutes == cycle) return;
+    final tap = ++_cycleTaps;
     setState(() => cycle = minutes);
     try {
       await AppScope.of(context).api.setLookCycle(minutes);
-      if (mounted) {
+      _savedCycle = minutes;
+      if (mounted && tap == _cycleTaps) {
         showMessage(
           context,
           minutes == null ? 'Your look stays as it is.' : 'Your look will switch ${_cycleLabel(minutes).toLowerCase()}.',
         );
       }
     } catch (e) {
-      if (mounted) {
-        setState(() => cycle = before);
+      if (mounted && tap == _cycleTaps) {
+        setState(() => cycle = _savedCycle);
         showError(context, e);
       }
     }

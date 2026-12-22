@@ -4,8 +4,10 @@ import 'dart:math' as math;
 import 'package:destinova/alerts.dart';
 import 'package:destinova/api.dart';
 import 'package:destinova/avatars.dart';
+import 'package:destinova/l10n/language.dart';
 import 'package:destinova/main.dart';
 import 'package:destinova/state.dart';
+import 'package:destinova/ui/card_styles.dart';
 import 'package:destinova/ui/font_choices.dart';
 import 'package:destinova/ui/notification_settings.dart';
 import 'package:destinova/ui/performance_view.dart';
@@ -108,6 +110,12 @@ class _SlowApi extends _Api {
   Future<User> setName(String name, {String? tag}) async {
     await _answer();
     return User('me', '${name.trim()}#${tag ?? '0001'}');
+  }
+
+  @override
+  Future<ProfileLook> setCardStyle(String? style, {bool? keepBannerEffect}) async {
+    await _answer();
+    return saved = ProfileLook(bio: saved.bio, cardStyle: style, keepBannerEffect: keepBannerEffect ?? false);
   }
 
   @override
@@ -221,6 +229,72 @@ void main() {
     api.saves.removeAt(0).complete();
     await tester.pumpAndSettle();
     expect(find.widgetWithText(TextField, 'Sam'), findsOneWidget);
+    state.settingsSync.stop();
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 8));
+  });
+
+  testWidgets('quick profile changes that fail go back to what is saved', (tester) async {
+    final api = _SlowApi();
+    api.saved = ProfileLook(cardStyle: allCardStyles.firstWhere((s) => s.decor.scene && !s.decor.isCom).id);
+    final state = await _state(tester, api);
+    addTearDown(tester.view.reset);
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(900, 3000);
+    await tester.pumpWidget(
+      AppScope(
+        state: state,
+        child: MaterialApp(
+          theme: buildTheme(),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: const AccountSettings(),
+        ),
+      ),
+    );
+    Future<void> settle() async {
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+    }
+
+    await settle();
+    Finder row(Type type, String title) => find.ancestor(of: find.text(title), matching: find.byType(type));
+    bool cover() => tester.widget<SwitchListTile>(row(SwitchListTile, 'Keep banner effect visible')).value;
+    bool badge(String name) => tester.widget<AppSwitchTile>(row(AppSwitchTile, name)).value;
+    Future<void> tap(String title) async {
+      await tester.ensureVisible(find.text(title));
+      await tester.tap(find.text(title));
+      await settle();
+    }
+
+    // On and off again, with neither saved: it's off, as it was.
+    expect(cover(), isFalse);
+    await tap('Keep banner effect visible');
+    await tap('Keep banner effect visible');
+    api.saves.removeAt(0).completeError(ApiException(0, 'offline'));
+    await settle();
+    api.saves.removeAt(0).completeError(ApiException(0, 'offline'));
+    await settle();
+    expect(cover(), isFalse);
+
+    // Two badges turned off, with neither saved: both still show.
+    await tap('Supporter');
+    await tap('Tester');
+    api.saves.removeAt(0).completeError(ApiException(0, 'offline'));
+    await settle();
+    api.saves.removeAt(0).completeError(ApiException(0, 'offline'));
+    await settle();
+    expect((badge('Supporter'), badge('Tester')), (true, true));
+
+    // The answer to the first doesn't undo the second, still on its way.
+    await tap('Supporter');
+    await tap('Tester');
+    api.saves.removeAt(0).complete();
+    await settle();
+    expect((badge('Supporter'), badge('Tester')), (false, false));
+    api.saves.removeAt(0).complete();
+    await settle();
+    expect(api.badges.shown, isEmpty);
     state.settingsSync.stop();
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(seconds: 8));
