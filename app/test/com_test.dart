@@ -290,12 +290,15 @@ class _Api extends Api {
   }
 
   final adminCalls = <Map<String, dynamic>>[];
+  String? targetRole;
+  bool staff = false;
   @override
   Future<Map<String, dynamic>> comAdmin(String groupId, Map<String, dynamic> action) async {
     adminCalls.add(action);
     if (action['action'] == 'inspect') {
       return {
-        'admin': false,
+        'admin': targetRole == 'admin',
+        'role': targetRole,
         'queues': [
           for (final size in [5, 2, 1]) {'size': size, 'title': 'Unranked', 'rating': 1000, 'wins': 0, 'losses': 0},
         ],
@@ -521,7 +524,8 @@ class _Api extends Api {
       'autoHost': hosted,
       'readyCheck': readyCheck,
       'isAdmin': admin,
-      'canReview': admin,
+      'isStaff': staff,
+      'canReview': admin || staff,
       'paused': paused,
       'result': result,
       'roomNotice': roomNotice,
@@ -2116,6 +2120,58 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     });
   }
+
+  testWidgets('COM staff only get queue timeouts', (tester) async {
+    final api = _Api()..staff = true;
+    await _open(tester, api, const Size(320, 715), owner: false);
+    Future<void> tap(Finder f) async {
+      await tester.ensureVisible(f);
+      await tester.tap(f);
+      await tester.pumpAndSettle();
+    }
+
+    expect(find.byTooltip('COM Admin'), findsNothing);
+    await tap(find.byTooltip('COM Staff'));
+    await tap(find.widgetWithText(ListTile, 'Echo#1234'));
+    expect(find.text('Queue timeout'), findsOneWidget);
+    for (final label in ['Ban from COM', 'Set Elo', 'Revert a game', 'Make COM Staff', 'Grant COM Admin']) {
+      expect(find.text(label), findsNothing);
+    }
+    await tap(find.text('Review changes'));
+    expect(api.adminCalls.last, {'action': 'timeout', 'reason': 'toxicity', 'minutes': 15, 'target': 'other'});
+    api.staff = false;
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('COM Staff'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('The COM owner gives and removes the staff role', (tester) async {
+    final api = _Api()..admin = true;
+    await _open(tester, api, const Size(1500, 1000));
+    Future<void> tap(Finder f) async {
+      await tester.ensureVisible(f);
+      await tester.tap(f);
+      await tester.pumpAndSettle();
+    }
+
+    await tap(find.byTooltip('COM Admin'));
+    await tap(find.widgetWithText(ListTile, 'Echo#1234'));
+    expect(find.text('Grant COM Admin'), findsOneWidget);
+    await tap(find.text('Make COM Staff'));
+    expect(find.textContaining('COM staff can handle reports'), findsOneWidget);
+    await tap(find.text('Review changes'));
+    expect(api.adminCalls.last, {'action': 'staff', 'target': 'other'});
+    await tap(find.text('Confirm changes'));
+    api.targetRole = 'staff';
+    await tap(find.widgetWithText(ListTile, 'Echo#1234'));
+    expect(find.text('Make COM Staff'), findsNothing);
+    expect(find.text('Grant COM Admin'), findsOneWidget);
+    await tap(find.text('Remove COM Staff'));
+    await tap(find.text('Review changes'));
+    expect(api.adminCalls.last, {'action': 'revoke', 'target': 'other'});
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets('desktop card hover and clicks skip the cut corners for all five seats', (tester) async {
     await _open(tester, _Api()..fullParty = true, const Size(1800, 1200));

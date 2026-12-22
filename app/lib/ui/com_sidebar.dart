@@ -176,7 +176,7 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
       _open(null);
     }
     final previous = oldWidget.data?.match?.chatId;
-    if (panel == _Panel.admin && !current.isAdmin) _open(null);
+    if (panel == _Panel.admin && !current.canManage) _open(null);
     if (_full(panel) && current.match != null && oldWidget.data?.match?.id != current.match!.id) {
       // Bring the room and its join deadline into view immediately.
       _open(null);
@@ -234,9 +234,9 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
     }
   });
 
-  /// Someone a report is about: the COM admin page for admins, else their profile.
+  /// Someone a report is about: the management page for COM admins and staff, else their profile.
   void _review(User user) {
-    if (widget.data?.isAdmin == true) {
+    if (widget.data?.canManage == true) {
       _open(_Panel.admin, player: user);
     } else {
       showProfile(context, widget.state, user, server: widget.state.group);
@@ -516,8 +516,13 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
       ],
       if (widget.data?.canReview == true) TextChannel('#tickets', strings.comTicketsChannel, kind: 'com-tickets'),
     ];
-    final admin = widget.data?.isAdmin == true
-        ? _button(_Panel.admin, Icons.admin_panel_settings_outlined, strings.comAdmin, 0)
+    final admin = widget.data?.canManage == true
+        ? _button(
+            _Panel.admin,
+            Icons.admin_panel_settings_outlined,
+            widget.data!.isAdmin ? strings.comAdmin : strings.comStaff,
+            0,
+          )
         : null;
     final profile = _button(_Panel.profile, Icons.person_outline, strings.profile, 0);
     final missions = MouseRegion(
@@ -588,6 +593,7 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
                                         widget.groupId,
                                         () => _open(null),
                                         reported: member,
+                                        staff: widget.data?.isAdmin != true,
                                         paused: widget.data?.paused == true,
                                         setMatchmaking: widget.busy ? null : widget.setMatchmaking,
                                       )

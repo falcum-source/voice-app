@@ -670,7 +670,7 @@ class _ComStaffState extends State<_ComStaff> {
       'reportClosed' => (Icons.flag_outlined, mutedText, s.comLogReportClosed(target)),
       'account' => (Icons.sports_esports_outlined, mutedText, s.comLogAccount(target, '${e['name']}')),
       'missed' => (Icons.person_off_outlined, danger, s.comLogMissed(target)),
-      _ => (Icons.shield_outlined, danger, '${_adminLabel(s, kind)} · $target'),
+      _ => (Icons.shield_outlined, danger, '${_adminLabel(s, kind, role: e['role'])} · $target'),
     };
   }
 
