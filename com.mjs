@@ -1109,13 +1109,17 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
           if (members.length > size) fail(400, 'Your party is too large for this queue.');
           const start = now();
           parties.pulse(id);
+          for (const member of members) chat.channelFor({ user: member }, config.channel_id, { send: true });
+          // Apps match the words and show their own, with the names in `players`.
+          const refuse = (reason, blocked) => {
+            const found = members.filter(m => blocked(m.id));
+            // Alone, there's no one to name.
+            if (found.length) fail(409, reason, { players: found.flatMap(m => m.username ?? []) });
+          };
+          refuse('A party member is unavailable.', m => mutedUntil(group.id, m) || player.get(m) || parties.away(m));
+          refuse('Your party has a matchmaking timeout.', cooldown);
           for (const member of members) {
-            chat.channelFor({ user: member }, config.channel_id, { send: true });
-            if (mutedUntil(group.id, member.id) || player.get(member.id) || parties.away(member.id)) {
-              fail(409, 'A party member is unavailable.');
-            }
-            if (cooldown(member.id)) fail(409, 'Your party has a matchmaking timeout.');
-            hosts.joining(member.id);
+            hosts.joining(member.id, member.username);
             parties.clear(member.id);
             add.run(group.id, member.id, size, seenUntil(member.id), id, members.length, start);
           }
