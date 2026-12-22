@@ -672,7 +672,6 @@
   "comMissionAssists": "Asistencias totales",
   "comMissionDamage": "Daño infligido",
   "comMissionElo": "Elo máximo en cualquier cola",
-  "comMissionMaps": "Mapas distintos jugados",
   "comMissionModes": "Modos de cola ganados",
   "comStyleView": "Vista previa de {name}",
   "comMemberRecentEmpty": "Aún no hay partidas en este modo.",

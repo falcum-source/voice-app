@@ -20,6 +20,14 @@ def hz(name):  # 'F#4'
     return 440 * 2 ** ((SEMI[name[0]] + ('#' in name) - ('b' in name) + 12 * (int(name[-1]) + 1) - 69) / 12)
 
 
+def up(notes, steps):  # 'D4 A4' moved up by semitones
+    names = ('C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B')
+    def one(n):
+        k = SEMI[n[0]] + ('#' in n) + 12 * int(n[-1]) + steps
+        return names[k % 12] + str(k // 12)
+    return ' '.join('+'.join(one(m) for m in n.split('+')) for n in notes.split())
+
+
 def T(dur):
     return np.arange(int(R * dur)) / R
 
@@ -151,6 +159,7 @@ PICKED = {
     'rankUp': ('rank_up', 'arena'), 'rankDown': ('rank_down', 'arena'), 'invite': ('invite', 'arena'),
     'partyJoin': ('party_join', 'arena'), 'partyLeave': ('party_leave', 'arena'), 'levelUp': ('level_up', 'arena'),
     'rewardClaimed': ('reward_claimed', 'arena'), 'reportSent': ('report_sent', 'arena'),
+    **{f'xp{i}': (f'xp_{i}', 'arena') for i in range(1, 6)},
 }
 
 LEVEL = {'tick': .06, 'small': .1, 'normal': .165, 'alert': .235, 'finale': .235}  # loudness of the loudest 60 ms
@@ -302,6 +311,15 @@ ARENA = {
  'card_equipped': ('small', lambda: [(0, sweep(900, 5500, .13, .8), .5), (.1, stab('D5', .16, 7500), .7), (.1, stab('A5', .16, 7500), .5), (.1, thump(200, 90, .07), .6)]),
  'report_sent':   ('small', lambda: seq(S(.12, 4500), 'D4 E4 A4', .075, .7)),
 }
+# Claiming mission XP. Each claim soon after the last plays the next one, a step up a major pentatonic.
+for i, k in enumerate((0, 2, 4, 7, 9)):
+    SOFT[f'xp_{i + 1}'] = ('normal', lambda k=k: seq(W(.1), up('D5 F#5 A5', k), .045, .6) + seq(K(.5, 1.4), up('D5+A5+D6', k), .1, .5, .135) + seq(W(.12), up('F#6 A6', k), .06, .25, .2))
+    TACTICAL[f'xp_{i + 1}'] = ('normal', lambda k=k: [(0, mech(1.1), .8), (.05, mech(.9), .9), (.09, thump(210, 80, .09), .7)] + seq(P(.5, .5), up('D5+A5 D6', k), .08, .5, .09))
+    # A click under the finger, three quick notes up, then a bright hit with coins ringing out over it.
+    ARENA[f'xp_{i + 1}'] = ('normal', lambda k=k: [(0, mech(.9, .007), .45), (0, sweep(900, 8000, .15, .95), .3)]
+        + seq(S(.07, 8000, voices=3), up('D5 F#5 A5', k), .045, .5, 0, .12)
+        + seq(S(.34, 10000, close=.2), up('D5+A5+D6', k), .1, .42, .14) + [(.14, thump(230, 78, .1), .9)]
+        + [(.14 + i * .055, ping(n, .22, .35), .3 - .05 * i, (-1) ** i * .45) for i, n in enumerate(up('D6 A6 D7', k).split())])
 KITS = {'soft': (SOFT, .2, .75, 4200, .7), 'tactical': (TACTICAL, .13, .45, 5200, .3), 'arena': (ARENA, .2, .95, 6000, .5)}  # echo, its seconds and brightness, air
 
 

@@ -30,6 +30,7 @@ import 'game_overlay.dart' show GameChat;
 import 'home_screen.dart' show openChannel, showInvite;
 import 'profile_banner.dart';
 import 'profile_card.dart' show showProfile;
+import 'swipe_back.dart' show SwipeBackRoute;
 import 'theme.dart';
 import 'unsaved_work.dart';
 import 'window_active.dart' show SlowClock, whileShown, windowActive, windowShown;
@@ -79,6 +80,28 @@ bool openComProfile(BuildContext context, User user, {int? mode}) {
   if (frame == null) return false;
   frame._open(_Panel.profile, player: user, mode: mode);
   return true;
+}
+
+/// The same profile where no COM page is behind it (a report's channel, an old game's scoreboard): over what's open,
+/// or as its own page on a phone.
+void showComProfile(BuildContext context, AppState state, String groupId, User user, {int? mode}) {
+  if (openComProfile(context, user, mode: mode)) return;
+  final member = state.group?.memberById(user.id) ?? user;
+  Widget profile(BuildContext page) =>
+      _ComProfile(state, groupId, null, mode ?? 5, () => Navigator.pop(page), member: member);
+  if (MediaQuery.sizeOf(context).width < 820) {
+    Navigator.push(context, SwipeBackRoute<void>(builder: (page) => Scaffold(body: profile(page))));
+  } else {
+    showDialog<void>(
+      context: context,
+      builder: (page) => Dialog(
+        backgroundColor: panelColor,
+        clipBehavior: Clip.antiAlias,
+        insetPadding: const EdgeInsets.all(28),
+        child: profile(page),
+      ),
+    );
+  }
 }
 
 /// On a phone a COM channel is a page of its own: back to the list first, so [channel] opens over that.

@@ -96,7 +96,15 @@ enum ComCue {
   partyLeave,
   levelUp,
   rewardClaimed,
-  reportSent;
+  reportSent,
+  // Claiming mission XP: each claim soon after the last one sounds a step higher.
+  xp1(quick: true),
+  xp2(quick: true),
+  xp3(quick: true),
+  xp4(quick: true),
+  xp5(quick: true);
+
+  static const xpSteps = [xp1, xp2, xp3, xp4, xp5];
 
   const ComCue({this.quick = false});
 
@@ -317,6 +325,9 @@ class ComResult {
 
   /// The losing team walked out before the end.
   final bool left;
+
+  /// The score with this player's own team first, where it's known which one that was.
+  List<int> get ownScores => team != null && firstTeam != null && team != firstTeam ? scores.reversed.toList() : scores;
   bool get showRecap => matchId != null && outcome != 'failed';
   final List<int> scores;
   final int? kills, deaths, assists, damage, ended, delta, rating;
@@ -416,12 +427,21 @@ class ComMission {
     : id = json['id'] as String,
       value = json['value'] as int,
       completed = json['completed'] as int,
+      claimed = json['claimed'] as int? ?? json['completed'] as int,
+      xp = json['xp'] as int? ?? 100,
+      day = json['day'] as int?,
       targets = (json['targets'] as List).cast<int>();
   final String id;
-  final int value, completed;
+
+  /// [claimed] of the [completed] milestones paid their [xp]. The others wait for the player to claim them.
+  final int value, completed, claimed, xp;
+
+  /// The day a daily mission is for (days since 1970, UTC); null for the milestones.
+  final int? day;
   final List<int> targets;
   bool get done => completed == targets.length;
   int get target => done ? targets.last : targets[completed];
+  int get claimable => (completed - claimed) * xp;
 }
 
 /// A card to earn: at a level of the mission track, or ([elo]) by reaching a rank, which can also take a place among
@@ -464,14 +484,20 @@ class ComMissions {
       profile = json['profile'] as Map<String, dynamic>?,
       comCard = ComCard.maybe(json['comCard']),
       rewards = [for (final r in json['rewards'] as List) ComReward.fromJson(r as Map<String, dynamic>)],
-      missions = [for (final m in json['missions'] as List) ComMission.fromJson(m as Map<String, dynamic>)];
+      missions = [for (final m in json['missions'] as List) ComMission.fromJson(m as Map<String, dynamic>)],
+      daily = [for (final m in json['daily'] as List? ?? const []) ComMission.fromJson(m as Map<String, dynamic>)],
+      nextDaily = DateTime.now().add(Duration(seconds: json['nextDaily'] as int? ?? 0));
 
   /// [peak]: the best Elo after a rated game, in any mode.
   final int level, xp, xpPerTier, peak;
   final Map<String, dynamic>? profile;
   final ComCard? comCard;
   final List<ComReward> rewards, ranks;
-  final List<ComMission> missions;
+  final List<ComMission> missions, daily;
+
+  /// When the daily missions change.
+  final DateTime nextDaily;
+  int get claimable => [...daily, ...missions].where((m) => m.claimable > 0).length;
 
   bool reached(ComReward r) =>
       r.reached ??
@@ -511,6 +537,26 @@ class ComOpponent {
       games = (json['games'] as List).cast<Map<String, dynamic>>();
   final User player;
   final List<Map<String, dynamic>> games;
+}
+
+/// What a report's channel is about: the reported player, and how the game went for them.
+class ComReport {
+  ComReport.fromJson(Map<String, dynamic> json)
+    : target = User(json['target']['id'] as String, json['target']['username'] as String),
+      gameName = json['target']['gameName'] as String?,
+      reporter = User(json['reporter']['id'] as String, json['reporter']['username'] as String),
+      game = json['game'] as Map<String, dynamic>,
+      live = json['live'] == true,
+      result = json['result'] == null ? null : ComResult.fromJson(json['result'] as Map<String, dynamic>);
+  final User target, reporter;
+
+  /// The reported player's name in Critical Ops.
+  final String? gameName;
+  final Map<String, dynamic> game;
+
+  /// The game is still being played, so [result] is still to come.
+  final bool live;
+  final ComResult? result;
 }
 
 class ComMemberStats {

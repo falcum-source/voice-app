@@ -104,6 +104,10 @@ class _Api extends Api {
   String? equipped, viewed;
   int missionReads = 0;
   bool failMissions = false;
+
+  /// With missions whose XP is still to claim: what was claimed, by mission and day.
+  bool unclaimed = false;
+  final xpClaims = <(String, int?)>[];
   Completer<void>? readGate, writeGate;
 
   @override
@@ -120,6 +124,23 @@ class _Api extends Api {
         'game': {'size': 5, 'at': 1750000000000, 'id': 'game'},
       },
   ];
+
+  /// What the open report's game was like: over, still played, or not known by this server (null).
+  Map<String, dynamic>? about = {
+    'target': {..._guest, 'gameName': 'EchoGame'},
+    'reporter': _me,
+    'game': {'size': 5, 'at': 1750000000000, 'id': 'game', 'map': 'Castello'},
+    'live': false,
+    'result': _finalBoard(5, won: false),
+  };
+  int aboutReads = 0;
+
+  @override
+  Future<ComReport> comReportAbout(String groupId, String channelId) async {
+    aboutReads++;
+    if (about == null) throw ApiException(404, 'Not found');
+    return ComReport.fromJson(about!);
+  }
 
   final staffCalls = <Map<String, dynamic>>[];
   final logReads = <(String, String, int?)>[];
@@ -317,6 +338,9 @@ class _Api extends Api {
     }
     if (action?['action'] == 'claim') claims.add(action!['reward'] as String);
     if (action?['action'] == 'equip') equipped = action!['reward'] as String;
+    if (action?['action'] == 'xp') xpClaims.add((action!['mission'] as String, action['day'] as int?));
+    final today = DateTime.now().millisecondsSinceEpoch ~/ Duration.millisecondsPerDay;
+    int taken(String id, [int? day]) => xpClaims.contains((id, day)) ? 1 : 0;
     const values = {
       'games': [12, 1, 10, 50],
       'wins': [7, 1, 5, 25],
@@ -326,11 +350,10 @@ class _Api extends Api {
       'assists': [13, 3, 20, 75],
       'damage': [8400, 1000, 10000, 50000],
       'elo': [1088, 1050, 1150, 1300],
-      'maps': [4, 2, 5, 10],
       'modes': [2, 1, 2, 3],
     };
     return ComMissions.fromJson({
-      'xp': 1500,
+      'xp': 1500 + (unclaimed ? 100 * taken('kills') + 25 * taken('wins', today) + 20 * taken('games', today - 1) : 0),
       'level': 5,
       'xpPerTier': 100,
       if (equipped != null) 'profile': {'cardStyle': equipped},
@@ -341,8 +364,24 @@ class _Api extends Api {
             'value': e.value.first,
             'targets': e.value.sublist(1),
             'completed': e.value.skip(1).where((n) => e.value.first >= n).length,
+            if (unclaimed && e.key == 'kills') 'claimed': taken('kills'),
           },
       ],
+      if (unclaimed) ...{
+        'nextDaily': 5 * 3600 + 750,
+        'daily': [
+          for (final (id, day, value, target, xp) in [
+            ('wins', today, 2, 2, 25),
+            ('damage', today, 1200, 5000, 20),
+            ('games', today - 1, 3, 3, 20),
+          ])
+            if (day == today || taken(id, day) == 0)
+              {
+                'id': id, 'day': day, 'value': value, 'targets': [target], 'xp': xp,
+                'completed': value >= target ? 1 : 0, 'claimed': taken(id, day),
+              },
+        ],
+      },
       'rewards': [
         for (final (i, name) in [
           'tide', 'dune', 'ascent', 'temple', 'neon', 'storm', 'frost', 'orbit', 'eclipse', 'glass',
@@ -948,6 +987,20 @@ void main() {
     expect(ids.length, 15);
   });
 
+  testWidgets('after a game the Missions button shows how many have XP to claim', (tester) async {
+    final api = _Api()
+      ..unclaimed = true
+      ..match = _match;
+    await _open(tester, api, const Size(1540, 1020));
+    expect(api.missionReads, 0);
+    api.match = null;
+    await tester.pump(const Duration(seconds: 4));
+    await step(tester);
+    expect(api.missionReads, 1);
+    expect(find.descendant(of: find.byTooltip('Missions'), matching: find.text('3')), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('Missions leaves queue heartbeats and new matches active', (tester) async {
     final api = _Api()..queued = 1;
     await _open(tester, api, const Size(320, 740));
@@ -1016,6 +1069,48 @@ void main() {
       if (!phone) {
         expect(tester.widget<StyledCard>(find.byType(StyledCard)).style.id, 'com-tide');
       }
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+    testWidgets('Missions shows the daily ones and hands out XP only when claimed on $size', (tester) async {
+      final api = _Api()..unclaimed = true;
+      final today = DateTime.now().millisecondsSinceEpoch ~/ Duration.millisecondsPerDay;
+      await _open(tester, api, size);
+      await tester.tap(find.byTooltip('Missions'));
+      await step(tester);
+      expect(find.text('1500 XP'), findsOneWidget);
+      final list = find.descendant(of: find.byType(CustomScrollView).last, matching: find.byType(Scrollable)).first;
+      Future<void> show(Finder finder) async {
+        await tester.scrollUntilVisible(finder, 200, scrollable: list);
+        await tester.ensureVisible(finder);
+        await tester.pump();
+      }
+
+      await show(find.text('Daily missions'));
+      expect(find.text('New missions in 5 h 12 min'), findsOneWidget);
+      Future<void> claim(String xp, (String, int?) mission) async {
+        await show(find.text('Claim $xp XP'));
+        await tester.tap(find.text('Claim $xp XP'));
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(api.xpClaims.last, mission);
+        expect(find.text('Claim $xp XP'), findsNothing);
+      }
+
+      await claim('25', ('wins', today));
+      expect(find.text('+25 XP'), findsOneWidget);
+      await step(tester);
+      expect(find.text('+25 XP'), findsNothing);
+      await show(find.textContaining('+20 XP'));
+      await show(find.textContaining('Yesterday'));
+      await claim('20', ('games', today - 1));
+      await step(tester);
+      expect(find.textContaining('Yesterday'), findsNothing);
+      await show(find.text('Milestones'));
+      await claim('100', ('kills', null));
+      await step(tester);
+      expect(api.xpClaims.length, 3);
+      expect(api.missionReads, 1);
+      if (!phone) expect(find.text('1645 XP'), findsOneWidget);
+      expect(find.text('Different maps played'), findsNothing);
       await tester.pumpWidget(const SizedBox.shrink());
     });
     testWidgets('Pending invites reserve a seat and cancel on $size', (tester) async {
@@ -3128,6 +3223,80 @@ void main() {
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
     }
+  });
+
+  testWidgets('A report shows who it is about, opens their COM profile and shows how the game went', (tester) async {
+    for (final size in [const Size(1400, 980), const Size(360, 740)]) {
+      final phone = size.width < 700;
+      final api = _Api();
+      await _open(tester, api, size, kind: 'com-report', phoneRoute: phone);
+      Future<void> tap(Finder f) async {
+        await tester.tap(f);
+        await tester.pumpAndSettle();
+      }
+
+      expect(find.text('Reported player'), findsOneWidget);
+      expect(find.textContaining('Castello'), findsOneWidget);
+      expect(find.text('Defeat  ·  8 – 13'), findsOneWidget); // Their own score first.
+      expect(find.text('21 kills · 12 deaths · 7 assists · 2300 damage'), findsOneWidget);
+
+      await tap(find.text('Echo  ·  EchoGame'));
+      expect(api.viewed, 'other');
+      expect(find.text('Profile'), findsOneWidget);
+      expect(find.text('75.0%'), findsOneWidget);
+      await tap(find.byTooltip('Close'));
+      expect(find.text('75.0%'), findsNothing);
+
+      await tap(find.text('21 kills · 12 deaths · 7 assists · 2300 damage'));
+      expect(find.text('Scoreboard'), findsOneWidget);
+      expect(find.text('Orion'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      // A name on that scoreboard opens their profile over it.
+      api.viewed = null;
+      final orion = find.text('Orion');
+      await tester.ensureVisible(orion);
+      await tester.pumpAndSettle();
+      await tap(orion);
+      expect(api.viewed, 'p6');
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    }
+  });
+
+  testWidgets('Staff see who reported the player, and the stats come once the game is over', (tester) async {
+    final api = _Api();
+    final over = api.about!;
+    api.about = {...over, 'reporter': {'id': 'nova', 'username': 'Nova#7729'}, 'live': true, 'result': null};
+    await _open(tester, api, const Size(1400, 980), kind: 'com-report', phoneRoute: false);
+    expect(find.text('Reported player  ·  Reported by Nova'), findsOneWidget);
+    expect(find.text('Still being played. The stats show here once it ends.'), findsOneWidget);
+    expect(find.byIcon(Icons.leaderboard_outlined), findsNothing);
+    final state = tester.widget<ComReportBar>(find.byType(ComReportBar)).state;
+    api.about = over;
+    final group = state.group!;
+    state.group = Group(
+      id: group.id,
+      name: group.name,
+      isOwner: true,
+      inviteCode: 'test',
+      rooms: [],
+      channels: group.channels,
+      members: group.members,
+    );
+    // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+    state.notifyListeners();
+    await tester.pumpAndSettle();
+    expect(find.text('21 kills · 12 deaths · 7 assists · 2300 damage'), findsOneWidget);
+    expect(api.aboutReads, 2);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('A report from a server that doesn’t say what it is about is just its conversation', (tester) async {
+    await _open(tester, _Api()..about = null, const Size(1400, 980), kind: 'com-report', phoneRoute: false);
+    expect(find.text('Reported player'), findsNothing);
+    expect(find.byType(TextField), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('Staff see and close open reports in the ticket channel', (tester) async {

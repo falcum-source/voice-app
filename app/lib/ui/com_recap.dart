@@ -1,5 +1,15 @@
 part of 'com_view.dart';
 
+/// A finished game's result and scoreboard, as [member] (or you) had it.
+void _showGame(BuildContext context, AppState state, ComResult result, {User? member}) => showDialog<void>(
+  context: context,
+  builder: (dialog) => Dialog(
+    backgroundColor: panelColor,
+    insetPadding: const EdgeInsets.all(8),
+    child: _ComRecap(state, result, () => Navigator.pop(dialog), historical: true, member: member),
+  ),
+);
+
 Widget _pastGame(AppState state, ComResult result, Widget content, {User? member}) {
   if (!const ['win', 'loss', 'missed', 'void', 'reverted'].contains(result.outcome)) return content;
   return Material(
@@ -7,14 +17,7 @@ Widget _pastGame(AppState state, ComResult result, Widget content, {User? member
     child: Builder(
       builder: (context) => InkWell(
         borderRadius: BorderRadius.circular(15),
-        onTap: () => showDialog<void>(
-          context: context,
-          builder: (dialog) => Dialog(
-            backgroundColor: panelColor,
-            insetPadding: const EdgeInsets.all(8),
-            child: _ComRecap(state, result, () => Navigator.pop(dialog), historical: true, member: member),
-          ),
-        ),
+        onTap: () => _showGame(context, state, result, member: member),
         child: LayoutBuilder(
           builder: (_, space) {
             final map = result.map;
@@ -641,6 +644,12 @@ class _ComRecapState extends State<_ComRecap> with SingleTickerProviderStateMixi
     );
   }
 
+  /// An old game is over the page it was opened from, where [openComProfile] doesn't reach.
+  void _profile(BuildContext context, User user) {
+    final group = state.group?.id;
+    if (group != null) showComProfile(context, state, group, user, mode: result.size);
+  }
+
   Widget _team(BuildContext context, String side) {
     final s = context.l10n;
     final players = result.scoreboard.where((p) => p.player.team == side).toList()
@@ -659,11 +668,7 @@ class _ComRecapState extends State<_ComRecap> with SingleTickerProviderStateMixi
             child: InkWell(
               onTap: p == null
                   ? null
-                  : () => openComProfile(
-                      context,
-                      state.group?.memberById(p.id) ?? User(p.id, p.username),
-                      mode: result.size,
-                    ),
+                  : () => _profile(context, state.group?.memberById(p.id) ?? User(p.id, p.username)),
               child: Padding(
                 padding: EdgeInsets.symmetric(horizontal: compact ? 9 : 16, vertical: row == null ? 8 : 12),
                 child: Row(
@@ -687,7 +692,7 @@ class _ComRecapState extends State<_ComRecap> with SingleTickerProviderStateMixi
                                     ),
                                   ),
                                 ),
-                                if (me) ...[
+                                if (p.id == state.user?.id) ...[
                                   const SizedBox(width: 5),
                                   Text(s.you, style: _caption.copyWith(fontSize: 11)),
                                 ],

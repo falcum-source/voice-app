@@ -3645,6 +3645,10 @@ class Api {
     return (await _send('POST', '/api/groups/$groupId/com/reports', body))['chatId'] as String?;
   }
 
+  /// Who a report's channel is about, and their game.
+  Future<ComReport> comReportAbout(String groupId, String channelId) async =>
+      ComReport.fromJson(await _send('GET', '/api/groups/$groupId/com/reports/$channelId'));
+
   Future<List<ComOpponent>> comOpponents(String groupId) async => [
     for (final o in (await _send('GET', '/api/groups/$groupId/com/opponents'))['opponents'] as List)
       ComOpponent.fromJson(o as Map<String, dynamic>),
@@ -3681,7 +3685,7 @@ class Api {
       ComMemberStats.fromJson(await _send('GET', '/api/groups/$groupId/com/profiles/$id'));
 
   Future<ComMissions> comMissions(String groupId, [Map<String, dynamic>? action]) async =>
-      ComMissions.fromJson(await _send(action == null ? 'GET' : 'POST', '/api/groups/$groupId/com/missions?v=2', action));
+      ComMissions.fromJson(await _send(action == null ? 'GET' : 'POST', '/api/groups/$groupId/com/missions?v=3', action));
 
   /// Gives your player card its own style in COM; [same]: it follows your profile's card again. The card now set.
   Future<ComCard?> setComCard(String groupId, {String? style, bool? keepBannerEffect, bool same = false}) async =>
