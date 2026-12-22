@@ -1067,13 +1067,15 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
           if (!members.length) members.push({ id });
           if (members.length > size) fail(400, 'Your party is too large for this queue.');
           const start = now();
+          parties.pulse(id);
           for (const member of members) {
             chat.channelFor({ user: member }, config.channel_id, { send: true });
-            if (mutedUntil(group.id, member.id) || player.get(member.id)) fail(409, 'A party member is unavailable.');
+            if (mutedUntil(group.id, member.id) || player.get(member.id) || parties.away(member.id)) {
+              fail(409, 'A party member is unavailable.');
+            }
             if (cooldown(member.id)) fail(409, 'Your party has a matchmaking timeout.');
             hosts.joining(member.id);
             parties.clear(member.id);
-            parties.pulse(member.id);
             add.run(group.id, member.id, size, start, id, members.length, start);
           }
           return form(group.id, size);

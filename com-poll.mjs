@@ -70,8 +70,7 @@ export function createComPoll({ db, queueLease, searchLimit, gameLifetime, lobby
     SELECT min(seen)+${queueLease} due FROM com_players WHERE match_id IS NULL
     UNION ALL SELECT min(started)+${searchLimit} FROM com_players WHERE match_id IS NULL
     UNION ALL SELECT min(sent)+${inviteLifetime} FROM com_invites
-    UNION ALL SELECT min(seen)+${partyLease} FROM com_party
-      WHERE user_id NOT IN (SELECT user_id FROM com_players WHERE match_id IS NOT NULL)
+    UNION ALL SELECT max(seen)+${partyLease} FROM com_party GROUP BY leader
     UNION ALL SELECT min(deadline) FROM com_ready WHERE chosen IS NULL
     UNION ALL SELECT min(created)+${gameLifetime} FROM com_matches
     UNION ALL SELECT min(m.created)+${lobbyLifetime} FROM com_matches m JOIN com_hosts h ON h.match_id=m.id
