@@ -4368,14 +4368,20 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     return { emoji, group: allowedGroup(req, 'manage_server', emoji.group_id) };
   }
 
+  // Asked before the picture is checked and again after it: another one may have come in meanwhile (sent twice).
+  const roomForServerEmoji = (groupId, name) => {
+    if (eq.count.get(groupId).n >= MAX_EMOJIS) fail(400, `A server can have up to ${MAX_EMOJIS} emojis.`);
+    if (eq.byName.get(groupId, name)) fail(400, `This server already has an emoji called :${name}:.`);
+  };
+
   // POST the picture's bytes, with the name in ?name=.
   app.post('/api/groups/:groupId/emojis', auth, limiter(60, 3600e3, req => req.user.id), readEmojiPicture, route(async req => {
     const group = allowedGroup(req, 'manage_server');
     const name = emojiName(req.query.name);
     const { bytes, type } = emojiPictureIn(req);
-    if (eq.count.get(group.id).n >= MAX_EMOJIS) fail(400, `A server can have up to ${MAX_EMOJIS} emojis.`);
-    if (eq.byName.get(group.id, name)) fail(400, `This server already has an emoji called :${name}:.`);
+    roomForServerEmoji(group.id, name);
     await moderation.checkPicture(bytes, type, req.user, { where: 'a server emoji', groupId: group.id });
+    roomForServerEmoji(group.id, name);
     eq.insert.run(randomUUID(), group.id, name, bytes, type, req.user.id, now());
     groupChanged(group.id);
     return { group: await groupDetail(group, req.user.id) };
@@ -4452,8 +4458,9 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
       if (!ueq.byName.get(userId, tried)) return tried;
     }
   }
-  const roomForEmoji = userId => {
+  const roomForEmoji = (userId, name) => {
     if (ueq.count.get(userId).n >= MAX_MY_EMOJIS) fail(400, `You can have up to ${MAX_MY_EMOJIS} emojis. Delete one first.`);
+    if (name && ueq.byName.get(userId, name)) fail(400, `You already have an emoji called :${name}:.`);
   };
   function ownEmoji(req) {
     const emoji = ueq.one.get(req.params.emojiId);
@@ -4467,9 +4474,9 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   app.post('/api/me/custom-emojis', auth, limiter(60, 3600e3, req => req.user.id), readEmojiPicture, route(async req => {
     const name = emojiName(req.query.name);
     const { bytes, type } = emojiPictureIn(req);
-    roomForEmoji(req.user.id);
-    if (ueq.byName.get(req.user.id, name)) fail(400, `You already have an emoji called :${name}:.`);
+    roomForEmoji(req.user.id, name);
     await moderation.checkPicture(bytes, type, req.user, { where: 'an emoji' });
+    roomForEmoji(req.user.id, name);
     ueq.insert.run(randomUUID(), req.user.id, name, bytes, type, null, now());
     return myEmojis(req.user.id);
   }));
@@ -4490,18 +4497,18 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     const groupId = req.body?.groupId;
     if (groupId) {
       const group = allowedGroup(req, 'manage_server', String(groupId));
-      if (eq.count.get(group.id).n >= MAX_EMOJIS) fail(400, `A server can have up to ${MAX_EMOJIS} emojis.`);
-      if (eq.byName.get(group.id, name)) fail(400, `This server already has an emoji called :${name}:.`);
+      roomForServerEmoji(group.id, name);
       const { bytes, type } = await gifEmoji(req.body?.url);
       await moderation.checkPicture(bytes, type, req.user, { where: 'a server emoji', groupId: group.id });
+      roomForServerEmoji(group.id, name);
       eq.insert.run(randomUUID(), group.id, name, bytes, type, req.user.id, now());
       groupChanged(group.id);
       return { group: await groupDetail(group, req.user.id) };
     }
-    roomForEmoji(req.user.id);
-    if (ueq.byName.get(req.user.id, name)) fail(400, `You already have an emoji called :${name}:.`);
+    roomForEmoji(req.user.id, name);
     const { bytes, type } = await gifEmoji(req.body?.url);
     await moderation.checkPicture(bytes, type, req.user, { where: 'an emoji' });
+    roomForEmoji(req.user.id, name);
     ueq.insert.run(randomUUID(), req.user.id, name, bytes, type, null, now());
     return myEmojis(req.user.id);
   }));
