@@ -4,7 +4,7 @@
 const keepFor = 90 * 86400_000;
 const topics = {
   game: ['found', 'opened', 'started', 'ended', 'cancelled'],
-  staff: ['watch', 'unwatch', 'close', 'pause', 'resume', 'timeout', 'lift', 'elo', 'ban', 'revert', 'grant', 'revoke', 'reportClosed'],
+  staff: ['watch', 'unwatch', 'close', 'pause', 'resume', 'timeout', 'lift', 'elo', 'ban', 'revert', 'grant', 'staff', 'revoke', 'reportClosed'],
   player: ['report', 'account', 'missed'],
 };
 const list = kinds => kinds.map(kind => `'${kind}'`).join(',');
@@ -41,8 +41,8 @@ export function createComStaff({ db, now }) {
   }
   // What a COM admin did to a member (com-admin.mjs), without the names it keeps for its own review.
   function action(kind, actor, target, reason, details, at = now()) {
-    const { games = [], changes = [], minutes, size, rating } = details;
-    write(kind, { actor, target, at, reason, minutes, size, rating, games: games.length,
+    const { games = [], changes = [], minutes, size, rating, role } = details;
+    write(kind, { actor, target, at, reason, minutes, size, rating, role, games: games.length,
       match: games.length === 1 ? games[0] : null, people: changes.map(c => c.id),
       changes: changes.map(({ id, size, before, after }) => ({ id, size, before, after })) });
   }
