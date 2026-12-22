@@ -12,7 +12,7 @@ import 'package:destinova/ui/chat_view.dart';
 import 'package:destinova/ui/profile_banner.dart';
 import 'package:destinova/ui/home_screen.dart' show channelIcon, channelLabel;
 import 'package:destinova/ui/theme.dart';
-import 'package:destinova/ui/window_active.dart' show windowShown;
+import 'package:destinova/ui/window_active.dart' show windowActive, windowShown;
 import 'package:flutter/services.dart';
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter_test/flutter_test.dart';
@@ -499,6 +499,9 @@ Future<void> _open(
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
+  // Hold the endless search gradient still, so pumpAndSettle can settle.
+  windowActive.value = false;
+  addTearDown(() => windowActive.value = true);
   SharedPreferences.setMockInitialValues({});
   for (final name in ['FlutterWebRTC.Method', 'FlutterWebRTC.Event', 'destinova/audioRoutes', 'destinova/desktop']) {
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
@@ -800,6 +803,8 @@ void main() {
     expect(find.text('6 in queue'), findsOneWidget);
     expect(find.text('4 more needed for 10 players'), findsOneWidget);
     expect(api.calls.last?['action'], 'pulse');
+    await tester.ensureVisible(find.text('Leave queue'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Leave queue'));
     await tester.pumpAndSettle();
     expect(find.text('Find a match'), findsOneWidget);
@@ -1534,7 +1539,7 @@ void main() {
   });
 
   for (final reduced in [false, true]) {
-    testWidgets('one entrance sweep with a responsive leave button, reduced motion $reduced', (tester) async {
+    testWidgets('the search button flows until the search ends, reduced motion $reduced', (tester) async {
       if (reduced) {
         final platform = tester.binding.platformDispatcher;
         platform.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
@@ -1542,36 +1547,50 @@ void main() {
       }
       final api = _Api();
       await _open(tester, api, const Size(1350, 1020));
-      final paint = find
-          .descendant(of: find.byKey(const ValueKey(('com-search', 5))), matching: find.byType(CustomPaint))
-          .first;
+      windowActive.value = true;
+      final flow = find.byWidgetPredicate((w) => w is CustomPaint && '${w.painter.runtimeType}' == '_SearchFlow');
+      expect(flow, findsNothing);
       await tester.tap(find.text('Find a match'));
       await tester.pump();
+      expect(flow, findsOneWidget);
       await tester.pump(const Duration(milliseconds: 330));
-      expect(tester.widget<CustomPaint>(paint).foregroundPainter, reduced ? isNull : isNotNull);
+      final button = tester.renderObject(flow);
+      var paints = 0;
+      final painter = tester.widget<CustomPaint>(flow).painter!;
+      void count() => paints++;
+      painter.addListener(count);
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(paints, reduced ? 0 : greaterThan(5));
+      painter.removeListener(count);
+      expect(tester.renderObject(flow), same(button));
       expect(find.text('Leave queue').hitTestable(), findsOneWidget);
-      await tester.pumpAndSettle();
-      expect(tester.widget<CustomPaint>(paint).foregroundPainter, isNull);
-      await tester.pump(const Duration(seconds: 4));
-      expect(tester.widget<CustomPaint>(paint).foregroundPainter, isNull);
       await tester.tap(find.text('Leave queue'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 330));
-      final leavePaint = find
-          .descendant(of: find.byKey(const ValueKey('com-leave')), matching: find.byType(CustomPaint))
-          .first;
-      expect(tester.widget<CustomPaint>(leavePaint).foregroundPainter, reduced ? isNull : isNotNull);
+      expect(flow, findsNothing);
       expect(find.text('Find a match').hitTestable(), findsOneWidget);
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Find a match'));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
-      await tester.tap(find.text('Leave queue'));
       await tester.pumpAndSettle();
       expect(api.queued, isNull);
       await tester.pumpWidget(const SizedBox.shrink());
     });
   }
+
+  test('search gradient stays readable and loops without a seam on any accent', () {
+    for (var hue = 0; hue < 360; hue += 15) {
+      for (final light in [.25, .5, .75]) {
+        final accent = HSLColor.fromAHSL(1, hue.toDouble(), .8, light).toColor();
+        final ink = accent.computeLuminance() > .35 ? Color.lerp(Colors.black, accent, .14)! : Colors.white;
+        final tones = searchTones(accent, ink);
+        expect(tones.first, tones.last);
+        for (final tone in tones) {
+          final a = tone.computeLuminance() + .05, b = ink.computeLuminance() + .05;
+          expect(a > b ? a / b : b / a, greaterThanOrEqualTo(4.49), reason: '$accent');
+        }
+      }
+    }
+  });
 
   test('ready sounds are distinct and never replay on repeated state or channel changes', () async {
     final cues = ComCues();
