@@ -1,3 +1,5 @@
+import 'api.dart' show User;
+
 // COM ratings and rosters belong to Destinova's custom games. They are
 // independent of a player's official Critical Ops account.
 class ComRank {
@@ -315,6 +317,16 @@ class ComMissions {
 
   ComReward get featured => rewards.where((r) => !r.claimed).firstOrNull ?? rewards.last;
   ComReward? get next => rewards.where((r) => r.xp > xp).firstOrNull;
+}
+
+/// Someone you can report: an opponent, with the matches you played against them.
+class ComOpponent {
+  ComOpponent(this.player, this.games);
+  ComOpponent.fromJson(Map<String, dynamic> json)
+    : player = User(json['id'] as String, json['username'] as String),
+      games = (json['games'] as List).cast<Map<String, dynamic>>();
+  final User player;
+  final List<Map<String, dynamic>> games;
 }
 
 class ComMemberStats {

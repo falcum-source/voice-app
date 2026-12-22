@@ -132,11 +132,13 @@ class _ComProfileState extends State<_ComProfile> {
                         tooltip: s.comReportOpponent,
                         icon: const Icon(Icons.flag_outlined),
                         onPressed: () async {
-                          final sent = await showDialog<bool>(
+                          final sent = await showDialog<String>(
                             context: context,
-                            builder: (_) => _ReportOpponent(widget.state.api, widget.groupId, widget.member!, peer.encounters),
+                            builder: (_) => _ReportOpponent(widget.state.api, widget.groupId, [
+                              ComOpponent(widget.member!, peer.encounters),
+                            ]),
                           );
-                          if (context.mounted && sent == true) showMessage(context, s.comReported);
+                          if (context.mounted && sent != null) showMessage(context, s.comReported);
                         },
                       ),
                     IconButton(

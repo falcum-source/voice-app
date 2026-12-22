@@ -100,7 +100,12 @@ class _Api extends Api {
 
   @override
   Future<List<Map<String, dynamic>>> comTickets(String groupId, {int? close, int? before}) async => [
-    if (close != 7)
+    if (!admin)
+      {
+        'id': 3, 'target': 'other', 'username': 'Echo', 'reporter': 'Scout', 'proof': 'My old report', 'closed': true,
+        'game': {'size': 5, 'at': 1750000000000, 'id': 'game'},
+      }
+    else if (close != 7)
       {
         'id': 7, 'target': 'other', 'username': 'Echo', 'reporter': 'Scout', 'proof': 'Clip at 00:45',
         'game': {'size': 5, 'at': 1750000000000, 'id': 'game'},
@@ -186,9 +191,20 @@ class _Api extends Api {
   }
 
   @override
-  Future<void> comReport(String groupId, String target, String game, String proof) async {
+  Future<String?> comReport(String groupId, String target, String game, String proof) async {
     calls.add({'target': target, 'game': game, 'proof': proof});
+    return 'report7';
   }
+
+  @override
+  Future<List<ComOpponent>> comOpponents(String groupId) async => [
+    ComOpponent(User('third', 'Nova#1111'), [
+      {'size': 2, 'at': 1750000000000, 'id': 'older'},
+    ]),
+    ComOpponent(User('other', 'Echo#1234'), [
+      {'size': 5, 'at': 1750000000000, 'id': 'game'},
+    ]),
+  ];
 
   @override
   Future<ComMemberStats> comProfile(String groupId, String id) async {
@@ -1805,6 +1821,40 @@ void main() {
       await tester.tap(item);
       await tester.pumpAndSettle();
     }
+    expect(find.text('Clip at 00:45'), findsOneWidget);
+    await tester.tap(find.text('Close ticket'));
+    await tester.pumpAndSettle();
+    expect(find.text('No open reports'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('The ticket channel opens a report with the opponent form and lists your own', (tester) async {
+    for (final size in [const Size(1400, 980), const Size(360, 740)]) {
+      final api = _Api();
+      await _open(tester, api, size, kind: 'com-ticket', owner: false);
+      expect(find.text('My old report'), findsOneWidget);
+      expect(find.text('Closed'), findsOneWidget);
+      expect(find.text('Close ticket'), findsNothing);
+      expect(find.text('Review player'), findsNothing);
+      await tester.tap(find.text('Open a report'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Nova#1111'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Echo#1234').last);
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).last, 'Clip at 00:45');
+      await tester.pump();
+      await tester.tap(find.text('Send').last);
+      await tester.pumpAndSettle();
+      expect(api.calls.whereType<Map<String, dynamic>>().last, {'target': 'other', 'game': 'game', 'proof': 'Clip at 00:45'});
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    }
+  });
+
+  testWidgets('Staff see and close open reports in the ticket channel', (tester) async {
+    final api = _Api()..admin = true;
+    await _open(tester, api, const Size(1400, 980), kind: 'com-ticket');
     expect(find.text('Clip at 00:45'), findsOneWidget);
     await tester.tap(find.text('Close ticket'));
     await tester.pumpAndSettle();

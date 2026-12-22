@@ -2439,6 +2439,8 @@ class _ChannelTile extends StatelessWidget {
   }
 
   Widget _tile(BuildContext context, bool open, int unread, int mentions, bool bright) {
+    // COM opens and closes a report's channel itself: there's nothing to change about it.
+    final manage = group.can(ServerPermission.manageChannels) && !channel.isComReport;
     return MotionSurface(
       color: open ? cardColor : Colors.transparent,
       child: InkWell(
@@ -2446,10 +2448,10 @@ class _ChannelTile extends StatelessWidget {
         onTap: () => openChannel(context, state, channel),
         // On a phone, holding a channel picks it up to move it, and letting go without moving it opens its menu (see
         // _ChannelTreeState); its options are also on the … button.
-        onLongPress: group.can(ServerPermission.manageChannels) && !_touchFirst
+        onLongPress: manage && !_touchFirst
             ? () => channelMenu(context, state, group, channel)
             : null,
-        onSecondaryTapUp: group.can(ServerPermission.manageChannels)
+        onSecondaryTapUp: manage
             ? (d) => _settingsMenu(
                 context,
                 state,
@@ -2486,7 +2488,7 @@ class _ChannelTile extends StatelessWidget {
                     style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: Colors.white),
                   ),
                 ),
-              if (group.can(ServerPermission.manageChannels))
+              if (manage)
                 InkWell(
                   onTap: () => channelMenu(context, state, group, channel),
                   child: const Padding(
@@ -2636,6 +2638,8 @@ IconData channelIcon(TextChannel channel) => switch (channel.kind) {
   'com-history' => Icons.history_rounded,
   'com-ranks' => Icons.leaderboard_outlined,
   'com-log' => Icons.manage_search_rounded,
+  'com-ticket' => Icons.flag_outlined,
+  'com-report' => Icons.forum_outlined,
   'com' => Icons.play_circle_outline,
   'text' => channel.viewRoles != null ? Icons.lock_outline : Icons.tag,
   _ => channelKinds.firstWhere((k) => k.$1 == channel.kind, orElse: () => channelKinds.first).$4,
