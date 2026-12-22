@@ -1116,7 +1116,7 @@ class _ComViewState extends State<ComView> {
         current.range == null ? context.l10n.comOpen : context.l10n.comRange('${current.range}'),
         style: const TextStyle(fontWeight: FontWeight.w700),
       ),
-      Text(context.l10n.comRangeHint, style: _hint),
+      Text(context.l10n.comSearchHint, style: _hint),
       const SizedBox(height: 14),
       OutlinedButton(onPressed: busy ? null : () => _act('leave'), child: Text(context.l10n.comLeaveQueue)),
     ], tone: accent);

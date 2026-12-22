@@ -364,7 +364,7 @@ test('cancellation, stale actions, leavers and timeouts cannot score or leave ro
   assert.equal(db.prepare('SELECT count(*) n FROM com_ratings').get().n, 0);
 });
 
-test('Elo selects nearby opponents first, widens on pulse and always stops by five minutes', async t => {
+test('Elo selects nearby opponents first, widens on pulse and always stops by thirty minutes', async t => {
   const { db, com, fill } = await fixture(t);
   const [a, b, c] = await fill(3);
   const join = { action: 'join', size: 1 };
@@ -373,14 +373,14 @@ test('Elo selects nearby opponents first, widens on pulse and always stops by fi
   const two = await com(b, join);
   assert.equal(two.queued, 1);
   assert.equal(two.queues[2].waiting, 2);
-  assert.ok(two.secondsLeft <= 300 && two.secondsLeft > 290);
+  assert.ok(two.secondsLeft <= 1800 && two.secondsLeft > 1790);
   await com(c, join);
   const game = await acceptAndVote(com,[b,c]);
   assert.ok(game.players.some(p => p.id === b.user.id));
   assert.equal((await com(a)).queues[2].waiting, 1);
   for (const p of [b,c]) await com(p, { action: 'cancel', matchId: game.id });
   await com(b, join);
-  db.exec('UPDATE com_players SET started=started-95000');
+  db.exec('UPDATE com_players SET started=started-301000');
   await com(a, { action: 'pulse' });
   await acceptAndVote(com,[a,b]);
   const wider = (await com(a)).match;
@@ -392,7 +392,9 @@ test('Elo selects nearby opponents first, widens on pulse and always stops by fi
   const upset = await com(b, result);
   assert.ok(upset.queues[2].rating > 1016, 'an upset earns more Elo than an even win');
   await com(a, join);
-  db.exec('UPDATE com_players SET started=started-301000');
+  db.exec('UPDATE com_players SET started=started-1790000');
+  assert.equal((await com(a, { action: 'pulse' })).queued, 1);
+  db.exec('UPDATE com_players SET started=started-11000');
   assert.equal((await com(a, { action: 'pulse' })).queued, null);
 });
 
@@ -427,6 +429,8 @@ test('a failed COM search expires on the oldest widening and invalidates on rati
   t.mock.timers.tick(1234);
   assert.equal((await com(b, join)).queued, 1);
   t.mock.timers.tick(28765);
+  await com(a, pulse); // still here: a search is dropped after a minute without one
+  t.mock.timers.tick(30000);
   assert.equal((await com(b, pulse)).queues[2].waiting, 2);
   t.mock.timers.tick(1);
   const { offer } = await com(b, pulse);
@@ -537,20 +541,20 @@ test('5v5 fills around intact parties and balances total Elo, including after wi
     ...party('c', [1000, 1050]), ...party('d', [1400, 1400]),
   ];
   assert.equal(matchTeams(rows, 5, 0), null);
-  const teams = matchTeams(rows, 5, 180_000);
-  assert.equal(spread(180_000), Infinity);
+  const teams = matchTeams(rows, 5, 900_000);
+  assert.deepEqual([0, 59_999, 60_000, 899_999, 900_000].map(spread), [100, 100, 150, 800, Infinity]);
   assert.ok(teams.every(side => side.length === 5));
   const sums = teams.map(side => side.reduce((n, p) => n + p.rating, 0));
   assert.equal(Math.abs(sums[0] - sums[1]), 150);
   for (const id of ['a','b','c','d']) assert.equal(teams.filter(side => side.some(p => p.leader === id)).length, 1);
-  assert.equal(matchTeams([...rows.slice(0, 6), ...party('e', [1000, 1000, 1000, 1000])], 5, 240_000), null);
+  assert.equal(matchTeams([...rows.slice(0, 6), ...party('e', [1000, 1000, 1000, 1000])], 5, 960_000), null);
 });
 
 test('COM matcher skips deep incompatible parties without changing queue, distance or captain tie breaks', async () => {
   const { matchTeams } = await import('../com-queue.mjs');
   const party = (leader, n, rating) => Array.from({length:n}, () => ({ leader, rating, started:0 }));
   const trios = Array.from({length:500}, (_, i) => party('t'+i, 3, 1000)).flat();
-  assert.equal(matchTeams(trios, 5, 180000), null);
+  assert.equal(matchTeams(trios, 5, 900000), null);
   // The first two duos are equally distant on opposite sides of the anchor.
   const rows = [...trios, ...party('hi',2,1100), ...party('lo',2,900), ...party('later',2,900)];
   const teams = matchTeams(rows, 5, 0);
