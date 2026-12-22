@@ -3611,6 +3611,15 @@ class Api {
   Future<Map<String, dynamic>> comAdmin(String groupId, Map<String, dynamic> action) =>
       _send('POST', '/api/groups/$groupId/com/admin', action);
 
+  Future<void> comReport(String groupId, String target, String game, String proof) async {
+    await _send('POST', '/api/groups/$groupId/com/reports', {'target': target, 'game': game, 'proof': proof});
+  }
+
+  Future<List<Map<String, dynamic>>> comTickets(String groupId, {int? close, int? before}) async {
+    final result = await _send('POST', '/api/groups/$groupId/com/tickets', {'close': ?close, 'before': ?before});
+    return (result['tickets'] as List).cast<Map<String, dynamic>>();
+  }
+
   Future<ComMemberStats> comProfile(String groupId, String id) async =>
       ComMemberStats.fromJson(await _send('GET', '/api/groups/$groupId/com/profiles/$id'));
 

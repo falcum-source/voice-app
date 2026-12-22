@@ -231,6 +231,7 @@ class ComState {
   ComState.fromJson(Map<String, dynamic> json)
     : readyCheck = json['readyCheck'] == true,
       paused = json['paused'] == true,
+      canReview = json['canReview'] == true,
       isAdmin = json['isAdmin'] == true,
       timeoutReason = json['timeoutReason'] as String?,
       queues = ComRank.list(json['queues']),
@@ -255,7 +256,7 @@ class ComState {
   final int? queued, secondsLeft, range;
   final int liveMatches;
   final String? gameName;
-  final bool autoHost, needsNames, isAdmin, readyCheck, paused;
+  final bool autoHost, needsNames, canReview, isAdmin, readyCheck, paused;
   final String? timeoutReason;
   final ComResult? result;
   final ComRoomNotice? roomNotice;
@@ -312,10 +313,12 @@ class ComMissions {
 
 class ComMemberStats {
   ComMemberStats.fromJson(Map<String, dynamic> json)
-    : data = ComState.fromJson(json),
+    : encounters = (json['encounters'] as List? ?? const []).cast<Map<String, dynamic>>(),
+      data = ComState.fromJson(json),
       places = {for (final q in json['queues'] as List) q['size'] as int: q['place'] as int?},
       history = [for (final r in json['history'] as List) ComResult.fromJson(r as Map<String, dynamic>)];
   final ComState data;
+  final List<Map<String, dynamic>> encounters;
   final Map<int, int?> places;
   final List<ComResult> history;
 }

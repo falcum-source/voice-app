@@ -211,6 +211,7 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
       profileMode = mode;
       toast = null;
     }
+    if (next == _Panel.admin) member = player;
     panel = next;
     if (next == _Panel.notifications) {
       toast = null;
@@ -342,6 +343,7 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
     final notice = _notice;
     final channel = chats.where((c) => c.id == selected).firstOrNull ?? chats.firstOrNull;
     String label(TextChannel c) => switch (c.kind) {
+      'com-tickets' => strings.comTicketsChannel,
       'com-chat-match' => strings.comMatchChat,
       'com-chat-eu' => strings.comEurope,
       'com-chat-na' => strings.comNorthAmerica,
@@ -458,7 +460,17 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
                 ),
               ),
               const Divider(height: 1),
-              Expanded(child: _Conversation(widget.state, channel, key: ValueKey(channel.id))),
+              Expanded(
+                child: channel.kind == 'com-tickets'
+                    ? _ComTickets(widget.state, widget.groupId, (user) {
+                        if (widget.data?.isAdmin == true) {
+                          _open(_Panel.admin, player: user);
+                        } else {
+                          showProfile(context, widget.state, user, server: widget.state.group);
+                        }
+                      })
+                    : _Conversation(widget.state, channel, key: ValueKey(channel.id)),
+              ),
             ] else
               Center(child: Text(strings.comUnavailable)),
           ],
@@ -477,6 +489,7 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
         channels.where((c) => c.id == matchId).firstOrNull ?? TextChannel(matchId, 'match', kind: 'com-chat-match'),
       for (final c in channels)
         if (c.isComChat && c.kind != 'com-chat-match') c,
+      if (widget.data?.canReview == true) TextChannel('#tickets', strings.comTicketsChannel, kind: 'com-tickets'),
     ];
     final admin = widget.data?.isAdmin == true
         ? _button(_Panel.admin, Icons.admin_panel_settings_outlined, strings.comAdmin, 0)
@@ -549,6 +562,7 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
                                         widget.state,
                                         widget.groupId,
                                         () => _open(null),
+                                        reported: member,
                                         paused: widget.data?.paused == true,
                                         setMatchmaking: widget.busy ? null : widget.setMatchmaking,
                                       )

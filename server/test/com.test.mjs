@@ -1598,3 +1598,28 @@ test('only the owner can pause COM, clearing queues and pending games while acti
   assert.equal((await com(owner, { ...stop, enabled: true })).paused, false);
   assert.equal((await com(g, join)).queued, 1);
 });
+
+test('COM reports verify opponents, keep evidence private and require staff review', async t => {
+  const {people,owner,api,path,play,apply} = await moderation(t);
+  const [,a,b,c,d] = people;
+  const game = await play([a,b,c,d]);
+  const team = p => game.players.find(x=>x.id===p.user.id).team;
+  const target = [b,c,d].find(p=>team(p)!==team(a));
+  const mate = [b,c,d].find(p=>team(p)===team(a));
+  const reports = path+'/com/reports', tickets = path+'/com/tickets';
+  const body = {target:target.user.id,game:game.id,proof:'clip at 00:45'};
+  assert.equal((await api(a,path+'/com/profiles/'+body.target)).encounters[0].id,game.id);
+  await api(a,reports,{...body,target:mate.user.id},403);
+  await api(a,reports,{...body,proof:' '},400);
+  await api(owner,reports,body,403);
+  await api(a,reports,body);
+  await api(a,reports,body,409);
+  await api(a,tickets,{},403);
+  const [ticket] = (await api(owner,tickets,{})).tickets;
+  assert.equal(ticket.proof,body.proof);
+  assert.equal(ticket.target,body.target);
+  await api(target,tickets,{close:ticket.id},403);
+  await apply(owner,mate,{action:'grant'});
+  assert.equal((await api(mate,tickets,{})).tickets.length,1);
+  assert.deepEqual((await api(mate,tickets,{close:ticket.id})).tickets,[]);
+});

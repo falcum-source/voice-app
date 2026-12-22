@@ -30,7 +30,7 @@ function rank(row) {
 }
 
 export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, text, q, chat, dashboard, inviteCode,
-  groupChanged, closeRoom, maxRooms, mutedUntil, protectedMember, onComBan, profileShape, hidesFrom }) {
+  groupChanged, closeRoom, maxRooms, mutedUntil, canBan, protectedMember, onComBan, profileShape, hidesFrom }) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS com_setup (
       singleton INTEGER PRIMARY KEY CHECK(singleton = 1), group_id TEXT NOT NULL, channel_id TEXT NOT NULL
@@ -479,7 +479,7 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     // 2255 already disables search when readyCheck is false. Later builds
     // can also explain why, without treating a pause as a player timeout.
     const paused = Boolean(setup.get().paused);
-    const common = { queues, roomNotice, isAdmin, paused, readyCheck: !paused };
+    const common = { queues, roomNotice, isAdmin, canReview: reviewer(group, id), paused, readyCheck: !paused };
     if (!me?.match_id) {
       const elapsed = me && now() - me.started;
       const status = parties.status(id);
@@ -512,6 +512,33 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     } };
   }
 
+  // Private structured channel. Evidence never enters chat, search or notifications.
+  db.exec(`CREATE TABLE IF NOT EXISTS com_reports (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+    reporter TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    target TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    game TEXT NOT NULL, context TEXT NOT NULL, proof TEXT NOT NULL, created INTEGER NOT NULL,
+    closed_by TEXT, UNIQUE(group_id,reporter,target,game)
+  );
+  CREATE INDEX IF NOT EXISTS com_reports_open ON com_reports(group_id,closed_by,id);`);
+  const reviewer = (group,id) => admin.admin(group,id) || canBan(group,id);
+  const opponents = db.prepare(`SELECT a.match_id id,a.ended at,json_extract(a.summary,'$.size') size,
+    json_extract(a.summary,'$.map') map FROM com_history a JOIN com_history b ON b.match_id=a.match_id
+    WHERE a.user_id=? AND b.user_id=? AND a.match_id!='legacy'
+    AND json_extract(a.summary,'$.outcome') IN ('win','loss')
+    AND json_extract(b.summary,'$.outcome') IN ('win','loss')
+    AND json_extract(a.summary,'$.outcome') != json_extract(b.summary,'$.outcome')
+    ORDER BY a.ended DESC LIMIT 20`);
+  function encounters(actor,target) {
+    const games = opponents.all(actor,target);
+    const a = player.get(actor), b = player.get(target);
+    if (a?.match_id && a.match_id === b?.match_id && a.team !== b.team) {
+      const game = match.get(a.match_id);
+      games.unshift({ id:game.id, at:game.created, size:game.size, map:ready.status(game).map });
+    }
+    return games;
+  }
+
   function routes(app, { auth, route, limiter, memberGroup }) {
     function check(req, send = false) {
       const group = memberGroup(req);
@@ -519,6 +546,35 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       chat.channelFor(req, config.channel_id, { send });
       return group;
     }
+    app.post('/api/groups/:groupId/com/reports', auth, limiter(12, 60e3, req => req.user.id), route(req => {
+      const group = check(req), actor = req.user.id;
+      const { target, game, proof } = req.body ?? {};
+      if (typeof target !== 'string' || target === actor || typeof proof !== 'string' ||
+          !proof.trim() || proof.length > 2000 || typeof game !== 'string') fail(400, 'Invalid report.');
+      const encounter = encounters(actor,target).find(g => g.id === game);
+      if (!encounter) fail(403, 'Choose an opposing player from your match.');
+      const result = db.prepare(`INSERT INTO com_reports(group_id,reporter,target,game,context,proof,created)
+        VALUES (?,?,?,?,?,?,?) ON CONFLICT(group_id,reporter,target,game) DO NOTHING`)
+        .run(group.id,actor,target,game,JSON.stringify(encounter),proof.trim(),now());
+      if (!result.changes) fail(409, 'Already reported.');
+      return { ok:true };
+    }));
+    app.post('/api/groups/:groupId/com/tickets', auth, route(req => {
+      const group = check(req), actor = req.user.id;
+      if (!reviewer(group,actor)) fail(403, 'Staff only.');
+      const { close, before } = req.body ?? {};
+      if (close != null) {
+        if (!Number.isSafeInteger(close)) fail(400, 'Invalid ticket.');
+        db.prepare('UPDATE com_reports SET closed_by=? WHERE group_id=? AND id=? AND closed_by IS NULL AND target!=?')
+          .run(actor,group.id,close,actor);
+      }
+      if (before != null && !Number.isSafeInteger(before)) fail(400, 'Invalid page.');
+      const rows = db.prepare(`SELECT r.id,r.target,t.username,u.username reporter,r.context,r.proof,r.created
+        FROM com_reports r JOIN users t ON t.id=r.target JOIN users u ON u.id=r.reporter
+        WHERE r.group_id=? AND r.closed_by IS NULL AND r.target!=? AND r.id<? ORDER BY r.id DESC LIMIT 50`)
+        .all(group.id,actor,before ?? Number.MAX_SAFE_INTEGER);
+      return { tickets:rows.map(({context,...row}) => ({...row,game:JSON.parse(context)})) };
+    }));
     app.post('/api/groups/:groupId/com/admin', auth, limiter(45, 60e3, req => req.user.id), route(async req => {
       const group = check(req);
       const closed = [], body = req.body ?? {};
@@ -565,7 +621,9 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       }
       const queues = ranks(id).map(r => ({ ...r, place: ranked && r.wins+r.losses > 0
         ? place(group.id, id, r) : null }));
-      return { queues, gameName: hosts.account(id)?.name ?? null, history:recent };
+      const games = viewer === id ? [] : encounters(viewer,id);
+      return { queues, gameName: hosts.account(id)?.name ?? null, history:recent,
+        ...(games.length && { encounters:games }) };
     }));
     app.get('/api/groups/:groupId/com/history', auth, route(req => {
       const group = check(req);

@@ -27,6 +27,7 @@ import 'theme.dart';
 import 'window_active.dart' show windowShown;
 
 part 'com_admin.dart';
+part 'com_reports.dart';
 part 'com_channels.dart';
 part 'com_missions.dart';
 part 'com_motion.dart';

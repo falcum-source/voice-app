@@ -127,6 +127,18 @@ class _ComProfileState extends State<_ComProfile> {
                     Icon(Icons.person_outline_rounded, color: accent),
                     const SizedBox(width: 10),
                     Expanded(child: Text(s.profile, style: _ComViewState._heading)),
+                    if (peer != null && peer.encounters.isNotEmpty)
+                      IconButton(
+                        tooltip: s.comReportOpponent,
+                        icon: const Icon(Icons.flag_outlined),
+                        onPressed: () async {
+                          final sent = await showDialog<bool>(
+                            context: context,
+                            builder: (_) => _ReportOpponent(widget.state.api, widget.groupId, widget.member!, peer.encounters),
+                          );
+                          if (context.mounted && sent == true) showMessage(context, s.comReported);
+                        },
+                      ),
                     IconButton(
                       tooltip: MaterialLocalizations.of(context).refreshIndicatorSemanticLabel,
                       icon: const Icon(Icons.refresh),

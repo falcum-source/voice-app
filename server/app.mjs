@@ -2969,6 +2969,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   com = comOwnerEmailHash ? createCom({
     db, cops, ownerEmailHash: comOwnerEmailHash, profileShape, hidesFrom, now, transaction, fail, text, q, chat, dashboard, inviteCode,
     groupChanged, mutedUntil, maxRooms: MAX_ROOMS,
+    canBan: (group, id) => powers(group, id).perms.has('ban'),
     protectedMember: (group, id) => powers(group, id).perms.has('admin'),
     async onComBan(group, target, req, reason) {
       const user = q.userById.get(target);

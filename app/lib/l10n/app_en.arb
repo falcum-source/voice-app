@@ -879,6 +879,51 @@
   },
   "comCheckingAttendance": "Checking who has joined the room…",
   "comCheckingRound": "Checking whether round one has started…",
+  "comReportOpponent": "Report opponent",
+  "@comReportOpponent": {
+    "x-pendingTranslation": true
+  },
+  "comProof": "Describe what happened and include a clip or screenshot link with timestamps. Only staff can see your report.",
+  "@comProof": {
+    "x-pendingTranslation": true
+  },
+  "comReported": "Report sent to COM staff.",
+  "@comReported": {
+    "x-pendingTranslation": true
+  },
+  "comDuplicateReport": "You already reported this player for that match.",
+  "@comDuplicateReport": {
+    "x-pendingTranslation": true
+  },
+  "comTicketsChannel": "#tickets",
+  "@comTicketsChannel": {
+    "x-pendingTranslation": true
+  },
+  "comNoReports": "No open reports",
+  "@comNoReports": {
+    "x-pendingTranslation": true
+  },
+  "comCloseReport": "Close ticket",
+  "@comCloseReport": {
+    "x-pendingTranslation": true
+  },
+  "comTicketBy": "Reported by {name}",
+  "@comTicketBy": {
+    "x-pendingTranslation": true,
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "comReviewPlayer": "Review player",
+  "@comReviewPlayer": {
+    "x-pendingTranslation": true
+  },
+  "comReportMatch": "Match",
+  "@comReportMatch": {
+    "x-pendingTranslation": true
+  },
   "comAdmin": "COM Admin",
   "comMatchmakingToggle": "Matchmaking",
   "comPauseHint": "Turning this off clears all queues, ready checks and map votes. Active games can finish.",

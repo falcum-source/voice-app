@@ -10,7 +10,8 @@ String _reason(AppLocalizations s, String reason) => switch (reason) {
 };
 
 class _ComAdmin extends StatefulWidget {
-  const _ComAdmin(this.state, this.groupId, this.close, {required this.paused, required this.setMatchmaking});
+  const _ComAdmin(this.state, this.groupId, this.close, {this.reported, required this.paused, required this.setMatchmaking});
+  final User? reported;
   final bool paused;
   final ValueChanged<bool>? setMatchmaking;
   final AppState state;
@@ -21,6 +22,17 @@ class _ComAdmin extends StatefulWidget {
 }
 
 class _ComAdminState extends State<_ComAdmin> {
+  @override
+  void initState() {
+    super.initState();
+    final user = widget.reported;
+    if (user != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _inspect(user);
+      });
+    }
+  }
+
   User? target;
   String search = '', action = 'timeout', reason = 'toxicity';
   int mode = 5;

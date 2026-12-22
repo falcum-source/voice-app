@@ -99,9 +99,27 @@ class _Api extends Api {
   Completer<void>? readGate, writeGate;
 
   @override
+  Future<List<Map<String, dynamic>>> comTickets(String groupId, {int? close, int? before}) async => [
+    if (close != 7)
+      {
+        'id': 7, 'target': 'other', 'username': 'Echo', 'reporter': 'Scout', 'proof': 'Clip at 00:45',
+        'game': {'size': 5, 'at': 1750000000000, 'id': 'game'},
+      },
+  ];
+
+  @override
+  Future<void> comReport(String groupId, String target, String game, String proof) async {
+    calls.add({'target': target, 'game': game, 'proof': proof});
+  }
+
+  @override
   Future<ComMemberStats> comProfile(String groupId, String id) async {
     viewed = id;
     return ComMemberStats.fromJson({
+      if (result != null)
+        'encounters': [
+          {'size': 5, 'at': 1750000000000, 'id': 'game'},
+        ],
       'queues': [
         for (final size in [5, 2, 1])
           {'size': size, 'rating': 1427, 'title': 'Legend', 'wins': 6, 'losses': 2, 'place': 4},
@@ -385,6 +403,7 @@ class _Api extends Api {
       'autoHost': hosted,
       'readyCheck': readyCheck,
       'isAdmin': admin,
+      'canReview': admin,
       'paused': paused,
       'result': result,
       'roomNotice': roomNotice,
@@ -933,6 +952,13 @@ void main() {
       await tester.tap(echo);
       await tester.pumpAndSettle();
       expect(api.viewed, 'other');
+      await tester.tap(find.byTooltip('Report opponent'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).last, 'Clip at 00:45');
+      await tester.pump();
+      await tester.tap(find.text('Send').last);
+      await tester.pumpAndSettle();
+      expect(api.calls.last, {'target': 'other', 'game': 'game', 'proof': 'Clip at 00:45'});
       await tester.tap(find.byTooltip('Close'));
       await tester.pumpAndSettle();
       expect(find.text('Defeat'), findsOneWidget);
@@ -1671,6 +1697,20 @@ void main() {
     expect(api.calls.length, count);
     await tester.pumpWidget(const SizedBox.shrink());
   }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+  testWidgets('Staff can review and close a private COM ticket in chat', (tester) async {
+    final api = _Api()..admin = true;
+    await _open(tester, api, const Size(1400, 980));
+    for (final item in [find.byTooltip('Chat'), find.text('Global'), find.text('#tickets')]) {
+      await tester.tap(item);
+      await tester.pumpAndSettle();
+    }
+    expect(find.text('Clip at 00:45'), findsOneWidget);
+    await tester.tap(find.text('Close ticket'));
+    await tester.pumpAndSettle();
+    expect(find.text('No open reports'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets('Only the COM owner can pause and resume search from Admin', (tester) async {
     final api = _Api()..admin = true;
