@@ -1224,6 +1224,8 @@
   "comSouthAmerica": "South America",
   "comTurkey": "Turkey",
   "comAsia": "Asia",
+  "comPartyChat": "Party chat",
+  "@comPartyChat": {"x-pendingTranslation": true},
   "comMatchChat": "Match chat",
   "comInboxEmpty": "No pending invitations.",
   "comNoNotifications": "No notifications yet.",
