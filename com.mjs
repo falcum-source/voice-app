@@ -8,7 +8,8 @@ import { createComPoll } from './com-poll.mjs';
 import { accountTooNew, createHosts, performanceElo, readResult } from './com-host.mjs';
 import { createComAdmin, offences } from './com-admin.mjs';
 import { createReady } from './com-ready.mjs';
-import { createMissions, divisionOf, legend } from './com-missions.mjs';
+import { createMissions, divisionOf, isComCard, legend } from './com-missions.mjs';
+import { comBanners } from './com-banners.mjs';
 import { createParties } from './com-party.mjs';
 import { createComBoost } from './com-boost.mjs';
 import { createComStaff } from './com-staff.mjs';
@@ -59,6 +60,10 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     CREATE TABLE IF NOT EXISTS com_looks (
       user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
       card_style TEXT, keep_banner_effect INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS com_banners (
+      user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      banner TEXT NOT NULL
     );
   `);
   if (!db.prepare('PRAGMA table_info(com_setup)').all().some(c => c.name === 'paused')) {
@@ -233,6 +238,15 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     if (!row) return null;
     const cardStyle = shownCardStyle(id, row.card_style, viewer);
     return { ...(cardStyle && { cardStyle }), ...(row.keep_banner_effect && { keepBannerEffect: true }) };
+  }
+  const bannerOf = db.prepare('SELECT banner FROM com_banners WHERE user_id=?');
+  const setBanner = db.prepare(`INSERT INTO com_banners VALUES (?,?)
+    ON CONFLICT(user_id) DO UPDATE SET banner=excluded.banner`);
+  const clearBanner = db.prepare('DELETE FROM com_banners WHERE user_id=?');
+  /** The banner they picked for their COM profile, as [viewer] may see it. Null leaves the choice to the app. */
+  function comBanner(id, viewer = null) {
+    const banner = bannerOf.get(id)?.banner;
+    return banner && (comBanners.includes(banner) || shownCardStyle(id, banner, viewer)) ? banner : null;
   }
   const boosts = createComBoost({ db, now, fail });
   const missions = createMissions({ db, q, fail, now, profileShape, comCard, setLook, lookOf, xpBoost: () => boosts.running()?.xp ?? 1 });
@@ -488,8 +502,9 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
   function profile(id, viewer, person, server) {
     if (!config || !q.member.get(config.group_id, viewer) || !q.member.get(config.group_id, id)
         || !chat.canView(config.channel_id, config.group_id, viewer)) return {};
-    const card = comCard(id, person);
-    return { ...(server === config.group_id && { comRanks: ranks(id) }), ...(card && { comCard: card }) };
+    const card = comCard(id, person), banner = comBanner(id, person);
+    return { ...(server === config.group_id && { comRanks: ranks(id) }), ...(card && { comCard: card }),
+      ...(banner && { comBanner: banner }) };
   }
 
   // Use the random match id as its private channel id. No server role, including owner, confers access to
@@ -713,8 +728,9 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
   // Only invalidate the affected profile in a mounted lineup. Keep the actual
   // style (including any hidden style) behind the normal profile permissions.
   const appearance = db.prepare(`SELECT u.card_style, u.banner_color, u.keep_banner_effect, b.updated_at,
-      l.user_id AS own, l.card_style AS com_style, l.keep_banner_effect AS com_keep
-    FROM users u LEFT JOIN banners b ON b.user_id=u.id LEFT JOIN com_looks l ON l.user_id=u.id WHERE u.id=?`);
+      l.user_id AS own, l.card_style AS com_style, l.keep_banner_effect AS com_keep, c.banner AS com_banner
+    FROM users u LEFT JOIN banners b ON b.user_id=u.id LEFT JOIN com_looks l ON l.user_id=u.id
+      LEFT JOIN com_banners c ON c.user_id=u.id WHERE u.id=?`);
   const versionSalt = randomUUID();
   function appearanceVersions(id, status) {
     const ids = new Set([id, ...status.party.map(p => p.id), ...status.pending.map(p => p.id)]);
@@ -1139,6 +1155,21 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       if (req.body?.same === true) clearLook.run(req.user.id);
       else setLook.run(req.user.id, ...cardChoice(req));
       return { comCard: comCard(req.user.id) };
+    }));
+    // The banner over your COM profile: one that's for everyone, or the one of a COM card you have. Null leaves it to
+    // the app, which goes by the card you wear.
+    app.put('/api/groups/:groupId/com/banner', auth, limiter(120, 3600e3, req => req.user.id), route(req => {
+      check(req);
+      const banner = req.body?.banner;
+      if (banner === null) clearBanner.run(req.user.id);
+      else {
+        if (!comBanners.includes(banner)) {
+          if (typeof banner !== 'string' || !isComCard(banner)) fail(400, 'Unknown banner.');
+          if (!shownCardStyle(req.user.id, banner)) fail(403, 'Earn its COM card first.');
+        }
+        setBanner.run(req.user.id, banner);
+      }
+      return { comBanner: comBanner(req.user.id) };
     }));
     app.get('/api/groups/:groupId/com/profiles/:userId', auth, limiter(60, 60e3, req => req.user.id), route(req => {
       const group = check(req);
