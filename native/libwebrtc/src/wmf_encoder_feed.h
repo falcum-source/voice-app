@@ -40,6 +40,14 @@ class WmfEncoderFeed {
     input_stream_ = input_stream;
     collect_ = std::move(collect);
     if (!async_) return S_OK;
+    // The graphics card does the work: what's left on this thread is a few milliseconds a frame, which a game that keeps
+    // every processor core busy would put off. (An encoder on the processor would take that from the game.)
+    const int priority = GetThreadPriority(GetCurrentThread());
+    if (priority != THREAD_PRIORITY_ERROR_RETURN && priority < THREAD_PRIORITY_HIGHEST &&
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST)) {
+      raised_thread_ = GetCurrentThreadId();
+      priority_before_ = priority;
+    }
     return events_.Start(events, [this](MediaEventType type, HRESULT status) {
       const HRESULT hr = OnEvent(type, status);
       if (FAILED(hr)) {
@@ -53,6 +61,8 @@ class WmfEncoderFeed {
   // Nothing is collected after this. Not with the lock held.
   void Stop() {
     events_.Stop();
+    if (raised_thread_ == GetCurrentThreadId()) SetThreadPriority(GetCurrentThread(), priority_before_);
+    raised_thread_ = 0;
     std::lock_guard<std::mutex> hold(lock_);
     encoder_.Reset();
     collect_ = nullptr;
@@ -157,6 +167,8 @@ class WmfEncoderFeed {
   std::mutex& lock_;
   Microsoft::WRL::ComPtr<IMFTransform> encoder_;
   bool async_ = false;
+  DWORD raised_thread_ = 0;  // WebRTC's encoder thread, while it goes before others
+  int priority_before_ = THREAD_PRIORITY_NORMAL;
   DWORD input_stream_ = 0;
   Collect collect_;
   HRESULT failure_ = S_OK;  // what went wrong on Windows' thread, for the next frame that comes in
