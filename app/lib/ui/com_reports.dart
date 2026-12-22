@@ -30,12 +30,13 @@ class _ReportOpponentState extends State<_ReportOpponent> {
   late ComOpponent person = widget.people.first;
   late String game = person.games.first['id'] as String;
   String proof = '';
+  String? reason;
   bool busy = false;
 
   Future<void> _submit() async {
     setState(() => busy = true);
     try {
-      final channel = await widget.api.comReport(widget.group, person.player.id, game, proof);
+      final channel = await widget.api.comReport(widget.group, person.player.id, game, proof, reason!);
       Sounds.instance.matchmaking(ComCue.reportSent);
       if (mounted) Navigator.pop(context, channel ?? '');
     } catch (error) {
@@ -55,7 +56,7 @@ class _ReportOpponentState extends State<_ReportOpponent> {
     final s = context.l10n;
     return AlertDialog(
       scrollable: true,
-      title: Text(widget.choose ? s.comReportOpponent : '${s.comReportOpponent} · ${person.player.username}'),
+      title: Text(widget.choose ? s.comReportSomeone : '${s.comReportSomeone} · ${person.player.username}'),
       content: SizedBox(
         width: 420,
         child: Column(
@@ -95,6 +96,14 @@ class _ReportOpponentState extends State<_ReportOpponent> {
               onChanged: busy ? null : (value) => setState(() => game = value!),
             ),
             const SizedBox(height: 12),
+            DropdownButtonFormField<String>(
+              initialValue: reason,
+              isExpanded: true,
+              decoration: InputDecoration(labelText: s.comReportWhy),
+              items: [for (final r in _offences) DropdownMenuItem(value: r, child: Text(_reason(s, r)))],
+              onChanged: busy ? null : (value) => setState(() => reason = value),
+            ),
+            const SizedBox(height: 12),
             Text(s.comProof),
             TextField(
               enabled: !busy,
@@ -108,7 +117,7 @@ class _ReportOpponentState extends State<_ReportOpponent> {
       ),
       actions: [
         TextButton(onPressed: busy ? null : () => Navigator.pop(context), child: Text(s.cancel)),
-        FilledButton(onPressed: busy || proof.isEmpty ? null : _submit, child: Text(s.send)),
+        FilledButton(onPressed: busy || proof.isEmpty || reason == null ? null : _submit, child: Text(s.send)),
       ],
     );
   }
@@ -181,7 +190,7 @@ class _ComTicketsState extends State<_ComTickets> {
     try {
       final people = await widget.state.api.comOpponents(widget.group);
       if (!mounted) return;
-      if (people.isEmpty) return showMessage(context, context.l10n.comNoOpponents);
+      if (people.isEmpty) return showMessage(context, context.l10n.comNobodyToReport);
       final sent = await showDialog<String>(
         context: context,
         builder: (_) => _ReportOpponent(widget.state.api, widget.group, people, choose: true),
@@ -207,6 +216,7 @@ class _ComTicketsState extends State<_ComTickets> {
     final s = context.l10n;
     final user = widget.state.group?.memberById(row['target'] as String);
     final channel = _channelOf(row['chatId'] as String?);
+    final reason = row['reason'] as String?; // null from an app that didn't ask yet
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(12),
@@ -217,6 +227,11 @@ class _ComTicketsState extends State<_ComTickets> {
             if (widget.staff) Text(s.comTicketBy(row['reporter'] as String)),
             if (row['closed'] == true) Text(s.comReportClosed, style: const TextStyle(color: mutedText)),
             Text(_encounter(context, row['game'] as Map<String, dynamic>)),
+            if (reason != null)
+              Text(
+                _reason(s, reason),
+                style: const TextStyle(color: danger, fontWeight: FontWeight.w600),
+              ),
             const Divider(),
             SelectableText(row['proof'] as String),
             Wrap(
@@ -224,7 +239,7 @@ class _ComTicketsState extends State<_ComTickets> {
                 if (channel != null) TextButton(onPressed: () => _openChat(channel), child: Text(s.comOpenReport)),
                 if (widget.staff && user != null)
                   TextButton(
-                    onPressed: () => context.findAncestorStateOfType<_ComFrameState>()?._review(user),
+                    onPressed: () => context.findAncestorStateOfType<_ComFrameState>()?._review(user, reason),
                     child: Text(s.comReviewPlayer),
                   ),
                 if (widget.staff)

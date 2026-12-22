@@ -997,12 +997,13 @@ class _ComViewState extends State<ComView> {
     final canStart =
         !current.paused &&
         current.readyCheck &&
-        timeout == null &&
         !busy &&
         _leader(current) &&
         selected.size >= current.party.length;
     final identify = current.autoHost && current.gameName == null;
     final waitingForNames = current.autoHost && current.needsNames && !identify;
+    // The party member whose timeout it is, when it isn't yours.
+    final blocked = current.party.where((p) => p.id == current.timeoutPlayer).firstOrNull?.username;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -1069,23 +1070,6 @@ class _ComViewState extends State<ComView> {
             padding: const EdgeInsets.only(top: 12),
             child: Text(strings.comWaitingServer, style: _hint, textAlign: TextAlign.center),
           ),
-        if (timeout != null)
-          Padding(
-            padding: const EdgeInsets.only(top: 14),
-            child: Wrap(
-              alignment: WrapAlignment.center,
-              spacing: 10,
-              children: [
-                Text(
-                  current.timeoutReason == null
-                      ? strings.comTimeout
-                      : '${strings.comRestrict} · ${_reason(strings, current.timeoutReason!)}',
-                  style: const TextStyle(color: danger),
-                ),
-                _Countdown(timeout!),
-              ],
-            ),
-          ),
         if (identify)
           Padding(
             padding: const EdgeInsets.only(top: 12),
@@ -1107,6 +1091,20 @@ class _ComViewState extends State<ComView> {
             width: wide ? 520 : 350,
             child: joining
                 ? _SearchingButton(strings.comSearching(selected.mode), wide: wide, tall: tall)
+                : timeout != null && !identify
+                ? _TimeoutButton(
+                    blocked == null
+                        ? strings.comCantSearch
+                        : strings.comPlayerCantSearch(state.group?.nameOf(blocked) ?? shownName(blocked)),
+                    timeout!,
+                    reason: blocked != null
+                        ? null
+                        : current.timeoutReason == null
+                        ? strings.comStaffNoShow
+                        : _reason(strings, current.timeoutReason!),
+                    wide: wide,
+                    tall: tall,
+                  )
                 : FilledButton.icon(
                     style: FilledButton.styleFrom(
                       minimumSize: Size(0, _findHeight(wide, tall)),
@@ -1540,8 +1538,11 @@ class _ComViewState extends State<ComView> {
 }
 
 class _Countdown extends StatefulWidget {
-  const _Countdown(this.deadline);
+  const _Countdown(this.deadline, {this.text});
   final DateTime deadline;
+
+  /// The words around the time. Without them, only the time.
+  final String Function(String time)? text;
   @override
   State<_Countdown> createState() => _CountdownState();
 }
@@ -1564,8 +1565,15 @@ class _CountdownState extends State<_Countdown> {
   @override
   Widget build(BuildContext context) {
     final s = math.max(0, (widget.deadline.difference(DateTime.now()).inMilliseconds / 1000).ceil());
+    String two(int n) => n.toString().padLeft(2, '0');
+    final time = s >= 86400
+        ? _span(context.l10n, s ~/ 3600 * 60)
+        : s >= 3600
+        ? '${s ~/ 3600}:${two(s ~/ 60 % 60)}:${two(s % 60)}'
+        : '${s ~/ 60}:${two(s % 60)}';
     return Text(
-      '${s ~/ 60}:${(s % 60).toString().padLeft(2, '0')}',
+      widget.text?.call(time) ?? time,
+      textAlign: TextAlign.center,
       style: const TextStyle(fontFeatures: [FontFeature.tabularFigures()], fontWeight: FontWeight.w600),
     );
   }

@@ -2668,7 +2668,7 @@ test('only the owner can pause COM, clearing queues and pending games while acti
   assert.equal((await com(g, join)).queued, 1);
 });
 
-test('COM reports verify opponents, keep evidence private and require staff review', async t => {
+test('COM reports verify who was in the match, keep evidence private and require staff review', async t => {
   const {people,owner,api,path,play,apply,start} = await moderation(t);
   const [,a,b,c,d] = people;
   const game = await play([a,b,c,d]);
@@ -2676,19 +2676,22 @@ test('COM reports verify opponents, keep evidence private and require staff revi
   const target = [b,c,d].find(p=>team(p)!==team(a));
   const mate = [b,c,d].find(p=>team(p)===team(a));
   const reports = path+'/com/reports', tickets = path+'/com/tickets';
-  const body = {target:target.user.id,game:game.id,proof:'clip at 00:45'};
+  const body = {target:target.user.id,game:game.id,proof:'clip at 00:45',reason:'griefing'};
   assert.equal((await api(a,path+'/com/profiles/'+body.target)).encounters[0].id,game.id);
-  await api(a,reports,{...body,target:mate.user.id},403);
+  for (const reason of ['junk','correction','constructor',5]) await api(a,reports,{...body,reason},400);
   await api(a,reports,{...body,proof:' '},400);
   await api(owner,reports,body,403);
   assert.ok((await api(a,path+'/com/opponents')).opponents.some(p=>p.id===body.target && p.games[0].id===game.id));
-  assert.ok(!(await api(a,path+'/com/opponents')).opponents.some(p=>p.id===mate.user.id));
+  // A team killer's own team can report them too, but nobody can report themselves.
+  assert.equal((await api(a,path+'/com/profiles/'+mate.user.id)).encounters[0].id,game.id);
+  assert.deepEqual((await api(a,path+'/com/opponents')).opponents.map(p=>p.id).sort(),[b,c,d].map(p=>p.user.id).sort());
   const { chatId } = await api(a,reports,body);
   await api(a,reports,body,409);
   assert.ok(!(await api(a,path+'/com/opponents')).opponents.some(p=>p.id===body.target));
   await api(a,tickets,{close:1},403);
   const [ticket] = (await api(owner,tickets,{})).tickets;
   assert.equal(ticket.proof,body.proof);
+  assert.equal(ticket.reason,'griefing');
   assert.equal(ticket.target,body.target);
   await api(target,tickets,{close:ticket.id},403);
   await apply(owner,mate,{action:'grant'});
@@ -2713,7 +2716,7 @@ test('COM reports verify opponents, keep evidence private and require staff revi
     await api(who,messages,{text:'No'},404);
     assert.deepEqual((await api(who,tickets,{})).tickets,[]);
   }
-  assert.match((await api(owner,messages)).messages[0].text,/clip at 00:45/);
+  assert.match((await api(owner,messages)).messages[0].text,/^Report: \S+ · Griefing\n[^]*clip at 00:45/);
   await api(owner,messages,{text:'Do you have a longer clip?'});
   await api(a,messages,{text:'Yes'});
   assert.equal((await api(mate,messages)).messages.length,3);
@@ -2736,6 +2739,85 @@ test('COM reports verify opponents, keep evidence private and require staff revi
   const [mine] = (await api(a,tickets,{})).tickets;
   assert.equal(mine.closed,true);
   assert.equal(mine.chatId,undefined);
+});
+
+test('a COM teammate can be reported, during the match too, and an app that doesn’t ask why still can', async t => {
+  const {people,owner,com,api,path,play} = await moderation(t);
+  const [,a,b,c,d] = people;
+  const report = (from,on,game,more,code) =>
+    api(from,path+'/com/reports',{target:on.user.id,game:game.id,proof:'clip',...more},code);
+  const played = await play([a,b,c,d]);
+  const mateOf = (game,p) => [a,b,c,d].find(x => x!==p &&
+    game.players.find(y=>y.id===x.user.id).team===game.players.find(y=>y.id===p.user.id).team);
+  await report(a,mateOf(played,a),played,{reason:'teamkill'});
+  for (const p of [a,b,c,d]) await com(p,{action:'join',size:2});
+  const open = await acceptAndVote(com,[a,b,c,d]);
+  assert.equal((await api(b,path+'/com/opponents')).opponents.length,3);
+  await report(b,mateOf(open,b),open);
+  assert.deepEqual((await api(owner,path+'/com/tickets',{})).tickets.map(x=>x.reason),[null,'teamkill']);
+  const log = (await api(owner,path+'/com/staff/log?topic=player')).events.filter(e=>e.kind==='report');
+  assert.deepEqual(log.map(e=>e.reason),[undefined,'teamkill']);
+});
+
+test('COM preset timeouts go up for each offence by itself, and lifting one takes it back', async t => {
+  const {owner,mod,other,com,review,apply,api,path,db} = await moderation(t);
+  await apply(owner,mod,{action:'staff'});
+  const give = (reason,more) => apply(mod,other,{action:'timeout',reason,...more});
+  const lift = () => apply(mod,other,{action:'lift',reason:'correction'});
+  const counts = async () => Object.fromEntries((await review(mod,other,{action:'inspect'})).offences
+    .filter(o=>o.count).map(o=>[o.reason,o.count]));
+  // As if everything so far happened a month ago.
+  const later = () => db.exec('UPDATE com_actions SET at=at-2592000000; DELETE FROM com_timeouts');
+  const { offences } = await review(mod,other,{action:'inspect'});
+  assert.deepEqual(offences.map(o=>o.reason),['teamkill','griefing','afk','toxicity','cheating','abuse']);
+  for (const { steps } of offences) {
+    assert.deepEqual(steps,[...new Set(steps)].sort((a,b)=>a-b));
+    assert.ok(steps[0]>=1 && steps.at(-1)<=43200);
+  }
+  // Every other reason needs a time.
+  for (const reason of ['other','correction']) await review(mod,other,{action:'timeout',reason},400);
+
+  const [first,second] = offences[0].steps;
+  assert.deepEqual([(await give('teamkill')).minutes,(await com(other)).cooldown,(await com(other)).timeoutReason],
+    [first,first*60,'teamkill']);
+  later();
+  const preview = await review(mod,other,{action:'timeout',reason:'teamkill'});
+  assert.deepEqual([preview.minutes,preview.offence],[second,2]);
+  await give('teamkill');
+  assert.equal((await com(other)).cooldown,second*60);
+  // Another offence starts at its own first step. The longer timeout stays, with its reason.
+  assert.equal((await give('afk')).minutes,offences[2].steps[0]);
+  assert.deepEqual([(await com(other)).cooldown,(await com(other)).timeoutReason],[second*60,'teamkill']);
+  assert.deepEqual(await counts(),{teamkill:2,afk:1});
+  const [afk,teamkill] = (await api(owner,path+'/com/staff/log?topic=staff')).events;
+  assert.deepEqual([afk.offence,teamkill.offence,teamkill.minutes],[1,2,second]);
+
+  // Lifting takes back what was running, not the one from a month ago.
+  await lift();
+  assert.equal((await com(other)).cooldown,0);
+  assert.deepEqual(await counts(),{teamkill:1});
+  // A time of your own counts as well. Past the last step, the last one repeats.
+  await give('teamkill',{minutes:1});
+  assert.equal((await com(other)).cooldown,60);
+  for (let i=2;i<8;i++) { later(); await give('teamkill'); }
+  assert.deepEqual([await counts(),(await com(other)).cooldown],[{teamkill:8},offences[0].steps.at(-1)*60]);
+  // A confirmation from before someone else's timeout no longer counts.
+  const old = await review(mod,other,{action:'timeout',reason:'abuse'});
+  await apply(owner,other,{action:'timeout',reason:'abuse'});
+  await review(mod,other,{action:'timeout',reason:'abuse',confirm:old.version},409);
+});
+
+test('COM says whose timeout keeps a party from searching, and what for only to themselves', async t => {
+  const {owner,other,com,apply,db} = await moderation(t);
+  const why = async u => { const s = await com(u); return [s.cooldown,s.timeoutReason,s.timeoutPlayer]; };
+  await com(owner,{action:'invite',other:other.user.id});
+  await com(other,{action:'accept',other:owner.user.id});
+  await apply(owner,other,{action:'timeout',reason:'afk'});
+  assert.deepEqual(await why(other),[900,'afk',undefined]);
+  assert.deepEqual(await why(owner),[900,undefined,other.user.id]);
+  // A missed game that lasts longer is what keeps them out: no reason of its own.
+  db.prepare('INSERT INTO com_penalties VALUES (?,?,1,?)').run(other.user.id,Date.now(),Date.now()+7200_000);
+  assert.deepEqual((await why(other)).slice(1),[undefined,undefined]);
 });
 
 test('COM gives reports from before channels their own one, and drops it with the reported account', async t => {

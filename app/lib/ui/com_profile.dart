@@ -131,7 +131,7 @@ class _ComProfileState extends State<_ComProfile> {
                       Expanded(child: Text(s.profile, style: _ComViewState._heading)),
                       if (peer != null && peer.encounters.isNotEmpty)
                         IconButton(
-                          tooltip: s.comReportOpponent,
+                          tooltip: s.comReportSomeone,
                           icon: const Icon(Icons.flag_outlined),
                           onPressed: () async {
                             final sent = await showDialog<String>(

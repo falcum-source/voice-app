@@ -156,6 +156,49 @@ class _SearchingButton extends StatelessWidget {
   );
 }
 
+/// In place of Find a match while a timeout keeps you, or someone in your party, from searching.
+class _TimeoutButton extends StatelessWidget {
+  const _TimeoutButton(this.label, this.deadline, {this.reason, required this.wide, required this.tall});
+  final String label;
+  final String? reason;
+  final DateTime deadline;
+  final bool wide, tall;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = context.l10n;
+    return FilledButton(
+      style: FilledButton.styleFrom(
+        minimumSize: Size(0, _findHeight(wide, tall)),
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+        // A compact one would take the padding away around the two lines.
+        visualDensity: VisualDensity.standard,
+        shape: wide ? _findShape : null,
+        disabledBackgroundColor: danger.withValues(alpha: .16),
+        disabledForegroundColor: Colors.white,
+      ),
+      onPressed: null,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              const Icon(Icons.timer_off_outlined, color: danger, size: 22),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(label, style: _findText(wide, tall), textAlign: TextAlign.center),
+              ),
+            ],
+          ),
+          const SizedBox(height: 2),
+          _Countdown(deadline, text: (time) => [?reason, s.comTimeLeft(time)].join(' · ')),
+        ],
+      ),
+    );
+  }
+}
+
 /// The colors that flow while searching: the seasonal theme's own, else the
 /// accent and its neighbouring hues. Starts and ends on the same color.
 @visibleForTesting

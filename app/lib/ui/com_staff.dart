@@ -154,7 +154,7 @@ class _ComStaffState extends State<_ComStaff> {
                       spacing: 8,
                       runSpacing: 6,
                       children: [
-                        for (final r in ['cheating', 'toxicity', 'griefing', 'abuse', 'correction', 'other'])
+                        for (final r in _reasons)
                           ChoiceChip(
                             label: Text(_reason(s, r)),
                             selected: reason == r,
@@ -717,10 +717,11 @@ class _ComStaffState extends State<_ComStaff> {
       ?e['map'],
       if (scores.isNotEmpty) scores.join(' – '),
       if (kind == 'elo' && e['rating'] != null) s.comEloValue('${e['rating']}'),
-      if (e['minutes'] != null) s.comForMinutes('${e['minutes']}'),
+      if (e['minutes'] != null) _span(s, e['minutes'] as int),
       if (e['until'] != null) s.comUntil(_date(e['until'] as int)),
       if (kind == 'result' && e['left'] != null) s.comResultLeft,
       if (e['reason'] != null) _reason(s, e['reason'] as String),
+      if (e['offence'] != null) s.comOffence(e['offence'] as int),
       if (e['previous'] != null) s.comLogPrevious('${e['previous']}'),
       if (e['actor'] != null) s.comLogBy(_name(e['actor'])),
     ];

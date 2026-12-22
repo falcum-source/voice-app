@@ -355,6 +355,7 @@ class ComState {
       isAdmin = json['isAdmin'] == true,
       isStaff = json['isStaff'] == true,
       timeoutReason = json['timeoutReason'] as String?,
+      timeoutPlayer = json['timeoutPlayer'] as String?,
       queues = ComRank.list(json['queues']),
       queued = json['queued'] as int?,
       secondsLeft = json['secondsLeft'] as int?,
@@ -393,7 +394,9 @@ class ComState {
 
   /// Whether they get the management page: staff see only what staff can do there.
   bool get canManage => isAdmin || isStaff;
-  final String? timeoutReason;
+
+  /// What your own timeout is for (null: a game you missed), and the party member whose timeout it is instead.
+  final String? timeoutReason, timeoutPlayer;
   final ComResult? result;
   final ComRoomNotice? roomNotice;
   final Map<String, String> appearanceVersions;
@@ -500,7 +503,7 @@ class ComFriend {
   bool get online => status != 'offline';
 }
 
-/// Someone you can report: an opponent, with the matches you played against them.
+/// Someone you can report, with the matches you were both in.
 class ComOpponent {
   ComOpponent(this.player, this.games);
   ComOpponent.fromJson(Map<String, dynamic> json)
