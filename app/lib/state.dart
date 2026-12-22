@@ -1586,8 +1586,13 @@ class AppState extends ChangeNotifier {
     try {
       await api.setStatus(status);
     } catch (_) {
-      user = before;
-      notifyListeners();
+      // Only the status goes back, not a name changed meanwhile, and not over a status chosen (or an account signed in
+      // to) since.
+      final now = user;
+      if (now?.id == before.id && now!.status == status) {
+        user = now.withStatus(before.status ?? 'online');
+        notifyListeners();
+      }
       rethrow;
     }
   }

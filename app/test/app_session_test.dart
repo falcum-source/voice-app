@@ -167,6 +167,10 @@ class _Api extends Api {
   @override
   Future<List<User>> restricted() async => restrictsFailure == null ? [User('odd', 'odd#0001')] : throw restrictsFailure!;
 
+  final statuses = <Completer<void>>[];
+  @override
+  Future<void> setStatus(String status) => (statuses..add(Completer())).last.future;
+
   @override
   Future<VoicePass> voicePass(String roomId) async => throw ApiException(409, 'Room full.');
 
@@ -708,6 +712,35 @@ void main() {
     await state.signOut();
     await tester.pump(const Duration(minutes: 1));
     expect(state.blocked, isEmpty);
+  });
+
+  testWidgets('a status that could not be saved only puts itself back', (tester) async {
+    final (state, api) = await _open(tester);
+    state.user = User('me', 'me#0001', status: 'online');
+    var saving = state.setStatus('dnd');
+    expect(state.user!.status, 'dnd');
+    state.user = User('me', 'renamed#0001', status: state.user!.status);
+    api.statuses.last.completeError(ApiException.unreachable());
+    await expectLater(saving, throwsA(isA<ApiException>()));
+    expect(state.user!.status, 'online');
+    expect(state.user!.username, 'renamed#0001');
+
+    saving = state.setStatus('dnd');
+    final later = state.setStatus('idle');
+    api.statuses.last.complete();
+    await later;
+    api.statuses[1].completeError(ApiException.unreachable());
+    await expectLater(saving, throwsA(isA<ApiException>()));
+    expect(state.user!.status, 'idle');
+
+    saving = state.setStatus('dnd');
+    await state.signOut();
+    api.token = 'second';
+    state.user = User('other', 'other#0001');
+    api.statuses.last.completeError(ApiException(0, 'Your sign-in has changed. Please try again.'));
+    await expectLater(saving, throwsA(isA<ApiException>()));
+    expect(state.user!.id, 'other');
+    await state.signOut();
   });
 
   testWidgets('retry interrupts the delay and an expired session stops all retries', (tester) async {
