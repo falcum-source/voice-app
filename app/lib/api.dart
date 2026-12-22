@@ -3672,6 +3672,11 @@ class Api {
         if (before != null) 'before': '$before',
       }).toString());
 
+  /// The result of a finished game, for COM admins. Only its `matchId`: the game as it stands. With a result: what that
+  /// changes for everyone in it, and with that answer's `version` as `confirm`, it's saved.
+  Future<Map<String, dynamic>> comResult(String groupId, Map<String, dynamic> body) =>
+      _send('POST', '/api/groups/$groupId/com/staff/result', body);
+
   Future<ComMemberStats> comProfile(String groupId, String id) async =>
       ComMemberStats.fromJson(await _send('GET', '/api/groups/$groupId/com/profiles/$id'));
 

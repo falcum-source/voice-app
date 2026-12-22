@@ -1,0 +1,108 @@
+// Setting or correcting the result of a game that's over: one that ended without a result (a team left, the room
+// failed) or with a wrong one. COM admins do it from the staff log, which keeps every finished game's teams and Elo.
+import { createHash } from 'node:crypto';
+import { performanceElo } from './com-host.mjs';
+
+/** The Elo a win is worth, going by how much higher the winners' average is. */
+export const winValue = difference => Math.max(1, Math.round(32 / (1 + 10 ** (difference / 400))));
+
+const most = { kills: 999, deaths: 999, assists: 999, damage: 999_999 };
+const statsOf = p => Object.fromEntries(Object.keys(most).map(key => [key, p?.[key] ?? null]));
+
+export function createComResults({ db, fail, ranks, gameId, person, log, settled }) {
+  const ended = db.prepare("SELECT at FROM com_log WHERE match_id=? AND kind='ended' ORDER BY id LIMIT 1");
+  const latest = db.prepare("SELECT id,size,details FROM com_log WHERE match_id=? AND kind IN ('ended','result') ORDER BY id DESC LIMIT 1");
+  const history = db.prepare('SELECT user_id,ended,summary FROM com_history WHERE match_id=?');
+  const store = db.prepare(`INSERT INTO com_history VALUES (?,?,?,?)
+    ON CONFLICT(user_id,match_id) DO UPDATE SET summary=excluded.summary`);
+  const rate = db.prepare(`INSERT INTO com_ratings VALUES (?1,?2,?3,max(0,?4),max(0,?5)) ON CONFLICT(user_id,size) DO UPDATE SET
+    rating=excluded.rating, wins=max(0,wins+?4), losses=max(0,losses+?5)`);
+  const invalid = () => fail(400, 'Choose a valid COM action.');
+
+  // The game as it stands: its latest correction, else how it ended.
+  function find(matchId) {
+    const row = typeof matchId === 'string' ? latest.get(matchId) : null;
+    if (!row) fail(409, 'That game’s result can’t be changed.');
+    return { ...JSON.parse(row.details), size: row.size, version: row.id };
+  }
+  // The score as [Coalition, The Breach]. The host's own order is only known with `firstTeam`.
+  const sides = ({ scores, firstTeam }) => scores?.length !== 2 ? [] : firstTeam === 'B' ? scores.toReversed() : scores;
+
+  function read(matchId) {
+    const game = find(matchId);
+    return { id: matchId, size: game.size, map: game.map, mode: game.mode, winner: game.winner ?? null,
+      left: Boolean(game.left), scores: sides(game),
+      players: game.players.map(p => ({ id: null, username: null, ...person(p.id), team: p.team, ...statsOf(p) })) };
+  }
+  const playedIn = (matchId, id) => find(matchId).players.some(p => p.id === id);
+
+  function count(value, max) {
+    if (value == null) return null;
+    if (!Number.isInteger(value) || value < 0 || value > max) invalid();
+    return value;
+  }
+
+  // Without [confirm]: what it would change. Everyone's Elo moves by the difference with what the game gave them
+  // before, so a second correction never counts twice, and games played since keep what they gave.
+  function correct(group, actor, { matchId, winner, left, scores, players, note, confirm }) {
+    const game = find(matchId);
+    if (!['A', 'B'].includes(winner) || typeof left !== 'boolean' || !Array.isArray(scores) || ![0, 2].includes(scores.length)
+      || !Array.isArray(players) || players.length > 2 * game.size || (note != null && (typeof note !== 'string' || note.length > 200))) invalid();
+    const score = scores.map(n => count(n, 99) ?? invalid());
+    const typed = new Map(players.map(p => {
+      if (typeof p?.id !== 'string' || !game.players.some(x => x.id === p.id)) invalid();
+      return [p.id, Object.fromEntries(Object.entries(most).map(([key, max]) => [key, count(p[key], max)]))];
+    }));
+    const given = new Map(history.all(matchId).map(r => [r.user_id, { ...JSON.parse(r.summary), ended: r.ended }]));
+    // Their Elo going into the game decides what it's worth, not what they have by now.
+    const people = game.players.map(p => ({ ...person(p.id), team: p.team, had: given.get(p.id),
+      start: p.rating - p.delta, delta: p.delta, ...(typed.get(p.id) ?? statsOf(p)) }));
+    const team = side => people.filter(p => p.team === side);
+    const sum = side => side.reduce((n, p) => n + p.start, 0);
+    const won = team(winner), lost = people.filter(p => p.team !== winner);
+    const value = winValue((sum(won) * lost.length - sum(lost) * won.length) / (won.length * lost.length) || 0);
+    // As in a game that ends by itself: how well someone played counts, except when a team walked out.
+    const order = people.toSorted((a, b) => (gameId(a.id) ?? 0) - (gameId(b.id) ?? 0));
+    const performance = left ? null : performanceElo(new Map(order.map((p, i) => [i, p])), value);
+
+    const changes = [];
+    for (const p of people) {
+      // Whoever never showed up keeps that penalty.
+      if (p.had?.outcome === 'missed') continue;
+      const win = p.team === winner;
+      const elo = (win ? value : left ? -2 * value : -value) + (performance?.get(order.indexOf(p)) ?? 0);
+      p.delta = Math.max(0, p.start + elo) - p.start;
+      if (!p.id) continue; // A deleted account.
+      const rated = ['win', 'loss'].includes(p.had?.outcome);
+      const before = ranks(p.id).find(r => r.size === game.size).rating;
+      const without = Math.max(0, before - (rated ? p.had.delta : 0));
+      const after = Math.max(0, without + elo);
+      p.delta = after - without;
+      changes.push({ id: p.id, username: p.username, team: p.team, before, after,
+        wins: Number(win) - Number(p.had?.outcome === 'win'), losses: Number(!win) - Number(p.had?.outcome === 'loss') });
+    }
+    const version = createHash('sha256').update(JSON.stringify([group.id, actor, matchId, game.version, winner, left, score,
+      people.map(p => [p.id, statsOf(p)]), note, changes])).digest('hex');
+    if (confirm == null) return { version, changes };
+    if (confirm !== version) fail(409, 'Review the updated COM action.');
+
+    // One moment for everyone in it: a recap finds the other players by it.
+    const at = given.values().next().value?.ended ?? ended.get(matchId).at;
+    const same = JSON.stringify(score) === JSON.stringify(sides(game));
+    const about = { map: game.map, mode: game.mode, scores: score, rounds: (same ? game.rounds : null) ?? undefined,
+      firstTeam: score.length ? 'A' : undefined };
+    for (const p of people) p.rating = Math.max(0, p.start + p.delta);
+    for (const c of changes) {
+      const p = people.find(p => p.id === c.id);
+      rate.run(p.id, game.size, c.after, c.wins, c.losses);
+      store.run(p.id, matchId, at, JSON.stringify({ size: game.size, ...about, outcome: p.team === winner ? 'win' : 'loss',
+        rating: p.rating, delta: p.delta, team: p.team, ...(left && { left: true }), ...statsOf(p) }));
+      settled(p.id, matchId);
+    }
+    log('result', { match: matchId, size: game.size, actor, note: note?.trim() || undefined, ...about, winner,
+      ...(left && { left: winner === 'A' ? 'B' : 'A' }),
+      players: people.map(p => ({ id: p.id ?? null, team: p.team, rating: p.rating, delta: p.delta, ...statsOf(p) })) });
+    return { applied: true };
+  }
+  return { read, playedIn, correct };
+}

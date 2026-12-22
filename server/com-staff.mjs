@@ -3,8 +3,8 @@
 // Match chat stays private to its players until a staff member openly joins: the chat says so and it's logged.
 const keepFor = 90 * 86400_000;
 const topics = {
-  game: ['found', 'opened', 'started', 'ended', 'cancelled'],
-  staff: ['watch', 'unwatch', 'close', 'pause', 'resume', 'timeout', 'lift', 'elo', 'ban', 'revert', 'grant', 'staff', 'revoke', 'reportClosed'],
+  game: ['found', 'opened', 'started', 'ended', 'cancelled', 'result'],
+  staff: ['watch', 'unwatch', 'close', 'result', 'pause', 'resume', 'timeout', 'lift', 'elo', 'ban', 'revert', 'grant', 'staff', 'revoke', 'reportClosed'],
   player: ['report', 'account', 'missed'],
 };
 const list = kinds => kinds.map(kind => `'${kind}'`).join(',');
@@ -97,6 +97,7 @@ export function createComStaff({ db, now }) {
   const prune = db.prepare('DELETE FROM com_log WHERE at<=?');
   return {
     write, action, read, day,
+    person: id => known.get(id ?? null),
     watch: (match, id) => watch.run(match, id).changes > 0,
     unwatch: (match, id) => unwatch.run(match, id).changes > 0,
     watching: (match, id) => Boolean(watching.get(match, id)),
