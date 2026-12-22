@@ -16,6 +16,7 @@ export function createComAdmin({ db, now, q, fail, ranks, protectedMember, inter
       action TEXT NOT NULL, reason TEXT, details TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS com_history_game ON com_history(match_id);
+    CREATE INDEX IF NOT EXISTS com_actions_target ON com_actions(target);
   `);
   const role = db.prepare('SELECT 1 FROM com_admins WHERE group_id=? AND user_id=?');
   const timeout = db.prepare('SELECT * FROM com_timeouts WHERE user_id=? AND until>?');
@@ -25,9 +26,11 @@ export function createComAdmin({ db, now, q, fail, ranks, protectedMember, inter
     AND json_extract(summary,'$.outcome') IN ('win','loss') AND json_type(summary,'$.delta')='integer'`;
   const page = db.prepare(`SELECT match_id AS id,ended,summary ${rated} ORDER BY ended DESC,rowid DESC LIMIT 21 OFFSET ?`);
   // The profile is paged. A ban reversal must include every stored rated game.
-  const entries = db.prepare(`SELECT h.match_id,h.user_id,h.summary,u.username FROM com_history h
-    JOIN users u ON u.id=h.user_id WHERE h.match_id IN (SELECT match_id ${rated} AND (? IS NULL OR match_id=?))
+  const entries = filter => db.prepare(`SELECT h.match_id,h.user_id,h.summary,u.username FROM com_history h
+    JOIN users u ON u.id=h.user_id WHERE h.match_id IN (SELECT match_id ${rated} ${filter})
     ORDER BY h.match_id,h.user_id`);
+  const allGames = entries(''), oneGame = entries('AND match_id=?');
+  const revision = db.prepare('SELECT max(rowid) n FROM com_actions WHERE target=?');
   const latest = db.prepare(`SELECT match_id FROM com_history WHERE user_id=? AND match_id!='legacy'
     AND json_extract(summary,'$.outcome') NOT IN ('adjusted','refund') ORDER BY ended DESC,rowid DESC LIMIT 1`);
   const mark = db.prepare("UPDATE com_history SET summary=json_set(summary,'$.outcome','reverted') WHERE match_id=? AND user_id=?");
@@ -83,11 +86,11 @@ export function createComAdmin({ db, now, q, fail, ranks, protectedMember, inter
       case 'ban':
         if (typeof reverse !== 'boolean') invalid();
         params.reverse = reverse;
-        if (reverse) rows = entries.all(target,null,null);
+        if (reverse) rows = allGames.all(target);
         break;
       case 'revert':
         if (typeof matchId !== 'string' || !matchId) invalid();
-        rows = entries.all(target,matchId,matchId);
+        rows = oneGame.all(target,matchId);
         if (!rows.length) stale();
         break;
       default: invalid();
@@ -120,13 +123,15 @@ export function createComAdmin({ db, now, q, fail, ranks, protectedMember, inter
     const details = { ...params, games:[...games], changes };
     // Rebuild the preview under the same transaction as the write. A new game,
     // a different reason or another admin's edit invalidates the confirmation.
-    const rev = db.prepare('SELECT max(rowid) n FROM com_actions WHERE target=?').get(target).n;
+    const rev = revision.get(target).n;
     const version = createHash('sha256').update(JSON.stringify([group.id,actor,target,action,reason,rev,details])).digest('hex');
     if (confirm == null) return { version, games:games.size, changes };
     if (confirm !== version) stale();
     const at = now(), id = randomUUID();
+    const lastGame = new Map();
     for (const r of rows) {
-      if (latest.get(r.user_id)?.match_id === r.match_id) clear.run(r.user_id);
+      if (!lastGame.has(r.user_id)) lastGame.set(r.user_id, latest.get(r.user_id)?.match_id);
+      if (lastGame.get(r.user_id) === r.match_id) clear.run(r.user_id);
       mark.run(r.match_id, r.user_id);
     }
     for (const p of changes) {

@@ -2,7 +2,9 @@
 // A server with the same name or an imported channel never acquires COM access.
 import { existsSync, readFileSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
-import { matchTeams, searchLimit, spread } from './com-queue.mjs';
+import { setImmediate as yieldToLoop } from 'node:timers/promises';
+import { matchTeams, nextWidening, searchLimit, spread } from './com-queue.mjs';
+import { createComPoll } from './com-poll.mjs';
 import { createHosts, performanceElo, readResult } from './com-host.mjs';
 import { createComAdmin } from './com-admin.mjs';
 import { createReady } from './com-ready.mjs';
@@ -14,6 +16,7 @@ const minimumBuild = 2255;
 const sizes = [5, 2, 1];
 const queueLease = 60_000;
 const gameLifetime = 90 * 60_000;
+const lobbyLifetime = 10 * 60_000;
 const initialRating = 1000;
 const tiers = ['Recruit', 'Scout', 'Striker', 'Vanguard', 'Ace', 'Elite', 'Legend'];
 
@@ -27,7 +30,7 @@ function rank(row) {
 }
 
 export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, text, q, chat, dashboard, inviteCode,
-  groupChanged, closeRoom, maxRooms, mutedUntil, protectedMember, onComBan, profileShape, hidesFrom }) {
+  groupChanged, closeRoom, maxRooms, mutedUntil, canBan, protectedMember, onComBan, profileShape, hidesFrom }) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS com_setup (
       singleton INTEGER PRIMARY KEY CHECK(singleton = 1), group_id TEXT NOT NULL, channel_id TEXT NOT NULL
@@ -44,6 +47,7 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       FOREIGN KEY (group_id, user_id) REFERENCES members(group_id, user_id) ON DELETE CASCADE
     );
     CREATE INDEX IF NOT EXISTS com_roster ON com_players(match_id, size);
+    CREATE INDEX IF NOT EXISTS com_waiting_party ON com_players(leader) WHERE match_id IS NULL;
     CREATE TABLE IF NOT EXISTS com_ratings (
       user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, size INTEGER NOT NULL,
       rating INTEGER NOT NULL, wins INTEGER NOT NULL, losses INTEGER NOT NULL,
@@ -158,7 +162,10 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       match_id TEXT NOT NULL, ended INTEGER, summary TEXT NOT NULL,
       PRIMARY KEY (user_id, match_id)
     );
-    CREATE INDEX IF NOT EXISTS com_history_recent ON com_history(user_id, ended DESC);
+    -- SQLite appends rowid ASC. This one index serves Missions forward
+    -- and History backward, including ties, without a temporary sort.
+    CREATE INDEX IF NOT EXISTS com_history_order ON com_history(user_id, ended);
+    DROP INDEX IF EXISTS com_history_recent;
     CREATE TABLE IF NOT EXISTS com_room_notices (
       user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
       match_id TEXT NOT NULL, size INTEGER NOT NULL, ended INTEGER, seen INTEGER NOT NULL DEFAULT 0
@@ -173,7 +180,8 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
   `);
   const missions = createMissions({ db, q, fail, now, profileShape });
   const penalty = db.prepare('SELECT * FROM com_penalties WHERE user_id=?');
-  const cooldown = id => Math.max(0, Math.ceil((Math.max(penalty.get(id)?.until ?? 0, admin.active(id)?.until ?? 0) - now()) / 1000));
+  const cooldown = (id, restriction = admin.active(id)) =>
+    Math.max(0, Math.ceil((Math.max(penalty.get(id)?.until ?? 0, restriction?.until ?? 0) - now()) / 1000));
   function suspend(id, ended) {
     const previous = penalty.get(id);
     const minutes = [5, 15, 30, 60, 120];
@@ -182,7 +190,6 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       .run(id, ended, index + 1, ended + minutes[index] * 60_000);
   }
   const history = db.prepare('SELECT ended, summary FROM com_history WHERE user_id=? ORDER BY ended DESC, rowid DESC LIMIT 50');
-  const saveHistory = db.prepare('INSERT INTO com_history VALUES (?,?,?,?)');
   // Keep the most recent room failure across requeues. A late read from one
   // device must never acknowledge a different room or another player's notice.
   const notice = db.prepare('SELECT match_id AS id, size, ended, seen FROM com_room_notices WHERE user_id=? AND seen<2');
@@ -205,9 +212,10 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     WHERE p.match_id=? ORDER BY p.team, p.captain DESC, p.rowid`);
   const assigned = db.prepare(`SELECT 1 FROM com_players p JOIN com_matches m ON m.id=p.match_id
     WHERE p.user_id=? AND m.size>1 AND (CASE p.team WHEN 'A' THEN m.room_a ELSE m.room_b END)=? AND m.created>?`);
-  const expired = db.prepare(`SELECT * FROM com_matches m WHERE created<=? OR
+  const staleMatch = `created<=? OR
     (created<=? AND EXISTS (SELECT 1 FROM com_hosts h WHERE h.match_id=m.id AND started IS NULL AND m.lobby IS NULL)) OR
-    (SELECT COUNT(*) FROM com_players WHERE match_id=m.id) != size*2`);
+    (SELECT COUNT(*) FROM com_players WHERE match_id=m.id) != size*2`;
+  const expired = db.prepare(`SELECT * FROM com_matches m WHERE ${staleMatch}`);
   const dropStale = db.prepare(`DELETE FROM com_players WHERE match_id IS NULL AND leader IN (
     SELECT leader FROM com_players WHERE match_id IS NULL GROUP BY leader
     HAVING min(seen)<=? OR min(started)<=? OR count(*)!=max(party_size))`);
@@ -240,11 +248,45 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
   }
   const live = db.prepare(`SELECT count(*) n FROM com_matches m WHERE group_id=?
     AND NOT EXISTS (SELECT 1 FROM com_ready WHERE match_id=m.id AND chosen IS NULL)`);
-  const board = db.prepare(`WITH ranked AS (
-    SELECT r.*, u.username, row_number() OVER (ORDER BY r.rating DESC, r.wins DESC, u.username) place
-    FROM com_ratings r JOIN members m ON m.user_id=r.user_id JOIN users u ON u.id=m.user_id
-    WHERE m.group_id=? AND r.size=? AND r.wins+r.losses>0
-  ) SELECT * FROM ranked WHERE place<=100 OR user_id=? ORDER BY place`);
+  const poll = createComPoll({ db, queueLease, searchLimit, gameLifetime, lobbyLifetime });
+  // History has a row per participant. Legacy results lack a shared match ID.
+  const ratedGame = `ended IS NOT NULL AND json_extract(summary,'$.outcome') IN ('win','loss')`;
+  db.exec(`CREATE INDEX IF NOT EXISTS com_dashboard_games ON com_history(match_id, ended) WHERE ${ratedGame}`);
+  const played = db.prepare(`SELECT count(*) total, count(*) FILTER (WHERE ended>=?) period
+    FROM (SELECT max(ended) ended FROM com_history WHERE ${ratedGame} GROUP BY match_id)`);
+  const ongoing = db.prepare(`SELECT count(*) n FROM com_matches m WHERE group_id=? AND NOT (${staleMatch})
+    AND NOT EXISTS (SELECT 1 FROM com_ready WHERE match_id=m.id AND chosen IS NULL)`);
+  const queued = db.prepare(`SELECT coalesce(sum(players),0) n FROM (
+    SELECT count(*) players FROM com_players WHERE group_id=? AND match_id IS NULL GROUP BY leader
+    HAVING min(seen)>? AND min(started)>? AND count(*)=max(party_size))`);
+  const distribution = db.prepare(`SELECT r.size, (r.rating/100)*100 low, count(*) players
+    FROM com_ratings r JOIN members m ON m.user_id=r.user_id
+    WHERE m.group_id=? AND r.wins+r.losses>0 GROUP BY r.size, low ORDER BY low`);
+  function dashboardStats(from) {
+    const group = config.group_id;
+    const at = now();
+    const bands = poll.aggregate('bands', () => distribution.all(group));
+    return { ...poll.aggregate('games', () => played.get(from), from),
+      ongoing: ongoing.get(group, at - gameLifetime, at - lobbyLifetime).n,
+      queued: queued.get(group, at - queueLease, at - searchLimit).n,
+      modes: sizes.map(size => ({ size, bands: bands.filter(b => b.size === size) })) };
+  }
+  // Walk the top of the requested mode in rank order. Only ties need
+  // usernames. A profile needs one place, not three entire leaderboards.
+  db.exec(`CREATE INDEX IF NOT EXISTS com_standings ON com_ratings(size,rating DESC,wins DESC,user_id)
+    WHERE wins+losses>0`);
+  const rankedMembers = `FROM com_ratings r JOIN members m ON m.user_id=r.user_id AND m.group_id=?`;
+  const eligible = 'WHERE r.size=? AND r.wins+r.losses>0';
+  const board = db.prepare(`SELECT r.*,u.username ${rankedMembers} JOIN users u ON u.id=r.user_id
+    ${eligible} ORDER BY r.rating DESC,r.wins DESC,u.username LIMIT 100`);
+  const ahead = db.prepare(`SELECT count(*) n FROM com_ratings r ${eligible}
+    AND (r.rating,r.wins)>(?,?) AND r.user_id NOT IN (SELECT user_id FROM com_former)`);
+  const tied = db.prepare(`SELECT count(*) n ${rankedMembers} JOIN users u ON u.id=r.user_id
+    ${eligible} AND r.rating=? AND r.wins=? AND u.username<(SELECT username FROM users WHERE id=?)`);
+  function place(group, id, { size, rating, wins }) {
+    poll.prepareRanks(group);
+    return 1 + ahead.get(size, rating, wins).n + tied.get(group, size, rating, wins, id).n;
+  }
   const rankChannel = db.prepare("SELECT id FROM channels WHERE group_id=? AND kind='com-ranks'");
 
   function ranks(id) {
@@ -267,9 +309,15 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     if (game.size === 1) for (const id of [game.room_a, game.room_b]) q.deleteRoom.run(id);
   }
   function form(groupId, size) {
+    const at = now();
+    if (poll.searched(size, at)) return false;
     if (size > 1 && q.roomCount.get(groupId).n + 2 > maxRooms) return false;
-    const teams = matchTeams(waiting.all(size), size, now());
-    if (!teams) return false;
+    const rows = waiting.all(size);
+    const teams = matchTeams(rows, size, at);
+    if (!teams) {
+      poll.noMatch(size, nextWidening(rows, at));
+      return false;
+    }
     const id = randomUUID(), a = 'com-' + randomUUID(), b = 'com-' + randomUUID();
     db.prepare(`INSERT INTO com_matches (id,group_id,size,created,room_a,room_b) VALUES (?,?,?,?,?,?)`)
       .run(id, groupId, size, now(), a, b);
@@ -345,7 +393,7 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       const outcome = failed ? 'failed' : missing?.has(p.game_id) ? 'missed' : !delta ? 'void' : p.team === winner ? 'win' : 'loss';
       const summary = { size: game.size, map, outcome, rating, delta: change,
         scores: result?.scores ?? [], ...(result?.rounds && { rounds: result.rounds }), ...result?.stats.get(p.game_id) };
-      if (!failed && (delta || game.lobby)) saveHistory.run(p.id, game.id, ended, JSON.stringify(summary));
+      if (!failed && (delta || game.lobby)) missions.record(p.id, game.id, ended, summary);
       if (delta || hosted || game.lobby) {
         hosts.record(p.id, { ...summary, matchId: game.id, ended, mode, team: p.team,
           ...(adjustments && { performance: rating - Math.max(0, p.rating + (p.team === winner ? delta : -delta)) }),
@@ -387,15 +435,18 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
   clock.unref();
 
   function clean() {
-    if (!config) return;
-    dropStale.run(now() - queueLease, now() - searchLimit);
+    const at = now();
+    if (!config || !poll.due(at)) return;
+    dropStale.run(at - queueLease, at - searchLimit);
     parties.clean();
     advanceReady();
-    const stale = expired.all(now() - gameLifetime, now() - 10 * 60_000);
-    if (!stale.length) return;
-    const closed = [];
-    transaction(() => { for (const game of stale) finish(game, closed); });
-    notify(closed);
+    const stale = expired.all(at - gameLifetime, at - lobbyLifetime);
+    if (stale.length) {
+      const closed = [];
+      transaction(() => { for (const game of stale) finish(game, closed); });
+      notify(closed);
+    }
+    poll.swept(at);
   }
   const expiry = setInterval(() => {
     if (db.isOpen === false) return clearInterval(expiry);
@@ -417,22 +468,30 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     }));
   }
 
-  function state(id) {
+  function state(id, group) {
     const me = player.get(id);
     const roomNotice = notice.get(id);
-    const isAdmin = admin.admin(q.group.get(config.group_id), id);
-    const numbers = counts.all();
+    const isAdmin = admin.admin(group, id);
+    const { numbers, liveMatches } = poll.aggregate('counts', () => ({
+      numbers: counts.all(), liveMatches: live.get(config.group_id).n,
+    }));
     const queues = ranks(id).map(r => ({ ...r, waiting: numbers.find(n => n.size === r.size)?.n ?? 0 }));
     // 2255 already disables search when readyCheck is false. Later builds
     // can also explain why, without treating a pause as a player timeout.
     const paused = Boolean(setup.get().paused);
-    const common = { queues, roomNotice, isAdmin, paused, readyCheck: !paused };
+    const common = { queues, roomNotice, isAdmin, canReview: reviewer(group, id), paused, readyCheck: !paused };
     if (!me?.match_id) {
       const elapsed = me && now() - me.started;
       const status = parties.status(id);
-      const party = status.party.map(p => ({ ...p, gameName: hosts.account(p.id)?.name ?? null, ranks: p.id === id ? queues : ranks(p.id) }));
-      return { ...common, timeoutReason: admin.active(id)?.reason, cooldown: Math.max(cooldown(id), ...party.map(p => cooldown(p.id))),
-        ...hosts.status(id), ...status, party, appearanceVersions: appearanceVersions(id, status), liveMatches: live.get(config.group_id).n, queued: me?.size ?? null,
+      const account = hosts.status(id), restriction = admin.active(id) ?? null;
+      let timeout = cooldown(id, restriction);
+      const party = status.party.map(p => {
+        if (p.id === id) return { ...p, gameName: account.gameName, ranks: queues };
+        timeout = Math.max(timeout, cooldown(p.id));
+        return { ...p, gameName: hosts.account(p.id)?.name ?? null, ranks: ranks(p.id) };
+      });
+      return { ...common, timeoutReason: restriction?.reason, cooldown: timeout,
+        ...account, ...status, party, appearanceVersions: appearanceVersions(id, status), liveMatches, queued: me?.size ?? null,
         ...(me && { secondsLeft: Math.ceil((searchLimit - elapsed) / 1000), range: spread(elapsed) }) };
     }
     const game = match.get(me.match_id);
@@ -442,7 +501,7 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     const host = hosts.host(game.id);
     const attendance = hosts.attendance(game.id);
     return { ...common, match: { ...selection,
-      closeVote: host && hosts.roomFilled(game.id) ? null : closeVote(game,id),
+      closeVote: host && attendance.full ? null : closeVote(game,id),
       chatId: game.id, joinSeconds: attendance.seconds,
       autoHost: Boolean(host), started: Boolean(host?.started), scores: JSON.parse(host?.scores ?? '[]'),
       id: game.id, size: game.size, team: me.team, captain: Boolean(me.captain),
@@ -453,6 +512,33 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     } };
   }
 
+  // Private structured channel. Evidence never enters chat, search or notifications.
+  db.exec(`CREATE TABLE IF NOT EXISTS com_reports (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+    reporter TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    target TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    game TEXT NOT NULL, context TEXT NOT NULL, proof TEXT NOT NULL, created INTEGER NOT NULL,
+    closed_by TEXT, UNIQUE(group_id,reporter,target,game)
+  );
+  CREATE INDEX IF NOT EXISTS com_reports_open ON com_reports(group_id,closed_by,id);`);
+  const reviewer = (group,id) => admin.admin(group,id) || canBan(group,id);
+  const opponents = db.prepare(`SELECT a.match_id id,a.ended at,json_extract(a.summary,'$.size') size,
+    json_extract(a.summary,'$.map') map FROM com_history a JOIN com_history b ON b.match_id=a.match_id
+    WHERE a.user_id=? AND b.user_id=? AND a.match_id!='legacy'
+    AND json_extract(a.summary,'$.outcome') IN ('win','loss')
+    AND json_extract(b.summary,'$.outcome') IN ('win','loss')
+    AND json_extract(a.summary,'$.outcome') != json_extract(b.summary,'$.outcome')
+    ORDER BY a.ended DESC LIMIT 20`);
+  function encounters(actor,target) {
+    const games = opponents.all(actor,target);
+    const a = player.get(actor), b = player.get(target);
+    if (a?.match_id && a.match_id === b?.match_id && a.team !== b.team) {
+      const game = match.get(a.match_id);
+      games.unshift({ id:game.id, at:game.created, size:game.size, map:ready.status(game).map });
+    }
+    return games;
+  }
+
   function routes(app, { auth, route, limiter, memberGroup }) {
     function check(req, send = false) {
       const group = memberGroup(req);
@@ -460,6 +546,35 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       chat.channelFor(req, config.channel_id, { send });
       return group;
     }
+    app.post('/api/groups/:groupId/com/reports', auth, limiter(12, 60e3, req => req.user.id), route(req => {
+      const group = check(req), actor = req.user.id;
+      const { target, game, proof } = req.body ?? {};
+      if (typeof target !== 'string' || target === actor || typeof proof !== 'string' ||
+          !proof.trim() || proof.length > 2000 || typeof game !== 'string') fail(400, 'Invalid report.');
+      const encounter = encounters(actor,target).find(g => g.id === game);
+      if (!encounter) fail(403, 'Choose an opposing player from your match.');
+      const result = db.prepare(`INSERT INTO com_reports(group_id,reporter,target,game,context,proof,created)
+        VALUES (?,?,?,?,?,?,?) ON CONFLICT(group_id,reporter,target,game) DO NOTHING`)
+        .run(group.id,actor,target,game,JSON.stringify(encounter),proof.trim(),now());
+      if (!result.changes) fail(409, 'Already reported.');
+      return { ok:true };
+    }));
+    app.post('/api/groups/:groupId/com/tickets', auth, route(req => {
+      const group = check(req), actor = req.user.id;
+      if (!reviewer(group,actor)) fail(403, 'Staff only.');
+      const { close, before } = req.body ?? {};
+      if (close != null) {
+        if (!Number.isSafeInteger(close)) fail(400, 'Invalid ticket.');
+        db.prepare('UPDATE com_reports SET closed_by=? WHERE group_id=? AND id=? AND closed_by IS NULL AND target!=?')
+          .run(actor,group.id,close,actor);
+      }
+      if (before != null && !Number.isSafeInteger(before)) fail(400, 'Invalid page.');
+      const rows = db.prepare(`SELECT r.id,r.target,t.username,u.username reporter,r.context,r.proof,r.created
+        FROM com_reports r JOIN users t ON t.id=r.target JOIN users u ON u.id=r.reporter
+        WHERE r.group_id=? AND r.closed_by IS NULL AND r.target!=? AND r.id<? ORDER BY r.id DESC LIMIT 50`)
+        .all(group.id,actor,before ?? Number.MAX_SAFE_INTEGER);
+      return { tickets:rows.map(({context,...row}) => ({...row,game:JSON.parse(context)})) };
+    }));
     app.post('/api/groups/:groupId/com/admin', auth, limiter(45, 60e3, req => req.user.id), route(async req => {
       const group = check(req);
       const closed = [], body = req.body ?? {};
@@ -469,14 +584,21 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       if (response.applied && body.action === 'ban') await onComBan(group, body.target, req, body.reason);
       return response;
     }));
-    app.get('/api/groups/:groupId/com/missions', auth, limiter(45, 60e3, req => req.user.id), route(req => {
-      check(req);
-      return missions(req.user.id);
-    }));
-    app.post('/api/groups/:groupId/com/missions', auth, limiter(30, 60e3, req => req.user.id), route(req => {
-      check(req);
-      return transaction(() => missions(req.user.id, req.body ?? {}));
-    }));
+    async function missionResponse(req, body) {
+      // Only a long initial history or a reversal needs multiple batches.
+      // Yield between transactions, recheck access, then verify the final
+      // progress and any claim together without an intervening await.
+      for (;;) {
+        check(req);
+        const result = transaction(() => missions.read(req.user.id, body));
+        if (result) return result;
+        await yieldToLoop();
+      }
+    }
+    app.get('/api/groups/:groupId/com/missions', auth, limiter(45, 60e3, req => req.user.id),
+      route(req => missionResponse(req)));
+    app.post('/api/groups/:groupId/com/missions', auth, limiter(30, 60e3, req => req.user.id),
+      route(req => missionResponse(req, req.body ?? {})));
     app.get('/api/groups/:groupId/com/profiles/:userId', auth, limiter(60, 60e3, req => req.user.id), route(req => {
       const group = check(req);
       const id = req.params.userId, viewer = req.user.id;
@@ -498,8 +620,10 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
         }
       }
       const queues = ranks(id).map(r => ({ ...r, place: ranked && r.wins+r.losses > 0
-        ? board.all(group.id, r.size, id).find(p => p.user_id === id)?.place : null }));
-      return { queues, gameName: hosts.account(id)?.name ?? null, history:recent };
+        ? place(group.id, id, r) : null }));
+      const games = viewer === id ? [] : encounters(viewer,id);
+      return { queues, gameName: hosts.account(id)?.name ?? null, history:recent,
+        ...(games.length && { encounters:games }) };
     }));
     app.get('/api/groups/:groupId/com/history', auth, route(req => {
       const group = check(req);
@@ -515,13 +639,21 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       chat.channelFor(req, channel.id);
       const size = Number(req.params.size);
       if (!sizes.includes(size)) fail(400, 'Choose 5v5, 2v2 or 1v1.');
-      return { leaders: board.all(group.id, size, req.user.id).map(r =>
-        ({ id: r.user_id, username: r.username, place: r.place, size, ...rank(r) })) };
+      const leaders = req.query.self === '1' ? [] : board.all(group.id, size).map((r, i) =>
+        ({ id: r.user_id, username: r.username, place: i + 1, size, ...rank(r) }));
+      const id = req.user.id;
+      if (!leaders.some(p => p.id === id)) {
+        const me = ratings.all(id).find(r => r.size === size);
+        if (me && me.wins + me.losses > 0) {
+          leaders.push({ id, username: req.user.username, place: place(group.id, id, me), size, ...rank(me) });
+        }
+      }
+      return { leaders };
     }));
     app.get('/api/groups/:groupId/com', auth, route(req => {
-      check(req);
+      const group = check(req);
       clean();
-      return state(req.user.id);
+      return state(req.user.id, group);
     }));
     app.post('/api/groups/:groupId/com/player', auth, limiter(6, 60e3, req => req.user.id), route(async req => {
       const id = req.user.id;
@@ -532,7 +664,7 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       };
       allowed();
       await hosts.identify(id, req.body?.name, allowed);
-      return state(id);
+      return state(id, check(req));
     }));
     app.post('/api/groups/:groupId/com', auth, limiter(60, 60e3, req => req.user.id), route(req => {
       const { size, matchId, vote } = req.body ?? {};
@@ -555,7 +687,7 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
           }
         });
         groupChanged(group.id);
-        return state(id);
+        return state(id, group);
       }
       clean();
       const closed = [];
@@ -651,10 +783,10 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       if (formed) groupChanged(group.id);
       if (formed || closed.length || action === 'closeMap' || action === 'cancel') void hosts.tick();
       notify(closed);
-      return state(id);
+      return state(id, group);
     }));
   }
-  return { provision, profile, routes, groupId: () => config?.group_id ?? null,
+  return { provision, profile, routes, dashboardStats, groupId: () => config?.group_id ?? null,
     limited: (groupId, build) => groupId === config?.group_id && (build ?? 0) < minimumBuild,
     ready: () => Boolean(config && q.member.get(config.group_id, q.group.get(config.group_id)?.owner_id ?? '')),
     canJoin: (room, id) => room.kind === 'com-chat-match'
