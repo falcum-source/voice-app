@@ -146,3 +146,13 @@ test('COM hosts on online German servers only, including after the server cache 
   await assert.rejects(cops.hosting.createRoom({}), /No German server online/);
   assert.deepEqual(rooms, [4, 4, 4, 4]);
 });
+
+test('COM makes a player an owner of a hosted room', async () => {
+  const sent = [];
+  const cops = createCops({ apiKey: 'cops_' + 'c'.repeat(48), fetchImpl: async (url, opts) => {
+    sent.push([url.split('/v2/')[1], JSON.parse(opts.body)]);
+    return Response.json({ autohost: { id: 8 } }, { status: 202 });
+  } });
+  await cops.hosting.addOwner(8, 1234567);
+  assert.deepEqual(sent, [['autohost/control', { id: 8, command: 'room_owner_add', user_id: 1234567 }]]);
+});

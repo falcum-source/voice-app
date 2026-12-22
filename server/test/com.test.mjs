@@ -1089,6 +1089,7 @@ test('2v2 releases both teams and penalises only the absent player, even after a
       },
       poll: async () => [host],
       close: async () => {},
+      addOwner: async () => {},
     },
   };
   const { owner, com, api, fill, start, path } = await fixture(t, true, cops);
@@ -1120,6 +1121,91 @@ test('2v2 releases both teams and penalises only the absent player, even after a
     assert.equal(status.queues[1].rating, i === 3 ? 900 : 1000);
     assert.equal((await api(p, path)).group.rooms.length, 0);
   }
+});
+
+for (const size of [1, 2, 5]) test(`COM ${size}v${size} ${size > 1 ? 'makes one player per team an owner of the room, so they can restart it' : 'has no room owners'}`, async t => {
+  const host = { id: 31, status: 'pending', players: [], room: { code: null, has_password: true } };
+  const asked = [];
+  let refuse = true;
+  const cops = {
+    routes() {},
+    lookUp: async name => ({ name, id: Number(name) }),
+    hosting: {
+      createRoom: async () => host,
+      poll: async () => [host],
+      close: async () => {},
+      addOwner: async (id, player) => {
+        asked.push([id, player]);
+        if (refuse) throw Object.assign(new Error('Not open yet'), { status: 404 });
+      },
+    },
+  };
+  t.mock.method(console, 'warn', () => {});
+  const { api, com, fill, path } = await fixture(t, true, cops);
+  const people = await fill(size * 2);
+  for (const [i, p] of people.entries()) {
+    await api(p, path + '/com/player', { name: String(i + 1) });
+    await com(p, { action: 'join', size });
+  }
+  await acceptAndVote(com, people);
+  const tick = async () => {
+    t.mock.timers.tick(5000);
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  await tick();
+  assert.deepEqual(asked, []); // The room isn't open yet.
+  Object.assign(host, { status: 'open', room: { code: 'OWN', has_password: true },
+    players: people.map((_, i) => ({ user_id: i + 1 })) });
+  await tick();
+  const { match } = await com(people[0]);
+  const captains = match.players.filter(p => p.captain);
+  assert.deepEqual(captains.map(p => p.team), ['A', 'B']);
+  const expected = size === 1 ? []
+    : captains.map(p => [31, people.findIndex(u => u.user.id === p.id) + 1]).sort((a, b) => a[1] - b[1]);
+  const sorted = () => asked.splice(0).sort((a, b) => a[1] - b[1]);
+  assert.deepEqual(sorted(), expected);
+  refuse = false;
+  await tick();
+  assert.deepEqual(sorted(), expected); // Refused the first time, so asked once more.
+  await tick();
+  assert.deepEqual(asked, []);
+  // A restart by an owner starts the score over and keeps the match going.
+  Object.assign(host, { match_started_at: 1, round: 4, scores: [3, 1] });
+  await tick();
+  assert.deepEqual((await com(people[0])).match.scores, [3, 1]);
+  Object.assign(host, { match_started_at: 2, round: 0, scores: [0, 0] });
+  await tick();
+  const after = (await com(people[0])).match;
+  assert.equal(after.id, match.id);
+  assert.deepEqual(after.scores, [0, 0]);
+  assert.deepEqual(asked, []);
+});
+
+test('COM stops asking for a room owner Critical Ops keeps refusing, and the match goes on', async t => {
+  const host = { id: 32, status: 'open', players: [1, 2, 3, 4].map(user_id => ({ user_id })), room: { code: 'OWN', has_password: true } };
+  let asked = 0;
+  const cops = {
+    routes() {},
+    lookUp: async name => ({ name, id: Number(name) }),
+    hosting: {
+      createRoom: async () => host, poll: async () => [host], close: async () => {},
+      addOwner: async () => { asked++; throw Object.assign(new Error('No'), { status: 400 }); },
+    },
+  };
+  t.mock.method(console, 'warn', () => {});
+  const { api, com, fill, path } = await fixture(t, true, cops);
+  const people = await fill(4);
+  for (const [i, p] of people.entries()) {
+    await api(p, path + '/com/player', { name: String(i + 1) });
+    await com(p, { action: 'join', size: 2 });
+  }
+  await acceptAndVote(com, people);
+  for (let i = 0; i < 20; i++) {
+    t.mock.timers.tick(5000);
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  assert.equal(asked, 20); // Ten times for each of the two.
+  assert.equal((await com(people[0])).match.lobby, 'OWN');
 });
 
 for (const size of [1,2,5]) test(`COM ${size}v${size} needs independent team majorities to close a map`, async t => {
