@@ -2445,7 +2445,8 @@ class VoiceController extends ChangeNotifier {
   void _checkStreams(Room room, {bool again = false}) {
     _liveCheck?.cancel();
     _liveCheck = Timer(Duration(milliseconds: again ? 2000 : 400), () {
-      if (_room != room || _live == null) return;
+      // Reconnecting can take everyone away for a moment: checked again once it's back.
+      if (_room != room || _live == null || reconnecting) return;
       final now = _liveNow(room);
       final started = now.difference(_live!).isNotEmpty;
       final here = {room.localParticipant?.identity, for (final p in room.remoteParticipants.values) p.identity};
@@ -4575,6 +4576,7 @@ class VoiceController extends ChangeNotifier {
           restore: () {
             // A full reconnect may have no ParticipantConnectedEvent.
             _forgetStoppedScreens();
+            _checkStreams(room);
             _syncScreenSound();
             _applyListening();
             _checkWatchedPlays();
@@ -4635,7 +4637,8 @@ class VoiceController extends ChangeNotifier {
           _lastLoud.remove(e.participant.identity);
           _checkScreenCodec();
           _checkStreams(room);
-          if (_room == room && !_blocked.contains(e.participant.identity)) Sounds.instance.otherLeft();
+          // A full reconnect lets go of everyone first; they didn't leave.
+          if (_room == room && !reconnecting && !_blocked.contains(e.participant.identity)) Sounds.instance.otherLeft();
           if (_room == room) _checkAlone();
           notifyListeners();
           unawaited(_applyScreenLimit());
