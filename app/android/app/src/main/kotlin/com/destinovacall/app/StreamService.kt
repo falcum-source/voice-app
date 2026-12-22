@@ -457,7 +457,9 @@ class StreamService : Service(), ConnectChecker {
 
         /** Android's answer to "Start recording or casting?" (MainActivity.onActivityResult). */
         fun consent(context: Context, resultCode: Int, data: Intent?) {
-            if (resultCode != Activity.RESULT_OK || data == null) {
+            // No settings: Android closed the app while it asked, so nothing waits for the answer any more. (The service
+            // started without them would stop before it's in the foreground, which Android answers with a crash.)
+            if (resultCode != Activity.RESULT_OK || data == null || pending == null) {
                 pending = null
                 reply("declined")
                 return
