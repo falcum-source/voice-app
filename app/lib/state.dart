@@ -23,6 +23,7 @@ import 'settings_sync.dart';
 import 'avatars.dart';
 import 'banners.dart';
 import 'chat.dart';
+import 'com_watch.dart';
 import 'desktop.dart';
 import 'beta_claims.dart';
 import 'card_access.dart';
@@ -195,6 +196,9 @@ class AppState extends ChangeNotifier {
 
   /// iPhone push notifications through Apple (see push.dart).
   late final Push push;
+
+  /// Your COM search while COM isn't open (com_watch.dart).
+  late final comWatch = ComWatch(api, alerts, push);
 
   /// The phone opens a notification's chat as a page. On launch the tap can arrive before either
   /// the home screen or the chat list. Keep the latest one until both are ready for this account.
@@ -1424,6 +1428,7 @@ class AppState extends ChangeNotifier {
     Features.keys.removeListener(_thankBetaTester);
     MemoryTrim.trimRequests.removeListener(_trimInactive);
     live.stop();
+    comWatch.dispose();
     serverUpdate.dispose();
     super.dispose();
   }
@@ -1584,6 +1589,7 @@ class AppState extends ChangeNotifier {
     await voice.leave();
     if (api.token != session) return;
     settingsSync.stop();
+    comWatch.stop();
     push.signedOut();
     profileCards.clear();
     ChatCache.clear();
@@ -2342,6 +2348,7 @@ class AppState extends ChangeNotifier {
       final friendsBefore = api.lastFriends;
       final (calls, next) = await api.incomingCalls('');
       if (!signedIn || api.token != session) return null;
+      unawaited(comWatch.refresh().catchError((Object _) {})); // a match may have been found
       if (friendsBefore != api.lastFriends) _syncListPoll();
       final changed = _callsMark.isNotEmpty && next != _callsMark;
       // Someone pinged you in a server: the mentions are fetched now (with their sound), not at the next check.

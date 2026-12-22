@@ -33,4 +33,6 @@ test('FCM uses one access token for concurrent requests, short call expiry and e
   assert.equal(auth, 1);
   assert.equal(messages[0].android.ttl, '25s');
   assert.equal(messages[1].android.priority, 'NORMAL');
+  await send('new', { kind: 'match' });
+  assert.equal(messages[2].android.ttl, '20s');
 });

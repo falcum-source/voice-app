@@ -22,6 +22,7 @@ import 'package:window_manager/window_manager.dart';
 import 'api.dart';
 import 'avatars.dart';
 import 'image_resources.dart';
+import 'l10n/language.dart' show currentStrings;
 import 'ui/custom_emoji.dart' show customEmojisAsNames;
 import 'ui/gif_picker.dart' show isLoneGifLink;
 import 'desktop.dart';
@@ -787,6 +788,23 @@ class Alerts extends ChangeNotifier {
       }
     }
   }
+
+  /// COM found you a match ([label]: its size and mode) while the app isn't in front. [target]: where to accept it. The
+  /// sound is COM's own (com_watch.dart).
+  void matchFound(String label, String target) => unawaited(
+    _tell(
+      ping: false,
+      sound: false,
+      notify: true,
+      title: currentStrings.comFound,
+      body: label,
+      target: target,
+      about: target,
+    ),
+  );
+
+  /// The match was answered or is over: its notification goes, and the iPhone's push about it.
+  void matchGone(String target) => _dismiss(target);
 
   /// Clear the badge and notification as soon as the conversation opens.
   void readDm(String id) {

@@ -14,14 +14,14 @@ import { performanceElo, readResult } from '../com-host.mjs';
 // Scope each app’s background sweeps to its test and advance host polling without real delays.
 beforeEach(t => t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: Date.now() }));
 
-async function fixture(t, testSite = true, cops, directory = ':memory:') {
+async function fixture(t, testSite = true, cops, directory = ':memory:', extra = {}) {
   const db = openDatabase(directory);
   const removed = [];
   const voice = { ...liveKit({ url: 'ws://localhost:7880', apiKey: 'devkey', apiSecret: 'secret' }),
     occupants: async names => new Map(names.map(n => [n, []])),
     removeAll: async id => { removed.push(id); }, removeParticipant: async () => {}, status: async () => 'ok' };
   const options = { db, cops, liveKit: voice, attemptsPerMinute: 1000, accountsFrom: testSite ? 'https://example.test' : null,
-    comOwnerEmailHash: createHash('sha256').update('host@example.test').digest('hex') };
+    comOwnerEmailHash: createHash('sha256').update('host@example.test').digest('hex'), ...extra };
   let server;
   async function start() {
     server?.close();
@@ -493,6 +493,50 @@ test('COM poll cleanup honours the last heartbeat and exact queue and invitation
   assert.equal((await com(a)).queues[0].waiting, 1);
   t.mock.timers.tick(1);
   assert.equal((await com(b, { action:'pulse' })).queued, null);
+});
+
+test('a phone that gets a push keeps its search in the background and hears of the match', async t => {
+  const sent = [];
+  const apns = { send: async (token, sandbox, payload, headers) => {
+    sent.push({ token, payload, headers });
+    return { status: 200, reason: null };
+  } };
+  const { com, fill, api, group, db } = await fixture(t, true, undefined, ':memory:', { apns });
+  const [phone, pc, old] = await fill(3);
+  const join = { action:'join', size:1 }, reach = { reach:true };
+  await api(phone, 'me/push', { token:'a'.repeat(64) });
+  await api(old, 'me/push', { token:'b'.repeat(64) });
+  await com(phone, { ...join, ...reach });
+  t.mock.timers.tick(10 * 60_000);
+  assert.equal((await com(pc)).queues[2].waiting, 1);
+  // Its app looks at once too, if it's still running.
+  const { mark } = await api(phone, 'calls');
+  const woken = api(phone, 'calls?mark=' + encodeURIComponent(mark));
+  const { offer } = await com(pc, join);
+  assert.notEqual((await woken).mark, mark);
+  const play = group.channels.find(c => c.kind === 'com').id;
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].token, 'a'.repeat(64));
+  assert.equal(sent[0].payload.aps.sound, 'com_found.wav');
+  assert.deepEqual(sent[0].payload.aps.alert, { title:'Match found', body:'1v1 Elimination. Accept within 20 seconds.' });
+  assert.equal(sent[0].payload.target, `group:${group.id}:${play}`);
+  assert.equal(sent[0].headers['apns-expiration'], String(Math.floor(Date.now() / 1000) + 20));
+  assert.equal(db.prepare('SELECT count(*) n FROM push_shown').get().n, 0);
+  await com(pc, { action:'declineMatch', matchId:offer.id });
+
+  // An app that doesn't say it gets the push, or one in Do not disturb, still has to check in every minute.
+  await com(old, join);
+  db.prepare("UPDATE users SET status='dnd' WHERE id=?").run(phone.user.id);
+  t.mock.timers.tick(1);
+  await com(phone, { action:'join', size:2, ...reach });
+  t.mock.timers.tick(60_000);
+  assert.deepEqual((await com(pc)).queues.map(q => q.waiting), [0, 0, 0]);
+  // And never longer than a search lasts.
+  db.prepare("UPDATE users SET status='online' WHERE id=?").run(phone.user.id);
+  await com(phone, { ...join, ...reach });
+  t.mock.timers.tick(30 * 60_000);
+  assert.equal((await com(phone)).queued, null);
+  assert.equal(sent.length, 1);
 });
 
 test('COM parties outlast members being away, a match and a restart, and only end once everyone is long gone', async t => {

@@ -79,8 +79,8 @@ export function apnsSender({ keyId, teamId, key, keyFile, topic = 'com.destinova
   };
 }
 
-// alert: the owners' own warnings about the server (size-alerts.mjs).
-const KINDS = ['dm', 'groupChat', 'mention', 'reply', 'alert'];
+// alert: the owners' own warnings about the server (size-alerts.mjs). match: COM found you a match (com.mjs).
+const KINDS = ['dm', 'groupChat', 'mention', 'reply', 'alert', 'match'];
 
 /// The tokens, the routes the app uses, and `tell` for a new message. `sender` null: push is off (tokens are still kept).
 export function createPush({ db, now, sessionCutoff, sender, fcm, fail }) {
@@ -190,11 +190,19 @@ export function createPush({ db, now, sessionCutoff, sender, fcm, fail }) {
     return choice?.notify === false ? null : { sound: choice?.sound !== false };
   }
 
+  /// Whether a push of [kind] reaches [userId] now: a phone signed in, and not in Do not disturb.
+  function reaches(userId, kind) {
+    const wants = d => pushChoice(d, kind) !== null;
+    return Boolean((sender && q.devices.all(userId, sessionCutoff()).some(wants)) ||
+      (fcm && android.all(userId, sessionCutoff()).some(wants)));
+  }
+
   /// Tells each of [recipients] ({ userId, kind, title, body, subtitle, target, groupId, sealed, from }) on their iPhones.
   /// `sealed`: an encrypted message for the iPhone to open itself ({ c: chat, v: key version, m: the scrambled words,
   /// k: the chat key locked for them }); iOS then runs the app's notification extension before showing it.
   /// `from`: who sent it ({ u: username, p: a signed link to their picture or null }); the extension then shows it as
   /// a message from them, with their picture and the app's logo in its corner.
+  /// `seconds` (a match): how long it's any use. It has its own sound, and isn't shown once that's over.
   function tell(recipients) {
     if (!sender && !fcm) return;
     for (const r of recipients) {
@@ -203,7 +211,7 @@ export function createPush({ db, now, sessionCutoff, sender, fcm, fail }) {
         for (const d of android.all(r.userId, sessionCutoff())) {
           const choice = pushChoice(d, r.kind, r.groupId);
           if (!choice) continue;
-          q.show.run(r.userId, r.target);
+          if (r.kind !== 'match') q.show.run(r.userId, r.target);
           deliver(d, { target: r.target, kind: r.kind, sound: String(choice.sound),
             ...(r.channelId && { channelId: r.channelId, messageId: r.messageId }), ...(r.call && { call: '1' }) });
         }
@@ -230,7 +238,8 @@ export function createPush({ db, now, sessionCutoff, sender, fcm, fail }) {
       const payload = {
         aps: {
           alert: { title: r.title, ...(r.subtitle && { subtitle: r.subtitle }), body: r.body },
-          ...(sound && { sound: 'default' }),
+          // In the app itself (ios/Runner/com_found.wav); an app without it plays the usual one.
+          ...(sound && { sound: r.kind === 'match' ? 'com_found.wav' : 'default' }),
           'thread-id': r.target,
           ...((r.sealed || r.from) && { 'mutable-content': 1 }),
         },
@@ -247,9 +256,10 @@ export function createPush({ db, now, sessionCutoff, sender, fcm, fail }) {
       }
       if (tooBig()) delete payload.e;
       if (tooBig()) delete payload.aps.alert.subtitle;
-      q.show.run(r.userId, r.target);
+      if (r.kind !== 'match') q.show.run(r.userId, r.target);
+      const headers = r.seconds ? { 'apns-expiration': String(Math.floor(now() / 1000) + r.seconds) } : {};
       for (const d of devices) {
-        sender.send(d.token, d.sandbox === 1, payload).then(answered(d, { event: 'sent', kind: r.kind }), () => {});
+        sender.send(d.token, d.sandbox === 1, payload, headers).then(answered(d, { event: 'sent', kind: r.kind }), () => {});
       }
     }
   }
@@ -324,5 +334,5 @@ export function createPush({ db, now, sessionCutoff, sender, fcm, fail }) {
     return { sent: devices.length, on: true };
   }
 
-  return { routes, tell, read, shown, report, test, on: Boolean(sender || fcm) };
+  return { routes, tell, reaches, read, shown, report, test, on: Boolean(sender || fcm) };
 }

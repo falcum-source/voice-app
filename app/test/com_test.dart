@@ -7,6 +7,7 @@ import 'package:destinova/com.dart';
 import 'package:destinova/l10n/language.dart';
 import 'package:destinova/main.dart';
 import 'package:destinova/state.dart';
+import 'package:destinova/ui/call_banner.dart';
 import 'package:destinova/ui/card_styles.dart';
 import 'package:destinova/ui/com_emblem.dart';
 import 'package:destinova/ui/com_recap_motion.dart';
@@ -2447,6 +2448,84 @@ void main() {
     expect(api.calls.length, count);
     await tester.pumpWidget(const SizedBox.shrink());
   }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+  // Away from COM: the search goes on without its page, and what it finds shows over whatever is open.
+  Future<(AppState, List<String>)> leave(WidgetTester tester, _Api api) async {
+    await _open(tester, api, const Size(1350, 900));
+    final state = tester.widget<ComView>(find.byType(ComView)).state;
+    final opened = <String>[];
+    state.showFromNotification = opened.add;
+    addTearDown(() => windowShown.value = true);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildTheme(),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLanguage.names.keys,
+        home: Scaffold(body: IncomingCallBanner(state)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    return (state, opened);
+  }
+
+  testWidgets('a search goes on in another server and its match can be accepted there', (tester) async {
+    final api = _Api()..queued = 1;
+    final (state, opened) = await leave(tester, api);
+    state.comWatch.follow('com', (await api.matchmaking('com')), target: 'group:com:play');
+    api.calls.clear();
+    await tester.pump(const Duration(seconds: 4));
+    expect(api.calls, [
+      {'action': 'pulse'},
+    ]);
+    expect(find.text('Match found'), findsNothing);
+    api
+      ..queued = null
+      ..offer = _offer;
+    // The server wakes the app when it finds one: no waiting for the next check.
+    await state.comWatch.refresh();
+    await tester.pumpAndSettle();
+    expect(find.text('Match found'), findsOneWidget);
+    expect(find.text('1v1  ·  Elimination'), findsOneWidget);
+    await tester.tap(find.bySemanticsLabel('Accept match'));
+    await tester.pumpAndSettle();
+    expect(api.calls, contains(equals({'action': 'acceptMatch', 'matchId': 'offer42'})));
+    expect(opened, ['group:com:play']);
+    expect(find.text('Match found'), findsNothing);
+    state.comWatch.stop();
+  });
+
+  testWidgets('declining a match away from COM ends the checks', (tester) async {
+    final api = _Api()..queued = 1;
+    final (_, opened) = await leave(tester, api);
+    api
+      ..queued = null
+      ..offer = _offer;
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+    await tester.tap(find.bySemanticsLabel('Decline'));
+    await tester.pumpAndSettle();
+    expect(api.calls, contains(equals({'action': 'declineMatch', 'matchId': 'offer42'})));
+    expect(find.text('Match found'), findsNothing);
+    expect(opened, isEmpty);
+    final count = api.calls.length;
+    await tester.pump(const Duration(seconds: 20));
+    expect(api.calls.length, count);
+  });
+
+  testWidgets('a search goes on out of sight, an idle COM does not', (tester) async {
+    final api = _Api()..queued = 1;
+    final (state, _) = await leave(tester, api);
+    windowShown.value = false;
+    var count = api.calls.length;
+    await tester.pump(const Duration(seconds: 8));
+    expect(api.calls.length, count + 2);
+    api.queued = null; // the search ran out
+    await tester.pump(const Duration(seconds: 4));
+    count = api.calls.length;
+    await tester.pump(const Duration(seconds: 30));
+    expect(api.calls.length, count);
+    expect(state.comWatch.offer, isNull);
+  });
 
   testWidgets('a match chat is only seen by someone who is there to see it', (tester) async {
     final api = _Api()
