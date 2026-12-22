@@ -526,12 +526,16 @@ class ComFriend {
       member = json['member'] == true,
       activity = ComActivity.values.asNameMap()[json['activity']],
       size = json['size'] as int?,
-      party = json['party'] as int?;
+      party = json['party'] as int?,
+      score = List<int>.from(json['score'] ?? const []);
   final User user;
   final String status;
   final bool member;
   final ComActivity? activity;
   final int? size, party;
+
+  /// In a match everyone has joined: the rounds their team won, then the other team's. Empty until then.
+  final List<int> score;
   bool get online => status != 'offline';
 }
 

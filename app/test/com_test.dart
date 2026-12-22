@@ -289,7 +289,7 @@ class _Api extends Api {
     {'id': 'ace', 'username': 'Ace#1477', 'status': 'idle', 'member': true},
     {'id': 'nova', 'username': 'Nova#7729', 'status': 'online', 'member': true, 'activity': 'party', 'party': 3},
     {'id': 'other', 'username': 'Echo#1234', 'status': 'online', 'member': true, 'activity': 'queue', 'size': 5},
-    {'id': 'orion', 'username': 'Orion#2222', 'status': 'dnd', 'member': true, 'activity': 'match', 'size': 2},
+    {'id': 'orion', 'username': 'Orion#2222', 'status': 'dnd', 'member': true, 'activity': 'match', 'size': 2, 'score': [8, 5]},
   ];
 
   @override
@@ -2781,7 +2781,7 @@ void main() {
       await tester.pumpAndSettle();
       final order = [
         'In COM  ·  3',
-        'In game  ·  2v2',
+        'In game  ·  2v2  ·  8 – 5',
         'In queue  ·  5v5',
         'In party  ·  3/5',
         'Online  ·  1',
@@ -2790,6 +2790,12 @@ void main() {
         'Zen',
       ].map((text) => tester.getTopLeft(find.text(text)).dy).toList();
       expect(order, [...order]..sort());
+      api.friendRows = [
+        {..._guest, 'status': 'online', 'member': true, 'activity': 'match', 'size': 5},
+      ];
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pump();
+      expect(find.text('In game  ·  5v5'), findsOneWidget); // no score until everyone has joined
       api.friendRows = [
         {..._guest, 'status': 'online', 'member': true},
       ];

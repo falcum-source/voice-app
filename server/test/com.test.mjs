@@ -1376,6 +1376,27 @@ async function startedGame(t) {
   return { ...game, one, two };
 }
 
+test('COM Friends shows the score of a game everyone joined, their own team first', async t => {
+  const { db, host, a, b, advance, api, path, one, two } = await startedGame(t);
+  const befriend = db.prepare('INSERT INTO friends(user_id,friend_id,created_at) VALUES (?,?,0)');
+  befriend.run(a.user.id, b.user.id);
+  befriend.run(b.user.id, a.user.id);
+  const friend = async u => (await api(u, path + '/com/friends')).friends[0];
+  assert.deepEqual([(await friend(b)).activity, (await friend(b)).score], ['match', [4, 2]]);
+  assert.deepEqual((await friend(a)).score, [2, 4]);
+  // The host can number the teams from one, in either order.
+  Object.assign(host, { scores: [5, 6], players: [{ ...one, team: 2 }, { ...two, team: 1 }] });
+  await advance(5);
+  assert.deepEqual([(await friend(b)).score, (await friend(a)).score], [[6, 5], [5, 6]]);
+  host.scores = [];
+  await advance(5);
+  assert.equal((await friend(b)).score, undefined);
+  // Before everyone has joined there's no game to follow.
+  host.scores = [5, 6];
+  db.exec('UPDATE com_attendance SET full=0');
+  assert.deepEqual([(await friend(b)).activity, (await friend(b)).score], ['match', undefined]);
+});
+
 test('COM scores a walkout after two minutes: double Elo and a timeout for whoever left, the win for whoever stayed', async t => {
   const { host, a, b, one, two, advance, com, join, closed, api, path, db, start } = await startedGame(t);
   const { match } = await com(a);

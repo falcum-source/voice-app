@@ -102,7 +102,10 @@ class _ComFriendsState extends State<_ComFriends> {
     final strings = context.l10n;
     final mode = '${f.size}v${f.size}';
     final (icon, label) = switch (f.activity) {
-      ComActivity.match => (Icons.sports_esports_outlined, strings.comFriendMatch(mode)),
+      ComActivity.match => (
+        Icons.sports_esports_outlined,
+        [strings.comFriendMatch(mode), if (f.score.length == 2) f.score.join(' – ')].join('  ·  '),
+      ),
       ComActivity.queue => (Icons.search_rounded, strings.comFriendQueue(mode)),
       ComActivity.party => (Icons.groups_outlined, strings.comFriendParty('${f.party}')),
       null => (null, null),

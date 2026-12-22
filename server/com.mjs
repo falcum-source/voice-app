@@ -872,7 +872,7 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
 
   // What your friends are doing in COM. Someone who looks offline to you (their own
   // choice, or because they blocked or restricted you) never shows a queue, party or match.
-  const doing = db.prepare(`SELECT p.size, p.match_id, (SELECT count(*) FROM com_party c WHERE c.leader=party.leader) party
+  const doing = db.prepare(`SELECT p.size, p.match_id, p.team, (SELECT count(*) FROM com_party c WHERE c.leader=party.leader) party
     FROM members m LEFT JOIN com_players p ON p.user_id=m.user_id LEFT JOIN com_party party ON party.user_id=m.user_id
     WHERE m.group_id=? AND m.user_id=?`);
   function friends(id) {
@@ -882,7 +882,10 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       const friend = { id: row.id, username, status, member: Boolean(com) };
       if (!com || status === 'offline') return friend;
       // Until everyone accepts and the map is chosen, a found match can still fall through.
-      if (com.match_id && !ready.pending(com.match_id)) return { ...friend, activity: 'match', size: com.size };
+      if (com.match_id && !ready.pending(com.match_id)) {
+        const score = hosts.score(com.match_id, com.team);
+        return { ...friend, activity: 'match', size: com.size, ...(score && { score }) };
+      }
       if (com.size) return { ...friend, activity: 'queue', size: com.size };
       return com.party ? { ...friend, activity: 'party', party: com.party } : friend;
     });
