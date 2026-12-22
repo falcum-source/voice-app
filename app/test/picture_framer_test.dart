@@ -35,17 +35,25 @@ Future<Future<Rect?> Function()> _open(WidgetTester tester, Size screen, (int, i
       ),
     ),
   );
+  var answered = false;
+  // The picture is really decoded, however long that takes here.
+  Future<void> until(bool Function() done) async {
+    for (var i = 0; i < 500 && !done(); i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump();
+    }
+    await tester.pumpAndSettle();
+  }
+
   await tester.runAsync(() async {
     final bytes = await _picture(picture.$1, picture.$2);
-    framePicture(context, bytes).then((a) => area = a);
-    await Future<void>.delayed(const Duration(milliseconds: 300));
+    framePicture(context, bytes).then((a) => area = a).whenComplete(() => answered = true);
   });
-  await tester.pumpAndSettle();
+  await until(() => find.byType(RawImage).evaluate().isNotEmpty);
   expect(find.text('Frame your picture'), findsOneWidget);
   return () async {
     await tester.tap(find.text('Use this'));
-    await tester.pumpAndSettle();
-    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+    await until(() => answered);
     return area;
   };
 }
