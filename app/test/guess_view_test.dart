@@ -156,4 +156,26 @@ void main() {
     expect(api.posted, [('video/mp4', 1)]);
     chat.dispose();
   });
+
+  testWidgets('a picked clip and what to do with it fit on phones', (tester) async {
+    addTearDown(tester.view.reset);
+    tester.view.devicePixelRatio = 1;
+    for (final width in [320.0, 360.0, 412.0, 800.0]) {
+      tester.view.physicalSize = Size(width, 900);
+      final chat = _Chat();
+      await tester.pumpWidget(
+        MaterialApp(
+          key: UniqueKey(),
+          theme: buildTheme(),
+          home: Scaffold(body: GuessView(_State(_Api()), chat)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await pickFor(tester, [video.path]);
+      expect(find.text('Clip ready'), findsOneWidget);
+      expect(find.text('Remove').hitTestable(), findsOneWidget);
+      expect(tester.takeException(), isNull, reason: '$width wide');
+      chat.dispose();
+    }
+  });
 }

@@ -1533,6 +1533,18 @@ class _PostClipDialogState extends State<_PostClipDialog> {
       );
     }
     final mb = added.bytes.length / (1024 * 1024);
+    final actions = [
+      _Ghost(
+        'Replace',
+        sending
+            ? null
+            : () {
+                draft.clear();
+                draft.pick(context);
+              },
+      ),
+      _Ghost('Remove', sending ? null : draft.clear),
+    ];
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
@@ -1540,47 +1552,55 @@ class _PostClipDialogState extends State<_PostClipDialog> {
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: Colors.white.withValues(alpha: .08)),
       ),
-      child: Row(
-        children: [
-          Container(
-            width: 112,
-            height: 64,
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(11),
-              gradient: LinearGradient(
-                colors: [accent.withValues(alpha: .35), const Color(0xFF0D0E11)],
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
+      child: LayoutBuilder(
+        builder: (context, box) {
+          // On a phone there's no room for them beside the clip.
+          final wide = box.maxWidth >= 380;
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: 112,
+                    height: 64,
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(11),
+                      gradient: LinearGradient(
+                        colors: [accent.withValues(alpha: .35), const Color(0xFF0D0E11)],
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                      ),
+                    ),
+                    child: const Icon(Icons.play_circle_fill_rounded, size: 30, color: Colors.white),
+                  ),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Row(
+                          children: [
+                            Icon(Icons.check_circle_rounded, size: 16, color: Color(0xFF4CD787)),
+                            SizedBox(width: 6),
+                            Expanded(child: Text('Clip ready', style: TextStyle(fontWeight: FontWeight.w700))),
+                          ],
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          '${added.width}×${added.height} · ${mb < 10 ? mb.toStringAsFixed(1) : mb.round()} MB',
+                          style: const TextStyle(color: mutedText, fontSize: 12),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (wide) ...actions,
+                ],
               ),
-            ),
-            child: const Icon(Icons.play_circle_fill_rounded, size: 30, color: Colors.white),
-          ),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Row(
-                  children: [
-                    Icon(Icons.check_circle_rounded, size: 16, color: Color(0xFF4CD787)),
-                    SizedBox(width: 6),
-                    Text('Clip ready', style: TextStyle(fontWeight: FontWeight.w700)),
-                  ],
-                ),
-                const SizedBox(height: 3),
-                Text(
-                  '${added.width}×${added.height} · ${mb < 10 ? mb.toStringAsFixed(1) : mb.round()} MB',
-                  style: const TextStyle(color: mutedText, fontSize: 12),
-                ),
-              ],
-            ),
-          ),
-          _Ghost('Replace', () {
-            draft.clear();
-            draft.pick(context);
-          }),
-          _Ghost('Remove', draft.clear),
-        ],
+              if (!wide) Wrap(children: actions),
+            ],
+          );
+        },
       ),
     );
   }
@@ -1864,7 +1884,7 @@ class _Pill extends StatelessWidget {
 class _Ghost extends StatelessWidget {
   const _Ghost(this.label, this.onTap);
   final String label;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) => TextButton(
