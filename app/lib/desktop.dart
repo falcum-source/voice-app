@@ -344,6 +344,13 @@ class Desktop {
   /// Elgato Wave Link that play your microphone and the call back on another device aren't heard twice.
   static Future<void> screenSoundDevice(String? id) => _call('screenSoundDevice', {'id': id ?? ''});
 
+  /// How your shared screen's pictures are taken, over the last few seconds (native/libwebrtc's screen_loop.h; for the
+  /// performance report), null when none is shared.
+  static Future<String?> screenCaptureStatus() async {
+    final status = await _call<String>('screenCaptureStatus');
+    return status == null || status.isEmpty ? null : status;
+  }
+
   /// What a shared screen's sound takes now (which apps; for the performance report), null when none is shared.
   static Future<String?> screenSoundStatus() async {
     final status = await _call<String>('screenSoundStatus');
