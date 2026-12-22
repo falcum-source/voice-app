@@ -1232,11 +1232,13 @@ class _WordFilterBodyState extends State<_WordFilterBody> {
   Future<void> _save() async {
     setState(() => busy = true);
     try {
+      final text = words.text;
       final group = await widget.state.api.saveServerSettings(widget.group.id, {'blockedWords': _typed});
       widget.state.setGroup(group);
-      // The server tidies the list (repeats dropped): show it as kept.
-      words.text = (group.settings?.blockedWords ?? const <String>[]).join('\n');
-      if (mounted) showMessage(context, 'Word filter saved');
+      if (!mounted) return;
+      // The server tidies the list (repeats dropped): show it as kept, unless more was typed since.
+      if (words.text == text) words.text = (group.settings?.blockedWords ?? const <String>[]).join('\n');
+      showMessage(context, 'Word filter saved');
     } catch (e) {
       if (mounted) showError(context, e);
     } finally {

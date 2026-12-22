@@ -121,4 +121,22 @@ void main() {
     expect(order(), ['A', 'B', 'C', 'D']);
     expect([for (final r in api.roles) r.id], ['A', 'B', 'C', 'D']);
   });
+
+  testWidgets('words typed while the word filter saves are kept', (tester) async {
+    final api = await _open(tester, 'Word filter');
+    await tester.enterText(find.byType(TextField), 'one');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save'));
+    await tester.pump();
+    await tester.enterText(find.byType(TextField), 'one\ntwo');
+    api.saves.removeAt(0).complete();
+    await tester.pumpAndSettle();
+    expect(find.text('one\ntwo'), findsOneWidget);
+    await tester.tap(find.text('Save'));
+    await tester.pump();
+    api.saves.removeAt(0).complete();
+    await tester.pumpAndSettle();
+    expect(api.words, ['one', 'two']);
+    await tester.pump(const Duration(seconds: 8));
+  });
 }
