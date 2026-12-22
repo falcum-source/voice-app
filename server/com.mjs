@@ -8,7 +8,7 @@ import { createComPoll } from './com-poll.mjs';
 import { createHosts, performanceElo, readResult } from './com-host.mjs';
 import { createComAdmin } from './com-admin.mjs';
 import { createReady } from './com-ready.mjs';
-import { createMissions, divisionOf } from './com-missions.mjs';
+import { createMissions, divisionOf, legend } from './com-missions.mjs';
 import { createParties } from './com-party.mjs';
 import { createComStaff } from './com-staff.mjs';
 import { createComResults, winValue } from './com-result.mjs';
@@ -23,10 +23,10 @@ const initialRating = 1000;
 
 export const comRoom = room => room?.id?.startsWith('com-') === true;
 
-function rank(row) {
+function rank(row, place) {
   const wins = row?.wins ?? 0, losses = row?.losses ?? 0;
   const rating = row?.rating ?? initialRating;
-  return { wins, losses, rating, title: wins + losses ? divisionOf(rating).title : 'Unranked' };
+  return { wins, losses, rating, title: wins + losses ? divisionOf(rating, place).title : 'Unranked' };
 }
 
 export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, text, q, chat, dashboard, inviteCode,
@@ -422,8 +422,15 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
 
   function ranks(id) {
     const rows = ratings.all(id);
-    return sizes.map(size => ({ size, ...rank(rows.find(row => row.size === size)) }));
+    return sizes.map(size => {
+      const row = rows.find(row => row.size === size);
+      return { size, ...rank(row, contender(row) ? place(config.group_id, id, row) : undefined) };
+    });
   }
+  // Only their place tells whether someone with this Elo is a Legend. Nobody else needs it looked up.
+  const contender = row => row?.rating >= legend.elo && row.wins + row.losses > 0;
+  const legends = (people, size) => new Set(people.filter(p => p.rating >= legend.elo
+    && ranks(p.id).find(r => r.size === size).title === legend.title).map(p => p.id));
   // Their ranks only go on a card opened in the COM server ([server]). Their COM card always goes along: the app keeps
   // its own in step from any profile it loads.
   function profile(id, viewer, person, server) {
@@ -539,6 +546,7 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     const adjustments = left ? null : result && performanceElo(result.stats, delta);
     const ended = now();
     const { map, mode } = ready.status(game);
+    const legendsBefore = legends(people, game.size);
     // Materialize the final roster before deleting the live match. Only a
     // participant's pending result needs the full board. History, missions
     // and public profiles keep their original, per-player summary.
@@ -556,12 +564,15 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       return { id: p.id, username: p.username, gameName: p.game_name, team: p.team,
         rating, delta: rating - p.rating, ...result?.stats.get(p.game_id) };
     });
+    const legendsAfter = legends(scoreboard, game.size);
     for (const [index, p] of people.entries()) {
       if (failed) saveNotice.run(p.id, game.id, game.size, ended);
       parties.pulse(p.id);
       const { rating, delta: change } = scoreboard[index];
       const outcome = failed ? 'failed' : missing?.has(p.game_id) ? 'missed' : !delta ? 'void' : p.team === winner ? 'win' : 'loss';
       const summary = { size: game.size, map, outcome, rating, delta: change,
+        // Before and after it. The Elo doesn't tell, and the leaderboard moves on.
+        ...((legendsBefore.has(p.id) || legendsAfter.has(p.id)) && { legend: [legendsBefore.has(p.id), legendsAfter.has(p.id)] }),
         ...(why === 'staff' && { staff: true }), ...(left && { left: true }), scores: result?.scores ?? [], ...(result?.rounds && { rounds: result.rounds }), ...result?.stats.get(p.game_id) };
       if (!failed && (delta || game.lobby)) missions.record(p.id, game.id, ended,
         { ...summary, mode, team:p.team, firstTeam:result?.firstTeam });
@@ -1035,9 +1046,9 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       if (historyId && chat.canView(historyId, group.id, viewer)) {
         for (const row of history.all(id)) {
           const game = JSON.parse(row.summary);
-          const { size, outcome, map, rating, delta, scores, rounds, left, kills, deaths, assists, damage } = game;
+          const { size, outcome, map, rating, delta, legend, scores, rounds, left, kills, deaths, assists, damage } = game;
           if (outcome === 'win' || outcome === 'loss') {
-            recent.push({ ...recap(row, game, viewer, group.id), size, outcome, map, rating, delta, scores, rounds, left, kills, deaths, assists, damage, ended:row.ended });
+            recent.push({ ...recap(row, game, viewer, group.id), size, outcome, map, rating, delta, legend, scores, rounds, left, kills, deaths, assists, damage, ended:row.ended });
           }
         }
       }
@@ -1065,12 +1076,13 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       const size = Number(req.params.size);
       if (!sizes.includes(size)) fail(400, 'Choose 5v5, 2v2 or 1v1.');
       const leaders = req.query.self === '1' ? [] : board.all(group.id, size).map((r, i) =>
-        ({ id: r.user_id, username: r.username, place: i + 1, size, ...rank(r) }));
+        ({ id: r.user_id, username: r.username, place: i + 1, size, ...rank(r, i + 1) }));
       const id = req.user.id;
       if (!leaders.some(p => p.id === id)) {
         const me = ratings.all(id).find(r => r.size === size);
         if (me && me.wins + me.losses > 0) {
-          leaders.push({ id, username: req.user.username, place: place(group.id, id, me), size, ...rank(me) });
+          const mine = place(group.id, id, me);
+          leaders.push({ id, username: req.user.username, place: mine, size, ...rank(me, mine) });
         }
       }
       return { leaders };

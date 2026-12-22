@@ -1844,5 +1844,9 @@
   "comResultForbidden": "You can only change games you didn’t play in.",
   "@comResultForbidden": {"x-pendingTranslation": true},
   "comLogResult": "Result changed: {side} won",
-  "@comLogResult": {"x-pendingTranslation": true, "placeholders": {"side": {"type": "String"}}}
+  "@comLogResult": {"x-pendingTranslation": true, "placeholders": {"side": {"type": "String"}}},
+  "comTopFrom": "Top {top} of a queue, from {elo} Elo",
+  "@comTopFrom": {"x-pendingTranslation": true, "placeholders": {"elo": {"type": "int"}, "top": {"type": "int"}}},
+  "comTopUnlock": "Finish a rated match in the top {top} of a queue, with at least {elo} Elo",
+  "@comTopUnlock": {"x-pendingTranslation": true, "placeholders": {"elo": {"type": "int"}, "top": {"type": "int"}}}
 }

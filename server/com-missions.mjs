@@ -33,17 +33,22 @@ const firstRewards = new Set(['com-tide', 'com-ascent', 'com-neon', 'com-frost',
 
 // The Elo divisions, lowest first: a rank's title, the Elo it starts at and
 // the card for reaching it. Everyone starts at 1000, so the two below have none.
-// Each rank above it is a longer climb than the last (the owner, Dec 22, 2026: Legend at 2500).
+// Each rank above it is a longer climb than the last, up to Elite at 1800. Legend is a place, not an Elo:
+// the `top` 100 of a queue's leaderboard (both the owner, Dec 22, 2026). It takes Elite's Elo too, or everyone
+// would be a Legend while a queue has fewer than 100 ranked players.
 export const divisions = [
   { title: 'Recruit', elo: 0 },
   { title: 'Scout', elo: 800 },
   { title: 'Striker', elo: 1000, card: 'com-striker' },
-  { title: 'Vanguard', elo: 1300, card: 'com-vanguard' },
-  { title: 'Ace', elo: 1650, card: 'com-ace' },
-  { title: 'Elite', elo: 2050, card: 'com-elite' },
-  { title: 'Legend', elo: 2500, card: 'com-legend' },
+  { title: 'Vanguard', elo: 1225, card: 'com-vanguard' },
+  { title: 'Ace', elo: 1500, card: 'com-ace' },
+  { title: 'Elite', elo: 1800, card: 'com-elite' },
+  { title: 'Legend', elo: 1800, top: 100, card: 'com-legend' },
 ];
-export const divisionOf = rating => divisions.findLast(d => rating >= d.elo) ?? divisions[0];
+export const legend = divisions.at(-1);
+/** [place]: theirs on that queue's leaderboard. It only matters from Legend's Elo on. */
+export const divisionOf = (rating, place = Infinity) =>
+  divisions.findLast(d => rating >= d.elo && place <= (d.top ?? Infinity)) ?? divisions[0];
 const divisionCards = divisions.filter(d => d.card);
 const xpPerTier = 100;
 const batchSize = 512;
@@ -81,6 +86,8 @@ function progress(saved, rows, store) {
     } else streak = 0;
     values.best = Math.max(values.best, r.kills ?? 0);
     values.elo = Math.max(values.elo, r.rating ?? 0);
+    // Reverting an earlier game can lower this one's Elo afterwards.
+    if (r.legend?.[1] && r.rating >= legend.elo) values.legend = true;
     values.kills += r.kills ?? 0;
     values.assists += r.assists ?? 0;
     values.damage += r.damage ?? 0;
@@ -93,6 +100,9 @@ function progress(saved, rows, store) {
   }
   return more ? null : values;
 }
+
+// The best rank after a rated game counts, so a later loss keeps its card within reach.
+const attained = (values, division) => division.top ? values.legend === true : values.elo >= division.elo;
 
 export function createMissions({ db, q, fail, now, profileShape, comCard, setLook, lookOf }) {
   // Append-only in normal play. Rebuild only the affected players after a
@@ -249,8 +259,7 @@ export function createMissions({ db, q, fail, now, profileShape, comCard, setLoo
       const division = divisionCards.find(d => d.card === key);
       const reward = rewards.find(([card]) => card === key);
       if (!division && !reward) fail(400, 'Unknown card style.');
-      // The best Elo after a rated game counts, so a later loss keeps the card within reach.
-      const reached = division ? values.elo >= division.elo : data.xp >= reward[1];
+      const reached = division ? attained(values, division) : data.xp >= reward[1];
       if (body.action === 'claim') {
         if (!reached && !claims.has(key)) fail(409, 'Card style locked.');
         claim.run(id, key, now(), id + '/' + key);
@@ -268,7 +277,8 @@ export function createMissions({ db, q, fail, now, profileShape, comCard, setLoo
     const state = id => ({ id, claimed: claims.has(id), equipped: current === id });
     return { ...data, rewards: prizes.map(([id, xp], i) => ({ ...state(id), xp, level: i + 1 })),
       ...(full && { peak: values.elo,
-        divisions: divisions.map(d => ({ ...(d.card && state(d.card)), title: d.title, elo: d.elo })) }) };
+        divisions: divisions.map(d => ({ ...(d.card && state(d.card)), title: d.title, elo: d.elo, top: d.top,
+          reached: attained(values, d) })) }) };
   }
   return { read, record };
 }
