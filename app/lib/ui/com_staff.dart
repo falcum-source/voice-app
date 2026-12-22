@@ -727,7 +727,7 @@ class _ComStaffState extends State<_ComStaff> {
     final players = _rows(e['players']), changes = _rows(e['changes']), waiting = _rows(e['waiting']);
     // Not a game you played in yourself, except for the server's owner.
     final correct = canCorrect &&
-        (kind == 'ended' || kind == 'result') &&
+        const ['ended', 'cancelled', 'result'].contains(kind) &&
         e['matchId'] != null &&
         (widget.state.group?.isOwner == true || !players.any((p) => p['id'] == widget.state.user?.id));
     final header = Row(

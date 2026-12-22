@@ -27,7 +27,7 @@ class RecapScene {
   bool get first => changed && before == null;
 
   /// The new badge bursts in. Otherwise the old one breaks.
-  bool get rises => changed && (first || to > from);
+  bool get rises => comRankOrder(after) > comRankOrder(before);
 
   /// The title touches down.
   double get land => switch (outcome) {
@@ -44,8 +44,12 @@ class RecapScene {
   double get done => !changed ? 2.55 : hit + (first ? 1.3 : .9);
   double get end => done + 1.7;
 
-  /// The Elo between the two ranks, where the count waits for the badge.
-  int get _wall => to > from ? comRankAt(to).elo : comRankAt(from).elo;
+  /// The Elo between the two ranks, where the count waits for the badge. With none between them (the top 100 can
+  /// change within a rank's Elo) the badge waits for the whole count.
+  int get _wall {
+    final wall = comRankAt(max(from, to)).elo;
+    return wall > min(from, to) ? wall : to;
+  }
 
   double rating(double t) {
     double count(num a, num b, double start, double end) =>
@@ -64,7 +68,7 @@ class RecapScene {
     final next = comRanks.indexOf(rank) + 1;
     final low = rank.elo, high = next < comRanks.length ? comRanks[next].elo : rank.elo + 200;
     double at(num rating) => ((rating - low) / (high - low)).clamp(0, 1).toDouble();
-    final now = rating(t), start = at(changed && !first && t >= hit ? _wall : from);
+    final now = rating(t), start = at(rank == comRankAt(from) ? from : _wall);
     return (low: low, high: high, solid: min(start, at(now)), change: max(start, at(now)));
   }
 }

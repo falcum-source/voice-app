@@ -8,7 +8,7 @@ import { createApp } from '../app.mjs';
 import { openDatabase } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
 import { createCops } from '../cops.mjs';
-import { divisionOf } from '../com-missions.mjs';
+import { dailyMissions, divisionOf } from '../com-missions.mjs';
 import { performanceElo, readResult, teamGone } from '../com-host.mjs';
 
 // Scope each app’s background sweeps to its test and advance host polling without real delays.
@@ -1088,7 +1088,7 @@ test('auto-host creates one private room, checks IDs, scores once without votes 
   assert.equal(JSON.parse(totals.get(b.user.id).totals).values.kills, 7);
   const track = await api(a, path + '/com/missions?v=2');
   assert.equal(track.missions.find(m => m.id === 'kills').value, 13);
-  assert.equal(track.xp, 700);
+  assert.equal(track.xp, 0);
   assert.equal(result.queues[2].rating, 1017);
   assert.equal((await com(b)).result.outcome, 'loss');
   assert.equal((await com(spectator)).result, null);
@@ -2069,15 +2069,117 @@ test('COM mission progress is private, spans the full rated history and ignores 
   for (let i=0; i<53; i++) game('loss');
   const status = await api(a, url);
   assert.deepEqual(Object.fromEntries(status.missions.map(m => [m.id, m.value])), {
-    games:57, wins:3, streak:2, best:18, kills:354, assists:57, damage:39900, elo:1270, maps:2, modes:2,
+    games:57, wins:3, streak:2, best:18, kills:354, assists:57, damage:39900, elo:1270, modes:2,
   });
-  assert.equal(status.xp, 1800);
-  assert.equal(status.level, 6);
+  assert.equal(status.xp, 800);
+  assert.equal(status.level, 2);
   assert.equal((await api(b,url)).xp, 0);
   db.prepare("UPDATE com_history SET summary=json_set(summary,'$.outcome','reverted') WHERE match_id='g7'").run();
   const after = await api(a,url);
   assert.ok(after.xp < status.xp);
   assert.equal(after.missions.find(m => m.id === 'streak').value, 1);
+});
+
+test('COM a great first game stays below level 1 and the first levels take several games', async t => {
+  const { db, api, fill, path } = await fixture(t);
+  const [a] = await fill(1);
+  const url = path + '/com/missions?v=2';
+  const save = db.prepare('INSERT INTO com_history VALUES (?,?,?,?)');
+  const game = i => save.run(a.user.id, 'g'+i, i, JSON.stringify({ outcome:i%2 ? 'win' : 'loss', size:5,
+    rating:1000+i%2*16, kills:i === 1 ? 22 : 15, assists:3, damage:1600, map:'Map'+i%10 }));
+  game(1);
+  const first = await api(a, url);
+  assert.deepEqual([first.xp, first.level], [100, 0]);
+  await api(a, url, { action:'claim', reward:'com-tide' }, 409);
+  for (let i=2; i<=10; i++) game(i);
+  const ten = await api(a, url);
+  assert.deepEqual([ten.xp, ten.level], [200, 1]);
+});
+
+test('COM mission XP is claimed by the player, once, and goes again with a reverted game', async t => {
+  const { db, api, fill, path, start } = await fixture(t);
+  const [a,b] = await fill(2);
+  const url = path + '/com/missions?v=3';
+  const save = db.prepare('INSERT INTO com_history VALUES (?,?,?,?)');
+  const game = (id, kills) => save.run(a.user.id, id, 1, JSON.stringify({ outcome:'loss', size:2, rating:990, kills }));
+  const best = track => track.missions.find(m => m.id === 'best');
+  game('one', 26);
+  let track = await api(a, url);
+  assert.deepEqual([track.xp, track.level], [0, 0]);
+  assert.deepEqual(best(track), { id:'best', value:26, targets:[20,25,28,30], completed:2, claimed:0, xp:100 });
+  assert.equal(track.missions.some(m => m.id === 'maps'), false);
+  await api(a, url, { action:'xp', mission:'kills' }, 409);
+  await api(a, url, { action:'xp', mission:'toString' }, 400);
+  await api(a, url, { action:'xp' }, 400);
+  await api(b, url, { action:'xp', mission:'best' }, 409);
+  await Promise.all([1,2].map(() => api(a, url, { action:'xp', mission:'best' })));
+  await start();
+  track = await api(a, url);
+  assert.deepEqual([track.xp, track.level, best(track).claimed], [200, 1, 2]);
+  await api(a, url, { action:'claim', reward:'com-tide' });
+  // One more milestone reached doesn't pay until it's claimed.
+  game('two', 28);
+  assert.equal((await api(a, url)).xp, 200);
+  assert.equal((await api(a, url, { action:'xp', mission:'best' })).xp, 300);
+  db.exec("UPDATE com_history SET summary=json_set(summary,'$.outcome','reverted')");
+  track = await api(a, url);
+  assert.deepEqual([track.xp, best(track).completed, best(track).claimed], [0, 0, 0]);
+  assert.ok(track.rewards[0].claimed);
+  // An app without the claim button: the milestones pay by themselves, there and in the new app.
+  save.run(b.user.id, 'one', 1, JSON.stringify({ outcome:'loss', size:2, rating:990, kills:20 }));
+  assert.equal((await api(b, url)).xp, 0);
+  const older = await api(b, path + '/com/missions?v=2');
+  assert.deepEqual([older.xp, older.daily], [100, undefined]);
+  assert.equal((await api(b, url)).xp, 100);
+});
+
+test('COM daily missions change each day, are claimed once and only count that day’s rated games', async t => {
+  const { db, api, fill, path } = await fixture(t);
+  const [a,b] = await fill(2);
+  const url = path + '/com/missions?v=3';
+  const length = 86400000, today = Math.floor(Date.now() / length);
+  const save = db.prepare('INSERT INTO com_history VALUES (?,?,?,?)');
+  const game = (id, at, extra) => save.run(a.user.id, id, at, JSON.stringify({ outcome:'win', size:5, rating:1016,
+    kills:15, assists:4, damage:2500, ...extra }));
+  const first = await api(a, url);
+  assert.deepEqual(first.daily.map(m => [m.id, m.targets[0], m.xp]), dailyMissions(today).map(m => [m.id, m.goal, m.xp]));
+  assert.ok(first.daily.every(m => m.day === today && m.value === 0 && !m.completed && !m.claimed));
+  assert.ok(first.nextDaily > 0 && first.nextDaily <= 86400);
+  for (let day=0; day<40; day++) {
+    const ids = dailyMissions(day).map(m => m.id);
+    assert.equal(new Set(ids).size, 3);
+    assert.notDeepEqual(ids, dailyMissions(day + 1).map(m => m.id));
+  }
+  // Yesterday counts apart from today; votes without stats and voids never do.
+  for (let i=0; i<4; i++) game('y'+i, (today - 1) * length + i, { kills:20 });
+  game('old', (today - 2) * length);
+  game('vote', today * length, { kills:undefined });
+  game('void', today * length, { outcome:'void' });
+  let track = await api(a, url);
+  assert.deepEqual(track.daily.map(m => m.day), [today,today,today,today-1,today-1,today-1]);
+  assert.ok(track.daily.slice(0,3).every(m => m.value === 0));
+  const claim = (mission, day) => ({ action:'xp', mission, day });
+  const [one, two] = dailyMissions(today - 1);
+  await api(a, url, claim(dailyMissions(today)[0].id, today), 409);
+  await api(a, url, claim(dailyMissions(today - 2)[0].id, today - 2), 400);
+  await api(a, url, claim('elo', today), 400);
+  await api(b, url, claim(one.id, today - 1), 409);
+  await Promise.all([1,2].map(() => api(a, url, claim(one.id, today - 1))));
+  track = await api(a, url, claim(two.id, today - 1));
+  assert.equal(track.xp, one.xp + two.xp);
+  assert.equal(track.daily.length, 4);
+  // Losing one of the four games to a revert leaves both finished; losing them all takes the XP back.
+  db.exec("UPDATE com_history SET summary=json_set(summary,'$.outcome','reverted') WHERE match_id='y0'");
+  assert.equal((await api(a, url)).xp, one.xp + two.xp);
+  db.exec("DELETE FROM com_history WHERE match_id LIKE 'y%'");
+  assert.equal((await api(a, url)).xp, 0);
+  for (let i=0; i<4; i++) game('t'+i, today * length + i, { kills:20 });
+  track = await api(a, url);
+  assert.ok(track.daily.every(m => m.completed && !m.claimed));
+  const { id, xp } = track.daily[0];
+  track = await api(a, url, claim(id, today));
+  assert.equal(track.xp, xp);
+  assert.deepEqual(track.daily.map(m => m.claimed), [1,0,0]);
 });
 
 test('COM progress checkpoints preserve streaks and ties, handle late games and roll back with history', async t => {
@@ -2098,7 +2200,7 @@ test('COM progress checkpoints preserve streaks and ties, handle late games and 
   // Two reads can share the work but neither can see an incomplete total.
   const [first,second] = await Promise.all([values(), values()]);
   assert.deepEqual(first, second);
-  assert.deepEqual(first, { games:514, wins:4, streak:4, best:14, kills:14, assists:9, damage:1110, elo:1100, maps:2, modes:2 });
+  assert.deepEqual(first, { games:514, wins:4, streak:4, best:14, kills:14, assists:9, damage:1110, elo:1100, modes:2 });
   save.run(b.user.id,'unrelated',1,JSON.stringify(win));
   await api(b,url);
   await start();
@@ -2119,7 +2221,6 @@ test('COM progress checkpoints preserve streaks and ties, handle late games and 
   const after = await values();
   assert.equal(after.kills, 0);
   assert.equal(after.modes, 1);
-  assert.equal(after.maps, 1);
   db.exec("DELETE FROM com_history WHERE match_id='earlier'");
   assert.equal((await values()).streak, 5);
   assert.equal(checkpoint.get(b.user.id).through, 1);
@@ -2154,11 +2255,11 @@ test('COM recomputes eligibility before a reward write and never revokes an earn
   const url = path + '/com/missions?v=2';
   const claim = reward => ({ action:'claim', reward });
   db.prepare('INSERT INTO com_history VALUES (?,?,?,?)').run(owner.user.id, 'win', 1,
-    JSON.stringify({ outcome:'win', rating:1300, kills:25, size:5 }));
-  assert.ok((await api(owner,url)).xp >= 600);
+    JSON.stringify({ outcome:'win', rating:1300, kills:30, size:5 }));
+  assert.equal((await api(owner,url)).xp, 700);
   await api(owner,url,claim('com-tide'));
   db.exec("UPDATE com_history SET summary=json_set(summary,'$.outcome','reverted')");
-  await api(owner,url,claim('com-ascent'),409);
+  await api(owner,url,claim('com-dune'),409);
   const equipped = await api(owner,url,{ action:'equip', reward:'com-tide' });
   assert.equal(equipped.xp, 0);
   assert.equal(equipped.rewards[0].equipped, true);
@@ -2173,18 +2274,19 @@ test('COM claims are earned once, survive restart and equip only the requested o
   await api(a, url, {...claim, xp:3000, level:5}, 409);
   await api(a, url, {...claim, reward:'../tide'}, 400);
   const save = db.prepare('INSERT INTO com_history VALUES (?,?,?,?)');
-  for (let i=0; i<50; i++) save.run(a.user.id, 'g'+i, i, JSON.stringify({
+  for (let i=0; i<175; i++) save.run(a.user.id, 'g'+i, i, JSON.stringify({
     outcome:'win', size:[1,2,5][i%3], rating:1300, kills:20, assists:3, damage:2000, map:'Map'+i%10,
   }));
+  db.prepare("INSERT INTO com_daily_claims(user_id,day,mission,goal,xp) VALUES (?,1,'wins',2,2500)").run(a.user.id);
   const status = await api(a, url);
-  // 50 straight wins also pass the fourth streak goal. Totals, maps and modes stop at their third.
-  assert.equal(status.xp, 3100);
+  // Every milestone but the last for games and the kills in one match past 20, and earlier daily missions.
+  assert.equal(status.xp, 5400);
   assert.equal(status.level, 9);
   assert.equal(status.rewards.length, 10);
   // Apps from before the second set keep the track they know.
   const before2 = await api(a, path + '/com/missions');
-  assert.deepEqual(before2.rewards.map(r => [r.id, r.xp, r.level]), [['com-tide',200,1], ['com-ascent',600,2],
-    ['com-neon',1200,3], ['com-frost',2000,4], ['com-eclipse',3000,5]]);
+  assert.deepEqual(before2.rewards.map(r => [r.id, r.xp, r.level]), [['com-tide',200,1], ['com-ascent',900,2],
+    ['com-neon',2000,3], ['com-frost',3500,4], ['com-eclipse',5400,5]]);
   assert.equal(before2.level, 5);
   assert.equal(before2.divisions, undefined);
   await api(a, url, { action:'claim', reward:'com-glass' }, 409);
@@ -2289,15 +2391,17 @@ test('COM rank cards need the Elo from a rated game and stay earned after a drop
   await api(a, url, claim('com-striker'), 409);
   game('1', 'adjusted', 5000);
   await api(a, url, claim('com-legend'), 409);
-  game('2', 'win', 1649);
+  game('2', 'win', 1499);
   await api(a, url, claim('com-ace'), 409);
-  game('3', 'win', 1650);
+  game('3', 'win', 1500);
   game('4', 'loss', 1180);
   const status = await api(a, url);
-  assert.equal(status.peak, 1650);
+  assert.equal(status.peak, 1500);
   assert.deepEqual(status.divisions.map(d => [d.title, d.elo, d.id]), [['Recruit',0,undefined], ['Scout',800,undefined],
-    ['Striker',1000,'com-striker'], ['Vanguard',1300,'com-vanguard'], ['Ace',1650,'com-ace'],
-    ['Elite',2050,'com-elite'], ['Legend',2500,'com-legend']]);
+    ['Striker',1000,'com-striker'], ['Vanguard',1225,'com-vanguard'], ['Ace',1500,'com-ace'],
+    ['Elite',1800,'com-elite'], ['Legend',1800,'com-legend']]);
+  assert.deepEqual(status.divisions.map(d => d.reached), [true,true,true,true,true,false,false]);
+  assert.deepEqual(status.divisions.map(d => d.top).filter(Boolean), [100]);
   await api(a, url, claim('com-ace'));
   await api(a, url, claim('com-elite'), 409);
   await api(b, 'me/card-style', { style:'com-ace' }, 403, 'PUT');
@@ -2308,9 +2412,104 @@ test('COM rank cards need the Elo from a rated game and stay earned after a drop
   assert.equal(worn.divisions.find(d => d.id === 'com-ace').equipped, true);
 });
 
-test('COM names each rank from its first Elo up to Legend at 2500', () => {
-  assert.deepEqual([0,799,800,999,1000,1299,1300,1650,2050,2499,2500,3000].map(n => divisionOf(n).title),
-    ['Recruit','Recruit','Scout','Scout','Striker','Striker','Vanguard','Ace','Elite','Elite','Legend','Legend']);
+test('COM names each rank from its first Elo up to Elite at 1800, and the top 100 from there Legend', () => {
+  assert.deepEqual([0,799,800,999,1000,1224,1225,1499,1500,1799,1800,3000].map(n => divisionOf(n).title),
+    ['Recruit','Recruit','Scout','Scout','Striker','Striker','Vanguard','Vanguard','Ace','Ace','Elite','Elite']);
+  assert.deepEqual([[1800,1],[1800,100],[1800,101],[3000,101],[1799,1],[700,1]].map(r => divisionOf(...r).title),
+    ['Legend','Legend','Elite','Elite','Ace','Recruit']);
+});
+
+// [n] other ranked members of the server with this Elo.
+function rivals({ db, group }, n, size, rating, name = 'rival') {
+  for (let i = 0; i < n; i++) {
+    const id = name + i;
+    db.prepare('INSERT INTO users(id,email,username,password,created_at) VALUES (?,?,?,?,0)').run(id, id+'@example.test', id, 'unused');
+    db.prepare('INSERT INTO members(group_id,user_id,joined_at) VALUES (?,?,0)').run(group.id, id);
+    db.prepare('INSERT INTO com_ratings VALUES (?,?,?,1,0)').run(id, size, rating);
+  }
+}
+
+test('COM shows Legend only for the top 100 of a queue, the same everywhere, and it moves with the leaderboard', async t => {
+  const f = await fixture(t), { db, api, com, fill, path, group } = f;
+  const [a,b] = await fill(2);
+  const rate = (u, size, rating, wins = 1) => db.prepare(`INSERT INTO com_ratings VALUES (?,?,?,?,0) ON CONFLICT DO UPDATE SET
+    rating=excluded.rating,wins=excluded.wins`).run(u.user.id, size, rating, wins);
+  const seen = async size => {
+    const board = (await api(a, path+'/com/ranks/'+size)).leaders.find(p => p.id === a.user.id);
+    const titles = [board, (await api(a, path+'/com/ranks/'+size+'?self=1')).leaders[0],
+      ...[(await com(a)).queues, (await api(b, path+'/com/profiles/'+a.user.id)).queues,
+        (await api(b, 'users/'+a.user.id+'?server='+group.id)).comRanks].map(q => q.find(r => r.size === size))].map(r => r.title);
+    assert.equal(new Set(titles).size, 1, titles.join());
+    return [board.place, titles[0]];
+  };
+  // First of a queue nobody else is good in yet doesn't make a Legend. No rated game doesn't either.
+  rate(a, 1, 1799);
+  assert.deepEqual(await seen(1), [1, 'Ace']);
+  rate(a, 1, 1800);
+  assert.deepEqual(await seen(1), [1, 'Legend']);
+  rate(a, 1, 1800, 0);
+  assert.equal((await com(a)).queues[2].title, 'Unranked');
+  rivals(f, 100, 5, 1900);
+  rate(a, 5, 1850);
+  assert.deepEqual(await seen(5), [101, 'Elite']);
+  assert.ok((await api(a, path+'/com/ranks/5')).leaders.slice(0, 100).every(p => p.title === 'Legend'));
+  // Someone above leaves the server, and comes back.
+  db.prepare("DELETE FROM members WHERE user_id='rival0'").run();
+  assert.deepEqual(await seen(5), [100, 'Legend']);
+  db.prepare("INSERT INTO members(group_id,user_id,joined_at) VALUES (?,'rival0',0)").run(group.id);
+  assert.deepEqual(await seen(5), [101, 'Elite']);
+  // The same Elo with more wins goes first.
+  rate(a, 5, 1900, 2);
+  assert.deepEqual(await seen(5), [1, 'Legend']);
+});
+
+test('COM remembers a game that made someone a Legend, for its results and the card', async t => {
+  const f = await startedGame(t), { db, api, com, a, b, one, host, advance, path } = f;
+  const url = path + '/com/missions?v=2', claim = { action:'claim', reward:'com-legend' };
+  rivals(f, 99, 1, 1900);
+  rivals(f, 1, 1, 1805, 'last');
+  const rate = db.prepare('INSERT INTO com_ratings VALUES (?,1,?,3,3)');
+  rate.run(a.user.id, 1800);
+  rate.run(b.user.id, 1801);
+  await api(a, url, claim, 409);
+  host.players = [one];
+  await advance(130);
+  const won = await com(a), lost = await com(b);
+  assert.deepEqual([won.result.rating, won.result.legend, won.queues[2].title], [1816, [false,true], 'Legend']);
+  assert.deepEqual([lost.result.legend, lost.queues[2].title], [undefined, 'Ace']);
+  assert.deepEqual((await api(a, path+'/com/history')).history[0].legend, [false,true]);
+  assert.deepEqual((await api(b, path+'/com/profiles/'+a.user.id)).history[0].legend, [false,true]);
+  await api(b, url, claim, 409);
+  // Passed by someone else since: no Legend any more, but the card is theirs to claim.
+  db.exec("UPDATE com_ratings SET rating=1850 WHERE user_id='last0'");
+  rivals(f, 1, 1, 1900, 'new');
+  assert.equal((await com(a)).queues[2].title, 'Elite');
+  assert.equal((await api(a, url)).divisions.at(-1).reached, true);
+  const { divisions } = await api(a, url, claim);
+  assert.deepEqual([divisions.at(-1).id, divisions.at(-1).claimed], ['com-legend', true]);
+  // Correcting its result keeps what it says, unless it turns out they lost it.
+  const correct = async (winner, scores) => {
+    const body = { matchId:won.result.matchId, winner, left:false, scores, players:[] };
+    const { version } = await api(a, path+'/com/staff/result', body);
+    await api(a, path+'/com/staff/result', { ...body, confirm:version });
+    return (await api(a, path+'/com/history')).history[0].legend;
+  };
+  const mine = won.result.team, other = mine === 'A' ? 'B' : 'A';
+  assert.deepEqual(await correct(mine, [4,2]), [false,true]);
+  assert.deepEqual(await correct(other, [2,4]), [false,false]);
+  assert.deepEqual((await api(a, url)).divisions.slice(-1).map(d => [d.reached, d.claimed]), [[false,true]]);
+});
+
+test('COM takes the Legend card out of reach when reverted games leave less than its Elo', async t => {
+  const { db, api, fill, path } = await fixture(t);
+  const [a] = await fill(1);
+  const url = path + '/com/missions?v=2';
+  const reached = async () => (await api(a, url)).divisions.at(-1).reached;
+  db.prepare('INSERT INTO com_history VALUES (?,?,1,?)').run(a.user.id, 'g',
+    JSON.stringify({ outcome:'win', rating:1810, delta:16, legend:[false,true], size:1, kills:3 }));
+  assert.equal(await reached(), true);
+  db.exec("UPDATE com_history SET summary=json_set(summary,'$.rating',1794)");
+  assert.equal(await reached(), false);
 });
 
 test('COM member profiles expose only rated results and ranks, never private match or account data', async t => {
@@ -2966,6 +3165,31 @@ test('correcting a COM game goes by the teams’ Elo back then and leaves a no-s
   db.prepare("UPDATE com_history SET summary=json_set(summary,'$.outcome','missed','$.delta',-100) WHERE user_id=?").run(late.user.id);
   const review = await api(owner, endpoint, { ...same, left: true });
   assert.ok(!review.changes.some(c => c.id === late.user.id));
+});
+
+test('a COM match cancelled for not being accepted can still get the result of the game its players had', async t => {
+  const { com, api, path, owner, people } = await moderation(t);
+  const [, a, b] = people, endpoint = path + '/com/staff/result';
+  for (const u of [a, b]) await com(u, { action: 'join', size: 1 });
+  const { offer } = await com(a), matchId = offer.id;
+  // Not while it can still be accepted.
+  await api(owner, endpoint, { matchId }, 409);
+  await com(a, { action: 'acceptMatch', matchId });
+  t.mock.timers.tick(21_000);
+  assert.equal((await com(b)).offer, undefined);
+  const [event] = (await api(owner, path + '/com/staff/log?match=' + matchId)).events;
+  assert.deepEqual([event.kind, event.why], ['cancelled', 'expired']);
+  const game = await api(owner, endpoint, { matchId }), teamOf = u => game.players.find(p => p.id === u.user.id).team;
+  assert.deepEqual([game.winner, game.scores, game.size], [null, [], 1]);
+  const body = { matchId, winner: teamOf(a), left: true, scores: teamOf(a) === 'A' ? [13, 1] : [1, 13],
+    players: [{ id: a.user.id, kills: 15, deaths: 4, assists: 3, damage: null }] };
+  const { version, changes } = await api(owner, endpoint, body);
+  assert.deepEqual(changes.map(c => c.after - c.before).toSorted((x, y) => x - y), [-32, 16]);
+  await api(owner, endpoint, { ...body, confirm: version });
+  assert.deepEqual((({ rating, wins, losses }) => [rating, wins, losses])((await com(a)).queues[2]), [1016, 1, 0]);
+  assert.deepEqual((({ rating, wins, losses }) => [rating, wins, losses])((await com(b)).queues[2]), [968, 0, 1]);
+  const [mine] = (await api(a, path + '/com/history')).history;
+  assert.deepEqual([mine.outcome, mine.rating, mine.kills, mine.scoreboard.length, mine.ended], ['win', 1016, 15, 2, event.at]);
 });
 
 test('a COM walkout corrected to a normal loss takes back its timeout and strike', async t => {

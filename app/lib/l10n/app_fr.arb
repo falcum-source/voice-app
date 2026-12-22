@@ -673,7 +673,6 @@
   "comMissionAssists": "Assists au total",
   "comMissionDamage": "Dégâts infligés",
   "comMissionElo": "Elo maximal dans une file",
-  "comMissionMaps": "Cartes différentes jouées",
   "comMissionModes": "Modes de file gagnés",
   "comStyleView": "Aperçu de {name}",
   "comMemberRecentEmpty": "Aucun match dans ce mode pour l’instant.",
