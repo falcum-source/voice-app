@@ -1,5 +1,6 @@
 // Setting or correcting the result of a game that's over: one that ended without a result (a team left, the room
-// failed) or with a wrong one. COM admins do it from the staff log, which keeps every finished game's teams and Elo.
+// failed), one that was cancelled here but played anyway, or one with a wrong result. COM admins do it from the staff
+// log, which keeps every game's teams and Elo.
 import { createHash } from 'node:crypto';
 import { performanceElo } from './com-host.mjs';
 
@@ -10,8 +11,8 @@ const most = { kills: 999, deaths: 999, assists: 999, damage: 999_999 };
 const statsOf = p => Object.fromEntries(Object.keys(most).map(key => [key, p?.[key] ?? null]));
 
 export function createComResults({ db, fail, ranks, gameId, person, log, settled, forgive }) {
-  const ended = db.prepare("SELECT at FROM com_log WHERE match_id=? AND kind='ended' ORDER BY id LIMIT 1");
-  const latest = db.prepare("SELECT id,size,details FROM com_log WHERE match_id=? AND kind IN ('ended','result') ORDER BY id DESC LIMIT 1");
+  const ended = db.prepare("SELECT at FROM com_log WHERE match_id=? AND kind IN ('ended','cancelled') ORDER BY id LIMIT 1");
+  const latest = db.prepare("SELECT id,size,details FROM com_log WHERE match_id=? AND kind IN ('ended','cancelled','result') ORDER BY id DESC LIMIT 1");
   const history = db.prepare('SELECT user_id,ended,summary FROM com_history WHERE match_id=?');
   const store = db.prepare(`INSERT INTO com_history VALUES (?,?,?,?)
     ON CONFLICT(user_id,match_id) DO UPDATE SET summary=excluded.summary`);
@@ -64,7 +65,7 @@ export function createComResults({ db, fail, ranks, gameId, person, log, settled
     const given = new Map(history.all(matchId).map(r => [r.user_id, { ...JSON.parse(r.summary), ended: r.ended }]));
     // Their Elo going into the game decides what it's worth, not what they have by now.
     const people = game.players.map(p => ({ ...person(p.id), team: p.team, had: given.get(p.id),
-      start: p.rating - p.delta, delta: p.delta, ...(typed.get(p.id) ?? statsOf(p)) }));
+      start: p.rating - (p.delta ?? 0), delta: p.delta ?? 0, ...(typed.get(p.id) ?? statsOf(p)) }));
     const team = side => people.filter(p => p.team === side);
     const sum = side => side.reduce((n, p) => n + p.start, 0);
     const won = team(winner), lost = people.filter(p => p.team !== winner);

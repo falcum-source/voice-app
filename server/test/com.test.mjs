@@ -2968,6 +2968,31 @@ test('correcting a COM game goes by the teams’ Elo back then and leaves a no-s
   assert.ok(!review.changes.some(c => c.id === late.user.id));
 });
 
+test('a COM match cancelled for not being accepted can still get the result of the game its players had', async t => {
+  const { com, api, path, owner, people } = await moderation(t);
+  const [, a, b] = people, endpoint = path + '/com/staff/result';
+  for (const u of [a, b]) await com(u, { action: 'join', size: 1 });
+  const { offer } = await com(a), matchId = offer.id;
+  // Not while it can still be accepted.
+  await api(owner, endpoint, { matchId }, 409);
+  await com(a, { action: 'acceptMatch', matchId });
+  t.mock.timers.tick(21_000);
+  assert.equal((await com(b)).offer, undefined);
+  const [event] = (await api(owner, path + '/com/staff/log?match=' + matchId)).events;
+  assert.deepEqual([event.kind, event.why], ['cancelled', 'expired']);
+  const game = await api(owner, endpoint, { matchId }), teamOf = u => game.players.find(p => p.id === u.user.id).team;
+  assert.deepEqual([game.winner, game.scores, game.size], [null, [], 1]);
+  const body = { matchId, winner: teamOf(a), left: true, scores: teamOf(a) === 'A' ? [13, 1] : [1, 13],
+    players: [{ id: a.user.id, kills: 15, deaths: 4, assists: 3, damage: null }] };
+  const { version, changes } = await api(owner, endpoint, body);
+  assert.deepEqual(changes.map(c => c.after - c.before).toSorted((x, y) => x - y), [-32, 16]);
+  await api(owner, endpoint, { ...body, confirm: version });
+  assert.deepEqual((({ rating, wins, losses }) => [rating, wins, losses])((await com(a)).queues[2]), [1016, 1, 0]);
+  assert.deepEqual((({ rating, wins, losses }) => [rating, wins, losses])((await com(b)).queues[2]), [968, 0, 1]);
+  const [mine] = (await api(a, path + '/com/history')).history;
+  assert.deepEqual([mine.outcome, mine.rating, mine.kills, mine.scoreboard.length, mine.ended], ['win', 1016, 15, 2, event.at]);
+});
+
 test('a COM walkout corrected to a normal loss takes back its timeout and strike', async t => {
   const { host, a, b, one, advance, com, api, path } = await startedGame(t);
   const { match } = await com(a), endpoint = path + '/com/staff/result';
