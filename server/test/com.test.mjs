@@ -295,7 +295,14 @@ for (const size of [1, 2, 5]) test(`${size}v${size} has match chat, team-only vo
   await com(a.u, result);
   await com(a.u, result);
   assert.ok((await com(b.u, { ...result, vote: 'B' })).match);
-  const before = await api(b.u, 'users/' + a.u.user.id);
+  // Ranks are on a profile opened in COM only: not from Home, a DM or another server they share.
+  const inCom = '?server=' + group.id;
+  const before = await api(b.u, 'users/' + a.u.user.id + inCom);
+  const { group: elsewhere } = await api(a.u, 'groups', { name: 'Elsewhere' });
+  await api(b.u, 'groups/join', { code: elsewhere.inviteCode });
+  for (const from of ['', '?server=' + elsewhere.id]) {
+    assert.equal((await api(b.u, 'users/' + a.u.user.id + from)).comRanks, undefined);
+  }
   assert.ok(before.comRanks.every(r => r.title === 'Unranked'));
   assert.equal((await com(b.u, result)).match, undefined);
   await com(b.u, result, 409);
@@ -311,7 +318,7 @@ for (const size of [1, 2, 5]) test(`${size}v${size} has match chat, team-only vo
   assert.equal((await api(owner, path)).group.rooms.length, 0);
   if (size > 1) await api(a.u, 'rooms/' + a.room.id + '/token', {}, 404);
   for (const { u, team } of games) {
-    const { comRanks } = await api(outsider, 'users/' + u.user.id);
+    const { comRanks } = await api(outsider, 'users/' + u.user.id + inCom);
     assert.deepEqual(comRanks.map(q => q.size), [5, 2, 1]);
     const r = comRanks.find(q => q.size === size);
     const recap = (await com(u)).result;
@@ -339,7 +346,7 @@ for (const size of [1, 2, 5]) test(`${size}v${size} has match chat, team-only vo
   assert.equal(recent[0].outcome, 'win');
   assert.equal(recent[0].delta, 16);
   assert.equal((await api(b.u, path+'/com/history')).history[0].delta, -16);
-  assert.equal((await api(outsider, 'users/' + outsider.user.id)).comRanks, undefined);
+  assert.equal((await api(outsider, 'users/' + outsider.user.id + inCom)).comRanks, undefined);
   assert.equal(group.rooms.length, 0);
 });
 
