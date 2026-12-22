@@ -3800,7 +3800,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
         // The Twitch and YouTube channels they linked and chose to show.
         ...(channels.length && { channels }) },
       ...gameHistory(other, me),
-      ...com?.profile(other.id, me, req.user),
+      ...com?.profile(other.id, me, req.user, server),
       mutualServers: other.id === me ? [] : q.mutualServers.all(me, other.id)
         .map(g => ({ id: g.id, name: g.name, ...(g.icon_at && { icon: g.icon_at.toString(36) }) })),
       mutualFriends: other.id === me ? [] : q.mutualFriends.all(other.id, me),
