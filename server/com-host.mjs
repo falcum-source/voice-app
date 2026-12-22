@@ -35,16 +35,17 @@ export function readResult(result, players) {
   return { winner, stats, rounds: count(result.rounds_played), scores: scores.includes(null) ? [] : scores, firstTeam: firstSide(sides) };
 }
 
+// Being removed by the game or a room owner isn't leaving.
+const wasRemoved = row => ['Kicked', 'Banned', 'PingLimit'].includes(row?.leave_reason);
+
 // Going by a finished match, whose list keeps the players who left it: the team that was
-// gone at the end ('A' or 'B'), 'both', or null while each side still had someone. Being
-// removed by the game or a room owner isn't leaving.
+// gone at the end ('A' or 'B'), 'both', or null while each side still had someone.
 export function teamGone(result, players) {
   const rows = new Map((Array.isArray(result?.players) ? result.players : []).map(r => [r?.user_id, r]));
   const left = team => players.filter(p => p.team === team).every(p => rows.get(p.game_id)?.left_match === true);
   const a = left('A'), b = left('B');
   if (!a && !b) return null;
-  const removed = players.some(p => (p.team === 'A' ? a : b)
-    && ['Kicked', 'Banned', 'PingLimit'].includes(rows.get(p.game_id).leave_reason));
+  const removed = players.some(p => (p.team === 'A' ? a : b) && wasRemoved(rows.get(p.game_id)));
   return removed ? null : a && b ? 'both' : a ? 'A' : 'B';
 }
 
@@ -215,6 +216,14 @@ export function createHosts({ db, cops, now, fail, transaction, complete, canClo
     const row = shortRow.get(id);
     if (!row?.played || (JSON.parse(row.away)[game_id] ?? 0) > walkoutGrace) return 0;
     return (team === 'A' ? row.a : row.b) / row.played;
+  }
+  // Who left a finished 5v5 and wasn't back at the end, gone for longer than the grace altogether. Without Critical
+  // Ops' own list of the game nobody is: they could have been removed.
+  function leavers(id, final, players) {
+    const away = JSON.parse(shortRow.get(id)?.away ?? '{}');
+    const rows = new Map((Array.isArray(final?.players) ? final.players : []).map(r => [r?.user_id, r]));
+    return new Set(players.filter(({ game_id }) => rows.get(game_id)?.left_match === true
+      && !wasRemoved(rows.get(game_id)) && away[game_id] > walkoutGrace).map(p => p.id));
   }
   // The team that walked out of a match that's over, or null. The room closes when everyone
   // leaves: whoever stayed longest needn't sit out the grace, but one sighting alone could be
@@ -445,7 +454,7 @@ export function createHosts({ db, cops, now, fail, transaction, complete, canClo
     timer.unref();
   }
   return {
-    identify, joining, tick, attendance, walkedOut, tally, score, shorthanded,
+    identify, joining, tick, attendance, walkedOut, tally, score, shorthanded, leavers,
     // The team that's gone right now, and how long it has to come back.
     walkout(id) {
       const row = walkoutRow.get(id);

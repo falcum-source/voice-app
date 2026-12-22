@@ -256,7 +256,8 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     db.prepare(`DELETE FROM com_timeouts WHERE user_id=?1 AND reason='left' AND until=(
       SELECT json_extract(details,'$.until') FROM com_log WHERE match_id=?2 AND target=?1 AND kind='missed')`).run(id, matchId);
     const missed = db.prepare(`SELECT ended FROM com_history WHERE user_id=? AND match_id!='legacy'
-      AND (json_extract(summary,'$.outcome')='missed' OR (json_extract(summary,'$.outcome')='loss' AND json_extract(summary,'$.left')))
+      AND (json_extract(summary,'$.outcome')='missed' OR (json_extract(summary,'$.outcome') IN ('win','loss') AND json_extract(summary,'$.leaver'))
+        OR (json_extract(summary,'$.outcome')='loss' AND json_extract(summary,'$.left')))
       ORDER BY ended DESC LIMIT 5`).all(id).map(row => row.ended);
     if (!missed.length) return db.prepare('DELETE FROM com_penalties WHERE user_id=?').run(id);
     const fresh = missed.findIndex((at, i) => i > 0 && missed[i - 1] - at >= 86400000);
@@ -289,8 +290,8 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
   // room details, parties, queue state or the linked numeric player ID.
   function publicGame(row, viewer, groupId, about) {
     const game = JSON.parse(row.summary);
-    const { size, outcome, map, rating, delta, legend, scores, rounds, left, kills, deaths, assists, damage } = game;
-    return { ...recap(row, game, viewer, groupId, about), size, outcome, map, rating, delta, legend, scores, rounds, left, kills, deaths, assists, damage, ended:row.ended };
+    const { size, outcome, map, rating, delta, legend, scores, rounds, left, leaver, kills, deaths, assists, damage } = game;
+    return { ...recap(row, game, viewer, groupId, about), size, outcome, map, rating, delta, legend, scores, rounds, left, leaver, kills, deaths, assists, damage, ended:row.ended };
   }
 
   // Keep the most recent room failure across requeues. A late read from one
@@ -574,10 +575,11 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       const inTime = full && now() - game.created < gameLifetime;
       const result = inTime ? readResult(final, people) : null;
       const left = inTime ? hosts.walkedOut(id, final, people) : null;
-      if (left) return finish(game, closed, { winner: left === 'A' ? 'B' : 'A', left, result: result ?? hosts.tally(id, people) });
+      const leavers = inTime ? hosts.leavers(id, final, people) : undefined;
+      if (left) return finish(game, closed, { winner: left === 'A' ? 'B' : 'A', left, leavers, result: result ?? hosts.tally(id, people) });
       const banned = people.find(p => p.game_id === cheater)?.id;
       if (banned && !result) return finish(game, closed, { cause: 'hacking', cheater: banned });
-      finish(game, closed, { winner: result?.winner, result, failed, missing: full ? missing : null });
+      finish(game, closed, { winner: result?.winner, result, failed, leavers, missing: full ? missing : null });
     });
     notify(closed);
   }
@@ -585,9 +587,12 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
   // `cause`: why it ended without a winner, when the rest doesn't tell (staff closed it, a ban, out of time).
   // `left`: the team that walked out before the end. It loses double what the defeat would have cost, and can't
   // queue for a while; the winners get what the win is worth. How well anyone played doesn't count then.
+  // `leavers`: who left a 5v5 by themselves and never came back. They get no Elo for a win, lose double for a defeat, and
+  // can't queue for a while either.
   // `cheater`: who was banned for cheating, which closed it. The others are told that it was a cheater, never who.
-  function finish(game, closed, { winner = 'void', result = null, failed = false, missing = null, left = null, cause = null, cheater = null } = {}) {
-    const people = roster.all(game.id).map(p => ({ ...p, ...terms(p), short: (!p.party && shortShare(hosts.shorthanded(game.id, p))) || undefined }));
+  function finish(game, closed, { winner = 'void', result = null, failed = false, missing = null, left = null, cause = null, cheater = null, leavers = null } = {}) {
+    const people = roster.all(game.id).map(p => ({ ...p, ...terms(p), short: (!p.party && shortShare(hosts.shorthanded(game.id, p))) || undefined,
+      leaver: (winner !== 'void' && p.team !== left && leavers?.has(p.id)) || undefined }));
     const why = winner !== 'void' ? 'won' : cause === 'expired' && people.length !== game.size * 2 ? 'left' : cause ?? (failed ? 'failed' : missing?.size ? 'missed'
       : closeVote(game).passed ? 'vote' : 'unrated');
     const hosted = hosts.host(game.id);
@@ -612,9 +617,9 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     const scoreboard = people.map((p, index) => {
       const win = p.team === winner;
       const missed = missing?.has(p.game_id) === true;
-      const walked = p.team === left;
+      const walked = p.team === left || p.leaver === true;
       if (missed) changes[index] = -100;
-      const rating = Math.max(0, p.rating + withPerformance(changes[index], adjustments?.get(p.game_id)));
+      const rating = Math.max(0, p.rating + (p.leaver ? changes[index] : withPerformance(changes[index], adjustments?.get(p.game_id))));
       if (missed || walked) {
         const until = suspend(p.id, ended, walked);
         staff.write('missed', { match: game.id, size: game.size, target: p.id, until, ...(walked && { left: true }) });
@@ -632,20 +637,20 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       const summary = { size: game.size, map, outcome, rating, delta: change,
         // Before and after it. The Elo doesn't tell, and the leaderboard moves on.
         ...((legendsBefore.has(p.id) || legendsAfter.has(p.id)) && { legend: [legendsBefore.has(p.id), legendsAfter.has(p.id)] }),
-        ...(why === 'staff' && { staff: true }), ...(cheater && cheater !== p.id && { cheater: true }), ...(left && { left: true }), scores: result?.scores ?? [], ...(result?.rounds && { rounds: result.rounds }), ...result?.stats.get(p.game_id) };
+        ...(why === 'staff' && { staff: true }), ...(cheater && cheater !== p.id && { cheater: true }), ...(left && { left: true }), ...(p.leaver && { leaver: true }), scores: result?.scores ?? [], ...(result?.rounds && { rounds: result.rounds }), ...result?.stats.get(p.game_id) };
       if (!failed && (delta || game.lobby)) missions.record(p.id, game.id, ended,
         { ...summary, mode, team:p.team, firstTeam:result?.firstTeam });
       if (delta || hosted || game.lobby) {
         hosts.record(p.id, { ...summary, matchId: game.id, ended, mode, team: p.team,
-          ...(adjustments && { performance: rating - Math.max(0, p.rating + changes[index]) }),
-          ...(outcome === 'win' && p.boost && { boost: p.boost }),
+          ...(adjustments && !p.leaver && { performance: rating - Math.max(0, p.rating + changes[index]) }),
+          ...(outcome === 'win' && p.boost && !p.leaver && { boost: p.boost }),
           ...(shortBonus[index] && { shortBonus: shortBonus[index] }),
           ...(delta && { scoreboard, firstTeam: result?.firstTeam }) });
       }
     }
     staff.write('ended', { match: game.id, size: game.size, why, map, mode, since: game.created,
       ...(winner !== 'void' && { winner }), ...(left && { left }), ...(cheater && { cheater }), scores: result?.scores ?? [], firstTeam: result?.firstTeam, rounds: result?.rounds ?? undefined,
-      players: scoreboard.map(({ username, gameName, ...p }, index) => ({ ...p, party: people[index].party, boost: people[index].boost, short: people[index].short })) });
+      players: scoreboard.map(({ username, gameName, ...p }, index) => ({ ...p, party: people[index].party, boost: people[index].boost, short: people[index].short, leaver: people[index].leaver })) });
     dropMatch.run(game.id);
     dropChat.run(game.id);
     const rooms = game.size === 1 ? [] : [game.room_a, game.room_b];

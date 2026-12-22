@@ -2074,6 +2074,27 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('whoever leaves a 5v5 by themselves is told what it costs, before and after', (tester) async {
+    final api = _Api()
+      ..hosted = true
+      ..gameName = 'Scout'
+      ..match = {..._match, 'size': 5, 'autoHost': true, 'lobby': 'JOIN', 'started': true, 'scores': [4, 2], 'room': null};
+    await _open(tester, api, const Size(320, 720));
+    expect(find.textContaining('If you leave and don’t come back'), findsOneWidget);
+    expect(find.textContaining('If your whole team leaves'), findsNothing);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    for (final (won, delta, text) in [(true, 0, 'Left early, no Elo'), (false, -32, 'Left early, double Elo lost')]) {
+      final api = _Api()
+        ..result = {..._finalBoard(5, won: won), 'leaver': true, 'delta': delta, 'rating': 1200 + delta, 'performance': null};
+      await _open(tester, api, const Size(320, 800), inFront: true);
+      expect(find.text(won ? 'Victory' : 'Defeat'), findsOneWidget);
+      expect(find.text(text), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    }
+  });
+
   testWidgets('a team that walks out sees what it costs, and the other one what it wins', (tester) async {
     final api = _Api()
       ..hosted = true

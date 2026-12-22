@@ -525,8 +525,10 @@ String _closed(AppLocalizations s, ComResult r) => r.cheater
     ? s.comStaffClosed
     : s.comVoid;
 
-/// Why a game ended before its last round, if a team walked out of it.
-String? _walkout(AppLocalizations s, ComResult r) => !r.left
+/// Why a game ended before its last round, if a team walked out of it, or that this player left it by themselves.
+String? _walkout(AppLocalizations s, ComResult r) => r.leaver
+    ? (r.outcome == 'win' ? s.comLeftNoElo : s.comLeftEarly)
+    : !r.left
     ? null
     : r.outcome == 'win'
     ? s.comOpponentsLeft
