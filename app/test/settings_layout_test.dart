@@ -389,6 +389,39 @@ void main() {
     expect(api.looks, before);
   });
 
+  testWidgets('resetting the appearance puts the font’s menu back too', (tester) async {
+    final state = await _state(tester);
+    await Appearance.instance.load();
+    addTearDown(Appearance.instance.reset);
+    addTearDown(tester.view.reset);
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(900, 4000);
+    await tester.pumpWidget(
+      AppScope(
+        state: state,
+        child: MaterialApp(theme: buildTheme(), home: const AppearanceSettings()),
+      ),
+    );
+    await tester.pump(const Duration(seconds: 1));
+    String font() => tester
+        .widgetList<DropdownBox<String>>(find.byType(DropdownBox<String>))
+        .singleWhere((box) => box.items.any((i) => i.value == 'inter'))
+        .value;
+    expect(font(), 'inter');
+    await tester.tap(find.text('Inter').hitTestable());
+    await tester.pump(const Duration(seconds: 1));
+    await tester.tap(find.text('System font').hitTestable());
+    await tester.pump(const Duration(seconds: 1));
+    expect((font(), Appearance.instance.appFont), ('system', 'system'));
+    await tester.ensureVisible(find.text('Reset appearance'));
+    await tester.tap(find.text('Reset appearance'));
+    await tester.pump(const Duration(seconds: 1));
+    expect((font(), Appearance.instance.appFont), ('inter', 'inter'));
+    state.settingsSync.stop();
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 3));
+  });
+
   testWidgets('set up, verify and disable optional 2FA in Privacy & Security', (tester) async {
     final state = await _state(tester);
     final api = state.api as _Api;

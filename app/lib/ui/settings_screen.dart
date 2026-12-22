@@ -2797,6 +2797,7 @@ class _AppFontSettingsState extends State<_AppFontSettings> {
   late final installed = TextEditingController(text: look.appFontName);
   final installedFocus = FocusNode();
   late String choice = look.appFont; // what the dropdown shows: may be one still waiting for a name or a file
+  late String _inUse = look.appFont;
   bool picking = false;
   // The fonts on this computer, to fill a name in as it's typed (empty where they can't be listed: any name is tried).
   List<String> fonts = const [];
@@ -2805,6 +2806,7 @@ class _AppFontSettingsState extends State<_AppFontSettings> {
   @override
   void initState() {
     super.initState();
+    look.addListener(_lookChanged);
     if (canUseInstalledFonts) {
       unawaited(
         Desktop.installedFonts().then((found) {
@@ -2814,8 +2816,15 @@ class _AppFontSettingsState extends State<_AppFontSettings> {
     }
   }
 
+  // "Reset appearance", under this: the dropdown goes back with the font.
+  void _lookChanged() {
+    if (look.appFont == _inUse) return;
+    setState(() => choice = _inUse = look.appFont);
+  }
+
   @override
   void dispose() {
+    look.removeListener(_lookChanged);
     installed.dispose();
     installedFocus.dispose();
     super.dispose();
