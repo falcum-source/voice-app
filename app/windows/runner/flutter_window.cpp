@@ -414,6 +414,12 @@ bool FlutterWindow::OnCreate() {
         } else if (method == "fullSpeed") {
           desktop::FullSpeed(BoolArgument(args, "on"));
           result->Success();
+        } else if (method == "screenCaptureStatus") {
+          // Set by our screen capturer (native/libwebrtc), in this same process.
+          wchar_t buffer[512] = {};
+          const DWORD length = GetEnvironmentVariableW(L"DESTINOVA_SCREEN_CAPTURE_STATUS", buffer, 512);
+          const std::wstring status = (length > 0 && length < 512) ? std::wstring(buffer, length) : std::wstring();
+          result->Success(flutter::EncodableValue(Utf8FromUtf16(status.c_str())));
         } else if (method == "screenSoundStatus") {
           // Set by our screen-sound capture (native/flutter_webrtc), in this same process.
           wchar_t buffer[2048] = {};
