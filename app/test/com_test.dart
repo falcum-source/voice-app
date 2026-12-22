@@ -1655,12 +1655,42 @@ void main() {
     });
   }
 
+  testWidgets('the search button turns to glass with the look, and back', (tester) async {
+    final look = Appearance.instance;
+    addTearDown(() => look.setFrosted(false));
+    final api = _Api();
+    await _open(tester, api, const Size(1350, 1020));
+    await tester.tap(find.text('Find a match'));
+    await tester.pumpAndSettle();
+    Color? ink() => DefaultTextStyle.of(tester.element(find.text('Searching 5v5'))).style.color;
+    expect(ink(), accentInk);
+    look.setFrosted(true);
+    await tester.pumpAndSettle();
+    expect(ink(), Colors.white);
+    look.setFrosted(false);
+    await tester.pumpAndSettle();
+    expect(ink(), accentInk);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  test('search gradient takes the accent, or the seasonal colors while a season is on', () {
+    for (final (_, accent) in accentChoices) {
+      expect(searchColors(accent, null).first, accent);
+    }
+    for (final season in seasonalThemes) {
+      expect(searchColors(season.accent, season.glows).toSet(), season.glows.toSet());
+      for (final tone in searchTones(searchColors(season.accent, season.glows), const Color(0xFF182509))) {
+        expect(tone.computeLuminance(), greaterThan(.2));
+      }
+    }
+  });
+
   test('search gradient stays readable and loops without a seam on any accent', () {
     for (var hue = 0; hue < 360; hue += 15) {
       for (final light in [.25, .5, .75]) {
         final accent = HSLColor.fromAHSL(1, hue.toDouble(), .8, light).toColor();
         final ink = accent.computeLuminance() > .35 ? Color.lerp(Colors.black, accent, .14)! : Colors.white;
-        final tones = searchTones(accent, ink);
+        final tones = searchTones(searchColors(accent, null), ink);
         expect(tones.first, tones.last);
         for (final tone in tones) {
           final a = tone.computeLuminance() + .05, b = ink.computeLuminance() + .05;
