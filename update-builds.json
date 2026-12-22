@@ -6,9 +6,9 @@
   },
   "windows": {
     "id": "1.0.4-windows-video-stories",
-    "version": "1.0.5-test.2324",
+    "version": "1.0.5-test.2330",
     "text": "## Added\n- Stories can be videos, up to 30 seconds with sound\n  Add text, links and stickers on top, like on a picture\n## Fixed\n- Smoother screen sharing while a full-screen game is open\n- GIFs and link pictures keep loading after an update\n- Role gradients cover the whole letters in every name font\n## To test\n- Posting a video story and watching a friend's\n- Sharing a game: is it smooth, and does your game keep its frame rate?",
-    "build": 2324
+    "build": 2330
   },
   "android": {
     "id": "2026-12-15-translate-and-speed",
