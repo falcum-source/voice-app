@@ -1020,6 +1020,21 @@ void main() {
     expect(offered, ['a-text', 'a-announcement', 'a-com-report']);
   });
 
+  check('Enter puts in the word being composed before it sends', (tester, view) async {
+    await tester.showKeyboard(view.field);
+    const words = TextEditingValue(text: 'にほん', selection: TextSelection.collapsed(offset: 3));
+    tester.testTextInput.updateEditingValue(words.copyWith(composing: const TextRange(start: 0, end: 3)));
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(view.api.sent, isEmpty);
+    tester.testTextInput.updateEditingValue(words);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(view.api.sent.single.$2, 'にほん');
+  });
+
   check('answering a join line stops an edit first', (tester, view) async {
     await tester.enterText(view.field, 'Draft');
     view.state.chat!.messages = [

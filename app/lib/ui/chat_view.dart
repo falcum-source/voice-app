@@ -1270,6 +1270,10 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
 
   KeyEventResult _key(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) return KeyEventResult.ignored;
+    // While a word is still being composed (Japanese, Chinese, Korean), the keys are the keyboard's own, as in the
+    // search: browsers send them here too, and the Enter that puts the word in sent the message.
+    final composing = input.value.composing;
+    if (!_touchDevice && composing.isValid && !composing.isCollapsed) return KeyEventResult.ignored;
     final key = event.logicalKey;
     // While @, # or : suggestions show: up and down pick one, Enter or Tab puts it in, Escape hides them.
     if (suggestions.isNotEmpty) {
