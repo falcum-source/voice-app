@@ -187,6 +187,7 @@ class CursorStyle extends ChangeNotifier {
   void setMoving(bool on) {
     moving = on;
     unawaited(_prefs?.setBool('appearance.cursorMoving', on));
+    _stopMoving(); // (the one showing starts again, moving or not)
     _changed();
   }
 

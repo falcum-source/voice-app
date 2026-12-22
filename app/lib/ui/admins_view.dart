@@ -38,10 +38,22 @@ class _AdminsScreenState extends State<AdminsScreen> {
   Future<void> _load() async {
     try {
       final json = await _api.siteAdmins();
-      if (mounted) setState(() => data = json);
+      if (mounted) {
+        setState(() {
+          data = json;
+          error = null;
+        });
+      }
     } catch (e) {
-      if (mounted) setState(() => error = e);
+      // Pulled down to refresh: what's shown stays.
+      if (!mounted) return;
+      if (data == null) {
+        setState(() => error = e);
+      } else {
+        showError(context, e);
+      }
     }
+    if (!mounted) return;
     try {
       final json = await _api.givenMemberships();
       if (mounted) setState(() => members = json);

@@ -156,6 +156,45 @@ void main() {
     await tester.pump(const Duration(seconds: 4));
   });
 
+  // (Wrong only where the clocks change: run with TZ=Europe/Brussels.)
+  for (final day in [DateTime(2027, 3, 28), DateTime(2027, 10, 31)]) {
+    testWidgets('a card\'s last day is the whole day picked, also when the clocks change (${day.month})', (tester) async {
+      final next = DateTime(day.year, day.month, day.day + 1);
+      final api = _Api({
+        'canManage': true,
+        'now': DateTime(2026, 12, 20).millisecondsSinceEpoch,
+        'statuses': ['hidden', 'free', 'paid', 'seasonal', 'off'],
+        'prices': {'style': 99, 'bundle': 299, 'membership': 399},
+        'styles': [
+          {..._style('midnight', 'paid', price: 99), 'until': DateTime(day.year, day.month, 11).millisecondsSinceEpoch},
+        ],
+        'bundles': <Map<String, dynamic>>[],
+      });
+      await tester.pumpWidget(
+        AppScope(
+          state: _State(api),
+          child: const MaterialApp(home: CardCatalogScreen()),
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+      await tester.tap(find.text('Midnight').last);
+      await tester.pumpAndSettle();
+      final until = find.byIcon(Icons.event_outlined).last;
+      await tester.ensureVisible(until);
+      await tester.pumpAndSettle();
+      await tester.tap(until);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('${day.day}'));
+      await tester.tap(find.text('OK'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      expect(DateTime.fromMillisecondsSinceEpoch(api.changes.last.$2['until'] as int), next);
+      await tester.pump(const Duration(seconds: 8));
+    });
+  }
+
   testWidgets('private previews browse hidden cards or the filtered grid without saving', (tester) async {
     final api = _Api({
       'canManage': false,

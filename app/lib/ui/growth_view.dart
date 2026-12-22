@@ -121,17 +121,18 @@ class _GrowthSectionState extends State<GrowthSection> {
           ],
         ),
         const SizedBox(height: 14),
-        if (d == null)
-          error != null
-              ? Padding(
-                  padding: const EdgeInsets.only(bottom: 20),
-                  child: Text('$error', style: const TextStyle(color: danger)),
-                )
-              : const Padding(
-                  padding: EdgeInsets.all(24),
-                  child: Center(child: CircularProgressIndicator()),
-                )
-        else ...[
+        // (also above charts still shown: they're the range before then)
+        if (error != null)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 20),
+            child: Text('$error', style: const TextStyle(color: danger)),
+          )
+        else if (d == null)
+          const Padding(
+            padding: EdgeInsets.all(24),
+            child: Center(child: CircularProgressIndicator()),
+          ),
+        if (d != null) ...[
           _Compare('Compared with the ${(d['label'] as String).replaceFirst('last', 'previous')}', [
             ('Peak online', now?['onlinePeak'], before?['onlinePeak'], false),
             ('Average online', now?['onlineAvg'], before?['onlineAvg'], false),
