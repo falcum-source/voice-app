@@ -2450,7 +2450,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     const file = video ? stories.poster(id) : stories.path(id);
     if (!file) return next(new ApiError(404, 'Story unavailable.'));
     res.set({ 'cache-control': 'private, no-store', 'content-type': video ? 'image/jpeg' : story.type })
-      .sendFile(file, { cacheControl: false, lastModified: false });
+      .sendFile(file, { cacheControl: false, lastModified: false, dotfiles: 'allow' });
   });
   const visibleVideo = (id, me) => {
     const story = visibleStory.get({ id, me, at: now() });
@@ -2460,7 +2460,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   // `copy`: 'small' for the copy that plays everywhere, '' for the video as it was sent.
   const sendStoryVideo = (res, next, id, type, copy) => {
     res.set({ 'cache-control': 'private, no-store', 'content-type': copy ? 'video/mp4' : type });
-    res.sendFile(stories.path(id) + (copy && '.small'), { cacheControl: false, lastModified: false }, error => {
+    res.sendFile(stories.path(id) + (copy && '.small'), { cacheControl: false, lastModified: false, dotfiles: 'allow' }, error => {
       if (error && !res.headersSent) next(error.code === 'ENOENT' || error.status === 404 ? new ApiError(404, 'Story unavailable.') : error);
     });
   };

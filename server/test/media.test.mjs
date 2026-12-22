@@ -14,7 +14,7 @@ import { createMedia } from '../media.mjs';
 
 let server, base, dir;
 before(async () => {
-  dir = mkdtempSync(join(tmpdir(), 'destinova-media-test-'));
+  dir = mkdtempSync(join(tmpdir(), '.destinova-media-test-'));
   server = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000, messagesPer10s: 1000,
     mediaDir: dir, compressVideos: true }).listen(0);
   await new Promise(resolve => server.once('listening', resolve));
