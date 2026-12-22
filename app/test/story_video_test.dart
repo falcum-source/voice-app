@@ -98,7 +98,7 @@ void main() {
   });
 
   Future<(AppState, _Api)> row(WidgetTester tester, List<Story> stories) async {
-    for (final name in ['FlutterWebRTC.Method', 'destinova/files', 'destinova/desktop']) {
+    for (final name in ['FlutterWebRTC.Method', 'FlutterWebRTC.Event', 'destinova/files', 'destinova/desktop']) {
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
         MethodChannel(name),
         (_) async => name == 'FlutterWebRTC.Method' ? {'sources': <Object?>[]} : null,
