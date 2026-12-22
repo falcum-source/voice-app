@@ -24,18 +24,34 @@ class _Api extends Api {
   Future<Uint8List?> linkImage(String path) async => bytes;
 }
 
+/// A server that signs its pictures' addresses anew at some point: the card given first no longer loads.
+class _RestartedApi extends Api {
+  _RestartedApi(this.bytes) : super('http://test');
+  final Uint8List bytes;
+  int cards = 0;
+
+  @override
+  Future<LinkPreview?> linkPreview(String url) async =>
+      LinkPreview(url: url, site: 'GIPHY', image: cards++ == 0 ? '/gif?s=old' : '/gif?s=new', imageOnly: true);
+
+  @override
+  Future<Uint8List?> linkImage(String path) async => path.endsWith('new') ? bytes : null;
+}
+
 const _url = 'https://i.giphy.com/media/JIX9t2j0ZTN9S/giphy.gif';
 
-Future<void> _show(WidgetTester tester, Uint8List? bytes) async {
+Future<void> _show(WidgetTester tester, Uint8List? bytes) => _showFrom(tester, _Api(bytes));
+
+Future<void> _showFrom(WidgetTester tester, Api api, {int messages = 1}) async {
   await tester.pumpWidget(
     AppScope(
       state: _State(),
       child: MaterialApp(
         home: Scaffold(
-          body: LinkCardList(
-            api: _Api(bytes),
-            text: _url,
-            orElse: const Text(_url),
+          body: Column(
+            children: [
+              for (var i = 0; i < messages; i++) LinkCardList(api: api, text: _url, orElse: const Text(_url)),
+            ],
           ),
         ),
       ),
@@ -43,7 +59,7 @@ Future<void> _show(WidgetTester tester, Uint8List? bytes) async {
   );
   await tester.pumpAndSettle();
   if (find.byType(Image).evaluate().isNotEmpty) {
-    final image = find.byType(Image);
+    final image = find.byType(Image).first;
     final provider = tester.widget<Image>(image).image;
     await pumpPreview(tester, provider, allowFailure: true);
     await tester.pumpAndSettle();
@@ -73,6 +89,15 @@ void main() {
     await tester.pump();
     await _show(tester, null);
     expect(find.text(_url), findsOneWidget);
+  });
+
+  testWidgets('a GIF whose card is from before the server restarted loads with a new card', (tester) async {
+    final api = _RestartedApi(gif);
+    await _showFrom(tester, api, messages: 2);
+    expect(find.byType(RawImage), findsNWidgets(2));
+    expect(tester.widget<RawImage>(find.byType(RawImage).first).image, isNotNull);
+    expect(find.text(_url), findsNothing);
+    expect(api.cards, 2); // the same GIF twice asks for one new card
   });
 
   testWidgets('a failed GIF download shows the link', (tester) async {

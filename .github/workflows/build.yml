@@ -88,7 +88,7 @@ on:
       webrtc_trial:
         description: 'Test Windows apps: trial WebRTC libraries to compare with the usual one (Settings → Performance picks one; from the next start). The releases they come from, space separated; empty for none. One that doesn''t exist is skipped. What each should fix: .github/webrtc-libraries.json'
         type: string
-        default: ''
+        default: 'webrtc-win-even-capture'
       phone_check:
         description: Compile current Android and iOS only (no release keys, upload, deployment or paid Macs)
         type: boolean
@@ -156,7 +156,7 @@ jobs:
         env: { BEFORE: '${{ github.event.before }}' }
         run: |
           if git fetch --quiet --depth=1 origin "$BEFORE" 2>/dev/null; then
-            changed=$(git diff --name-only "$BEFORE" HEAD -- app native .github/*.ps1 ':!app/ios' ':!app/android' ':!app/macos' ':!**.md')
+            changed=$(git diff --name-only "$BEFORE" HEAD -- app native .github/*.ps1 .github/webrtc-libraries.json ':!app/ios' ':!app/android' ':!app/macos' ':!**.md')
           else
             changed=unknown # (a forced push or a new branch: build it to be safe)
           fi
@@ -914,7 +914,7 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: '${{ github.token }}'
-          WEBRTC_TRIAL_TAG: "${{ inputs.webrtc_trial || '' }}"
+          WEBRTC_TRIAL_TAG: "${{ github.event_name == 'push' && 'webrtc-win-even-capture' || inputs.webrtc_trial || '' }}"
           WEBRTC_TAG: "${{ !inputs.release && inputs.webrtc || '' }}"
         run: |
           if ($env:TEST_APP -eq 'true' -and !$env:APP_TAG -and (Test-Path ../.github/add-webrtc-trial.ps1)) {

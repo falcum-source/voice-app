@@ -9,7 +9,7 @@ Future<void> pumpPreview(WidgetTester tester, ImageProvider provider, {bool allo
   final image = find.byType(Image);
   if (!kIsWeb) {
     await tester.runAsync(
-      () => precacheImage(provider, tester.element(image), onError: allowFailure ? (_, _) {} : null),
+      () => precacheImage(provider, tester.element(image.first), onError: allowFailure ? (_, _) {} : null),
     );
     return;
   }
