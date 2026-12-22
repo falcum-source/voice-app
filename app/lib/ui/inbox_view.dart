@@ -189,7 +189,7 @@ class _InboxDialogState extends State<_InboxDialog> {
         }
         final hit = list[i];
         final m = hit.message;
-        final words = m.text.isNotEmpty ? m.text : (m.hasVideo ? '🎬 Video' : (m.hasPicture ? '📷 Photo' : ''));
+        final words = m.text.isNotEmpty ? m.text : m.attachmentPreview;
         return ListTile(
           contentPadding: EdgeInsets.zero,
           leading: Avatar(m.username, size: 32),
