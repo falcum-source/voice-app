@@ -816,6 +816,7 @@ class PhoneSpeakerLevels {
 class VoiceController extends ChangeNotifier {
   VoiceController() {
     if (onPhone) addListener(_syncPhoneScreens);
+    if (Desktop.available) addListener(_syncFullSpeed);
     unawaited(_loadPushToTalk());
     // Android's "Sharing your screen" notification has a Stop button (ScreenShareService.kt).
     if (isAndroid) {
@@ -4811,6 +4812,16 @@ class VoiceController extends ChangeNotifier {
     }
     unawaited(room.dispose().catchError((Object _) => false));
     if (this.roomId != roomId) onJoinDropped?.call(roomId, dmCall: dmCall);
+  }
+
+  bool _fullSpeed = false;
+
+  /// Windows: the app isn't slowed down behind a full-screen game while you're in a call (see [Desktop.fullSpeed]).
+  void _syncFullSpeed() {
+    final on = connected || connecting;
+    if (on == _fullSpeed) return;
+    _fullSpeed = on;
+    unawaited(Desktop.fullSpeed(on));
   }
 
   /// Hangs up. Your name goes from the room at once; the connection closes just after.

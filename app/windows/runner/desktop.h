@@ -93,6 +93,11 @@ OutputKind OutputDevice(const std::wstring& id);
 // each new session of the app's (on any device, plugged in later too) is opted out as it opens.
 void DontDuckOtherSoundsSoon();
 
+// In a call: Windows runs the app at full speed also while a full-screen game covers its window. Windows 11 otherwise
+// slows covered programs down and keeps time for them in steps of up to 16 ms, which a shared screen's frames, the
+// packets they're sent in and the call's sound can't do with. Off again after the call, so it takes nothing extra then.
+void FullSpeed(bool on);
+
 // Shared screens leave the mouse pointer out while it's hidden (as games hide it). The screen capture
 // (libwebrtc.dll, from flutter_webrtc) draws its default arrow when Windows reports the pointer hidden, so its
 // GetCursorInfo is answered here: a hidden pointer comes back as "suppressed", which it leaves out.
