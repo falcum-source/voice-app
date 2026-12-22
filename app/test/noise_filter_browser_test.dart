@@ -72,4 +72,26 @@ void main() {
     expect(pending, hasLength(3));
     expect(filter.processedTrack, isNull);
   });
+
+  test('the browser closing the microphone is noticed, after a restart too', () async {
+    final old = globalContext['destinovaNoise'];
+    addTearDown(() => globalContext['destinovaNoise'] = old);
+    final bridge = JSObject();
+    bridge['start'] = ((JSObject track, JSObject config) => Future<JSObject>.value(web.EventTarget()).toJS).toJS;
+    bridge['stop'] = ((JSObject track) {}).toJS;
+    globalContext['destinovaNoise'] = bridge;
+    var ended = 0;
+    final filter = newNoiseFilter(strength: 1, chain: {})!..onMicEnded = () => ended++;
+    final joined = web.EventTarget(), reopened = web.EventTarget();
+    await filter.init(AudioProcessorOptions(track: MediaStreamTrackWeb(joined as web.MediaStreamTrack)));
+    // Muting closes the microphone, unmuting restarts the clean-up on another one.
+    await filter.restart(AudioProcessorOptions(track: MediaStreamTrackWeb(reopened as web.MediaStreamTrack)));
+    joined.dispatchEvent(web.Event('ended'));
+    expect(ended, 0, reason: 'that microphone was replaced');
+    reopened.dispatchEvent(web.Event('ended'));
+    expect(ended, 1);
+    await filter.destroy();
+    reopened.dispatchEvent(web.Event('ended'));
+    expect(ended, 1);
+  });
 }

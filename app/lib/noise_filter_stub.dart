@@ -9,6 +9,7 @@ NoiseFilter? newNoiseFilter({required int strength, required Map<String, Object>
 abstract class NoiseFilter implements TrackProcessor<AudioProcessorOptions> {
   void joining(Future<bool> chime);
   bool get guardsStart;
+  abstract void Function()? onMicEnded;
 
   /// Changes the strength and the sound chain straight away, while the microphone keeps going.
   void set({required int strength, required Map<String, Object> chain});
