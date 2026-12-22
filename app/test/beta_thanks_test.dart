@@ -139,4 +139,22 @@ void main() {
       expect((state.betaThanksDue, asked), (false, 0));
     },
   );
+
+  testWidgets('a new tester sees the welcome tour first, then the thanks', (
+    tester,
+  ) async {
+    final (state, api) = await _open(tester, saved: {'tutorialPending': true});
+    addTearDown(state.dispose);
+    var asked = 0;
+    state.onBetaThanks = () {
+      asked++;
+      return true;
+    };
+    Features.take([betaClaimsFeature]);
+    api.beta = _beta();
+    await state.loadShop();
+    expect((state.betaThanksDue, asked), (false, 0));
+    await state.tutorialDone();
+    expect(asked, 1);
+  });
 }

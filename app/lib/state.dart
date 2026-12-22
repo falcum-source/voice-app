@@ -685,6 +685,7 @@ class AppState extends ChangeNotifier {
     final me = user;
     final beta = BetaClaims.now.value;
     return me != null &&
+        !tutorialPending && // the welcome tour first (see tutorialDone)
         beta != null &&
         Features.on(betaClaimsFeature) &&
         beta.claims > 0 &&
@@ -1197,14 +1198,17 @@ class AppState extends ChangeNotifier {
   /// it's finished, so closing the app half-way shows it again.
   bool get tutorialPending => _prefs.getBool('tutorialPending') ?? false;
 
-  Future<void> tutorialDone() => _prefs.setBool('tutorialPending', false);
+  Future<void> tutorialDone() async {
+    await _prefs.setBool('tutorialPending', false);
+    _thankBetaTester();
+  }
 
   Future<void> _newAccount(Future<void> Function() signingIn) async {
     await _prefs.setBool('tutorialPending', true);
     try {
       await signingIn();
     } catch (_) {
-      if (!signedIn) await tutorialDone();
+      if (!signedIn) await _prefs.setBool('tutorialPending', false);
       rethrow;
     }
   }
@@ -1341,7 +1345,7 @@ class AppState extends ChangeNotifier {
       }
     }
     if (session != api.token) return;
-    await tutorialDone(); // the next account to sign in here isn't new
+    await _prefs.setBool('tutorialPending', false); // the next account to sign in here isn't new
     if (session != api.token) return;
     await _forget();
   }
