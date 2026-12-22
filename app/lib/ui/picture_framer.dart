@@ -122,9 +122,12 @@ class _FramerState extends State<_Framer> {
     filterQuality: FilterQuality.medium,
   );
 
-  // Keeps the picture covering the whole frame.
-  Offset _clamp(Offset o) =>
-      Offset(o.dx.clamp(_view.width - _w * _scale, 0).toDouble(), o.dy.clamp(_view.height - _h * _scale, 0).toDouble());
+  // Keeps the picture covering the whole frame. (With some sizes the rounding makes it a hair smaller than the frame at
+  // zoom 1; clamp refuses limits that way round, so nothing could be dragged or pinched.)
+  Offset _clamp(Offset o) => Offset(
+    o.dx.clamp(min(0, _view.width - _w * _scale), 0).toDouble(),
+    o.dy.clamp(min(0, _view.height - _h * _scale), 0).toDouble(),
+  );
 
   // Zooms to [next], keeping the point [focus] (in the frame) where it is.
   void _zoomTo(double next, Offset focus) {
