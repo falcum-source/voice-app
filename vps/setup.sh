@@ -365,6 +365,20 @@ chmod 755 /usr/local/bin/destinova-import
 echo "== HTTPS"
 # Only addresses that already point here are added (Caddy can't get a certificate for the others). Run this
 # script again after moving an address.
+# The relay for Russia, if there is one (vps/relay-origin.sh writes this file, and the same lines).
+relay_part() {
+  local relay; relay="$(cat /etc/destinova/relay-ip 2>/dev/null || true)"
+  [[ "$relay" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || return 0
+  cat <<EOF
+      # relay:begin (vps/relay-origin.sh)
+      proxy_protocol {
+        timeout 5s
+        allow $relay/32
+        fallback_policy skip
+      }
+      # relay:end
+EOF
+}
 write_caddyfile() {
 {
   echo "# Written by vps/setup.sh; running it again rewrites this."
@@ -383,6 +397,7 @@ write_caddyfile() {
     # Connections for $TURN are voice relays, not web pages: take the encryption off and pass them to
     # LiveKit's relay (with the sender's address). Everything else goes on to the sites as usual.
     listener_wrappers {
+$(relay_part)
       layer4 {
         @turn tls sni $TURN
         route @turn {
@@ -433,7 +448,9 @@ ufw allow OpenSSH >/dev/null
 ufw allow 80/tcp >/dev/null
 ufw allow 443/tcp >/dev/null
 ufw allow 443/udp >/dev/null
-ufw allow 7881/tcp >/dev/null
+# With a relay for Russia, voice without UDP goes over 443 instead (see vps/relay-origin.sh).
+if [ -s /etc/destinova/relay-ip ] && [ "$TURN_TLS" = 1 ]; then ufw delete allow 7881/tcp >/dev/null 2>&1 || true; ufw reject 7881/tcp >/dev/null
+else ufw allow 7881/tcp >/dev/null; fi
 ufw allow 3478/udp >/dev/null
 ufw allow 50000:60000/udp >/dev/null
 ufw --force enable >/dev/null
