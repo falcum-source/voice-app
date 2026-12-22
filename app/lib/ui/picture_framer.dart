@@ -32,15 +32,14 @@ Future<Rect?> framePicture(BuildContext context, Uint8List bytes, {double aspect
     image.dispose();
     return null;
   }
-  // A square frame 280 wide; a wide one as wide as fits on the screen, up to 420.
-  final width = aspect == 1 ? 280.0 : min(420.0, MediaQuery.sizeOf(context).width - 140);
+  final view = _viewFor(context, aspect);
   try {
     return await showAppDialog<Rect>(
       context: context,
       builder: (context) =>
           _Framer(
             image,
-            Size(width, width / aspect),
+            view,
             title: emoji
                 ? 'Frame your emoji'
                 : aspect == 1
@@ -54,6 +53,17 @@ Future<Rect?> framePicture(BuildContext context, Uint8List bytes, {double aspect
     image.dispose();
   }
 }
+
+/// How big the frame is: as big as the dialog has room for (140 across for its margins and padding; 240 down for those,
+/// the slider and the buttons), up to 280 for a square one and 420 for a wide one. A frame wider than the dialog is
+/// squeezed: the part kept is then further to the right than the part shown, and zooming aims beside the fingers.
+Size _viewFor(BuildContext context, double aspect) {
+  final room = _room(context);
+  final width = min(aspect == 1 ? 280.0 : 420.0, min(room.width - 140, max(100.0, room.height - 240) * aspect));
+  return Size(width, width / aspect);
+}
+
+Size _room(BuildContext context) => MediaQuery.paddingOf(context).deflateSize(MediaQuery.sizeOf(context));
 
 class _Framer extends StatefulWidget {
   const _Framer(this.image, this.view, {required this.title, this.emoji = false, this.animation});
@@ -76,6 +86,8 @@ class _FramerState extends State<_Framer> {
   double get _w => widget.image.width.toDouble();
   double get _h => widget.image.height.toDouble();
   Size get _view => widget.view;
+  // A phone held sideways: only the frame, the slider and the buttons fit.
+  bool get _short => _room(context).height < _view.height + 330;
   bool get _round => _view.width == _view.height && !widget.emoji;
   // Screen pixels per picture pixel: at zoom 1 the picture just covers the frame.
   double get _scale => max(_view.width / _w, _view.height / _h) * zoom;
@@ -143,12 +155,15 @@ class _FramerState extends State<_Framer> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
+    insetPadding: _short ? const EdgeInsets.symmetric(horizontal: 40, vertical: 8) : null,
     title: Text(widget.title),
     content: Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        const Text('Drag to move it. Pinch, scroll or use the slider to zoom.', style: TextStyle(color: mutedText)),
-        const SizedBox(height: 16),
+        if (!_short) ...const [
+          Text('Drag to move it. Pinch, scroll or use the slider to zoom.', style: TextStyle(color: mutedText)),
+          SizedBox(height: 16),
+        ],
         Listener(
           onPointerSignal: (event) {
             if (event is PointerScrollEvent) {

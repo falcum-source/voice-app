@@ -71,11 +71,38 @@ void _same(Rect? a, Rect b) {
 }
 
 void main() {
+  for (final width in [320.0, 360.0, 393.0, 800.0]) {
+    testWidgets('on a screen $width wide, the part kept is the part shown', (tester) async {
+      final use = await _open(tester, Size(width, 800), (400, 200));
+      final centre = tester.getCenter(find.byType(RawImage));
+      final one = await tester.startGesture(centre - const Offset(30, 0));
+      final two = await tester.startGesture(centre + const Offset(30, 0));
+      await one.moveBy(const Offset(-30, 0));
+      await two.moveBy(const Offset(30, 0));
+      await one.up();
+      await two.up();
+      await tester.dragFrom(centre, const Offset(50, 40));
+      await tester.pumpAndSettle();
+      final shown = _shown(tester);
+      expect(shown.height, lessThan(.9)); // zoomed in
+      _same(await use(), shown);
+    });
+  }
+
   testWidgets('a size whose rounding falls just short of the frame can be dragged and pinched', (tester) async {
     final use = await _open(tester, const Size(800, 800), (275, 550));
     await tester.drag(find.byType(ClipRRect).last, const Offset(0, 300));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     _same(await use(), const Rect.fromLTWH(0, 0, 1, .5));
+  });
+
+  testWidgets('the frame, the slider and the buttons fit on a phone held sideways', (tester) async {
+    final use = await _open(tester, const Size(800, 360), (400, 200));
+    expect(tester.takeException(), isNull);
+    final frame = tester.getRect(find.ancestor(of: find.byType(RawImage), matching: find.byType(ClipRRect)).first);
+    expect(frame.width, frame.height);
+    expect(tester.getRect(find.byType(Slider)).bottom, lessThanOrEqualTo(tester.getRect(find.text('Use this')).top));
+    _same(await use(), const Rect.fromLTWH(.25, 0, .5, 1));
   });
 }
