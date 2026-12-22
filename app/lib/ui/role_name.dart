@@ -1,6 +1,7 @@
 // A name in a role's colours: one colour, a gradient from the role's colour to its second, or a gradient that slowly
 // slides along (animated).
 import 'package:flutter/foundation.dart' show Uint8List;
+import 'package:flutter/rendering.dart' show RenderProxyBox, ShaderMaskLayer;
 import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
@@ -38,6 +39,13 @@ class _Slide extends GradientTransform {
   // The gradient mirrors every width, so sliding by two widths comes back to where it started.
   @override
   Matrix4 transform(Rect bounds, {TextDirection? textDirection}) => Matrix4.translationValues(shift * 2 * bounds.width, 0, 0);
+
+  // (so the same gradient made again isn't drawn again)
+  @override
+  bool operator ==(Object other) => other is _Slide && other.shift == shift;
+
+  @override
+  int get hashCode => shift.hashCode;
 }
 
 /// Every sliding name moves along this one clock: one loop every 4 seconds.
@@ -76,16 +84,56 @@ class RoleName extends StatelessWidget {
       overflow: overflow,
       style: (style ?? const TextStyle()).copyWith(color: Colors.white),
     );
-    Widget paint(double shift) => ShaderMask(
-      blendMode: BlendMode.srcIn,
-      shaderCallback: (bounds) => roleGradient(color, color2, shift: shift).createShader(bounds),
-      child: label,
-    );
+    Widget paint(double shift) => _Painted(roleGradient(color, color2, shift: shift), child: label);
     if (!animated) return paint(0);
     // Its own layer, so only the name is drawn again as it slides, not everything around it.
     return RepaintBoundary(
       child: ListenableBuilder(listenable: whileShown(context, _slideClock), builder: (context, _) => paint(_slideClock.value)),
     );
+  }
+}
+
+/// [child] (a name) in [gradient]. As a [ShaderMask], but that only colours the text's own box: letters of slanted and
+/// handwritten name fonts reach past it, and their tips stayed white. The gradient still runs from edge to edge of the
+/// box, and carries on past it.
+class _Painted extends SingleChildRenderObjectWidget {
+  const _Painted(this.gradient, {super.child});
+  final LinearGradient gradient;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) => _RenderPainted(gradient);
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderPainted renderObject) => renderObject.gradient = gradient;
+}
+
+class _RenderPainted extends RenderProxyBox {
+  _RenderPainted(this._gradient);
+
+  LinearGradient _gradient;
+  set gradient(LinearGradient value) {
+    if (value == _gradient) return;
+    _gradient = value;
+    markNeedsPaint();
+  }
+
+  @override
+  bool get alwaysNeedsCompositing => child != null;
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    if (child == null || size.isEmpty) {
+      layer = null;
+      return;
+    }
+    final past = size.height; // a line's height on every side, further than any letter reaches
+    final mask = (layer as ShaderMaskLayer?) ?? ShaderMaskLayer();
+    mask
+      ..shader = _gradient.createShader(Offset(past, past) & size) // (from the mask's own corner)
+      ..maskRect = (offset & size).inflate(past)
+      ..blendMode = BlendMode.srcIn;
+    layer = mask;
+    context.pushLayer(mask, super.paint, offset);
   }
 }
 
