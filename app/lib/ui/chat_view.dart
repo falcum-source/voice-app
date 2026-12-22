@@ -1500,6 +1500,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     }
     // Slow mode: nothing new goes until the wait is over (the Send button says how long).
     if (chat.slowModeLeft > Duration.zero) return;
+    // The server counts an emoji as 2 characters or more, and a custom one as its whole code, where the box counts 1:
+    // too long there, the words stay here to be shortened instead of in a message that can never be sent.
+    if (chat.isServer && words.length > 2000) return showError(context, context.l10n.messageTooLong);
     final answering = replyTo;
     final ping = _replyPing;
     input.clear();

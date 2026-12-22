@@ -1035,6 +1035,20 @@ void main() {
     expect(view.api.sent.single.$2, 'にほん');
   });
 
+  check('words too long for the server stay in the box', (tester, view) async {
+    final words = '${'a' * 1000}${'😀' * 900}'; // 1900 as the box counts, 2800 as the server does
+    await tester.enterText(view.field, words);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(view.api.sent, isEmpty);
+    expect(view.input, words);
+    expect(find.text('Messages can be up to 2000 characters.'), findsOneWidget);
+    await tester.enterText(view.field, 'a' * 2000);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(view.api.sent, hasLength(1));
+  });
+
   check('answering a join line stops an edit first', (tester, view) async {
     await tester.enterText(view.field, 'Draft');
     view.state.chat!.messages = [
