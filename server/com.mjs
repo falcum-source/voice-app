@@ -365,7 +365,7 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
   const staff = createComStaff({ db, now });
   // A result waiting to be looked at, or a notice that the room failed, no longer says how the game ended.
   const results = createComResults({ db, fail, ranks, gameId: id => id && hosts.account(id)?.game_id,
-    person: staff.person, log: staff.write, settled(id, matchId) {
+    person: staff.person, log: staff.write, forgive, settled(id, matchId) {
       hosts.dismiss(id, matchId);
       dismissNotice.run(id, matchId);
     } });

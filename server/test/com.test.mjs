@@ -2916,12 +2916,17 @@ test('COM admins set the result of a game that ended without one, and correct it
   assert.deepEqual(await rank(a), [1000 - 16 + won, 1, 1]);
   assert.deepEqual(changes.map(c => c.wins + c.losses), [0, 0]);
   assert.equal((await api(a, path + '/com/history')).history.length, 2);
+  // The Elo shown after the later game follows every correction.
+  const shown = async () => (await api(a, path + '/com/history')).history.map(g => g.rating ?? null);
+  assert.deepEqual(await shown(), [1000 - 16 + won, 1000 - 16]);
   // Reverting the game takes back exactly that, and it can be rated again.
   const undo = { action: 'revert', target: a.user.id, matchId, reason: 'correction' };
   await api(owner, path + '/com/admin', { ...undo, confirm: (await api(owner, path + '/com/admin', undo)).version });
   assert.deepEqual(await rank(a), [1000 + won, 1, 0]);
+  assert.deepEqual(await shown(), [1000 + won, null]);
   await apply(bare);
   assert.deepEqual(await rank(a), [1000 - 16 + won, 1, 1]);
+  assert.deepEqual(await shown(), [1000 - 16 + won, 1000 - 16]);
 
   // Not a game they played in, except for the server's owner.
   assert.equal(a, owner);
@@ -2961,4 +2966,27 @@ test('correcting a COM game goes by the teams’ Elo back then and leaves a no-s
   db.prepare("UPDATE com_history SET summary=json_set(summary,'$.outcome','missed','$.delta',-100) WHERE user_id=?").run(late.user.id);
   const review = await api(owner, endpoint, { ...same, left: true });
   assert.ok(!review.changes.some(c => c.id === late.user.id));
+});
+
+test('a COM walkout corrected to a normal loss takes back its timeout and strike', async t => {
+  const { host, a, b, one, advance, com, api, path } = await startedGame(t);
+  const { match } = await com(a), endpoint = path + '/com/staff/result';
+  host.players = [one];
+  await advance(125);
+  assert.equal((await com(b)).cooldown, 300);
+  const game = await api(a, endpoint, { matchId: match.id });
+  assert.deepEqual([game.winner, game.left, game.scores.toSorted()], [match.team, true, [2, 4]]);
+  const apply = async left => {
+    const body = { matchId: match.id, winner: match.team, left, scores: game.scores, players: [] };
+    const { version } = await api(a, endpoint, body);
+    await api(a, endpoint, { ...body, confirm: version });
+  };
+  await apply(true); // Still a walkout.
+  assert.equal((await com(b)).cooldown, 300);
+  await apply(false);
+  const now = await com(b);
+  assert.deepEqual([now.cooldown, now.queues[2].losses], [0, 1]);
+  assert.ok(now.queues[2].rating > 968);
+  const [mine] = (await api(b, path + '/com/history')).history;
+  assert.deepEqual([mine.left, mine.kills, mine.deaths], [undefined, 2, 4]);
 });

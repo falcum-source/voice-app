@@ -9,7 +9,7 @@ export const winValue = difference => Math.max(1, Math.round(32 / (1 + 10 ** (di
 const most = { kills: 999, deaths: 999, assists: 999, damage: 999_999 };
 const statsOf = p => Object.fromEntries(Object.keys(most).map(key => [key, p?.[key] ?? null]));
 
-export function createComResults({ db, fail, ranks, gameId, person, log, settled }) {
+export function createComResults({ db, fail, ranks, gameId, person, log, settled, forgive }) {
   const ended = db.prepare("SELECT at FROM com_log WHERE match_id=? AND kind='ended' ORDER BY id LIMIT 1");
   const latest = db.prepare("SELECT id,size,details FROM com_log WHERE match_id=? AND kind IN ('ended','result') ORDER BY id DESC LIMIT 1");
   const history = db.prepare('SELECT user_id,ended,summary FROM com_history WHERE match_id=?');
@@ -17,6 +17,14 @@ export function createComResults({ db, fail, ranks, gameId, person, log, settled
     ON CONFLICT(user_id,match_id) DO UPDATE SET summary=excluded.summary`);
   const rate = db.prepare(`INSERT INTO com_ratings VALUES (?1,?2,?3,max(0,?4),max(0,?5)) ON CONFLICT(user_id,size) DO UPDATE SET
     rating=excluded.rating, wins=max(0,wins+?4), losses=max(0,losses+?5)`);
+  // As when a game is reverted (com-admin.mjs): the Elo after every later game in that queue follows, so their chart
+  // and best Elo are right, and reverting this one takes back exactly what it gave.
+  const own = 'SELECT ended,rowid FROM com_history WHERE user_id=?1 AND match_id=?2';
+  const queue = "user_id=?1 AND match_id!='legacy' AND json_extract(summary,'$.size')=?3 AND json_type(summary,'$.rating')='integer'";
+  const shift = db.prepare(`UPDATE com_history SET summary=json_set(summary,'$.rating',
+    max(0,json_extract(summary,'$.rating')+CAST(?4 AS INTEGER))) WHERE ${queue} AND (ended,rowid)>(${own})`);
+  const previous = db.prepare(`SELECT json_extract(summary,'$.rating') rating FROM com_history
+    WHERE ${queue} AND match_id!=?2 AND ended<=?4 ORDER BY ended DESC,rowid DESC LIMIT 1`);
   const invalid = () => fail(400, 'Choose a valid COM action.');
 
   // The game as it stands: its latest correction, else how it ended.
@@ -94,10 +102,16 @@ export function createComResults({ db, fail, ranks, gameId, person, log, settled
     for (const p of people) p.rating = Math.max(0, p.start + p.delta);
     for (const c of changes) {
       const p = people.find(p => p.id === c.id);
+      const win = p.team === winner, had = p.had;
       rate.run(p.id, game.size, c.after, c.wins, c.losses);
-      store.run(p.id, matchId, at, JSON.stringify({ size: game.size, ...about, outcome: p.team === winner ? 'win' : 'loss',
-        rating: p.rating, delta: p.delta, team: p.team, ...(left && { left: true }), ...statsOf(p) }));
+      const start = Number.isInteger(had?.rating) ? had.rating - had.delta : previous.get(p.id, matchId, game.size, at)?.rating ?? p.start;
+      store.run(p.id, matchId, at, JSON.stringify({ size: game.size, ...about, outcome: win ? 'win' : 'loss',
+        rating: Math.max(0, start + p.delta), delta: p.delta, team: p.team, ...(left && { left: true }), ...statsOf(p) }));
+      const gave = p.delta - (['win', 'loss'].includes(had?.outcome) ? had.delta : 0);
+      if (gave) shift.run(p.id, matchId, game.size, gave);
       settled(p.id, matchId);
+      // They didn't walk out after all: neither the timeout for it nor its strike stays.
+      if (had?.outcome === 'loss' && had.left && (win || !left)) forgive(p.id, matchId);
     }
     log('result', { match: matchId, size: game.size, actor, note: note?.trim() || undefined, ...about, winner,
       ...(left && { left: winner === 'A' ? 'B' : 'A' }),
