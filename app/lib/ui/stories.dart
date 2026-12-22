@@ -642,6 +642,7 @@ class _ViewerState extends State<_Viewer> with TickerProviderStateMixin {
       if (status != AnimationStatus.completed) return;
       if (clip == null) return _move(1);
       // The bar can be done a moment before the video is.
+      clipEnd?.cancel();
       clipEnd = Timer(const Duration(milliseconds: 1500), () {
         if (mounted && !paused) _move(1);
       });
@@ -747,7 +748,10 @@ class _ViewerState extends State<_Viewer> with TickerProviderStateMixin {
     if (!shown) _displayed(current);
     final length = value.duration.inMilliseconds;
     final at = value.position.inMilliseconds / length;
-    if ((progress.value - at).abs() * length > 350) progress.value = at.clamp(0, .999);
+    if ((progress.value - at).abs() * length > 350) {
+      progress.value = at.clamp(0, .999);
+      clipEnd?.cancel(); // the bar was done, but the video isn't
+    }
     if (!progress.isAnimating && !progress.isCompleted) progress.forward();
   }
 

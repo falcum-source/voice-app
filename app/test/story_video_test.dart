@@ -330,6 +330,28 @@ void main() {
     await close(tester, state);
   });
 
+  testWidgets('a video that stumbles near its end is not cut short', (tester) async {
+    final (state, _) = await row(tester, [story(friend, 'one'), story(friend, 'two')]);
+    final first = _Clip(seconds: 10), second = _Clip();
+    await watch(tester, [first, second]);
+    first.at(9000);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 1200)); // the bar is done
+    first.at(9200); // the video is not: it stuttered
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 1000));
+    first.at(9500);
+    await tester.pump(const Duration(milliseconds: 600)); // longer than the first wait
+    expect(first.disposed, isFalse);
+    first.finish();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(first.disposed, isTrue);
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+    await close(tester, state);
+  });
+
   testWidgets('a chosen video plays in the editor and is shared as it is; a long one is refused', (tester) async {
     final (state, api) = await row(tester, []);
     final realPicker = storyPicturePicker, realClip = storyClipOpener;
