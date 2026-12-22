@@ -1,7 +1,7 @@
 {
   "web": {
     "id": "1.0.4-web-video-stories",
-    "version": "1.0.5-test.2332",
+    "version": "1.0.5-test.2333",
     "text": "## Added\n- Stories can be videos, up to 30 seconds with sound\n  Add text, links and stickers on top, like on a picture\n- Destinova is now in Portuguese, Turkish, French, Dutch, German, Spanish and Italian\n  Pick it in Settings → Accessibility\n## Fixed\n- GIFs and link pictures keep loading after an update\n- Role gradients cover the whole letters in every name font\n## To test\n- Posting a video story and watching a friend's\n- Switching language"
   },
   "windows": {
