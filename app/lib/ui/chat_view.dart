@@ -8448,7 +8448,9 @@ class _ReactionsSheetState extends State<_ReactionsSheet> {
     return ListenableBuilder(
       listenable: widget.chat,
       builder: (context, _) {
-        final reactions = [...widget.message.reactions.where((r) => r.users.isNotEmpty)]
+        // A refresh replaces the message: someone's new reaction is on the one the chat has now.
+        final message = widget.chat.messageById(widget.message.id, widget.message.seq) ?? widget.message;
+        final reactions = [...message.reactions.where((r) => r.users.isNotEmpty)]
           ..sort((a, b) => b.users.length.compareTo(a.users.length));
         if (only != null && !reactions.any((r) => r.emoji == only)) only = null;
         final total = reactions.fold(0, (n, r) => n + r.users.length);

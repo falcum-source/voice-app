@@ -45,6 +45,14 @@ class _Api extends Api {
 
   @override
   Future<void> deleteMessage(String id, {bool forEveryone = true}) async => deleting?.future;
+  @override
+  Future<void> react(String messageId, String emoji) async {}
+  @override
+  Future<void> pin(String messageId, bool pinned) async {}
+  @override
+  Future<void> editMessage(String messageId, String text, {required String channelId}) async {}
+  @override
+  Future<Poll?> endPoll(String messageId) async => Poll(question: 'Which map?', options: [], ended: true);
 }
 
 class _Watch extends Fake implements LiveWatch {
@@ -160,5 +168,21 @@ void main() {
     api.deleting!.complete();
     await deletion;
     expect(shown(), [2, 3]);
+  });
+
+  test('a reaction, pin, edit or ended poll shows at once when a refresh replaced the displayed object', () async {
+    open();
+    api.latest = _page([1, 2]);
+    await live.refresh();
+    final held = chat.messages.first; // its menu is open
+    api.latest = _page([1, 2, 3]);
+    await live.refresh();
+    expect(chat.messages.first, isNot(same(held)));
+    unawaited(chat.react(held, '👍'));
+    unawaited(chat.setPinned(held, true));
+    unawaited(chat.edit(held, 'changed'));
+    await chat.endPoll(held);
+    final now = chat.messages.first;
+    expect([now.myReactions.single, now.pinned, now.text, now.poll?.isOver], ['👍', true, 'changed', true]);
   });
 }
