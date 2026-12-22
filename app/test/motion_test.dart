@@ -124,4 +124,67 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('chat'), findsOneWidget);
   });
+
+  testWidgets('a chat taken away in the middle of a swipe back leaves the page under it usable', (tester) async {
+    for (final settling in [false, true]) {
+      await tester.pumpWidget(MaterialApp(key: UniqueKey(), home: const Scaffold(body: Text('home'))));
+      final nav = Navigator.of(tester.element(find.text('home')));
+      final route = SwipeBackRoute<void>(builder: (_) => const Scaffold(body: Text('chat')));
+      nav.push(route);
+      await tester.pumpAndSettle();
+      final finger = await tester.startGesture(const Offset(40, 200));
+      await finger.moveBy(const Offset(40, 0));
+      await finger.moveBy(const Offset(60, 0));
+      await tester.pump();
+      expect(nav.userGestureInProgress, isTrue);
+      if (settling) {
+        await finger.up();
+        await tester.pump(const Duration(milliseconds: 20));
+        expect(nav.userGestureInProgress, isTrue);
+      }
+      // As when the window is made wide, the server is left or a notification opens another chat.
+      nav.removeRoute(route);
+      await tester.pumpAndSettle();
+      if (!settling) await finger.up();
+      await tester.pumpAndSettle();
+      expect(find.text('chat'), findsNothing);
+      expect(nav.userGestureInProgress, isFalse, reason: settling ? 'let go' : 'finger still down');
+    }
+  });
+
+  testWidgets('letting go of a swipe back closes only its own chat, not a page that opened over it', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: Text('home'))));
+    final nav = Navigator.of(tester.element(find.text('home')));
+    Future<TestGesture> swipe() async {
+      nav.push(SwipeBackRoute<void>(builder: (_) => const Scaffold(body: Text('chat'))));
+      await tester.pumpAndSettle();
+      final finger = await tester.startGesture(const Offset(40, 200));
+      await finger.moveBy(const Offset(40, 0));
+      await finger.moveBy(const Offset(500, 0));
+      await tester.pump();
+      expect(nav.userGestureInProgress, isTrue);
+      return finger;
+    }
+
+    var finger = await swipe();
+    nav.push(MaterialPageRoute<void>(builder: (_) => const Scaffold(body: Text('call'))));
+    await tester.pump(const Duration(milliseconds: 20));
+    await finger.up();
+    await tester.pumpAndSettle();
+    expect(find.text('call'), findsOneWidget);
+    expect(nav.userGestureInProgress, isFalse);
+    nav.pop();
+    await tester.pumpAndSettle();
+    expect(find.text('chat'), findsOneWidget);
+    nav.pop();
+    await tester.pumpAndSettle();
+
+    finger = await swipe();
+    nav.popUntil((route) => route.isFirst); // a notification opens another chat
+    await tester.pump(const Duration(milliseconds: 20));
+    await finger.up();
+    await tester.pumpAndSettle();
+    expect(find.text('home'), findsOneWidget);
+    expect(nav.userGestureInProgress, isFalse);
+  });
 }

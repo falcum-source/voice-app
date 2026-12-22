@@ -16,8 +16,20 @@ class SwipeBackRoute<T> extends PhonePageRoute<T> {
 
   CurvedAnimation? _slide;
 
+  /// The navigator, from the finger going down until the page has settled: it ignores every touch until it's told.
+  NavigatorState? _swiping;
+
+  void _swipeOver() {
+    final nav = _swiping;
+    _swiping = null;
+    if (nav != null && nav.mounted) nav.didStopUserGesture();
+  }
+
   @override
   void dispose() {
+    // Taken away in the middle of a swipe (the window made wide, the chat gone): nothing in the app could be tapped
+    // any more. After the frame, as the navigator can be in the middle of building.
+    if (_swiping != null) WidgetsBinding.instance.addPostFrameCallback((_) => _swipeOver());
     _slide?.dispose();
     super.dispose();
   }
@@ -83,7 +95,7 @@ class SwipeBackRoute<T> extends PhonePageRoute<T> {
 
   bool get _canSwipe => isCurrent && !(navigator?.userGestureInProgress ?? true) && !(controller?.isAnimating ?? true);
 
-  void _dragStart() => navigator!.didStartUserGesture();
+  void _dragStart() => (_swiping = navigator!).didStartUserGesture();
 
   /// [delta]: how far the finger moved, as a share of the screen's width (right is positive).
   void _dragUpdate(double delta) => controller!.value -= delta;
@@ -91,12 +103,13 @@ class SwipeBackRoute<T> extends PhonePageRoute<T> {
   /// [velocity]: screen widths a second (right is positive). Goes back on a flick to the right, or once dragged
   /// over 40% of the way.
   void _dragEnd(double velocity) {
-    final nav = navigator!;
-    final anim = controller!;
+    final nav = navigator, anim = controller;
+    if (nav == null || anim == null || _swiping == null) return; // the page is gone already
     const curve = Motion.enter;
-    final back = velocity.abs() >= 1 ? velocity > 0 : anim.value < .6;
+    // Closed, or covered by another page, meanwhile: that one isn't to be closed instead.
+    final back = isCurrent ? (velocity.abs() >= 1 ? velocity > 0 : anim.value < .6) : !isActive;
     if (back) {
-      nav.pop();
+      if (isCurrent) nav.pop();
       if (anim.isAnimating) {
         anim.animateBack(0, duration: Duration(milliseconds: (300 * anim.value).round().clamp(60, 300)), curve: curve);
       }
@@ -106,12 +119,12 @@ class SwipeBackRoute<T> extends PhonePageRoute<T> {
     if (anim.isAnimating) {
       late AnimationStatusListener done;
       done = (_) {
-        nav.didStopUserGesture();
+        _swipeOver();
         anim.removeStatusListener(done);
       };
       anim.addStatusListener(done);
     } else {
-      nav.didStopUserGesture();
+      _swipeOver();
     }
   }
 }
