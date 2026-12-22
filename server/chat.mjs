@@ -1329,9 +1329,10 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     // The newest page of messages (or the page before `before`), who has read how far, and who is typing.
     // With `mark`, waits until something has changed since then.
     app.get('/api/channels/:channelId/messages', auth, route(async (req, res) => {
-      const { channel, group } = channelFor(req);
-      await waitForChange(channel.id, String(req.query.mark ?? ''), req);
+      await waitForChange(channelFor(req).channel.id, String(req.query.mark ?? ''), req);
       if (res.destroyed) return;
+      // Read again after the wait: the change may be the channel's own (its name, slow mode), or that you can't see it now.
+      const { channel, group } = channelFor(req);
       const before = Number(req.query.before) || Number.MAX_SAFE_INTEGER;
       const rows = q.page.all(channel.id, before, req.user.id, req.user.id, PAGE + 1);
       const more = rows.length > PAGE;
