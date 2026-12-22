@@ -3,6 +3,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, verify } from 'node:crypto';
+import http2 from 'node:http2';
 import { createApp } from '../app.mjs';
 import { openDatabase } from '../db.mjs';
 import { apnsSender } from '../push.mjs';
@@ -207,6 +208,29 @@ test('the Apple sender signs its token with the key', async () => {
   assert.equal(JSON.parse(Buffer.from(claims, 'base64url')).iss, 'TEAM45');
   assert.ok(verify('sha256', Buffer.from(`${head}.${claims}`), { key: publicKey, dsaEncoding: 'ieee-p1363' }, Buffer.from(signature, 'base64url')));
   assert.equal(apnsSender({ keyId: 'x' }), null);
+});
+
+test('a connection to Apple that stops answering is replaced for the next push', async t => {
+  const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const connections = [];
+  const apple = http2.createServer();
+  apple.on('session', s => { connections.push(s); s.on('error', () => {}); });
+  apple.on('stream', stream => {
+    stream.on('error', () => {});
+    if (stream.session === connections[0]) return; // died without a word: nothing comes back on it any more
+    stream.respond({ ':status': 200 });
+    stream.end();
+  });
+  await new Promise(resolve => apple.listen(0, '127.0.0.1', resolve));
+  const open = [];
+  t.after(() => { for (const s of open) s.destroy(); apple.close(); });
+  const sender = apnsSender({ keyId: 'KEY123', teamId: 'TEAM45', key: privateKey.export({ type: 'pkcs8', format: 'pem' }), timeoutMs: 100,
+    connect: () => { open.push(http2.connect(`http://127.0.0.1:${apple.address().port}`)); return open.at(-1); } });
+  // Without an answer it gives up after timeoutMs; 500 ms is plenty.
+  const push = () => Promise.race([sender.send('ab'.repeat(32), false, { aps: {} }), new Promise(resolve => setTimeout(resolve, 500, 'waiting'))]);
+  assert.equal((await push()).status, 0);
+  assert.equal((await push()).status, 200);
+  assert.equal(connections.length, 2);
 });
 
 test('silent pushes while in voice (an iPhone sound fix)', async () => {
