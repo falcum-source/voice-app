@@ -62,6 +62,7 @@ test('a GIF from the picker can be made into an emoji, yours or the server\'s, f
   const gif = Buffer.concat([Buffer.from('GIF89a', 'latin1'), Buffer.alloc(100)]);
   const fetchImpl = async url => {
     asked.push(String(url));
+    await new Promise(resolve => setTimeout(resolve, 50));
     return { ok: true, arrayBuffer: async () => gif };
   };
   const { server, api, token } = await start(createGifs({ apiKey: 'k3y', fetchImpl }));
@@ -80,6 +81,12 @@ test('a GIF from the picker can be made into an emoji, yours or the server\'s, f
     const theirs = await api('POST', '/api/me/custom-emojis/gif', { token, body: { url, name: 'dance', groupId } });
     assert.equal(theirs.status, 200, JSON.stringify(theirs.body));
     assert.ok(theirs.body.group.emojis.some(e => e.name === 'dance'));
+    // Sent twice at once: added once, and the other says the name is taken.
+    for (const where of [{}, { groupId }]) {
+      const twice = await Promise.all([1, 2].map(() => api('POST', '/api/me/custom-emojis/gif', { token, body: { url, name: 'twice', ...where } })));
+      assert.deepEqual(twice.map(r => r.status).sort(), [200, 400]);
+      assert.match(twice.find(r => r.status === 400).body.error, /already ha(ve|s) an emoji called :twice:/);
+    }
   } finally { server.close(); }
 });
 

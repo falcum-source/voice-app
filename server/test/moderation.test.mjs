@@ -16,13 +16,16 @@ const scanner = { check: async bytes => verdicts.get(bytes.at(-1)) ?? { explicit
 const picture = last => Buffer.concat([PNG, Buffer.from([last])]);
 
 let server, base;
+// Kept under a hidden folder, as the default one (~/.destinova) is.
+const data = mkdtempSync(join(tmpdir(), '.moderation-test-'));
 before(async () => {
   server = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000, messagesPer10s: 1000, accountGraceMs: 0,
-    mail: { ready: false, trustTestOwners: true }, adminEmails: ['mod@example.com'], legal: { email: 'safety@example.com' }, scanner }).listen(0);
+    mail: { ready: false, trustTestOwners: true }, adminEmails: ['mod@example.com'], legal: { email: 'safety@example.com' }, scanner,
+    mediaDir: join(data, 'media') }).listen(0);
   await new Promise(resolve => server.once('listening', resolve));
   base = `http://127.0.0.1:${server.address().port}`;
 });
-after(() => { server.closeAllConnections(); server.close(); });
+after(() => { server.closeAllConnections(); server.close(); rmSync(data, { recursive: true, force: true }); });
 
 async function api(method, path, { token, body } = {}) {
   const response = await fetch(base + path, {

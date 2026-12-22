@@ -65,6 +65,11 @@ test('onboarding: set up, gated writing, answers give roles, changing answers', 
   assert.equal(saved.body.group.onboarding.questions[0].options[0].emoji, '🎮');
   assert.equal(saved.body.group.onboardingPending, undefined);
   assert.deepEqual(saved.body.group.onboarding.channels, [general]);
+  // Nor can a role in an answer get permissions afterwards; the rest of it can still be changed.
+  const powerful = await api('PATCH', `/api/roles/${gamer}`, { token: ana.token, body: { name: 'Gamer', permissions: ['kick'] } });
+  assert.equal(powerful.status, 400);
+  assert.match(powerful.body.error, /onboarding/);
+  assert.equal((await api('PATCH', `/api/roles/${gamer}`, { token: ana.token, body: { name: 'Gamers', permissions: [] } })).status, 200);
 
   const joined = await api('POST', '/api/groups/join', { token: ben.token, body: { code: group.inviteCode } });
   assert.equal(joined.body.group.onboardingPending, true);

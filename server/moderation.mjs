@@ -596,7 +596,7 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
         if (!m) fail(404, 'Not kept.');
         const headers = { 'content-type': m.enc ? 'application/octet-stream' : m.type, 'cache-control': 'private, no-store' };
         if (!m.file) return res.set(headers).end(Buffer.from(m.image));
-        res.sendFile(join(evidenceDir, m.file), { headers }, error => {
+        res.sendFile(join(evidenceDir, m.file), { headers, dotfiles: 'allow' }, error => {
           if (error && !res.headersSent) next(error);
         });
       } catch (error) {

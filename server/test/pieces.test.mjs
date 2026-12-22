@@ -2,7 +2,9 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createApp } from '../app.mjs';
@@ -173,6 +175,33 @@ test('legacy piece overlap cannot fill a gap or overwrite an acknowledged block'
   assert.equal((await fetch(base + '/api/me/avatar', {
     method: 'PUT', headers: { authorization: 'Bearer ' + token, 'x-upload': start.body.id },
   })).status, 400);
+});
+
+test('closing the app while its pieces are put together leaves nothing behind', async () => {
+  const { token } = await person('piecestop');
+  const group = (await api('POST', '/api/groups', { token, body: { name: 'Stopped' } })).body.group;
+  // Big enough that copying it takes a moment.
+  const size = 96 * 1024 * 1024, piece = 512 * 1024;
+  const resume = createHash('sha256').update('stopped').digest('hex');
+  const { id } = (await api('POST', '/api/uploads', { token, body: { size, resume, piece } })).body;
+  const bytes = Buffer.alloc(piece, 7);
+  for (let at = 0; at < size; at += piece) {
+    const put = await fetch(`${base}/api/uploads/${id}?at=${at}`, { method: 'PUT', headers: { authorization: 'Bearer ' + token }, body: bytes });
+    assert.equal(put.status, 200);
+    await put.arrayBuffer();
+  }
+  const media = join(dir, 'media');
+  const copying = () => readdirSync(media).some(name => name.endsWith('.part'));
+  const until = async done => { for (let n = 0; n < 1000 && !done(); n++) await new Promise(resolve => setTimeout(resolve, 2)); };
+  const req = request(`${base}/api/channels/${group.channels[0].id}/videos?width=10&height=10`, {
+    method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'video/mp4', 'x-upload': id } });
+  req.on('error', () => {});
+  req.end();
+  await until(copying);
+  assert.ok(copying());
+  req.destroy();
+  await until(() => !copying());
+  assert.deepEqual(readdirSync(media).filter(name => name.endsWith('.part')), []);
 });
 
 test('logout discards the partial file for that sign-in immediately', async () => {

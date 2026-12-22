@@ -2345,6 +2345,8 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     });
     forgetName(currentName);
     growth.removed(req.user.id);
+    // Out of the servers that stay: without it their dashboards' member counts would be off from here on.
+    for (const g of servers) dashboard.record(g.id, 'leave', req.user.id, { removed: true });
     // Everyone following their servers (deleted with them, or one member fewer) and chats hears at once, as when a
     // server is deleted, instead of waiting out their 25-second wait into a "not found".
     for (const g of [...servers, ...chats]) groupChanged(g.id);
@@ -2450,7 +2452,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     const file = video ? stories.poster(id) : stories.path(id);
     if (!file) return next(new ApiError(404, 'Story unavailable.'));
     res.set({ 'cache-control': 'private, no-store', 'content-type': video ? 'image/jpeg' : story.type })
-      .sendFile(file, { cacheControl: false, lastModified: false });
+      .sendFile(file, { cacheControl: false, lastModified: false, dotfiles: 'allow' });
   });
   const visibleVideo = (id, me) => {
     const story = visibleStory.get({ id, me, at: now() });
@@ -2460,7 +2462,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   // `copy`: 'small' for the copy that plays everywhere, '' for the video as it was sent.
   const sendStoryVideo = (res, next, id, type, copy) => {
     res.set({ 'cache-control': 'private, no-store', 'content-type': copy ? 'video/mp4' : type });
-    res.sendFile(stories.path(id) + (copy && '.small'), { cacheControl: false, lastModified: false }, error => {
+    res.sendFile(stories.path(id) + (copy && '.small'), { cacheControl: false, lastModified: false, dotfiles: 'allow' }, error => {
       if (error && !res.headersSent) next(error.code === 'ENOENT' || error.status === 404 ? new ApiError(404, 'Story unavailable.') : error);
     });
   };
@@ -4217,7 +4219,12 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
       // Ones the app doesn't know about stay as they were.
       const wanted = [...cleanPerms(req.body.permissions).filter(p => known.includes(p)), ...perms.filter(p => !known.includes(p))];
       // Only the permissions you change are checked: a role can keep ones you don't have, if you leave them alone.
-      mustHavePerms(group, req, [...wanted.filter(p => !perms.includes(p)), ...perms.filter(p => !wanted.includes(p))]);
+      const added = wanted.filter(p => !perms.includes(p));
+      mustHavePerms(group, req, [...added, ...perms.filter(p => !wanted.includes(p))]);
+      // As when setting up the onboarding: a role anyone can pick in it can't carry permissions.
+      if (added.length && onboardingJson(group.id).questions.some(qn => qn.options.some(o => o.roleIds.includes(role.id)))) {
+        fail(400, `${role.name} is given by an onboarding answer anyone can pick, so it can’t have permissions.`);
+      }
       perms = wanted;
     }
     // A role everyone gets by joining: turning that on is giving it out, so its permissions have to be your own (as when
@@ -4365,14 +4372,20 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     return { emoji, group: allowedGroup(req, 'manage_server', emoji.group_id) };
   }
 
+  // Asked before the picture is checked and again after it: another one may have come in meanwhile (sent twice).
+  const roomForServerEmoji = (groupId, name) => {
+    if (eq.count.get(groupId).n >= MAX_EMOJIS) fail(400, `A server can have up to ${MAX_EMOJIS} emojis.`);
+    if (eq.byName.get(groupId, name)) fail(400, `This server already has an emoji called :${name}:.`);
+  };
+
   // POST the picture's bytes, with the name in ?name=.
   app.post('/api/groups/:groupId/emojis', auth, limiter(60, 3600e3, req => req.user.id), readEmojiPicture, route(async req => {
     const group = allowedGroup(req, 'manage_server');
     const name = emojiName(req.query.name);
     const { bytes, type } = emojiPictureIn(req);
-    if (eq.count.get(group.id).n >= MAX_EMOJIS) fail(400, `A server can have up to ${MAX_EMOJIS} emojis.`);
-    if (eq.byName.get(group.id, name)) fail(400, `This server already has an emoji called :${name}:.`);
+    roomForServerEmoji(group.id, name);
     await moderation.checkPicture(bytes, type, req.user, { where: 'a server emoji', groupId: group.id });
+    roomForServerEmoji(group.id, name);
     eq.insert.run(randomUUID(), group.id, name, bytes, type, req.user.id, now());
     groupChanged(group.id);
     return { group: await groupDetail(group, req.user.id) };
@@ -4449,8 +4462,9 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
       if (!ueq.byName.get(userId, tried)) return tried;
     }
   }
-  const roomForEmoji = userId => {
+  const roomForEmoji = (userId, name) => {
     if (ueq.count.get(userId).n >= MAX_MY_EMOJIS) fail(400, `You can have up to ${MAX_MY_EMOJIS} emojis. Delete one first.`);
+    if (name && ueq.byName.get(userId, name)) fail(400, `You already have an emoji called :${name}:.`);
   };
   function ownEmoji(req) {
     const emoji = ueq.one.get(req.params.emojiId);
@@ -4464,9 +4478,9 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   app.post('/api/me/custom-emojis', auth, limiter(60, 3600e3, req => req.user.id), readEmojiPicture, route(async req => {
     const name = emojiName(req.query.name);
     const { bytes, type } = emojiPictureIn(req);
-    roomForEmoji(req.user.id);
-    if (ueq.byName.get(req.user.id, name)) fail(400, `You already have an emoji called :${name}:.`);
+    roomForEmoji(req.user.id, name);
     await moderation.checkPicture(bytes, type, req.user, { where: 'an emoji' });
+    roomForEmoji(req.user.id, name);
     ueq.insert.run(randomUUID(), req.user.id, name, bytes, type, null, now());
     return myEmojis(req.user.id);
   }));
@@ -4487,18 +4501,18 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     const groupId = req.body?.groupId;
     if (groupId) {
       const group = allowedGroup(req, 'manage_server', String(groupId));
-      if (eq.count.get(group.id).n >= MAX_EMOJIS) fail(400, `A server can have up to ${MAX_EMOJIS} emojis.`);
-      if (eq.byName.get(group.id, name)) fail(400, `This server already has an emoji called :${name}:.`);
+      roomForServerEmoji(group.id, name);
       const { bytes, type } = await gifEmoji(req.body?.url);
       await moderation.checkPicture(bytes, type, req.user, { where: 'a server emoji', groupId: group.id });
+      roomForServerEmoji(group.id, name);
       eq.insert.run(randomUUID(), group.id, name, bytes, type, req.user.id, now());
       groupChanged(group.id);
       return { group: await groupDetail(group, req.user.id) };
     }
-    roomForEmoji(req.user.id);
-    if (ueq.byName.get(req.user.id, name)) fail(400, `You already have an emoji called :${name}:.`);
+    roomForEmoji(req.user.id, name);
     const { bytes, type } = await gifEmoji(req.body?.url);
     await moderation.checkPicture(bytes, type, req.user, { where: 'an emoji' });
+    roomForEmoji(req.user.id, name);
     ueq.insert.run(randomUUID(), req.user.id, name, bytes, type, null, now());
     return myEmojis(req.user.id);
   }));
@@ -5715,24 +5729,33 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   app.post('/api/dms/:chatId/call/joined', auth, route(async req => {
     const group = callChat(req);
     liveKit.forget(callRoom(group.id));
-    calls.get(group.id)?.people.add(req.user.id);
-    const ring = ringing.get(group.id);
-    if (ring) {
+    // Answering a call that's ringing (whether there was one).
+    const answered = () => {
+      const ring = ringing.get(group.id);
+      if (!ring) return false;
+      calls.get(group.id)?.people.add(req.user.id);
       ring.done.add(req.user.id);
       const everyone = q.members.all(group.id).every(m => m.id === ring.from.id || ring.done.has(m.id));
       if (everyone) stopRinging(group.id);
       else ringChanged(group.id);
-      return;
-    }
+      return true;
+    };
+    if (answered()) return;
     const others = (await liveKit.occupants([callRoom(group.id)])).get(callRoom(group.id)).filter(id => id !== req.user.id);
-    if (others.length) { ringChanged(group.id); return; } // joined a call that was already going
+    if (answered()) return; // you called each other at the same moment: theirs started while LiveKit was asked
+    const going = others.length && calls.get(group.id);
+    if (going) { going.people.add(req.user.id); ringChanged(group.id); return; } // joined a call that was already going
     callStarted(group, req.user);
-    if (fcm) push.tell(q.members.all(group.id).filter(m => m.id !== req.user.id &&
+    // Already in it with you, before either app had said so: nobody has to call them.
+    for (const id of others) calls.get(group.id)?.people.add(id);
+    const toRing = q.members.all(group.id).filter(m => m.id !== req.user.id && !others.includes(m.id));
+    if (others.length && !toRing.length) { ringChanged(group.id); return; }
+    if (fcm) push.tell(toRing.filter(m =>
       !blockedEither(m.id, req.user.id) && !requestFor(group, m.id) && !restrictedDm(group, m.id))
       .map(m => ({ userId: m.id, kind: group.kind === 'dm' ? 'dm' : 'groupChat',
         groupId: group.id, target: 'dm:' + group.id, call: true })));
     ringing.set(group.id, {
-      from: { id: req.user.id, username: req.user.username }, at: now(), done: new Set(),
+      from: { id: req.user.id, username: req.user.username }, at: now(), done: new Set(others),
       timer: setTimeout(() => stopRinging(group.id), RING_MS),
     });
     ringChanged(group.id);

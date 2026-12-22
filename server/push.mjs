@@ -18,7 +18,7 @@ import http2 from 'node:http2';
 const HOSTS = { production: 'https://api.push.apple.com', sandbox: 'https://api.sandbox.push.apple.com' };
 
 /// Sends to Apple: `send(token, sandbox, payload, headers)` → { status, reason }. Off (null) without a key.
-export function apnsSender({ keyId, teamId, key, keyFile, topic = 'com.destinovacall.app', connect = http2.connect } = {}) {
+export function apnsSender({ keyId, teamId, key, keyFile, topic = 'com.destinovacall.app', connect = http2.connect, timeoutMs = 15e3 } = {}) {
   keyId = keyId?.trim();
   teamId = teamId?.trim();
   let pem = key?.trim();
@@ -53,9 +53,11 @@ export function apnsSender({ keyId, teamId, key, keyFile, topic = 'com.destinova
   };
   return {
     send: (token, sandbox, payload, headers = {}) => new Promise(resolve => {
-      let req;
+      const host = sandbox ? HOSTS.sandbox : HOSTS.production;
+      let s, req;
       try {
-        req = session(sandbox ? HOSTS.sandbox : HOSTS.production).request({
+        s = session(host);
+        req = s.request({
           ':method': 'POST', ':path': `/3/device/${token}`, authorization: `bearer ${bearer()}`,
           'apns-topic': topic, 'apns-push-type': 'alert', 'apns-priority': '10', ...headers,
         });
@@ -65,7 +67,14 @@ export function apnsSender({ keyId, teamId, key, keyFile, topic = 'com.destinova
       }
       let status = 0;
       let body = '';
-      req.setTimeout(15e3, () => req.close());
+      // No answer: the connection may have died without a word, and would swallow every push after this one too. The
+      // next push opens a new one.
+      req.setTimeout(timeoutMs, () => {
+        if (sessions[host] === s) delete sessions[host];
+        resolve({ status: 0, reason: 'No answer from Apple' });
+        req.close();
+        s.close();
+      });
       req.on('response', h => { status = h[':status']; });
       req.on('data', chunk => { body += chunk; });
       req.on('end', () => {
