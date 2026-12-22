@@ -2877,7 +2877,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         case _HoldAction.hideTranslation:
           chat.translations.value = {...chat.translations.value}..remove(message.id);
         case _HoldAction.copyPicture:
-          final picture = message.picture;
+          final picture = message.shownPicture;
           final bytes = picture == null ? null : await Pictures.instance.load(chat.api, picture);
           if (bytes == null) throw ApiException(0, 'That picture couldn’t be loaded.');
           await copyPicture(bytes);
@@ -2938,7 +2938,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   ChatPicture? _gifPicture(ChatMessage message) {
     if (message.deleted) return null;
     for (final part in [message, ...message.more]) {
-      final picture = part.picture;
+      final picture = part.shownPicture;
       if (picture != null && !picture.video && Pictures.instance.isGif(picture.id)) return picture;
     }
     return null;
@@ -2947,11 +2947,11 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   /// The message's pictures and videos (all of an album) that have arrived, to save; empty if none.
   List<ChatPicture> _savableMedia(ChatMessage message) => message.deleted
       ? const []
-      : [for (final part in [message, ...message.more]) ?part.picture];
+      : [for (final part in [message, ...message.more]) ?part.shownPicture];
 
   /// One picture (not a video, nor an album: each of those is copied from its full view) that's arrived.
   bool _copyablePicture(ChatMessage message) =>
-      !message.deleted && message.picture != null && !message.hasVideo && message.more.isEmpty;
+      !message.deleted && message.shownPicture != null && !message.hasVideo && message.more.isEmpty;
 
   /// Reports someone's message to Destinova's admins. In an encrypted chat the server can't read it, so what this app
   /// shows (the words, and the picture) goes with the report.
@@ -2959,10 +2959,10 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     final draft = await askReport(context, title: 'Report this message');
     if (draft == null || !mounted) return;
     final api = chat.api;
-    final encrypted = message.picture?.enc != null || chat.api.e2ee.security[chat.chatId] == ChatSecurity.encrypted;
+    final encrypted = message.shownPicture?.enc != null || chat.api.e2ee.security[chat.chatId] == ChatSecurity.encrypted;
     // An encrypted picture is opened first: a message reported as putting a child at risk is hidden (and its picture
     // gone) as soon as the report arrives. A video is too big to go with a report: the admins see the words.
-    final picture = message.picture;
+    final picture = message.shownPicture;
     final pictureBytes = encrypted && picture != null && !picture.video
         ? await Pictures.instance.load(api, picture).catchError((Object _) => null)
         : null;
@@ -5506,7 +5506,7 @@ class _MessageRowState extends State<_MessageRow> {
     final mine = m.mine;
     final width = MediaQuery.sizeOf(context).width;
     // Pictures and videos may take up to 70% of the chat's width (they keep to their own preview size within it).
-    final media = (m.hasPicture || m.hasVideo) && !m.deleted;
+    final media = (m.hasPicture || m.hasVideo || m.filePicture != null) && !m.deleted;
     final maxBubble = media && chatWidth.isFinite
         ? chatWidth * .7
         : math.min(width * (width < 600 ? .76 : .6), 560.0);
@@ -5998,7 +5998,7 @@ class _Bubble extends StatelessWidget {
     final (rest, custom) = withoutCustomEmojis(m.text, group);
     final others = rest.trim().isEmpty ? 0 : _emojiCount(rest.trim());
     final emoji = m.deleted || (others == 0 && rest.trim().isNotEmpty) ? 0 : custom + others;
-    final big = emoji > 0 && emoji <= 4 && m.replyTo == null && !m.hasPicture;
+    final big = emoji > 0 && emoji <= 4 && m.replyTo == null && !m.hasPicture && !m.hasFile && !m.hasVoice;
     final hasLink = m.text.contains('://');
     final gif = hasLink && isLoneGifLink(m.text);
     // A message that @mentions you, or replies to one of yours, stands out.
@@ -6157,14 +6157,18 @@ class _Bubble extends StatelessWidget {
       if (lifted) body = withShadow(body);
     } else {
       // With a picture, the bubble hugs it (a few pixels around), and the words and the reply get their own padding.
-      // A file or voice message sits in the bubble the way a picture does (but always with the bubble around it).
-      final attachment = m.hasFile || m.hasVoice;
-      final picture = m.hasPicture || attachment;
+      // A file or voice message sits in the bubble the way a picture does (but always with the bubble around it). A
+      // picture sent as a file is a picture here; its card (to download it) shows only if it can't be shown.
+      final filePicture = m.filePicture;
+      final attachment = m.hasFile && filePicture == null || m.hasVoice;
+      final picture = m.hasPicture || filePicture != null || attachment;
       final words = m.text.isNotEmpty || m.editedAt != null;
       const textPad = EdgeInsets.fromLTRB(12, 7, 12, 7);
       // A picture on its own (no words, no reply) shows bare, without a bubble around it.
       final bare = picture && !attachment && !words && m.replyTo == null;
-      final pictures = m.more.isNotEmpty
+      final pictures = filePicture != null
+          ? _PictureView(filePicture, api: chat.api, orElse: ChatFileCard(m, api: chat.api))
+          : m.more.isNotEmpty
           ? _Album(m, api: chat.api)
           : (m.hasVideo ? ChatVideo(m, api: chat.api) : _PictureView(m, api: chat.api));
       body = bare
@@ -6192,7 +6196,7 @@ class _Bubble extends StatelessWidget {
                     ),
                   if (m.hasVoice)
                     ChatVoiceBubble(m, api: chat.api)
-                  else if (m.hasFile)
+                  else if (m.hasFile && filePicture == null)
                     ChatFileCard(m, api: chat.api)
                   else if (picture)
                     pictures,
@@ -7651,7 +7655,7 @@ bool _mentions(String text, String username) => RegExp(
 
 /// A picture in a message, sized from its width and height so the chat doesn't jump while it loads. Tap to see it big.
 class _PictureView extends StatefulWidget {
-  const _PictureView(this.message, {super.key, required this.api, this.tile, this.album = const []});
+  const _PictureView(this.message, {super.key, required this.api, this.tile, this.album = const [], this.orElse});
   final ChatMessage message;
   final Api api;
 
@@ -7661,12 +7665,40 @@ class _PictureView extends StatefulWidget {
   /// In an album: the tile it fills (cropped to fit), instead of its own shape.
   final Size? tile;
 
+  /// Shown instead when it can't be, for a picture sent as a file: only its name said it's a picture, so its bytes are
+  /// looked at first (and its size read from them when it isn't known).
+  final Widget? orElse;
+
   @override
   State<_PictureView> createState() => _PictureViewState();
 }
 
 class _PictureViewState extends State<_PictureView> {
   bool _waiting = false;
+  bool _failed = false; // [_PictureView.orElse] shows instead
+
+  /// The sizes read from pictures sent as files, by id: scrolled back to, their place is right before they're loaded
+  /// again, so the chat doesn't jump.
+  static final _read = <String, (int, int)>{};
+
+  /// After this frame: something about the picture was only found out while it was being built.
+  void _afterFrame(VoidCallback change) => WidgetsBinding.instance.addPostFrameCallback((_) {
+    if (mounted) setState(change);
+  });
+
+  /// Whether a picture sent as a file, once loaded, can be shown at the size its place has.
+  bool _ready(Uint8List? bytes, {required bool placed}) {
+    final size = bytes == null ? null : shownFileSize(bytes);
+    if (size == null) {
+      _afterFrame(() => _failed = true);
+      return false;
+    }
+    if (placed) return true;
+    _read[widget.message.picture!.id] = size;
+    if (_read.length > 500) _read.remove(_read.keys.first);
+    _afterFrame(() {});
+    return false;
+  }
 
   void _resumePicture() {
     if (chatScrolling.value) return;
@@ -7695,14 +7727,18 @@ class _PictureViewState extends State<_PictureView> {
     if (old.api != widget.api || old.message.picture?.id != widget.message.picture?.id ||
         !identical(old.message.outgoing, widget.message.outgoing) && widget.message.outgoing != null) {
       loading = null;
+      _failed = false;
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final m = widget.message;
-    final width = (m.outgoing?.width ?? m.picture!.width).toDouble();
-    final height = (m.outgoing?.height ?? m.picture!.height).toDouble();
+    final m = widget.message, orElse = widget.orElse;
+    if (_failed && orElse != null) return orElse;
+    final given = m.outgoing != null ? (m.outgoing!.width, m.outgoing!.height) : (m.picture!.width, m.picture!.height);
+    // A picture sent as a file before the server kept its size: read from it once it's loaded, a wide place until then.
+    final known = given.$1 > 0 && given.$2 > 0 ? given : _read[m.picture?.id];
+    final width = (known?.$1 ?? 320).toDouble(), height = (known?.$2 ?? 180).toDouble();
     return LayoutBuilder(
       builder: (context, constraints) {
         // A preview at its own size, at most 400 wide (and 70% of the chat, the bubble's limit) and 320 tall, like a
@@ -7730,6 +7766,10 @@ class _PictureViewState extends State<_PictureView> {
               load: () => _bytes,
               builder: (context, snapshot) {
                 final bytes = m.outgoing?.bytes ?? snapshot.data;
+                if (orElse != null && (bytes != null || snapshot.connectionState == ConnectionState.done) &&
+                    !_ready(bytes, placed: known != null)) {
+                  return const ColoredBox(color: Colors.black26);
+                }
                 if (bytes == null) {
                   return ColoredBox(
                     color: Colors.black26,
@@ -7765,6 +7805,10 @@ class _PictureViewState extends State<_PictureView> {
                               MediaQuery.devicePixelRatioOf(context))
                           .ceil(),
                       fit: BoxFit.cover,
+                      errorBuilder: orElse == null ? null : (_, _, _) {
+                        _afterFrame(() => _failed = true);
+                        return const SizedBox.shrink();
+                      },
                     ),
                   ),
                 );

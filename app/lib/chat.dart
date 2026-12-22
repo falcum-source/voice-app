@@ -267,6 +267,7 @@ class ChannelChat extends ChangeNotifier {
     if (file != null && file.voice && saved.voice != null) {
       VoicePlayer.instance.keep(saved.voice!.id, file.bytes);
     }
+    if (file?.picture != null && saved.file != null) Pictures.instance.put(saved.file!.id, file!.bytes);
     if (temp.outgoing != null) {
       for (final part in [temp, ...temp.more]) {
         final media = part.outgoing;

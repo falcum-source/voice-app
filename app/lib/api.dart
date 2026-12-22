@@ -2033,6 +2033,18 @@ class ChatMessage {
   bool get hasFile => file != null || (outgoingFile != null && !outgoingFile!.voice);
   bool get hasVoice => voice != null || (outgoingFile?.voice ?? false);
 
+  /// The picture it shows: one sent as a picture (or a video), or as a file.
+  ChatPicture? get shownPicture => picture ?? file?.picture;
+
+  /// A picture sent as a file (+ → File, which sends it as it is), as a part of the message with that picture: the chat
+  /// shows it like any other. Null for other files.
+  ChatMessage? get filePicture {
+    final sending = outgoingFile;
+    if (sending != null && sending.picture == null) return null;
+    final sent = file?.picture;
+    return sent == null && sending == null ? null : part(picture: sent, outgoing: sending?.picture);
+  }
+
   /// What it sends besides words, in a word or two ("📷 Photo", "📎 report.pdf"), for where there's no room to show
   /// it; empty when it's only words.
   String get attachmentPreview {
@@ -2301,7 +2313,8 @@ String? videoTypeOf(Uint8List bytes) {
 /// A file sent in a chat: its name, size and type. In an encrypted chat its name comes scrambled and is opened with
 /// the message (e2ee.openMessage), and its type is worked out from the name.
 class ChatFile {
-  ChatFile(this.id, this.name, this.size, {String? type, this.chatId, this.enc}) : type = type ?? fileTypeOf(name);
+  ChatFile(this.id, this.name, this.size, {String? type, this.chatId, this.enc, this.width = 0, this.height = 0})
+    : type = type ?? fileTypeOf(name);
   final String id;
   final String name;
 
@@ -2310,6 +2323,15 @@ class ChatFile {
   final String type;
   final String? chatId;
   final int? enc;
+
+  /// A picture's width and height; 0 when the server didn't say (it's from before apps told it).
+  final int width, height;
+
+  /// The picture it is, to show in the chat; null for other files and very big ones. Its size is 0 x 0 when it isn't
+  /// known until it's loaded.
+  late final ChatPicture? picture = shownPictureTypes.contains(type) && size <= maxShownFileBytes
+      ? ChatPicture(id, width, height, chatId: chatId, enc: enc)
+      : null;
 
   factory ChatFile.fromJson(Map<String, dynamic> json) {
     final enc = (json['enc'] as num?)?.toInt();
@@ -2321,6 +2343,8 @@ class ChatFile {
       type: json['type'] as String?,
       chatId: json['chat'] as String?,
       enc: enc,
+      width: (json['width'] as num?)?.toInt() ?? 0,
+      height: (json['height'] as num?)?.toInt() ?? 0,
     );
   }
 }
@@ -2367,6 +2391,14 @@ class OutgoingFile {
   final bool voice;
   final Duration duration;
   final List<int> wave;
+
+  /// The picture it is, to show in the chat while it's sent (see [ChatFile.picture]); null for other files.
+  late final OutgoingPicture? picture = _picture();
+  OutgoingPicture? _picture() {
+    if (voice || !shownPictureTypes.contains(type) || bytes.length > maxShownFileBytes) return null;
+    final size = shownFileSize(bytes);
+    return size == null ? null : OutgoingPicture(bytes, type, size.$1, size.$2);
+  }
 
   /// What apps from before files and voice messages show for it, in an encrypted chat (the server writes its own
   /// for the others).
@@ -4767,6 +4799,7 @@ class Api {
       ] else ...[
         'name=${Uri.encodeQueryComponent(await hide(file.name))}',
         if (lock == null) 'type=${Uri.encodeQueryComponent(file.type)}',
+        if (file.picture case final picture?) 'width=${picture.width}&height=${picture.height}',
       ],
       if (lock != null) 'enc=${lock.$2.$2}',
     ].join('&');

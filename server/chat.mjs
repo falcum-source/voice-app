@@ -201,12 +201,12 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       CROSS JOIN members m ON m.group_id = ? AND m.user_id = u.id`),
     insertPicture: db.prepare('INSERT INTO pictures (id, channel_id, user_id, image, type, width, height, created_at, enc, video) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'),
     insertAttachment: db.prepare(`INSERT INTO pictures (id, channel_id, user_id, image, type, width, height, created_at, enc, kind, name,
-      wave, duration) VALUES (?, ?, ?, ?, ?, 1, 1, ?, ?, ?, ?, ?, ?)`),
+      wave, duration) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
     pictureInfo: db.prepare(`SELECT id, channel_id, user_id, width, height, attached, enc, video, length(poster) > 0 AS has_poster
       FROM pictures WHERE id = ?`),
     poster: db.prepare('SELECT id, user_id, attached, channel_id, poster, enc FROM pictures WHERE id = ?'),
     setPoster: db.prepare('UPDATE pictures SET poster = ? WHERE id = ?'),
-    attachmentInfo: db.prepare('SELECT id, type, enc, kind, name, wave, duration, length(image) AS size FROM pictures WHERE id = ?'),
+    attachmentInfo: db.prepare('SELECT id, type, enc, kind, name, wave, duration, width, height, length(image) AS size FROM pictures WHERE id = ?'),
     isVideo: db.prepare('SELECT video FROM pictures WHERE id = ?'),
     attachmentKind: db.prepare('SELECT kind FROM pictures WHERE id = ?'),
     pictureMime: db.prepare('SELECT type FROM pictures WHERE id = ?'),
@@ -566,9 +566,12 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     for (const id of [row.picture_id, ...morePictures(row)]) if (id) q.dropPicture.run(id);
   };
   // A file as the app shows it: its name and type (in an encrypted chat the name is scrambled and the type left out:
-  // the app works it out from the name), and its size. A voice message: its length (ms) and loudness bars.
+  // the app works it out from the name), and its size. A picture sent as a file also has its width and height, when
+  // the app that sent it said (1 x 1: it didn't), so the chat can show it. A voice message: its length (ms) and
+  // loudness bars.
   const fileShape = p => ({ id: p.id, name: p.name ?? 'file', size: p.size,
-    ...(p.enc ? { enc: p.enc } : { type: p.type }) });
+    ...(p.enc ? { enc: p.enc } : { type: p.type }),
+    ...((p.width > 1 || p.height > 1) && { width: p.width, height: p.height }) });
   const voiceShape = p => ({ id: p.id, duration: p.duration ?? 0,
     ...(p.wave && { wave: p.wave }), ...(p.enc && { enc: p.enc }) });
   // A message that is only a picture reads "Photo" where there's no room to show it ("Video" for a video, "File" or
@@ -1436,6 +1439,9 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       return { message: shape([q.message.get(id)], req.user.id, readsEncrypted(req))[0] };
     }));
 
+    // A picture's or video's width or height, as the app said it.
+    const side = value => Math.min(Math.max(Math.round(Number(value) || 0), 1), 20000);
+
     // A picture to send: its raw bytes (PNG, JPEG, WebP or GIF), with its size as ?width=&height=. The app makes big
     // photos smaller first. Sending a message with the returned id then shows it in the chat.
     app.post('/api/channels/:channelId/pictures', auth, pictureLimit, raw({ type: () => true, limit: MAX_PICTURE_BYTES }), route(async req => {
@@ -1453,10 +1459,9 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
           server: group.kind === 'server',
         });
       }
-      const size = value => Math.min(Math.max(Math.round(Number(value) || 0), 1), 20000);
       const id = randomUUID();
       q.dropUnsent.run(now() - 24 * 3600e3);
-      q.insertPicture.run(id, channel.id, req.user.id, bytes, type, size(req.query.width), size(req.query.height), now(), enc, 0);
+      q.insertPicture.run(id, channel.id, req.user.id, bytes, type, side(req.query.width), side(req.query.height), now(), enc, 0);
       return { picture: pictureShape(id) };
     }));
 
@@ -1481,9 +1486,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
             server: group.kind === 'server', hash: got.hash,
           });
         }
-        const size = value => Math.min(Math.max(Math.round(Number(value) || 0), 1), 20000);
         q.dropUnsent.run(now() - 24 * 3600e3);
-        q.insertVideoFile.run(id, channel.id, req.user.id, type, size(req.query.width), size(req.query.height), now(), enc, got.name, got.size);
+        q.insertVideoFile.run(id, channel.id, req.user.id, type, side(req.query.width), side(req.query.height), now(), enc, got.name, got.size);
       } catch (error) {
         media.remove(got.name);
         throw error;
@@ -1500,7 +1504,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     // Any file to send (up to 25 MB), like a picture: its raw bytes, with its name as ?name= and what it is as ?type=
     // (both from the app). In an encrypted chat the bytes come scrambled and the name too (as the words are: base64);
     // the type is left out there (and a little over 25 MB let in, for the scrambling's few extra bytes). Files aren't
-    // opened by the server, except that an unencrypted picture is checked like one; people can report the rest.
+    // opened by the server, except that an unencrypted picture is checked like one; people can report the rest. The app
+    // says a picture's size as ?width=&height=, to show it in the chat.
     app.post('/api/channels/:channelId/files', auth, pictureLimit, (req, res, next) =>
       raw({ type: () => true, limit: MAX_FILE_BYTES + 1024 })(req, res, error =>
         next(error?.type === 'entity.too.large' ? tooBig('Files can be up to 25 MB.') : error)),
@@ -1536,7 +1541,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
           server: group.kind === 'server',
         });
       }
-      q.insertAttachment.run(id, channel.id, req.user.id, bytes, type, now(), enc, 'file', name, null, null);
+      const [width, height] = picture || enc ? [side(req.query.width), side(req.query.height)] : [1, 1];
+      q.insertAttachment.run(id, channel.id, req.user.id, bytes, type, width, height, now(), enc, 'file', name, null, null);
       return { file: fileShape(q.attachmentInfo.get(id)) };
     }));
 
@@ -1561,7 +1567,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       const id = randomUUID();
       q.dropUnsent.run(now() - 24 * 3600e3);
       const length = Math.min(Math.max(duration, 0), MAX_VOICE_MS);
-      q.insertAttachment.run(id, channel.id, req.user.id, bytes, type, now(), enc, 'voice', null, wave, length);
+      q.insertAttachment.run(id, channel.id, req.user.id, bytes, type, 1, 1, now(), enc, 'voice', null, wave, length);
       return { voice: voiceShape(q.attachmentInfo.get(id)) };
     }));
 

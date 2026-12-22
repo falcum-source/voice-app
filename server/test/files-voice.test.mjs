@@ -95,6 +95,26 @@ test('files: documents are kept with their name and type, only ever downloaded',
   assert.equal((await upload(ana, path, Buffer.alloc(26 * 1024 * 1024))).status, 413);
 });
 
+test('files: a picture sent as a file keeps its width and height, so the chat can show it', async () => {
+  const ana = await person('pngana');
+  const group = (await api('POST', '/api/groups', { token: ana.token, body: { name: 'Shots' } })).body.group;
+  const general = group.channels[0].id;
+  const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), randomBytes(200)]);
+  const send = async (query, bytes) =>
+    (await (await upload(ana, `/api/channels/${general}/files?${query}`, bytes)).json()).file;
+
+  const file = await send('name=fps%20umele.png&type=image/png&width=1920&height=1080', png);
+  assert.deepEqual([file.name, file.type, file.width, file.height], ['fps umele.png', 'image/png', 1920, 1080]);
+  const sent = (await api('POST', `/api/channels/${general}/messages`, { token: ana.token, body: { text: '', pictureId: file.id } })).body.message;
+  assert.deepEqual([sent.file.width, sent.file.height, sent.picture], [1920, 1080, undefined]);
+
+  // Not said by an older app, or not a picture at all: left out.
+  const older = await send('name=a.png&type=image/png', png);
+  assert.deepEqual([older.width, older.height], [undefined, undefined]);
+  const words = await send('name=a.png&type=image/png&width=1920&height=1080', Buffer.from('not a picture'));
+  assert.deepEqual([words.width, words.height], [undefined, undefined]);
+});
+
 test('voice messages: a recording with its length and loudness, played in the chat', async () => {
   const ana = await person('voiceana');
   const group = (await api('POST', '/api/groups', { token: ana.token, body: { name: 'Talk' } })).body.group;

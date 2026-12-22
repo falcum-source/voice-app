@@ -176,6 +176,21 @@ class Pictures {
   return null;
 }
 
+/// The kinds of picture the app shows in a chat, which a file sent there can be too.
+const shownPictureTypes = {'image/png', 'image/jpeg', 'image/webp', 'image/gif'};
+
+/// The most a picture sent as a file can be to show in the chat by itself (as pictures are); a bigger one stays a
+/// file to download.
+const maxShownFileBytes = _maxBytes;
+
+/// The width and height of a picture sent as a file, or null when it can't be shown in the chat: not a picture
+/// whatever its name says, or so many pixels (sent as it is, not made smaller) that opening it could use up a
+/// phone's memory.
+(int, int)? shownFileSize(Uint8List bytes) {
+  final size = pictureSizeOf(bytes);
+  return size == null || size.$1 * size.$2 > 50000000 ? null : size;
+}
+
 (int, int)? _sized(int width, int height) => width > 0 && height > 0 ? (width, height) : null;
 
 /// The Exif orientation (1 to 8) in the TIFF block from [start] to [end], or null.
