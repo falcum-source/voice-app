@@ -5713,24 +5713,33 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   app.post('/api/dms/:chatId/call/joined', auth, route(async req => {
     const group = callChat(req);
     liveKit.forget(callRoom(group.id));
-    calls.get(group.id)?.people.add(req.user.id);
-    const ring = ringing.get(group.id);
-    if (ring) {
+    // Answering a call that's ringing (whether there was one).
+    const answered = () => {
+      const ring = ringing.get(group.id);
+      if (!ring) return false;
+      calls.get(group.id)?.people.add(req.user.id);
       ring.done.add(req.user.id);
       const everyone = q.members.all(group.id).every(m => m.id === ring.from.id || ring.done.has(m.id));
       if (everyone) stopRinging(group.id);
       else ringChanged(group.id);
-      return;
-    }
+      return true;
+    };
+    if (answered()) return;
     const others = (await liveKit.occupants([callRoom(group.id)])).get(callRoom(group.id)).filter(id => id !== req.user.id);
-    if (others.length) { ringChanged(group.id); return; } // joined a call that was already going
+    if (answered()) return; // you called each other at the same moment: theirs started while LiveKit was asked
+    const going = others.length && calls.get(group.id);
+    if (going) { going.people.add(req.user.id); ringChanged(group.id); return; } // joined a call that was already going
     callStarted(group, req.user);
-    if (fcm) push.tell(q.members.all(group.id).filter(m => m.id !== req.user.id &&
+    // Already in it with you, before either app had said so: nobody has to call them.
+    for (const id of others) calls.get(group.id)?.people.add(id);
+    const toRing = q.members.all(group.id).filter(m => m.id !== req.user.id && !others.includes(m.id));
+    if (others.length && !toRing.length) { ringChanged(group.id); return; }
+    if (fcm) push.tell(toRing.filter(m =>
       !blockedEither(m.id, req.user.id) && !requestFor(group, m.id) && !restrictedDm(group, m.id))
       .map(m => ({ userId: m.id, kind: group.kind === 'dm' ? 'dm' : 'groupChat',
         groupId: group.id, target: 'dm:' + group.id, call: true })));
     ringing.set(group.id, {
-      from: { id: req.user.id, username: req.user.username }, at: now(), done: new Set(),
+      from: { id: req.user.id, username: req.user.username }, at: now(), done: new Set(others),
       timer: setTimeout(() => stopRinging(group.id), RING_MS),
     });
     ringChanged(group.id);
