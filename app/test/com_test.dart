@@ -638,6 +638,7 @@ Future<void> _open(
   bool owner = true,
   bool? phoneRoute,
   bool inFront = false,
+  Map<String, ({int unread, int mentions})> chats = const {},
 }) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
@@ -662,7 +663,14 @@ Future<void> _open(
       rooms: [],
       channels: [
         if (phoneRoute != null) TextChannel('play-id', 'play', kind: 'com'),
-        for (final key in ['global', 'eu', 'na', 'sa', 'tr', 'asia']) TextChannel(key, key, kind: 'com-chat-$key'),
+        for (final key in ['global', 'eu', 'na', 'sa', 'tr', 'asia'])
+          TextChannel(
+            key,
+            key,
+            kind: 'com-chat-$key',
+            unread: chats[key]?.unread ?? 0,
+            mentions: chats[key]?.mentions ?? 0,
+          ),
       ],
       members: [User('me', 'Scout#4567'), User('other', 'Echo#1234')],
     );
@@ -1556,6 +1564,30 @@ void main() {
     expect(api.calls.last?['action'], 'pulse');
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  for (final size in [const Size(320, 680), const Size(1450, 980)]) {
+    testWidgets('the Chat tab only counts messages that tag you at $size', (tester) async {
+      final badge = find.descendant(of: find.byTooltip('Chat'), matching: find.byType(Badge));
+      await _open(tester, _Api(), size, chats: {'global': (unread: 40, mentions: 0), 'eu': (unread: 7, mentions: 0)});
+      expect(tester.widget<Badge>(badge).isLabelVisible, isFalse);
+      await tester.pumpWidget(const SizedBox.shrink());
+
+      await _open(tester, _Api(), size, chats: {'global': (unread: 40, mentions: 0), 'tr': (unread: 9, mentions: 2)});
+      expect(tester.widget<Badge>(badge).isLabelVisible, isTrue);
+      expect(find.descendant(of: badge, matching: find.text('2')), findsOneWidget);
+      await tester.tap(find.byTooltip('Chat'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Global'));
+      await tester.pumpAndSettle();
+      // The list says which chat it's in, and nothing about the ones that are only busy.
+      expect(
+        find.descendant(of: find.widgetWithText(PopupMenuItem<String>, 'Turkey'), matching: find.text('2')),
+        findsOneWidget,
+      );
+      expect(find.descendant(of: find.byType(PopupMenuItem<String>), matching: find.byType(Badge)), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
 
   testWidgets('History shows scores, Elo change and no-shows on a narrow phone', (tester) async {
     await _open(tester, _Api(), const Size(320, 640), kind: 'com-history');
