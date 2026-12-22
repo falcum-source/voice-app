@@ -1,6 +1,6 @@
 part of 'com_view.dart';
 
-enum _Panel { profile, notifications, chat, missions, admin }
+enum _Panel { profile, notifications, friends, chat, missions, admin }
 
 /// Keep the queue and its heartbeat mounted while reading messages or invites.
 class _ComFrame extends StatefulWidget {
@@ -176,7 +176,7 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
       _open(null);
     }
     final previous = oldWidget.data?.match?.chatId;
-    if (panel == _Panel.admin && !current.isAdmin) _open(null);
+    if (panel == _Panel.admin && !current.canManage) _open(null);
     if (_full(panel) && current.match != null && oldWidget.data?.match?.id != current.match!.id) {
       // Bring the room and its join deadline into view immediately.
       _open(null);
@@ -234,9 +234,9 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
     }
   });
 
-  /// Someone a report is about: the COM admin page for admins, else their profile.
+  /// Someone a report is about: the management page for COM admins and staff, else their profile.
   void _review(User user) {
-    if (widget.data?.isAdmin == true) {
+    if (widget.data?.canManage == true) {
       _open(_Panel.admin, player: user);
     } else {
       showProfile(context, widget.state, user, server: widget.state.group);
@@ -392,7 +392,11 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
                 children: [
                   Expanded(
                     child: Text(
-                      inbox ? strings.notifications : strings.comChat,
+                      inbox
+                          ? strings.notifications
+                          : panel == _Panel.friends
+                          ? strings.friends
+                          : strings.comChat,
                       style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
                     ),
                   ),
@@ -419,6 +423,9 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
                     separatorBuilder: (_, _) => const Divider(height: 1),
                   ),
                 ),
+            ] else if (panel == _Panel.friends) ...[
+              const Divider(height: 1),
+              Expanded(child: _ComFriends(widget.state, widget.groupId)),
             ] else if (channel != null) ...[
               Padding(
                 padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
@@ -516,8 +523,13 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
       ],
       if (widget.data?.canReview == true) TextChannel('#tickets', strings.comTicketsChannel, kind: 'com-tickets'),
     ];
-    final admin = widget.data?.isAdmin == true
-        ? _button(_Panel.admin, Icons.admin_panel_settings_outlined, strings.comAdmin, 0)
+    final admin = widget.data?.canManage == true
+        ? _button(
+            _Panel.admin,
+            Icons.admin_panel_settings_outlined,
+            widget.data!.isAdmin ? strings.comAdmin : strings.comStaff,
+            0,
+          )
         : null;
     final profile = _button(_Panel.profile, Icons.person_outline, strings.profile, 0);
     final missions = MouseRegion(
@@ -537,6 +549,7 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
       strings.notifications,
       _unreadInvites.length + (_unreadRoom ? 1 : 0),
     );
+    final friends = _button(_Panel.friends, Icons.people_outline_rounded, strings.friends, 0);
     final chat = _button(
       _Panel.chat,
       Icons.chat_bubble_outline_rounded,
@@ -560,7 +573,7 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
             child: widget.body(
               rail
                   ? null
-                  : Row(mainAxisSize: MainAxisSize.min, children: [profile, notifications, chat, missions, ?admin]),
+                  : Row(mainAxisSize: MainAxisSize.min, children: [profile, notifications, friends, chat, missions, ?admin]),
               () => _open(_Panel.chat, channel: matchId),
               desktop && bodyWidth >= 720,
             ),
@@ -588,6 +601,7 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
                                         widget.groupId,
                                         () => _open(null),
                                         reported: member,
+                                        staff: widget.data?.isAdmin != true,
                                         paused: widget.data?.paused == true,
                                         setMatchmaking: widget.busy ? null : widget.setMatchmaking,
                                       )
@@ -650,7 +664,7 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
                             child: FadeTransition(
                               opacity: _progress,
                               child: ColoredBox(
-                                color: rail && panel == _Panel.notifications
+                                color: rail && (panel == _Panel.notifications || panel == _Panel.friends)
                                     ? Colors.transparent
                                     : floating
                                     ? Colors.black12
@@ -680,6 +694,8 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
                             profile,
                             const SizedBox(height: 12),
                             notifications,
+                            const SizedBox(height: 9),
+                            friends,
                             const SizedBox(height: 9),
                             chat,
                             const SizedBox(height: 9),

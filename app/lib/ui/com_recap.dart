@@ -1,9 +1,56 @@
 part of 'com_view.dart';
 
+Widget _pastGame(AppState state, ComResult result, Widget content, {User? member}) {
+  if (!const ['win', 'loss', 'missed', 'void', 'reverted'].contains(result.outcome)) return content;
+  return Material(
+    color: Colors.transparent,
+    child: Builder(
+      builder: (context) => InkWell(
+        borderRadius: BorderRadius.circular(15),
+        onTap: () => showDialog<void>(
+          context: context,
+          builder: (dialog) => Dialog(
+            backgroundColor: panelColor,
+            insetPadding: const EdgeInsets.all(8),
+            child: _ComRecap(state, result, () => Navigator.pop(dialog), historical: true, member: member),
+          ),
+        ),
+        child: LayoutBuilder(
+          builder: (_, space) {
+            final map = result.map;
+            final narrow = space.maxWidth < 480;
+            return Row(
+              children: [
+                if (map != null && !narrow) ...[_mapPreview(map, width: 132), const SizedBox(width: 14)],
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (map != null && narrow)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: Align(alignment: Alignment.centerLeft, child: _mapPreview(map, width: 116)),
+                        ),
+                      content,
+                    ],
+                  ),
+                ),
+                const Icon(Icons.chevron_right, color: mutedText),
+              ],
+            );
+          },
+        ),
+      ),
+    ),
+  );
+}
+
 /// The final room is gone by this point. Use the match snapshot for scores,
 /// player stats and Elo, even if a later rating adjustment arrives on a poll.
 class _ComRecap extends StatelessWidget {
-  const _ComRecap(this.state, this.result, this.exit, {super.key});
+  const _ComRecap(this.state, this.result, this.exit, {this.historical = false, this.member, super.key});
+  final bool historical;
+  final User? member;
   final AppState state;
   final ComResult result;
   final VoidCallback? exit;
@@ -17,13 +64,19 @@ class _ComRecap extends StatelessWidget {
     _ => mutedText,
   };
   bool get _hasStats =>
+      [result.kills, result.deaths, result.assists, result.damage].any((value) => value != null) ||
       result.scoreboard.any((p) => p.kills != null || p.deaths != null || p.assists != null || p.damage != null);
 
   @override
   Widget build(BuildContext context) {
     final s = context.l10n;
     final mine = result.team ?? 'A';
-    final other = mine == 'A' ? 'B' : 'A';
+    final other = switch (mine) {
+      'W' => 'L',
+      'L' => 'W',
+      'A' => 'B',
+      _ => 'A',
+    };
     return LayoutBuilder(
       builder: (context, space) {
         final wide = space.maxWidth >= 1000;
@@ -79,7 +132,7 @@ class _ComRecap extends StatelessWidget {
                           onPressed: exit,
                           icon: const Icon(Icons.exit_to_app_rounded),
                           label: Text(
-                            s.comExitResults,
+                            historical ? MaterialLocalizations.of(context).closeButtonTooltip : s.comExitResults,
                             style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
                           ),
                         ),
@@ -100,6 +153,7 @@ class _ComRecap extends StatelessWidget {
       'win' => s.comVictory,
       'loss' => s.comDefeat,
       'missed' => s.comMissed,
+      'reverted' => s.comReverted,
       _ => result.staff ? s.comStaffClosed : s.comVoid,
     };
     final scores = result.firstTeam == 'B' ? result.scores.reversed : result.scores;
@@ -134,7 +188,12 @@ class _ComRecap extends StatelessWidget {
             child: Column(
               children: [
                 Text(
-                  ['${result.size}v${result.size}', ?result.mode, ?result.map].join('  ·  '),
+                  [
+                    if (member != null) shownName(member!.username),
+                    '${result.size}v${result.size}',
+                    ?result.mode,
+                    ?result.map,
+                  ].join('  ·  '),
                   textAlign: TextAlign.center,
                   style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700),
                 ),
@@ -280,7 +339,7 @@ class _ComRecap extends StatelessWidget {
         final compact = space.maxWidth < 450;
         Widget line([ComScoreRow? row]) {
           final p = row?.player;
-          final me = p != null && p.id == state.user?.id;
+          final me = p != null && p.id == (member?.id ?? state.user?.id);
           final labels = [s.comScoreKills, s.comScoreDeaths, s.copsAssists, s.comScoreDamage, s.comChange];
           final values = [row?.kills, row?.deaths, row?.assists, row?.damage, row?.delta];
           final short = ['K', 'D', 'A', 'DMG', 'Elo'];
@@ -367,10 +426,11 @@ class _ComRecap extends StatelessWidget {
             children: [
               Padding(
                 padding: EdgeInsets.fromLTRB(compact ? 9 : 16, 14, 12, 4),
-                child: Text(
-                  _sideLabel(s, side, result.team),
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: mine ? accent : null),
-                ),
+                child: Text(switch (side) {
+                  'W' => s.comVictory,
+                  'L' => s.comDefeat,
+                  _ => _sideLabel(s, side, member == null ? result.team : null),
+                }, style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: mine ? accent : null)),
               ),
               line(),
               for (final (i, row) in players.indexed) ...[const Divider(height: 1), _ComReveal(i, line(row))],

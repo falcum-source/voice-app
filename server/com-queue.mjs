@@ -3,10 +3,10 @@
 import { randomInt } from 'node:crypto';
 import { core } from './core.mjs';
 
-export const searchLimit = 5 * 60_000;
-const widenEvery = 30_000;
-const openRange = 180_000;
-export const spread = age => age >= openRange ? Infinity : 100 + 100 * Math.floor(Math.max(0, age) / widenEvery);
+export const searchLimit = 30 * 60_000;
+const widenEvery = 60_000;
+const openRange = 15 * 60_000;
+export const spread = age => age >= openRange ? Infinity : 100 + 50 * Math.floor(Math.max(0, age) / widenEvery);
 
 // Until the next widening, repeating a failed search on an unchanged
 // queue cannot form a match. Expiry and roster changes invalidate it too.

@@ -901,6 +901,14 @@
   "comGrant": "Grant COM Admin",
   "comRemoveAdmin": "Remove COM Admin",
   "comAdminInfo": "Only the owner can assign this role. COM admins can manage queues, ban members, change Elo and reverse rated matches.",
+  "comStaff": "COM Staff",
+  "@comStaff": {"x-pendingTranslation": true},
+  "comGrantStaff": "Make COM Staff",
+  "@comGrantStaff": {"x-pendingTranslation": true},
+  "comRemoveStaff": "Remove COM Staff",
+  "@comRemoveStaff": {"x-pendingTranslation": true},
+  "comStaffInfo": "Only the owner can assign this role. COM staff can handle reports, follow live games and set or lift queue timeouts.",
+  "@comStaffInfo": {"x-pendingTranslation": true},
   "comRestrict": "Queue timeout",
   "comLift": "Lift queue timeout",
   "comBan": "Ban from COM",
@@ -1034,6 +1042,28 @@
   "comMissionElo": "Peak Elo in any queue",
   "comMissionMaps": "Different maps played",
   "comMissionModes": "Queue modes won",
+  "comCardStyle": "Player card in COM",
+  "@comCardStyle": {"x-pendingTranslation": true},
+  "comCardStyleSame": "COM shows your profile card. Choose another style to wear only here.",
+  "@comCardStyleSame": {"x-pendingTranslation": true},
+  "comCardStyleOwn": "This style only shows in COM. Your profile card keeps its own.",
+  "@comCardStyleOwn": {"x-pendingTranslation": true},
+  "comCardStylePick": "Choose a COM style",
+  "@comCardStylePick": {"x-pendingTranslation": true},
+  "comCardStyleReset": "Use my profile card",
+  "@comCardStyleReset": {"x-pendingTranslation": true},
+  "comCoverBanner": "Cover my banner",
+  "@comCoverBanner": {"x-pendingTranslation": true},
+  "comShowBanner": "Show my banner",
+  "@comShowBanner": {"x-pendingTranslation": true},
+  "comEloRanks": "Elo ranks",
+  "@comEloRanks": {"x-pendingTranslation": true},
+  "comEloFrom": "From {elo} Elo",
+  "@comEloFrom": {"x-pendingTranslation": true, "placeholders": {"elo": {"type": "int"}}},
+  "comBestElo": "Your best: {elo} Elo",
+  "@comBestElo": {"x-pendingTranslation": true, "placeholders": {"elo": {"type": "int"}}},
+  "comRankUnlock": "Reach {title} at {elo} Elo in a rated match",
+  "@comRankUnlock": {"x-pendingTranslation": true, "placeholders": {"elo": {"type": "int"}, "title": {}}},
   "comStyleView": "Preview {name}",
   "@comStyleView": {
     "placeholders": {
@@ -1245,6 +1275,62 @@
   "comMatchChat": "Match chat",
   "comInboxEmpty": "No pending invitations.",
   "comNoNotifications": "No notifications yet.",
+  "comFriendsActive": "In COM  ·  {count}",
+  "@comFriendsActive": {
+    "x-pendingTranslation": true,
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "comFriendsOnline": "Online  ·  {count}",
+  "@comFriendsOnline": {
+    "x-pendingTranslation": true,
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "comFriendsOffline": "Offline  ·  {count}",
+  "@comFriendsOffline": {
+    "x-pendingTranslation": true,
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "comFriendMatch": "In game  ·  {mode}",
+  "@comFriendMatch": {
+    "x-pendingTranslation": true,
+    "placeholders": {
+      "mode": {
+        "type": "String"
+      }
+    }
+  },
+  "comFriendQueue": "In queue  ·  {mode}",
+  "@comFriendQueue": {
+    "x-pendingTranslation": true,
+    "placeholders": {
+      "mode": {
+        "type": "String"
+      }
+    }
+  },
+  "comFriendParty": "In party  ·  {count}/5",
+  "@comFriendParty": {
+    "x-pendingTranslation": true,
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "comNoFriends": "No friends yet. Add people on the Friends page to see them here.",
+  "@comNoFriends": {"x-pendingTranslation": true},
   "comJoined": "In room",
   "comMissing": "Missing",
   "comUnknown": "Checking",
@@ -1359,6 +1445,8 @@
     }
   },
   "comRangeHint": "The range widens as you wait. Keep this channel open. Search stops after 5 minutes.",
+  "comSearchHint": "The range widens slowly as you wait. Keep this channel open. Search stops after 30 minutes.",
+  "@comSearchHint": {"x-pendingTranslation": true},
   "comLeaveQueue": "Leave queue",
   "comPending": "Pending",
   "comVoid": "No contest",

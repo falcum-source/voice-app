@@ -24,6 +24,7 @@ import '../state.dart';
 import '../visible_timer.dart';
 import 'card_styles.dart';
 import 'chat_view.dart';
+import 'com_emblem.dart';
 import 'custom_emoji.dart' show ServerAvatar;
 import 'custom_status.dart';
 import 'dialogs.dart';
@@ -1013,7 +1014,7 @@ class _ProfileCardState extends State<_ProfileCard> {
                           Padding(
                             padding: const EdgeInsets.symmetric(vertical: 4),
                             child: Row(children: [
-                              Icon(Icons.shield_outlined, size: 17, color: rank.placed ? accent : _muted),
+                              ComEmblem.of(rank, size: 22),
                               const SizedBox(width: 6),
                               Text(rank.mode, style: const TextStyle(fontWeight: FontWeight.w700)),
                               const SizedBox(width: 12),

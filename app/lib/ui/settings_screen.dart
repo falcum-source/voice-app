@@ -19,6 +19,7 @@ import '../desktop.dart';
 import '../font_file.dart' show maxOwnFontBytes;
 import '../voice.dart' show MicProcessing, ScreenQuality, VoiceController;
 import '../avatars.dart';
+import 'com_emblem.dart' show ComBannerChoice;
 import 'dms_view.dart' show openDm;
 import '../crash_reports.dart';
 import '../banners.dart';
@@ -2391,7 +2392,9 @@ class _ProfileState extends State<_Profile> {
                   ),
                 ],
               ),
-              if (cardStyleOf(look.cardStyle).decor.scene)
+              if (cardStyleOf(look.cardStyle).decor.isCom)
+                ComBannerChoice(look, (cover) => _setCardStyle(look.cardStyle, keepBannerEffect: cover))
+              else if (cardStyleOf(look.cardStyle).decor.scene)
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
                   title: Text(context.l10n.keepBannerEffect),

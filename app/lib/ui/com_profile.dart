@@ -175,6 +175,17 @@ class _ComProfileState extends State<_ComProfile> {
                                         version: (widget.data?.appearanceVersions[user.id], revision),
                                         compact: !wide,
                                       ),
+                                      if (user.id == widget.state.user?.id) ...[
+                                        SizedBox(height: gap),
+                                        _box(
+                                          _ComCardChoice(
+                                            widget.state,
+                                            widget.groupId,
+                                            () => setState(() => revision++),
+                                            key: ValueKey(revision),
+                                          ),
+                                        ),
+                                      ],
                                       if (wide && official != null) ...[SizedBox(height: gap), official],
                                     ],
                                   ),
@@ -339,7 +350,13 @@ class _ComProfileState extends State<_ComProfile> {
                 const SizedBox(height: 12),
                 FittedBox(
                   fit: BoxFit.scaleDown,
-                  child: Text(q.placed ? q.title : s.comUnranked, style: _label),
+                  child: Row(
+                    children: [
+                      ComEmblem.of(q, size: roomy ? 24 : 18),
+                      const SizedBox(width: 6),
+                      Text(q.placed ? q.title : s.comUnranked, style: _label),
+                    ],
+                  ),
                 ),
                 const SizedBox(height: 2),
                 FittedBox(
@@ -423,7 +440,9 @@ class _ComProfileState extends State<_ComProfile> {
     );
   }
 
-  Widget _row(ComResult r) {
+  Widget _row(ComResult r) => _pastGame(widget.state, r, _summary(r), member: widget.member);
+
+  Widget _summary(ComResult r) {
     final s = context.l10n;
     final locale = MaterialLocalizations.of(context);
     final tone = switch (r.outcome) {
@@ -443,54 +462,51 @@ class _ComProfileState extends State<_ComProfile> {
     final stats = [r.kills, r.deaths, r.assists, r.damage];
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 14),
-      child: LayoutBuilder(
-        builder: (_, space) => Row(
-          children: [
-            Container(
-              height: 38,
-              width: 3,
-              decoration: BoxDecoration(color: tone, borderRadius: BorderRadius.circular(4)),
-            ),
-            const SizedBox(width: 12),
-            if (r.map != null && space.maxWidth >= 560) ...[_mapPreview(r.map!, width: 116), const SizedBox(width: 14)],
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
+      child: Row(
+        children: [
+          Container(
+            height: 38,
+            width: 3,
+            decoration: BoxDecoration(color: tone, borderRadius: BorderRadius.circular(4)),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  [label, if (r.scores.isNotEmpty) r.scores.join(' – '), ?r.map].join('  ·  '),
+                  style: TextStyle(color: tone, fontWeight: FontWeight.w700),
+                ),
+                if (stats.any((n) => n != null))
                   Text(
-                    [label, if (r.scores.isNotEmpty) r.scores.join(' – '), ?r.map].join('  ·  '),
-                    style: TextStyle(color: tone, fontWeight: FontWeight.w700),
-                  ),
-                  if (stats.any((n) => n != null))
-                    Text(
-                      s.comGameStats(
-                        '${r.kills ?? '–'}',
-                        '${r.deaths ?? '–'}',
-                        '${r.assists ?? '–'}',
-                        '${r.damage ?? '–'}',
-                      ),
-                      style: _label,
+                    s.comGameStats(
+                      '${r.kills ?? '–'}',
+                      '${r.deaths ?? '–'}',
+                      '${r.assists ?? '–'}',
+                      '${r.damage ?? '–'}',
                     ),
-                  if (_roundStats(s, r) case final line?) Text(line, style: _label),
-                  if (r.ended != null)
-                    Text(locale.formatShortDate(DateTime.fromMillisecondsSinceEpoch(r.ended!)), style: _label),
+                    style: _label,
+                  ),
+                if (_roundStats(s, r) case final line?) Text(line, style: _label),
+                if (r.ended != null)
+                  Text(locale.formatShortDate(DateTime.fromMillisecondsSinceEpoch(r.ended!)), style: _label),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          if (r.rating != null)
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 112),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Text(s.comEloValue('${r.rating}'), style: const TextStyle(fontWeight: FontWeight.w700)),
+                  if (r.delta != null) Text(_signed(r.delta!), style: TextStyle(color: tone)),
                 ],
               ),
             ),
-            const SizedBox(width: 8),
-            if (r.rating != null)
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 112),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: [
-                    Text(s.comEloValue('${r.rating}'), style: const TextStyle(fontWeight: FontWeight.w700)),
-                    if (r.delta != null) Text(_signed(r.delta!), style: TextStyle(color: tone)),
-                  ],
-                ),
-              ),
-          ],
-        ),
+        ],
       ),
     );
   }
@@ -528,7 +544,7 @@ class _IdentityState extends State<_Identity> {
     builder: (context, snapshot) {
       final s = context.l10n;
       final user = widget.user;
-      final look = (user.id == widget.state.user?.id ? cards.myLook : null) ?? snapshot.data?.look;
+      final look = (user.id == widget.state.user?.id ? cards.myComLook : null) ?? snapshot.data?.look.inCom(snapshot.data?.comCard);
       final style = cardStyleOf(look?.cardStyle);
       final banner = ProfileBanner.colorOf(user.username, look);
       final joined = snapshot.data?.serverJoinedAt;
@@ -613,6 +629,91 @@ class _IdentityState extends State<_Identity> {
             );
           },
         ),
+      );
+    },
+  );
+}
+
+/// Your player card's own style in COM, apart from your profile's card.
+class _ComCardChoice extends StatefulWidget {
+  const _ComCardChoice(this.state, this.groupId, this.onChanged, {super.key});
+  final AppState state;
+  final String groupId;
+  final VoidCallback onChanged;
+  @override
+  State<_ComCardChoice> createState() => _ComCardChoiceState();
+}
+
+class _ComCardChoiceState extends State<_ComCardChoice> {
+  late final cards = widget.state.profileCards;
+  late final Future<Profile> loaded = cards.load(widget.state.user!.id, widget.groupId);
+  bool busy = false;
+
+  Future<void> _save({String? style, bool? cover, bool same = false}) async {
+    if (busy) return;
+    final session = (widget.state.api.token, widget.state.user?.id);
+    setState(() => busy = true);
+    try {
+      final saved = await widget.state.api.setComCard(
+        widget.groupId,
+        style: style,
+        keepBannerEffect: cover,
+        same: same,
+      );
+      if (session != (widget.state.api.token, widget.state.user?.id)) return;
+      cards.myComCard = saved;
+      if (mounted) widget.onChanged();
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> _pick(ProfileLook look) async {
+    final picked = await customiseCard(
+      context,
+      start: look.cardStyle,
+      banner: ProfileBanner.colorOf(widget.state.user!.username, look),
+      keepScene: look.keepBannerEffect,
+    );
+    if (mounted && picked != look.cardStyle) await _save(style: picked, cover: look.keepBannerEffect);
+  }
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder(
+    future: loaded,
+    builder: (context, _) {
+      final s = context.l10n;
+      final look = cards.myComLook;
+      final own = cards.myComCard != null;
+      final decor = cardStyleOf(look?.cardStyle).decor;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(s.comCardStyle, style: _ComProfileState._title),
+          const SizedBox(height: 5),
+          Text(own ? s.comCardStyleOwn : s.comCardStyleSame, style: _ComProfileState._label),
+          const SizedBox(height: 12),
+          FilledButton.icon(
+            onPressed: busy || look == null ? null : () => _pick(look),
+            icon: const Icon(Icons.palette_outlined),
+            label: Text(s.comCardStylePick),
+          ),
+          if (own && look != null) ...[
+            if (decor.isCom)
+              ComBannerChoice(look, (cover) => _save(style: look.cardStyle, cover: cover))
+            else if (decor.scene)
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(s.keepBannerEffect),
+                value: look.keepBannerEffect,
+                onChanged: busy ? null : (on) => _save(style: look.cardStyle, cover: on),
+              ),
+            const SizedBox(height: 4),
+            TextButton(onPressed: busy ? null : () => _save(same: true), child: Text(s.comCardStyleReset)),
+          ],
+        ],
       );
     },
   );
