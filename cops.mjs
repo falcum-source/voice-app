@@ -99,6 +99,8 @@ export function createCops({ apiKey = null, fetchImpl = fetch, now = Date.now, l
     createRoom,
     poll: async ids => (await hosted('autohost/poll?ids=' + ids.join(','))).autohosts,
     close: id => hosted('autohost/control', { id, command: 'close' }),
+    // Works before they join. Critical Ops lets a room's owners restart the match in the game.
+    addOwner: (id, player) => hosted('autohost/control', { id, command: 'room_owner_add', user_id: player }),
   } : null;
 
   async function lookUp(username) {
