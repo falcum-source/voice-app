@@ -485,7 +485,7 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
   function state(id, group) {
     const me = player.get(id);
     const roomNotice = notice.get(id);
-    const isAdmin = admin.admin(group, id);
+    const role = admin.role(group, id);
     const { numbers, liveMatches } = poll.aggregate('counts', () => ({
       numbers: counts.all(), liveMatches: live.get(config.group_id).n,
     }));
@@ -493,7 +493,7 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     // 2255 already disables search when readyCheck is false. Later builds
     // can also explain why, without treating a pause as a player timeout.
     const paused = Boolean(setup.get().paused);
-    const common = { partyChatId: parties.chatId(id), queues, roomNotice, isAdmin, canReview: reviewer(group, id), paused, readyCheck: !paused };
+    const common = { partyChatId: parties.chatId(id), queues, roomNotice, isAdmin: role === 'admin', isStaff: role === 'staff', canReview: reviewer(group, id), paused, readyCheck: !paused };
     if (!me?.match_id) {
       const elapsed = me && now() - me.started;
       const status = parties.status(id);
@@ -571,7 +571,7 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       openReportChat(id);
     }
   });
-  const reviewer = (group,id) => admin.admin(group,id) || canBan(group,id);
+  const reviewer = (group,id) => Boolean(admin.role(group,id)) || canBan(group,id);
   const opponents = db.prepare(`SELECT a.match_id id,a.ended at,json_extract(a.summary,'$.size') size,
     json_extract(a.summary,'$.map') map FROM com_history a JOIN com_history b ON b.match_id=a.match_id
     WHERE a.user_id=? AND b.user_id=? AND a.match_id!='legacy'

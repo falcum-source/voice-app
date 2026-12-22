@@ -1157,6 +1157,58 @@ test('COM owner delegates admin, protects other admins and stops a timed-out par
   await review(mod,other,timeout,404);
 });
 
+test('COM staff only handle queue timeouts and reports, below admins, and only the owner gives the role', async t => {
+  const {owner,mod,other,people,com,review,apply,api,path,db,start,play} = await moderation(t);
+  const [, , ,d,e] = people;
+  const staff = {action:'staff'}, grant = {action:'grant'}, revoke = {action:'revoke'};
+  const timeout = {action:'timeout',minutes:15,reason:'toxicity'}, lift = {action:'lift',reason:'correction'};
+  const roles = async u => { const s = await com(u); return [s.isAdmin,s.isStaff,s.canReview]; };
+  const game = await play([other,d]);
+  await api(other,path+'/com/reports',{target:d.user.id,game:game.id,proof:'Clip'});
+  assert.deepEqual(await roles(mod),[false,false,false]);
+  await review(owner,mod,revoke,409);
+  await apply(owner,mod,staff);
+  await apply(owner,e,grant);
+  await start();
+  assert.deepEqual(await roles(mod),[false,true,true]);
+  await review(owner,mod,staff,409);
+  assert.equal((await review(owner,mod,{action:'inspect'})).role,'staff');
+  // What staff can do.
+  assert.equal((await review(mod,other,{action:'inspect'})).role,null);
+  await apply(mod,other,timeout);
+  assert.equal((await com(other)).cooldown,900);
+  await apply(mod,other,lift);
+  assert.equal((await com(other)).cooldown,0);
+  const {tickets} = await api(mod,path+'/com/tickets',{});
+  assert.equal(tickets.length,1);
+  assert.equal((await api(mod,path+'/com/tickets',{close:tickets[0].id})).tickets.length,0);
+  // What only admins or the owner can.
+  const adminOnly = [{action:'ban',reverse:false,reason:'cheating'},{action:'elo',size:1,rating:2000,reason:'correction'},
+    {action:'revert',matchId:game.id,reason:'other'}];
+  for (const body of [...adminOnly,staff,grant,revoke]) await review(mod,other,body,403);
+  await review(mod,mod,adminOnly[1],403);
+  await com(mod,{action:'setMatchmaking',enabled:false},403);
+  for (const target of [owner,e,mod]) await review(mod,target,timeout,403);
+  await apply(owner,d,staff);
+  await review(mod,d,timeout,403);
+  // Admins manage staff, but not who is staff.
+  await apply(e,mod,timeout);
+  await apply(e,mod,lift);
+  for (const body of [staff,grant]) await review(e,other,body,403);
+  await review(e,mod,revoke,403);
+  // One role at a time.
+  await apply(owner,mod,grant);
+  assert.deepEqual(await roles(mod),[true,false,true]);
+  await apply(owner,mod,staff);
+  assert.deepEqual(await roles(mod),[false,true,true]);
+  await review(mod,other,adminOnly[0],403);
+  await apply(owner,mod,revoke);
+  assert.deepEqual(await roles(mod),[false,false,false]);
+  await review(mod,other,timeout,403);
+  await api(d,path+'/leave',{});
+  assert.equal(db.prepare('SELECT count(*) n FROM com_staff').get().n,0);
+});
+
 test('COM admins review changes, reverse a single game once, ban with all remaining games across modes and keep unrelated Elo', async t => {
   const {owner,mod,other,people,com,review,apply,api,path,db,play,group} = await moderation(t);
   const [, , ,d,e] = people;

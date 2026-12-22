@@ -235,6 +235,7 @@ class ComState {
       paused = json['paused'] == true,
       canReview = json['canReview'] == true,
       isAdmin = json['isAdmin'] == true,
+      isStaff = json['isStaff'] == true,
       timeoutReason = json['timeoutReason'] as String?,
       queues = ComRank.list(json['queues']),
       queued = json['queued'] as int?,
@@ -259,7 +260,10 @@ class ComState {
   final int? queued, secondsLeft, range;
   final int liveMatches;
   final String? gameName;
-  final bool autoHost, needsNames, canReview, isAdmin, readyCheck, paused;
+  final bool autoHost, needsNames, canReview, isAdmin, isStaff, readyCheck, paused;
+
+  /// Whether they get the management page: staff see only what staff can do there.
+  bool get canManage => isAdmin || isStaff;
   final String? timeoutReason;
   final ComResult? result;
   final ComRoomNotice? roomNotice;
