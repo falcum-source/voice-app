@@ -3,6 +3,7 @@
 // icons.
 import 'dart:async';
 
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:flutter/foundation.dart' show Uint8List;
 import 'package:material_ui/material_ui.dart';
 
@@ -11,6 +12,7 @@ import '../avatars.dart' show isGif, stillOf, stillReady;
 import '../desktop.dart';
 import '../main.dart' show AppScope;
 import '../picture_cache.dart';
+import 'app_logo.dart';
 import 'theme.dart';
 import 'window_active.dart';
 import 'settled.dart';
@@ -281,6 +283,15 @@ List<InlineSpan> withCustomEmojis(
   return (rest, count);
 }
 
+// Match only the stock artwork installed by server/com.mjs. Server names can
+// change or collide, and owners can replace the picture. Reject other sizes
+// immediately and check each cached byte buffer just once.
+final _comPictures = Expando<bool>();
+bool isComArtwork(Uint8List bytes) =>
+    bytes.length == 10324 &&
+    (_comPictures[bytes] ??= sha256.convert(bytes).toString() ==
+        '5918c4aaafa9123a848e500585e7665b4cc60d4d500d1b6d689af2c11fa32d87');
+
 /// A server's picture: its icon, or its initials without one. [picture] shows a new icon before it's saved.
 class ServerAvatar extends StatelessWidget {
   const ServerAvatar(this.id, this.name, {super.key, this.icon, this.size = 40, this.picture, this.square = false});
@@ -316,20 +327,22 @@ class ServerAvatar extends StatelessWidget {
       widthFactor: 1,
       heightFactor: 1,
       child: SizedBox.square(
-      dimension: size,
-      child: Padding(
-        padding: EdgeInsets.all(square ? 0 : 2),
-        child: clip(
-          WhileActive(
-            child: Image(
-              image: smallPicture(context, bytes, size),
-              fit: BoxFit.cover,
-              gaplessPlayback: true,
-            ),
-          ),
+        dimension: size,
+        child: Padding(
+          padding: EdgeInsets.all(square ? 0 : 2),
+          child: isComArtwork(bytes)
+              ? AppLogo.com(size: size, round: !square)
+              : clip(
+                  WhileActive(
+                    child: Image(
+                      image: smallPicture(context, bytes, size),
+                      fit: BoxFit.cover,
+                      gaplessPlayback: true,
+                    ),
+                  ),
+                ),
         ),
       ),
-    ),
     );
     if (picture != null) return show(picture!);
     final version = icon;

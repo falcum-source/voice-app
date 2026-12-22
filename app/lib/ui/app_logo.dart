@@ -35,6 +35,7 @@ void paintAppLogo(
   LogoLook look = LogoLook.solid,
   double clearness = .5,
   bool opaque = false,
+  bool com = false,
 }) {
   canvas.save();
   canvas.scale(size / 1024);
@@ -51,6 +52,11 @@ void paintAppLogo(
   } else {
     _paintGlass(canvas, square, accent: accent, look: look, clearness: clearness, opaque: opaque, pixels: size);
     ink = accent; // the D and its waves in the accent on the dark glass
+  }
+  if (com) {
+    _paintCom(canvas, ink, square);
+    canvas.restore();
+    return;
   }
   // The D: a straight back with rounded corners and a half circle around (410, 512).
   const centre = Offset(410, 512);
@@ -86,6 +92,34 @@ void paintAppLogo(
     );
   }
   canvas.restore();
+}
+
+// The mask and enlarged background silhouette from web/icons/com.webp.
+void _paintCom(Canvas canvas, Color ink, RRect square) {
+  final mask = Path()
+    ..moveTo(255, 304)
+    ..lineTo(512, 387)
+    ..lineTo(769, 304)
+    ..lineTo(733, 592)
+    ..lineTo(537, 721)
+    ..lineTo(537, 584)
+    ..lineTo(626, 526)
+    ..lineTo(633, 469)
+    ..lineTo(512, 508)
+    ..lineTo(391, 469)
+    ..lineTo(398, 526)
+    ..lineTo(487, 584)
+    ..lineTo(487, 721)
+    ..lineTo(291, 592)
+    ..close();
+  canvas.save();
+  canvas.clipRRect(square);
+  canvas.translate(512, 512);
+  canvas.scale(2.5);
+  canvas.translate(-512, -512);
+  canvas.drawPath(mask, Paint()..color = ink.withValues(alpha: .09));
+  canvas.restore();
+  canvas.drawPath(mask, Paint()..color = ink);
 }
 
 // A glass square, as the app's own panels: dark smoky glass faintly tinted with the accent, a soft glow of the accent
@@ -157,7 +191,10 @@ LogoLook get appLogoLook {
 
 /// The logo at [size], following the appearance (colour and glass look).
 class AppLogo extends StatelessWidget {
-  const AppLogo({super.key, required this.size});
+  const AppLogo({super.key, required this.size}) : _com = false, round = false;
+  const AppLogo.com({super.key, required this.size, this.round = false}) : _com = true;
+  final bool _com;
+  final bool round;
   final double size;
 
   @override
@@ -165,25 +202,40 @@ class AppLogo extends StatelessWidget {
     listenable: Appearance.instance,
     builder: (context, _) => CustomPaint(
       size: Size.square(size),
-      painter: _LogoPainter(accent, accentInk, appLogoLook, Appearance.instance.glassLevel),
+      painter: _LogoPainter(accent, accentInk, appLogoLook, Appearance.instance.glassLevel, _com, round),
     ),
   );
 }
 
 class _LogoPainter extends CustomPainter {
-  _LogoPainter(this.accent, this.ink, this.look, this.clearness);
+  _LogoPainter(this.accent, this.ink, this.look, this.clearness, this.com, this.round);
+  final bool com;
+  final bool round;
   final Color accent;
   final Color ink;
   final LogoLook look;
   final double clearness;
 
   @override
-  void paint(Canvas canvas, Size size) =>
-      paintAppLogo(canvas, size.shortestSide, accent: accent, ink: ink, look: look, clearness: clearness);
+  void paint(Canvas canvas, Size size) => paintAppLogo(
+    canvas,
+    size.shortestSide,
+    accent: accent,
+    ink: ink,
+    look: look,
+    clearness: clearness,
+    com: com,
+    corner: round ? 512 : 225,
+  );
 
   @override
   bool shouldRepaint(_LogoPainter old) =>
-      old.accent != accent || old.ink != ink || old.look != look || old.clearness != clearness;
+      old.com != com ||
+      old.round != round ||
+      old.accent != accent ||
+      old.ink != ink ||
+      old.look != look ||
+      old.clearness != clearness;
 }
 
 /// The logo as an image of [size] pixels.
