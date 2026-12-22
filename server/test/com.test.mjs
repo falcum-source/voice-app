@@ -107,6 +107,7 @@ test('COM waits for all players, ignores repeated accepts, and cancels without t
   await com(a, accept, 409);
   await com(b, { action:'declineMatch', matchId:second.id });
   assert.equal((await com(a)).offer, undefined);
+  await com(a, { action:'leave' });
   for (const table of ['com_matches','com_players','com_hosts','com_ready','com_ballots','com_history','com_penalties','com_ratings']) {
     assert.equal(db.prepare('SELECT count(*) n FROM '+table).get().n, 0, table);
   }
@@ -117,18 +118,19 @@ test('not accepting a COM match keeps only that player out of the queue for two 
   const [, a, b, c, d] = await fill(5);
   const solo = { action:'join', size:1 }, duo = { action:'join', size:2 };
   const offer = async () => {
+    await com(a, { action:'leave' });
     await com(a, solo);
     return (await com(b, solo)).offer;
   };
   const cooldowns = async () => [(await com(a)).cooldown, (await com(b)).cooldown];
 
-  // Out of time: whoever accepted can search again at once, the other waits.
+  // Out of time: whoever accepted searches on, the other waits.
   await com(a, { action:'acceptMatch', matchId:(await offer()).id });
   t.mock.timers.tick(20_000);
   assert.deepEqual(await cooldowns(), [0,120]);
   assert.equal((await com(b)).timeoutReason, 'accept');
   await com(b, solo, 409);
-  assert.equal((await com(a, solo)).queued, 1);
+  assert.equal((await com(a)).queued, 1);
   await com(a, { action:'leave' });
   t.mock.timers.tick(119_999);
   await com(b, solo, 409);
@@ -138,6 +140,8 @@ test('not accepting a COM match keeps only that player out of the queue for two 
   // Declining counts too, and never blames someone who still had time.
   await com(a, { action:'declineMatch', matchId:(await offer()).id });
   assert.deepEqual(await cooldowns(), [120,0]);
+  assert.equal((await com(b)).queued, 1);
+  await com(b, { action:'leave' });
   // It's an ordinary timeout to staff: listed with its reason, and theirs to lift.
   assert.deepEqual((await api(owner, path+'/com/staff')).timeouts.map(p => [p.id,p.reason]), [[a.user.id,'accept']]);
   const lift = { target:a.user.id, action:'lift', reason:'correction' };
@@ -156,7 +160,8 @@ test('not accepting a COM match keeps only that player out of the queue for two 
   t.mock.timers.tick(20_000);
   assert.deepEqual(await cooldowns(), [120,120]);
   await com(a, duo, 409);
-  assert.equal((await com(c, duo)).queued, 2);
+  assert.equal((await com(a)).queued, null);
+  for (const p of [c,d]) assert.equal((await com(p)).queued, 2);
   await com(c, { action:'leave' });
   await com(b, { action:'depart' });
   assert.deepEqual(await cooldowns(), [0,120]);
@@ -167,7 +172,78 @@ test('not accepting a COM match keeps only that player out of the queue for two 
   db.prepare('UPDATE com_matches SET created=0 WHERE id=?').run(lost.id);
   db.prepare('UPDATE com_ready SET deadline=? WHERE match_id=?').run(Date.now(), lost.id);
   assert.equal((await com(a)).offer, undefined);
+  assert.equal((await com(a)).queued, null);
   assert.deepEqual(await cooldowns(), [0,0]);
+});
+
+test('whoever isn’t to blame for a cancelled COM match searches on, with the time they had waited', async t => {
+  const { com, fill, api, path, owner, db } = await fixture(t);
+  const [a, b, c, d, e] = await fill(5);
+  const duo = { action:'join', size:2 }, pulse = { action:'pulse' };
+  const answer = (p, action, { id }) => com(p, { action, matchId:id });
+  const queued = async () => Promise.all([a,b,c,d,e].map(async p => (await com(p)).queued));
+  await com(a, { action:'invite', other:b.user.id });
+  await com(b, { action:'accept', other:a.user.id });
+  // The party waits for five minutes before two more come along.
+  await com(a, duo);
+  for (let i = 0; i < 10; i++) {
+    t.mock.timers.tick(30_000);
+    await com(a, pulse);
+  }
+  await com(c, duo);
+  const first = (await com(d, duo)).offer;
+  for (const p of [a,b,c]) await answer(p, 'acceptMatch', first);
+  t.mock.timers.tick(10_000);
+  await answer(d, 'declineMatch', first);
+  assert.deepEqual(await queued(), [2,2,2,null,null]);
+  assert.deepEqual([(await com(a)).secondsLeft, (await com(c)).secondsLeft], [1490, 1790]);
+  assert.equal((await com(a)).range, 350);
+  // Nobody has to press anything: the next player makes the match.
+  const second = (await com(e, duo)).offer;
+  assert.notEqual(second.id, first.id);
+  assert.equal(second.accepted, 0);
+
+  // Someone who still had time isn't to blame either. One declining takes their own party out, and only theirs.
+  await answer(b, 'declineMatch', second);
+  assert.deepEqual(await queued(), [null,null,2,null,2]);
+  db.exec('DELETE FROM com_timeouts');
+
+  // Without anyone answering, they all stop.
+  for (const p of [c,e]) await com(p, pulse);
+  const third = (await com(a, duo)).offer;
+  t.mock.timers.tick(20_000);
+  assert.equal((await com(a)).offer, undefined);
+  assert.deepEqual(await queued(), [null,null,null,null,null]);
+  assert.ok(third);
+  db.exec('DELETE FROM com_timeouts');
+
+  // Someone leaving the server: the others search on, but not what's left of their party.
+  for (const p of [c,e]) await com(p, duo);
+  const fourth = (await com(a, duo)).offer;
+  assert.ok(fourth);
+  await api(b, path + '/leave', {});
+  t.mock.timers.tick(1000);
+  assert.deepEqual(await Promise.all([a,c,e].map(async p => (await com(p)).queued)), [null,2,2]);
+
+  // The usual 30 minutes still count from when they started.
+  db.prepare('UPDATE com_players SET started=? WHERE user_id=?').run(Date.now() - 30 * 60_000 + 5000, c.user.id);
+  await com(e, { action:'leave' });
+  await com(a, { action:'invite', other:d.user.id });
+  await com(d, { action:'accept', other:a.user.id });
+  await com(e, duo);
+  const fifth = (await com(a, duo)).offer;
+  for (const p of [c,a,d]) await answer(p, 'acceptMatch', fifth);
+  t.mock.timers.tick(10_000);
+  await answer(e, 'declineMatch', fifth);
+  assert.deepEqual(await Promise.all([a,d,c].map(async p => (await com(p)).queued)), [2,2,null]);
+
+  // A pause takes everyone out.
+  await com(d, { action:'leave' });
+  db.exec('DELETE FROM com_timeouts');
+  for (const p of [c,e]) await com(p, duo);
+  assert.ok((await com(a, duo)).offer);
+  await com(owner, { action:'setMatchmaking', enabled:false });
+  assert.equal(db.prepare('SELECT count(*) n FROM com_players').get().n, 0);
 });
 
 for (const [size, mode, gameId, pool] of [
@@ -504,6 +580,7 @@ test('a failed COM search expires on the oldest widening and invalidates on rati
   assert.equal(offer.size, 1);
   await com(b, { action:'declineMatch', matchId:offer.id });
   db.exec('DELETE FROM com_timeouts');
+  await com(a, { action:'leave' });
   await com(a, join);
   assert.equal((await com(b, join)).queued, 1);
   db.exec('BEGIN; UPDATE com_ratings SET rating=1099; ROLLBACK');
@@ -512,7 +589,7 @@ test('a failed COM search expires on the oldest widening and invalidates on rati
   const next = await com(a, pulse);
   assert.equal(next.offer.size, 1);
   await com(a, { action:'declineMatch', matchId:next.offer.id });
-  await com(b, join);
+  assert.equal((await com(b)).queued, 1);
   assert.equal((await com(a)).queues[2].waiting, 1);
   await api(b, path + '/leave', {});
   assert.equal((await com(a)).queues[2].waiting, 0);
@@ -582,7 +659,11 @@ test('a phone that gets a push keeps its search in the background and hears of t
   assert.equal(sent[0].payload.target, `group:${group.id}:${play}`);
   assert.equal(sent[0].headers['apns-expiration'], String(Math.floor(Date.now() / 1000) + 20));
   assert.equal(db.prepare('SELECT count(*) n FROM push_shown').get().n, 0);
+  // It searches on in the background when the other one declines.
   await com(pc, { action:'declineMatch', matchId:offer.id });
+  t.mock.timers.tick(10 * 60_000);
+  assert.equal((await com(pc)).queues[2].waiting, 1);
+  await com(phone, { action:'leave' });
 
   // An app that doesn't say it gets the push, or one in Do not disturb, still has to check in every minute.
   await com(old, join);
@@ -633,6 +714,7 @@ test('a COM party keeps searching while one of them checks in, and whoever went 
   await com(d, { action:'declineMatch', matchId:offer.id });
 
   // It ends a minute after the last of them was there, and never lasts longer than a search does.
+  for (const p of [a,c]) await com(p, { action:'leave' });
   await com(a, join);
   await search(60_000, a);
   t.mock.timers.tick(59_999);

@@ -314,10 +314,26 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     if (why === 'declined') return [by];
     return why === 'expired' && match.get(id).created >= startedAt ? unanswered(id) : [];
   }
+  // Everyone else searches on, with the time they had already waited: solo players, and parties in which nobody
+  // declined or let the time run out. One that's no longer complete (someone left the server) doesn't.
+  const seats = db.prepare(`SELECT user_id id, leader, party_size size, started FROM com_players WHERE match_id=?`);
+  const requeue = db.prepare(`UPDATE com_players SET match_id=NULL,team=NULL,captain=NULL,seen=max(seen,?)
+    WHERE leader=? AND match_id=?`);
+  function searchOn(id, why, by) {
+    const { created } = match.get(id), at = now();
+    // After the server was down for longer, nobody may be there any more.
+    if (why === 'paused' || at - created >= queueLease) return;
+    const out = new Set(why === 'declined' ? [by] : why === 'expired' ? unanswered(id) : []);
+    for (const [leader, party] of Map.groupBy(seats.all(id), p => p.leader)) {
+      if (party.length !== party[0].size || party[0].started <= at - searchLimit || party.some(p => out.has(p.id))) continue;
+      requeue.run(created, leader, id);
+    }
+  }
   const ready = createReady({ db, now, fail, activate, discard: (id, why, by) => {
     logCancelled(id, why, by);
     for (const p of refused(id, why, by)) admin.notAccepted(p);
     for (const p of roster.all(id)) parties.pulse(p.id);
+    searchOn(id, why, by);
     dropMatch.run(id);
   } });
   const admin = createComAdmin({ db, now, q, fail, ranks, protectedMember, interrupt(id, banned, closed) {

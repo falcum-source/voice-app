@@ -2433,6 +2433,22 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('a match someone else didn’t accept goes back to the search and says why', (tester) async {
+    final api = _Api()..offer = {..._offer};
+    await _open(tester, api, const Size(1150, 760));
+    await tester.tap(find.text('Accept match'));
+    await tester.pumpAndSettle();
+    api
+      ..offer = null
+      ..queued = 1;
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('Match found'), findsNothing);
+    expect(find.text('Leave queue'), findsOneWidget);
+    expect(find.textContaining('Match cancelled'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('the notification widget and chat overlay Play without moving or resizing it', (tester) async {
     await _open(tester, _Api(), const Size(1450, 980));
     final card = tester.getRect(find.byType(ProfileBanner));

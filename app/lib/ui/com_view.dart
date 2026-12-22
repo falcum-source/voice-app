@@ -184,7 +184,11 @@ class _ComViewState extends State<ComView> {
     } else if (cue != null) {
       Sounds.instance.matchmaking(cue);
     }
-    if (cue == ComCue.cancelled && !next.paused) showMessage(context, context.l10n.comReadyCancelled);
+    // Whoever accepted searches on when someone else didn't.
+    final searchesOn = old?.offer?.voting == false && next.queued != null;
+    if ((cue == ComCue.cancelled || searchesOn) && !next.paused) {
+      showMessage(context, context.l10n.comReadyCancelled);
+    }
     timer.shown = next.offer == null;
     offerTimer.shown = next.offer != null;
     if ((old?.match != null && next.match == null) || _ratingsChanged(old?.queues, next.queues)) {
