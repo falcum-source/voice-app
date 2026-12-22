@@ -25,9 +25,8 @@ workflows:
         API_URL: https://destinovacall.com
         TEST_APP: "false"
         IOS_VERSION: 0.1.5 # Apple's version number for the live builds (build.yml's ios_apple_version)
-        # Optional: the build number (a release's GitHub run number, so the app matches that release). Empty: one above
-        # the newest build Apple has.
-        IOS_BUILD: ""
+        # Optional when starting a build: IOS_BUILD, the build number (a release's GitHub run number, so the app matches
+        # that release). Without it: one above the newest build Apple has. (Codemagic refuses an empty value here.)
         # With BUILD_BRANCH_CODE: true keeps the newest release's version, like build.yml's same_version.
         SAME_VERSION: "false"
         # Set BUILD_BRANCH_CODE to true when starting the build to build the picked branch's own app code instead of
