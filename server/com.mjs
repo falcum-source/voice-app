@@ -539,7 +539,7 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
   function state(id, group) {
     const me = player.get(id);
     const roomNotice = notice.get(id);
-    const isAdmin = admin.admin(group, id);
+    const role = admin.role(group, id);
     const { numbers, liveMatches } = poll.aggregate('counts', () => ({
       numbers: counts.all(), liveMatches: live.get(config.group_id).n,
     }));
@@ -547,7 +547,7 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     // 2255 already disables search when readyCheck is false. Later builds
     // can also explain why, without treating a pause as a player timeout.
     const paused = Boolean(setup.get().paused);
-    const common = { partyChatId: parties.chatId(id), queues, roomNotice, isAdmin, canReview: reviewer(group, id), paused, readyCheck: !paused };
+    const common = { partyChatId: parties.chatId(id), queues, roomNotice, isAdmin: role === 'admin', isStaff: role === 'staff', canReview: reviewer(group, id), paused, readyCheck: !paused };
     if (!me?.match_id) {
       const elapsed = me && now() - me.started;
       const status = parties.status(id);
@@ -625,7 +625,7 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       openReportChat(id);
     }
   });
-  const reviewer = (group,id) => admin.admin(group,id) || canBan(group,id);
+  const reviewer = (group,id) => Boolean(admin.role(group,id)) || canBan(group,id);
   const opponents = db.prepare(`SELECT a.match_id id,a.ended at,json_extract(a.summary,'$.size') size,
     json_extract(a.summary,'$.map') map FROM com_history a JOIN com_history b ON b.match_id=a.match_id
     WHERE a.user_id=? AND b.user_id=? AND a.match_id!='legacy'
@@ -681,7 +681,7 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
           ...(offer ? { accepted: ballots.has(p.id), vote: ballots.get(p.id) } : { joined: attendance.joined(p.game_id) }) })) };
     });
     return { games, queue: [...parties.values()], timeouts: restricted.all(now()), day: staff.day(), now: now(),
-      paused: Boolean(setup.get().paused), canClose: admin.admin(group, id) };
+      paused: Boolean(setup.get().paused), canClose: admin.role(group, id) === 'admin' };
   }
   // Staff in a match's chat or voice, only while they are still staff.
   const isStaff = id => {
@@ -856,7 +856,7 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
           groupChanged(group.id);
         }
       } else if (action === 'close') {
-        if (!admin.admin(group, id)) fail(403, 'Only COM admins can close a game.');
+        if (admin.role(group, id) !== 'admin') fail(403, 'Only COM admins can close a game.');
         if (playing && group.owner_id !== id) fail(403, 'You can’t close a game you’re playing in.');
         if (!admin.reasons.includes(reason)) fail(400, 'Choose a valid COM action.');
         if (note != null && (typeof note !== 'string' || note.length > 200)) fail(400, 'Choose a valid COM action.');
