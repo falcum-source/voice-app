@@ -26,7 +26,10 @@ class ScreenLoop {
       : pace_(interval_us, ScreenNow()), times_(interval_us), webrtc_clock_(webrtc_clock) {
     timeBeginPeriod(1);
   }
-  ~ScreenLoop() { timeEndPeriod(1); }
+  ~ScreenLoop() {
+    timeEndPeriod(1);
+    SetEnvironmentVariableW(L"DESTINOVA_SCREEN_CAPTURE_STATUS", nullptr);
+  }
   ScreenLoop(const ScreenLoop&) = delete;
   ScreenLoop& operator=(const ScreenLoop&) = delete;
 
