@@ -129,6 +129,29 @@ void main() {
     expect(await folder.list().isEmpty, isTrue);
   });
 
+  test('what a closed app left of an earlier download goes with the next one', () async {
+    final folder = await Directory.systemTemp.createTemp('destinova-update-test-');
+    addTearDown(() => folder.delete(recursive: true));
+    final left = File('${folder.path}/destinova-old/download');
+    final running = File('${folder.path}/destinova-now/download');
+    final other = File('${folder.path}/another/download');
+    for (final file in [left, running, other]) {
+      await file.create(recursive: true);
+    }
+    for (final file in [left, other]) {
+      await file.setLastModified(DateTime.now().subtract(const Duration(days: 1)));
+    }
+    final bytes = utf8.encode('installer');
+    await http.runWithClient(
+      () => downloadTo(File('${folder.path}/installer'), Uri.parse('https://example.com/setup'),
+          sha256.convert(bytes).toString(), (_) {}),
+      () => MockClient((req) async => http.Response.bytes(bytes, 200)),
+    );
+    expect(await left.parent.exists(), isFalse);
+    expect(await running.exists(), isTrue);
+    expect(await other.exists(), isTrue);
+  });
+
   test('Windows checks once per sign-in, allowing for small differences in the boot time', () async {
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();

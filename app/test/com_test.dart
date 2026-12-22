@@ -466,7 +466,7 @@ class _Api extends Api {
   Map<String, dynamic>? match, result, roomNotice, offer;
   bool hosted = false, fullParty = false;
   // What the server answers to starting a search, if it refuses.
-  ApiException? refusal;
+  ApiException? refusal, answerFailure;
   final profiles = <String>[];
   String? peerStyle;
   ComCard? comCard, peerComCard;
@@ -634,6 +634,7 @@ class _Api extends Api {
   @override
   Future<ComState> matchmaking(String groupId, [Map<String, dynamic>? action]) async {
     calls.add(action);
+    if (answerFailure != null && '${action?['action']}'.endsWith('Match')) throw answerFailure!;
     switch (action?['action']) {
       case 'setMatchmaking':
         paused = action!['enabled'] == false;
@@ -3092,6 +3093,25 @@ void main() {
     expect(state.comWatch.offer, isNull); // Play shows it itself
     expect(find.text('Accept match'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('an answer to a match that a restarting server missed can be given again', (tester) async {
+    final api = _Api()..queued = 1;
+    final (state, _) = await leave(tester, api);
+    api
+      ..queued = null
+      ..offer = _offer;
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+    api.answerFailure = ApiException(502, 'Bad gateway');
+    await tester.tap(find.bySemanticsLabel('Decline'));
+    await tester.pumpAndSettle();
+    expect(find.text('Match found'), findsOneWidget);
+    api.answerFailure = null;
+    await tester.tap(find.bySemanticsLabel('Decline'));
+    await tester.pumpAndSettle();
+    expect(find.text('Match found'), findsNothing);
+    state.comWatch.stop();
   });
 
   testWidgets('declining a match away from COM ends the checks', (tester) async {

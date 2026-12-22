@@ -177,6 +177,8 @@ class AppState extends ChangeNotifier {
       ..onDismiss = push.read
       ..onNotificationsChanged = ((on) => unawaited(push.set(on && signedIn)));
     settingsSync = SettingsSync(api, alerts)
+      ..kept = (() => _prefs.getString('settingsUnsaved'))
+      ..keep = ((text) => unawaited(text == null ? _prefs.remove('settingsUnsaved') : _prefs.setString('settingsUnsaved', text)))
       ..onProfile = profileCards.syncLook
       ..favorites = (() => favoriteEmojis)
       ..applyFavorites = _applyFavorites
@@ -504,10 +506,10 @@ class AppState extends ChangeNotifier {
       final clearing = clearLeftoverVoice();
       if (!kIsWeb) voice.startCleared = clearing;
       unawaited(clearing);
-      unawaited(loadBlocked().catchError((Object _) {}));
+      unawaited(_loadOnce(loadBlocked));
       unawaited(loadFriends().catchError((Object _) {}));
-      unawaited(loadRecentEmojis().catchError((Object _) {}));
-      unawaited(loadMyEmojis().catchError((Object _) {}));
+      unawaited(_loadOnce(loadRecentEmojis));
+      unawaited(_loadOnce(loadMyEmojis));
       final dmsLoaded = loadDms().catchError((Object _) {});
       _watchCalls();
       // Push notifications (iPhone); one tapped while the app was closed opens its chat once the chats are here.
@@ -646,7 +648,8 @@ class AppState extends ChangeNotifier {
       final json = await api.shopJson();
       if (session != api.token || _disposed) return;
       _takeShop(json);
-    } catch (_) {
+    } catch (error) {
+      if (session == api.token) _loadLater(loadShop, error);
       return;
     }
     // The owners' app tells the server which card styles it has, so a new batch is held back from everyone else
@@ -1275,10 +1278,10 @@ class AppState extends ChangeNotifier {
     // leave the others empty, and the servers are tried again until they come.
     await Future.wait([
       refreshGroups(openFirst: true).catchError((Object error) => _retryGroups(token, error)),
-      loadBlocked().catchError((Object _) {}),
+      _loadOnce(loadBlocked),
       loadFriends().catchError((Object _) {}),
-      loadRecentEmojis().catchError((Object _) {}),
-      loadMyEmojis().catchError((Object _) {}),
+      _loadOnce(loadRecentEmojis),
+      _loadOnce(loadMyEmojis),
       loadDms().catchError((Object _) {}),
     ]);
     if (token != api.token) return;
@@ -1428,7 +1431,38 @@ class AppState extends ChangeNotifier {
     if (_pollGroups) unawaited(refreshGroups(poll: true).catchError((Object _) {}));
   }
 
+  final _unloaded = <Future<void> Function()>{};
+  Timer? _loadAgain;
+
+  /// Runs [load], for what's only fetched as you sign in or open the app (no poll asks for it again): who you blocked,
+  /// your emojis, the shop. A dropped request would otherwise leave it out, a blocked person heard in calls again,
+  /// until the app is next opened.
+  Future<void> _loadOnce(Future<void> Function() load) async {
+    final session = api.token;
+    try {
+      await load();
+    } catch (error) {
+      if (session == api.token) _loadLater(load, error);
+    }
+  }
+
+  void _loadLater(Future<void> Function() load, Object error) {
+    if (_disposed || !signedIn || error is! ApiException || !error.temporary) return;
+    _unloaded.add(load);
+    _loadAgain ??= Timer(const Duration(seconds: 15), () {
+      _loadAgain = null;
+      final again = _unloaded.toList();
+      _unloaded.clear();
+      for (final load in again) {
+        unawaited(_loadOnce(load));
+      }
+    });
+  }
+
   void _stopPolls() {
+    _loadAgain?.cancel();
+    _loadAgain = null;
+    _unloaded.clear();
     _sessionRetry?.cancel();
     _sessionRetry = null;
     _groupRetry?.cancel();
@@ -1556,8 +1590,13 @@ class AppState extends ChangeNotifier {
     try {
       await api.setStatus(status);
     } catch (_) {
-      user = before;
-      notifyListeners();
+      // Only the status goes back, not a name changed meanwhile, and not over a status chosen (or an account signed in
+      // to) since.
+      final now = user;
+      if (now?.id == before.id && now!.status == status) {
+        user = now.withStatus(before.status ?? 'online');
+        notifyListeners();
+      }
       rethrow;
     }
   }
@@ -2758,10 +2797,8 @@ class AppState extends ChangeNotifier {
     } else {
       await api.leaveGroup(g.id);
     }
-    _unwatchGroup();
-    group = null;
-    closeChannel(notify: false);
-    await refreshGroups(openFirst: true);
+    if (group?.id == g.id) return _groupGone(g.id);
+    await refreshGroups(); // you've opened another one meanwhile: it stays
   }
 
   Future<void> joinVoice(VoiceRoom room, {bool keepChannel = false}) async {
@@ -2779,8 +2816,11 @@ class AppState extends ChangeNotifier {
 
   Future<void> loadBlocked() async {
     final session = api.token;
-    // A server from before restricting has no list of them: none.
-    final (loaded, restrictedNow) = await (api.blocked(), api.restricted().catchError((Object _) => <User>[])).wait;
+    final [loaded, restrictedNow] = await Future.wait([
+      api.blocked(),
+      // A server from before restricting has no list of them: none.
+      api.restricted().catchError((Object error) => error is ApiException && error.temporary ? throw error : <User>[]),
+    ]);
     if (api.token != session) return;
     blocked = loaded;
     restricted = restrictedNow;
@@ -2800,7 +2840,7 @@ class AppState extends ChangeNotifier {
       await api.unrestrict(id);
     }
     profileCards.invalidate();
-    await loadBlocked();
+    await _loadOnce(loadBlocked);
     await loadDms();
   }
 
@@ -2815,7 +2855,7 @@ class AppState extends ChangeNotifier {
       await api.unblock(id);
     }
     profileCards.invalidate();
-    await loadBlocked();
+    await _loadOnce(loadBlocked);
     await loadFriends();
   }
 
