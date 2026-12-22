@@ -1471,7 +1471,7 @@ class TextChannel {
   /// reports, feature requests and questions instead of messages).
   final String kind;
 
-  bool get isCom => kind == 'com' || kind == 'com-history' || kind == 'com-ranks' || kind == 'com-ticket';
+  bool get isCom => kind == 'com' || kind == 'com-history' || kind == 'com-ranks' || kind == 'com-ticket' || kind == 'com-log';
 
   /// An open COM report's own channel: its reporter and COM staff talk in it.
   bool get isComReport => kind == 'com-report';
@@ -3635,6 +3635,17 @@ class Api {
     final result = await _send('POST', '/api/groups/$groupId/com/tickets', {'close': ?close, 'before': ?before});
     return (result['tickets'] as List).cast<Map<String, dynamic>>();
   }
+
+  /// COM's staff: the games, queues and timeouts right now. With [action]: joins or leaves a match chat, or closes a game.
+  Future<Map<String, dynamic>> comStaff(String groupId, [Map<String, dynamic>? action]) =>
+      _send(action == null ? 'GET' : 'POST', '/api/groups/$groupId/com/staff', action);
+
+  Future<Map<String, dynamic>> comStaffLog(String groupId, {String topic = 'all', String search = '', int? before}) =>
+      _send('GET', Uri(path: '/api/groups/$groupId/com/staff/log', queryParameters: {
+        'topic': topic,
+        if (search.isNotEmpty) 'search': search,
+        if (before != null) 'before': '$before',
+      }).toString());
 
   Future<ComMemberStats> comProfile(String groupId, String id) async =>
       ComMemberStats.fromJson(await _send('GET', '/api/groups/$groupId/com/profiles/$id'));

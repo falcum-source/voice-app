@@ -1212,6 +1212,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   const chat = createChat({ comLimited, outbound, db, fail, text, now, transaction, messagesPer10s, memberGroup: (...a) => memberOfAny(...a),
     activeUser: id => { const user = q.userById.get(id); return Boolean(user) && !moderation.suspension(user); },
     canJoinTeam: (room, id) => com?.canJoin(room, id) ?? false,
+    comStaff: id => com?.isStaff(id) ?? false,
     copsPlayer: cops.lookUp ? name => cops.lookUp(name) : null,
     allowedGroup: (...a) => allowedGroup(...a), can: (group, userId, permission) => powers(group, userId).perms.has(permission),
     listGrants,
@@ -2977,6 +2978,10 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
       audit(group, req, `banned ${seenName(user.username)} from COM (${reason})`);
       groupChanged(group.id);
       await Promise.allSettled(q.rooms.all(group.id).map(room => liveKit.removeParticipant(voiceRoom(room.id), target)));
+    },
+    nameOf: username => seenName(username),
+    leaveRooms(rooms, id) {
+      void Promise.allSettled(rooms.map(room => liveKit.removeParticipant(voiceRoom(room), id)));
     },
     closeRoom: id => {
       roomSounds.clear(id);
@@ -5049,7 +5054,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     if (room.user_limit > 0 && !passesLimit(group, room, req.user.id)) {
       const vr = voiceRoom(room.id);
       liveKit.forget(vr);
-      const others = ((await liveKit.occupants([vr])).get(vr) ?? []).filter(id => id !== req.user.id);
+      const others = ((await liveKit.occupants([vr])).get(vr) ?? []).filter(id => id !== req.user.id && !watchesRoom(room, id));
       if (others.length >= room.user_limit) fail(409, roomFullMessage(room));
     }
     // The match can end while checking the room limit.
@@ -5276,7 +5281,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     }
     if (room.user_limit > 0 && !passesLimit(group, room, req.user.id)) {
       liveKit.forget(vr);
-      const ids = (await liveKit.occupants([vr])).get(vr) ?? [];
+      const ids = ((await liveKit.occupants([vr])).get(vr) ?? []).filter(id => !watchesRoom(room, id));
       if (ids.includes(req.user.id) && ids.length > room.user_limit) {
         const described = liveKit.described?.(vr) ?? new Map();
         const joinedAt = id => {
@@ -5317,7 +5322,10 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   const roomFullMessage = room => `${room.name} is full (${room.user_limit}/${room.user_limit}). Try again when someone leaves.`;
   // Who may still go into a full room: whoever can move people between rooms (the owner, admins, Move members), and
   // someone a moderator just moved into it.
+  // COM's staff listening in on a match: they never take a player's seat.
+  const watchesRoom = (room, userId) => comRoom(room) && Boolean(com?.staffIn(room, userId));
   function passesLimit(group, room, userId) {
+    if (watchesRoom(room, userId)) return true;
     if (powers(group, userId).perms.has('move')) return true;
     const move = userLives.entry(userId).move;
     return Boolean(move && move.roomId === room.id && now() - move.at < 60e3);
