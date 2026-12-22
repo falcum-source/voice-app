@@ -3,8 +3,6 @@
   "keepBannerEffect": "Afiş efektini görünür tut",
   "keepBannerEffectHint": "Kapatırsan efekt birkaç saniye sonra kaybolur ve afişin görünür.",
   "comStatsTitle": "COM eşleştirme",
-  "comStatsTotal": "Dereceli maçlar · tüm zamanlar",
-  "comStatsPeriod": "Dereceli maçlar · seçilen dönem",
   "comStatsLive": "Devam eden maçlar",
   "comStatsQueue": "Sıradaki oyuncular",
   "comStatsElo": "Elo'ya göre oyuncular · {size}v{size}",

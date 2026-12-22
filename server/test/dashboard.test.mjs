@@ -145,4 +145,13 @@ test('dashboard: voice time and the most at once, per room and person', () => {
   assert.equal(d.points.at(-2).voiceUsers, 2);
   assert.equal(d.summary.now.joins, 0); // seeded joins are from long before
   assert.equal(d.now.members, 2);
+  // The stretch before only has its own time.
+  const stretch = s => [s.voiceHours, s.voiceUsers, s.voicePeak, s.messages, s.chatters];
+  assert.deepEqual(stretch(d.summary.before), [0, 0, 0, 0, 0]);
+  vdb.prepare("INSERT INTO channels (id, group_id, name, created_at) VALUES ('c', 'g', 'general', 0)").run();
+  vdb.prepare("INSERT INTO messages (id, channel_id, user_id, text, created_at) VALUES ('m', 'c', 'u1', 'hi', ?)").run(t);
+  t += 24 * 3600e3;
+  const next = dashboard.overview('g', '24h').summary;
+  assert.deepEqual(stretch(next.now), [0, 0, 0, 0, 0]);
+  assert.deepEqual(stretch(next.before), [1, 2, 2, 1, 1]);
 });

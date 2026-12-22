@@ -170,8 +170,8 @@ export function createDashboard({ db, now = Date.now }) {
     return i >= 0 && i < buckets.length ? i : -1;
   };
 
-  /// Messages in [groupId] from [from] on (up to now): per bucket, per hour of the viewer's day, per person, per channel.
-  function messagesSince(groupId, from, buckets, offsetMs) {
+  /// Messages in [groupId] from [from] up to [to] (or now): per bucket, per hour of the viewer's day, per person, per channel.
+  function messagesSince(groupId, from, buckets, offsetMs, to = Number.MAX_SAFE_INTEGER) {
     const channels = q.channels.all(groupId);
     const result = { total: 0, perBucket: buckets.map(() => 0), perHour: Array(24).fill(0), perDay: Array(7).fill(0),
       byUser: new Map(), byChannel: new Map() };
@@ -181,8 +181,8 @@ export function createDashboard({ db, now = Date.now }) {
     const ids = JSON.stringify(channels.map(c => c.id));
     const step = buckets[0].to - buckets[0].from, first = buckets[0].from;
     const rows = db.prepare(`SELECT channel_id, user_id, created_at FROM messages
-      WHERE channel_id IN (SELECT value FROM json_each(?)) AND seq >= ? AND created_at >= ? AND kind IS NULL AND deleted = 0`);
-    for (const m of rows.iterate(ids, seq, from)) {
+      WHERE channel_id IN (SELECT value FROM json_each(?)) AND seq >= ? AND created_at >= ? AND created_at < ? AND kind IS NULL AND deleted = 0`);
+    for (const m of rows.iterate(ids, seq, from, to)) {
       result.total++;
       const i = Math.floor((m.created_at - first) / step);
       if (i >= 0 && i < buckets.length) result.perBucket[i]++;
@@ -195,13 +195,14 @@ export function createDashboard({ db, now = Date.now }) {
     return result;
   }
 
-  function voiceSince(groupId, from, buckets, offsetMs) {
+  function voiceSince(groupId, from, buckets, offsetMs, to = Infinity) {
     const out = { ms: 0, perBucket: buckets.map(() => 0), peakPerBucket: buckets.map(() => null), perHour: Array(24).fill(0),
       byUser: new Map(), byRoom: new Map(), people: new Set(), peak: 0, usersPerBucket: buckets.map(() => new Set()) };
     const fromHour = Math.floor(from / HOUR);
     for (const v of q.voiceSince.iterate(groupId, fromHour)) {
       const at = v.hour * HOUR;
-      if (at + HOUR <= from) continue;
+      // An hour cut in two by [to] (time zones with half hours) belongs to the stretch after it.
+      if (at + HOUR <= from || at + HOUR > to) continue;
       out.ms += v.ms;
       const i = indexOf(buckets, at);
       if (i >= 0) {
@@ -214,6 +215,7 @@ export function createDashboard({ db, now = Date.now }) {
       out.people.add(v.user_id);
     }
     for (const p of q.peaksSince.iterate(groupId, fromHour)) {
+      if ((p.hour + 1) * HOUR <= from || (p.hour + 1) * HOUR > to) continue;
       out.peak = Math.max(out.peak, p.peak);
       const i = indexOf(buckets, p.hour * HOUR);
       if (i >= 0) out.peakPerBucket[i] = Math.max(out.peakPerBucket[i] ?? 0, p.peak);
@@ -285,9 +287,9 @@ export function createDashboard({ db, now = Date.now }) {
     const stayed = joinedPeople.filter(id => q.stillHere.get(groupId, id)).length;
 
     const messages = messagesSince(groupId, from, buckets, offsetMs);
-    const messagesBefore = messagesSince(groupId, before, [{ from: before, to: from }], offsetMs).perBucket[0];
+    const messagesBefore = messagesSince(groupId, before, [{ from: before, to: from }], offsetMs, from);
     const voice = voiceSince(groupId, from, buckets, offsetMs);
-    const voiceBefore = voiceSince(groupId, before, [{ from: before, to: from }], offsetMs);
+    const voiceBefore = voiceSince(groupId, before, [{ from: before, to: from }], offsetMs, from);
     points.forEach((p, i) => {
       p.messages = messages.perBucket[i];
       p.voiceHours = hours(voice.perBucket[i]);
@@ -311,7 +313,7 @@ export function createDashboard({ db, now = Date.now }) {
       summary: {
         now: { ...now_, net: now_.joins - now_.leaves, messages: messages.total, chatters: messages.byUser.size,
           voiceHours: hours(voice.ms), voiceUsers: voice.people.size, voicePeak: voice.peak, membersAtStart },
-        before: { ...prior, net: prior.joins - prior.leaves, messages: messagesBefore,
+        before: { ...prior, net: prior.joins - prior.leaves, messages: messagesBefore.total, chatters: messagesBefore.byUser.size,
           voiceHours: hours(voiceBefore.ms), voiceUsers: voiceBefore.people.size, voicePeak: voiceBefore.peak },
       },
       retention: { joined: joinedPeople.length, stayed },
