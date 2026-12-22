@@ -26,13 +26,18 @@ const comRanks = <({String rank, int elo})>[
   (rank: 'Recruit', elo: 0),
   (rank: 'Scout', elo: 800),
   (rank: 'Striker', elo: 1000),
-  (rank: 'Vanguard', elo: 1300),
-  (rank: 'Ace', elo: 1650),
-  (rank: 'Elite', elo: 2050),
-  (rank: 'Legend', elo: 2500),
+  (rank: 'Vanguard', elo: 1225),
+  (rank: 'Ace', elo: 1500),
+  (rank: 'Elite', elo: 1800),
 ];
+
+/// The best players of a queue, from the last of [comRanks] on. Only the server knows who they are.
+const comTopRank = 'Legend';
 ({String rank, int elo}) comRankAt(int rating) =>
     comRanks.lastWhere((r) => rating >= r.elo, orElse: () => comRanks.first);
+
+/// Higher for a better rank. Lowest without one.
+int comRankOrder(String? title) => title == comTopRank ? comRanks.length : comRanks.indexWhere((r) => r.rank == title);
 
 class ComPlayer {
   ComPlayer.fromJson(Map<String, dynamic> json)
@@ -163,7 +168,7 @@ class ComCues {
   static ComCue? rank(ComState next) {
     final (before, after) = next.resultRanks;
     if (before == null || after == null || before == after) return null;
-    return next.result!.delta! > 0 ? ComCue.rankUp : ComCue.rankDown;
+    return comRankOrder(after) > comRankOrder(before) ? ComCue.rankUp : ComCue.rankDown;
   }
 }
 
@@ -280,6 +285,7 @@ class ComResult {
       ended = json['ended'] as int?,
       delta = json['delta'] as int?,
       rating = json['rating'] as int?,
+      _top = List<bool>.from(json['legend'] ?? const [false, false]),
       scores = List<int>.from(json['scores'] ?? const []),
       kills = json['kills'] as int?,
       deaths = json['deaths'] as int?,
@@ -315,11 +321,17 @@ class ComResult {
   final List<int> scores;
   final int? kills, deaths, assists, damage, ended, delta, rating;
 
-  /// The titles of your rank before and after the game, going by its Elo.
+  /// Whether you had [comTopRank] before and after the game.
+  final List<bool> _top;
+
+  /// The titles of your rank before and after the game.
   (String?, String?) get ranks => switch ((rating, delta)) {
-    (final rating?, final delta?) => (comRankAt(rating - delta).rank, comRankAt(rating).rank),
+    (final rating?, final delta?) => (_rank(rating - delta, _top.first), _rank(rating, _top.last)),
     _ => (null, null),
   };
+  static String _rank(int rating, bool top) =>
+      // Reverting an earlier game can lower this one's Elo afterwards.
+      top && rating >= comRanks.last.elo ? comTopRank : comRankAt(rating).rank;
 }
 
 class ComRoomNotice {
@@ -409,7 +421,8 @@ class ComMission {
   int get target => done ? targets.last : targets[completed];
 }
 
-/// A card to earn: at a level of the mission track, or ([elo]) by reaching a rank. The lowest ranks have no card.
+/// A card to earn: at a level of the mission track, or ([elo]) by reaching a rank, which can also take a place among
+/// the [top] players of a queue. The lowest ranks have no card.
 class ComReward {
   ComReward.fromJson(Map<String, dynamic> json)
     : id = json['id'] as String? ?? '',
@@ -417,11 +430,14 @@ class ComReward {
       level = json['level'] as int? ?? 0,
       title = json['title'] as String?,
       elo = json['elo'] as int?,
+      top = json['top'] as int?,
+      reached = json['reached'] as bool?,
       claimed = json['claimed'] == true,
       equipped = json['equipped'] == true;
   final String id;
   final String? title;
-  final int? elo;
+  final int? elo, top;
+  final bool? reached;
   final int xp, level;
   final bool claimed, equipped;
 }
@@ -454,10 +470,12 @@ class ComMissions {
   final List<ComReward> rewards, ranks;
   final List<ComMission> missions;
 
-  bool reached(ComReward r) => switch (r.elo) {
-    final elo? => peak >= elo,
-    _ => xp >= r.xp,
-  };
+  bool reached(ComReward r) =>
+      r.reached ??
+      switch (r.elo) {
+        final elo? => peak >= elo,
+        _ => xp >= r.xp,
+      };
   ComReward? card(String? id) => [...rewards, ...ranks].where((r) => r.id == id && id != '').firstOrNull;
   ComReward get featured => rewards.where((r) => !r.claimed).firstOrNull ?? rewards.last;
   ComReward? get next => rewards.where((r) => r.xp > xp).firstOrNull;

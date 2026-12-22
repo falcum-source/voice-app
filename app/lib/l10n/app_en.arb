@@ -1815,5 +1815,9 @@
   "comLogWalkout": "Ended: {side} left the game",
   "@comLogWalkout": {"x-pendingTranslation": true, "placeholders": {"side": {"type": "String"}}},
   "comLogLeftEarly": "{name} left a game early",
-  "@comLogLeftEarly": {"x-pendingTranslation": true, "placeholders": {"name": {"type": "String"}}}
+  "@comLogLeftEarly": {"x-pendingTranslation": true, "placeholders": {"name": {"type": "String"}}},
+  "comTopFrom": "Top {top} of a queue, from {elo} Elo",
+  "@comTopFrom": {"x-pendingTranslation": true, "placeholders": {"elo": {"type": "int"}, "top": {"type": "int"}}},
+  "comTopUnlock": "Finish a rated match in the top {top} of a queue, with at least {elo} Elo",
+  "@comTopUnlock": {"x-pendingTranslation": true, "placeholders": {"elo": {"type": "int"}, "top": {"type": "int"}}}
 }
