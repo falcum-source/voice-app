@@ -139,7 +139,7 @@ class ComWatch extends ChangeNotifier {
       if (run != _run) return;
       // Signed out, no longer in the server, or COM isn't for you any more. Anything else is tried again.
       if (const {401, 403, 404}.contains(e.status)) stop();
-      if (e.connectionFailed && _answered != null) {
+      if (e.temporary && _answered != null) {
         _answered = null; // the answer didn't get there: the card comes back
         notifyListeners();
       }
