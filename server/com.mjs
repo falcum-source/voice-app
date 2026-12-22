@@ -107,7 +107,20 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
         AND NOT EXISTS (SELECT 1 FROM channels WHERE category_id=?)`).run(lobby.category_id, lobby.category_id, lobby.category_id);
     }
   }
-  if (config) transaction(() => addChannels(config.group_id, config.channel_id));
+  // Players open reports here. Each open report adds its own private channel below it.
+  function addTickets(groupId, playId) {
+    const play = db.prepare("SELECT view_roles FROM channels WHERE id=? AND group_id=? AND kind='com'").get(playId, groupId);
+    if (!play || db.prepare("SELECT 1 FROM channels WHERE group_id=? AND kind='com-ticket'").get(groupId)) return;
+    const id = randomUUID();
+    const { n } = db.prepare('SELECT coalesce(max(position), -1) + 1 n FROM categories WHERE group_id=?').get(groupId);
+    q.insertCategory.run(id, groupId, 'Report', n, now());
+    const channel = chat.importChannel(groupId, { name: 'ticket', categoryId: id });
+    db.prepare("UPDATE channels SET kind='com-ticket', view_roles=? WHERE id=?").run(play.view_roles, channel);
+  }
+  if (config) transaction(() => {
+    addChannels(config.group_id, config.channel_id);
+    addTickets(config.group_id, config.channel_id);
+  });
 
   // Resolve the owner's account once. Never transfer ownership on rename or recreate a
   // deliberately deleted pilot. A first sign-in on test can supply a missing row.
@@ -127,6 +140,7 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       const channel = chat.importChannel(id, { name: 'play', categoryId: games });
       db.prepare("UPDATE channels SET kind = 'com' WHERE id = ?").run(channel);
       addChannels(id, channel);
+      addTickets(id, channel);
       db.prepare('INSERT INTO com_setup(singleton,group_id,channel_id) VALUES (1, ?, ?)').run(id, channel);
       return setup.get();
     });
@@ -510,7 +524,9 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     } };
   }
 
-  // Private structured channel. Evidence never enters chat, search or notifications.
+  // Each open report has a private channel for its reporter and COM staff. The
+  // reported player never sees it, even as staff. Closing hides the channel but
+  // keeps the conversation as a record.
   db.exec(`CREATE TABLE IF NOT EXISTS com_reports (
     id INTEGER PRIMARY KEY AUTOINCREMENT, group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
     reporter TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -519,6 +535,40 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     closed_by TEXT, UNIQUE(group_id,reporter,target,game)
   );
   CREATE INDEX IF NOT EXISTS com_reports_open ON com_reports(group_id,closed_by,id);`);
+  if (!db.prepare('PRAGMA table_info(com_reports)').all().some(c => c.name === 'chat_id')) {
+    db.exec('ALTER TABLE com_reports ADD COLUMN chat_id TEXT');
+  }
+  // Deleting either account removes the report, so its channel has to go too.
+  db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS com_reports_chat ON com_reports(chat_id);
+    CREATE TRIGGER IF NOT EXISTS com_report_drop_chat AFTER DELETE ON com_reports
+    BEGIN
+      DELETE FROM channels WHERE id=OLD.chat_id AND kind='com-report';
+    END;`);
+  const createReportChat = db.prepare(`INSERT INTO channels(id,group_id,name,created_at,kind,view_roles,category_id,position)
+    VALUES (?,?,?,?,'com-report','',?,?)`);
+  const ticketChannel = db.prepare("SELECT category_id,position FROM channels WHERE group_id=? AND kind='com-ticket'");
+  const reportOf = db.prepare('SELECT reporter,target FROM com_reports WHERE chat_id=? AND closed_by IS NULL');
+  function seesReport(chatId, id) {
+    const r = reportOf.get(chatId);
+    return Boolean(r) && (r.reporter === id || (r.target !== id && reviewer(q.group.get(config.group_id), id)));
+  }
+  function openReportChat(id) {
+    const r = db.prepare(`SELECT r.*,u.username FROM com_reports r JOIN users u ON u.id=r.target WHERE r.id=?`).get(id);
+    const chatId = randomUUID(), place = ticketChannel.get(r.group_id);
+    const game = JSON.parse(r.context);
+    createReportChat.run(chatId, r.group_id, 'report-' + id, now(), place?.category_id ?? null, (place?.position ?? 0) + id);
+    db.prepare('UPDATE com_reports SET chat_id=? WHERE id=?').run(chatId, id);
+    // The report opens the conversation, in the reporter's name.
+    db.prepare('INSERT INTO messages(id,channel_id,user_id,text,created_at) VALUES (?,?,?,?,?)').run(randomUUID(), chatId, r.reporter,
+      `Report: ${r.username}\n${[`${game.size}v${game.size}`, game.map].filter(Boolean).join(' · ')}\n\n${r.proof}`, now());
+    return chatId;
+  }
+  // Reports from before they had a channel.
+  if (config) transaction(() => {
+    for (const { id } of db.prepare('SELECT id FROM com_reports WHERE closed_by IS NULL AND chat_id IS NULL ORDER BY id').all()) {
+      openReportChat(id);
+    }
+  });
   const reviewer = (group,id) => admin.admin(group,id) || canBan(group,id);
   const opponents = db.prepare(`SELECT a.match_id id,a.ended at,json_extract(a.summary,'$.size') size,
     json_extract(a.summary,'$.map') map FROM com_history a JOIN com_history b ON b.match_id=a.match_id
@@ -537,6 +587,34 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     return games;
   }
 
+  // Everyone someone can report from the ticket channel: opponents from their
+  // latest rated games and the one they're in, without what they reported already.
+  const recentOpponents = db.prepare(`SELECT b.user_id,u.username,a.match_id id,a.ended at,
+    json_extract(a.summary,'$.size') size,json_extract(a.summary,'$.map') map
+    FROM (SELECT * FROM com_history WHERE user_id=? AND match_id!='legacy'
+      AND json_extract(summary,'$.outcome') IN ('win','loss') ORDER BY ended DESC,rowid DESC LIMIT 20) a
+    JOIN com_history b ON b.match_id=a.match_id AND b.user_id!=a.user_id JOIN users u ON u.id=b.user_id
+    WHERE json_extract(b.summary,'$.outcome') IN ('win','loss')
+      AND json_extract(a.summary,'$.outcome') != json_extract(b.summary,'$.outcome')
+    ORDER BY a.ended DESC,a.match_id,u.username`);
+  const reported = db.prepare('SELECT target,game FROM com_reports WHERE group_id=? AND reporter=?');
+  function opponentList(id) {
+    const rows = recentOpponents.all(id), me = player.get(id);
+    if (me?.match_id && !ready.pending(me.match_id)) {
+      const game = match.get(me.match_id);
+      rows.unshift(...roster.all(game.id).filter(p => p.team !== me.team).map(p => ({ user_id:p.id, username:p.username,
+        id:game.id, at:game.created, size:game.size, map:ready.status(game).map })));
+    }
+    const done = new Set(reported.all(config.group_id, id).map(r => r.target + ' ' + r.game));
+    const people = new Map();
+    for (const { user_id, username, ...game } of rows) {
+      if (done.has(user_id + ' ' + game.id)) continue;
+      if (!people.has(user_id)) people.set(user_id, { id:user_id, username, games:[] });
+      people.get(user_id).games.push(game);
+    }
+    return [...people.values()];
+  }
+
   function routes(app, { auth, route, limiter, memberGroup }) {
     function check(req, send = false) {
       const group = memberGroup(req);
@@ -551,27 +629,44 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
           !proof.trim() || proof.length > 2000 || typeof game !== 'string') fail(400, 'Invalid report.');
       const encounter = encounters(actor,target).find(g => g.id === game);
       if (!encounter) fail(403, 'Choose an opposing player from your match.');
-      const result = db.prepare(`INSERT INTO com_reports(group_id,reporter,target,game,context,proof,created)
-        VALUES (?,?,?,?,?,?,?) ON CONFLICT(group_id,reporter,target,game) DO NOTHING`)
-        .run(group.id,actor,target,game,JSON.stringify(encounter),proof.trim(),now());
-      if (!result.changes) fail(409, 'Already reported.');
-      return { ok:true };
+      const chatId = transaction(() => {
+        const result = db.prepare(`INSERT INTO com_reports(group_id,reporter,target,game,context,proof,created)
+          VALUES (?,?,?,?,?,?,?) ON CONFLICT(group_id,reporter,target,game) DO NOTHING`)
+          .run(group.id,actor,target,game,JSON.stringify(encounter),proof.trim(),now());
+        if (!result.changes) fail(409, 'Already reported.');
+        return openReportChat(Number(result.lastInsertRowid));
+      });
+      groupChanged(group.id);
+      return { ok:true, chatId };
+    }));
+    app.get('/api/groups/:groupId/com/opponents', auth, limiter(45, 60e3, req => req.user.id), route(req => {
+      check(req);
+      return { opponents: opponentList(req.user.id) };
     }));
     app.post('/api/groups/:groupId/com/tickets', auth, route(req => {
       const group = check(req), actor = req.user.id;
-      if (!reviewer(group,actor)) fail(403, 'Staff only.');
+      const staff = reviewer(group,actor);
       const { close, before } = req.body ?? {};
       if (close != null) {
+        if (!staff) fail(403, 'Staff only.');
         if (!Number.isSafeInteger(close)) fail(400, 'Invalid ticket.');
-        db.prepare('UPDATE com_reports SET closed_by=? WHERE group_id=? AND id=? AND closed_by IS NULL AND target!=?')
-          .run(actor,group.id,close,actor);
+        const closed = db.prepare(`UPDATE com_reports SET closed_by=? WHERE group_id=? AND id=? AND closed_by IS NULL
+          AND target!=? RETURNING chat_id`).get(actor,group.id,close,actor);
+        if (closed) {
+          chat.changed(closed.chat_id);
+          groupChanged(group.id);
+        }
       }
       if (before != null && !Number.isSafeInteger(before)) fail(400, 'Invalid page.');
-      const rows = db.prepare(`SELECT r.id,r.target,t.username,u.username reporter,r.context,r.proof,r.created
+      // Staff review every open report, except one about themselves. Everyone
+      // else only gets their own, closed ones included.
+      const rows = db.prepare(`SELECT r.id,r.target,t.username,u.username reporter,r.context,r.proof,r.created,
+          r.chat_id chatId,r.closed_by IS NOT NULL closed
         FROM com_reports r JOIN users t ON t.id=r.target JOIN users u ON u.id=r.reporter
-        WHERE r.group_id=? AND r.closed_by IS NULL AND r.target!=? AND r.id<? ORDER BY r.id DESC LIMIT 50`)
+        WHERE r.group_id=? AND ${staff ? 'r.closed_by IS NULL AND r.target!=?' : 'r.reporter=?'} AND r.id<? ORDER BY r.id DESC LIMIT 50`)
         .all(group.id,actor,before ?? Number.MAX_SAFE_INTEGER);
-      return { tickets:rows.map(({context,...row}) => ({...row,game:JSON.parse(context)})) };
+      return { tickets:rows.map(({context,closed,chatId,...row}) =>
+        ({...row,game:JSON.parse(context),closed:Boolean(closed),...(!closed && { chatId })})) };
     }));
     app.post('/api/groups/:groupId/com/admin', auth, limiter(45, 60e3, req => req.user.id), route(async req => {
       const group = check(req);
@@ -787,7 +882,9 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
   return { provision, profile, routes, dashboardStats, groupId: () => config?.group_id ?? null,
     limited: (groupId, build) => groupId === config?.group_id && (build ?? 0) < minimumBuild,
     ready: () => Boolean(config && q.member.get(config.group_id, q.group.get(config.group_id)?.owner_id ?? '')),
-    canJoin: (room, id) => room.kind === 'com-chat-party'
+    canJoin: (room, id) => room.kind === 'com-report'
+      ? seesReport(room.id, id)
+      : room.kind === 'com-chat-party'
       ? parties.chatId(id) === room.id
       : room.kind === 'com-chat-match'
       ? player.get(id)?.match_id === room.id && match.get(room.id)?.created > now() - gameLifetime

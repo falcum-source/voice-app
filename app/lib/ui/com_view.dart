@@ -21,7 +21,7 @@ import 'cops_view.dart' show CopsPlayerDetails;
 import 'custom_emoji.dart' show ServerAvatar;
 import 'dialogs.dart';
 import 'font_choices.dart';
-import 'home_screen.dart' show showInvite;
+import 'home_screen.dart' show openChannel, showInvite;
 import 'profile_banner.dart';
 import 'profile_card.dart' show showProfile;
 import 'theme.dart';
@@ -383,8 +383,9 @@ class _ComViewState extends State<ComView> {
     final selected = current?.queues.where((q) => q.size == (current.queued ?? mode)).firstOrNull;
     final past = widget.kind == 'com-history';
     final ranks = widget.kind == 'com-ranks';
+    final tickets = widget.kind == 'com-ticket';
     final recap = current?.result;
-    if (!past && !ranks && match == null && current?.queued == null && recap != null && recap.showRecap) {
+    if (!past && !ranks && !tickets && match == null && current?.queued == null && recap != null && recap.showRecap) {
       return _ComRecap(
         state,
         recap,
@@ -399,7 +400,7 @@ class _ComViewState extends State<ComView> {
         final split =
             controls != null && space.maxWidth < (widget.showBack ? 440 : 366) + (current?.isAdmin == true ? 50 : 0);
         final inset = wide ? (space.maxWidth * .046).clamp(24.0, 98.0) : 16.0;
-        final maxWidth = past || ranks || match != null ? 1120.0 : (space.maxHeight * 1.4).clamp(900.0, 1660.0);
+        final maxWidth = past || ranks || tickets || match != null ? 1120.0 : (space.maxHeight * 1.4).clamp(900.0, 1660.0);
         final vertical = tall
             ? 38.0
             : split
@@ -448,12 +449,14 @@ class _ComViewState extends State<ComView> {
                                       fontStyle: FontStyle.italic,
                                     ),
                                   ),
-                                  if (controls == null || space.maxWidth > 410 || ranks || past)
+                                  if (controls == null || space.maxWidth > 410 || ranks || past || tickets)
                                     Text(
                                       past
                                           ? strings.comHistory
                                           : ranks
                                           ? strings.comBoards
+                                          : tickets
+                                          ? strings.comReports
                                           : strings.comMatchmaking,
                                       style: tall ? _hint.copyWith(fontSize: 16) : _hint,
                                     ),
@@ -482,10 +485,11 @@ class _ComViewState extends State<ComView> {
                             ],
                           ),
                         if (current == null && error == null) const Center(child: CircularProgressIndicator()),
-                        if (match != null)
+                        // Reporting someone doesn't have to wait until the match is over.
+                        if (match != null && !tickets)
                           ..._game(match, matchChat)
                         else if (current != null && selected != null) ...[
-                          if (past || ranks) ...[
+                          if (past || ranks || tickets) ...[
                             if (current.queued != null) _searching(current, selected),
                           ] else ...[
                             if (summary != null)
@@ -517,7 +521,11 @@ class _ComViewState extends State<ComView> {
                       ],
                     ),
                   ),
-                  if (match == null && current != null && selected != null) ...[
+                  if (tickets && current != null)
+                    SliverToBoxAdapter(
+                      child: _ComTickets(state, widget.groupId, staff: current.canReview, page: true),
+                    ),
+                  if (!tickets && match == null && current != null && selected != null) ...[
                     if (past) _history(),
                     if (ranks) _Leaderboard(state.api, widget.groupId, state.user?.id, current.queues, _errorText),
                   ],

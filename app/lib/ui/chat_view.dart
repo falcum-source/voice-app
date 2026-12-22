@@ -429,7 +429,7 @@ class _ChatActions extends StatelessWidget {
         );
       }
 
-      if (chat.isServer && state.group?.channels.any((c) => c.id == chat.channelId && (c.isCom || c.isComChat)) == true) {
+      if (chat.isServer && state.group?.channels.any((c) => c.id == chat.channelId && (c.isCom || c.isComChat || c.isComReport)) == true) {
         return Row(mainAxisSize: MainAxisSize.min, children: [search, pins]);
       }
       if (chat.isServer) return actions(MembersButton(state));

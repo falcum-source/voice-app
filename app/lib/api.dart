@@ -1471,7 +1471,10 @@ class TextChannel {
   /// reports, feature requests and questions instead of messages).
   final String kind;
 
-  bool get isCom => kind == 'com' || kind == 'com-history' || kind == 'com-ranks';
+  bool get isCom => kind == 'com' || kind == 'com-history' || kind == 'com-ranks' || kind == 'com-ticket';
+
+  /// An open COM report's own channel: its reporter and COM staff talk in it.
+  bool get isComReport => kind == 'com-report';
   bool get isComChat => kind.startsWith('com-chat-');
 
   /// How many of the unread messages @mention you or reply to you.
@@ -3611,9 +3614,16 @@ class Api {
   Future<Map<String, dynamic>> comAdmin(String groupId, Map<String, dynamic> action) =>
       _send('POST', '/api/groups/$groupId/com/admin', action);
 
-  Future<void> comReport(String groupId, String target, String game, String proof) async {
-    await _send('POST', '/api/groups/$groupId/com/reports', {'target': target, 'game': game, 'proof': proof});
+  /// Reports an opponent. Gives the report's own channel (null from a server from before those).
+  Future<String?> comReport(String groupId, String target, String game, String proof) async {
+    final body = {'target': target, 'game': game, 'proof': proof};
+    return (await _send('POST', '/api/groups/$groupId/com/reports', body))['chatId'] as String?;
   }
+
+  Future<List<ComOpponent>> comOpponents(String groupId) async => [
+    for (final o in (await _send('GET', '/api/groups/$groupId/com/opponents'))['opponents'] as List)
+      ComOpponent.fromJson(o as Map<String, dynamic>),
+  ];
 
   Future<List<Map<String, dynamic>>> comTickets(String groupId, {int? close, int? before}) async {
     final result = await _send('POST', '/api/groups/$groupId/com/tickets', {'close': ?close, 'before': ?before});

@@ -2080,9 +2080,13 @@ class AppState extends ChangeNotifier {
     if (left != null && left.id != g.id) _leftGroup(left);
     showFriends = false;
     // On a PC or tablet the server opens on the channel you had open there last time (or its first one).
+    // COM always opens on Play.
     if (restoreChannel && wideLayout && chat == null && g.channels.isNotEmpty) {
       final last = _prefs.getString('lastChannel.${g.id}');
-      openChannel(g.channels.firstWhere((c) => c.id == last && !c.isComChat, orElse: () => g.channels.first));
+      openChannel(
+        g.channels.where((c) => c.kind == 'com').firstOrNull ??
+            g.channels.firstWhere((c) => c.id == last && !c.isComChat, orElse: () => g.channels.first),
+      );
     } else {
       notifyListeners();
     }

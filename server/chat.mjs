@@ -153,7 +153,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       WHERE group_id = ?
       ORDER BY position IS NULL, position, created_at, id`),
     channel: db.prepare('SELECT * FROM channels WHERE id = ?'),
-    channelCount: db.prepare('SELECT COUNT(*) AS n FROM channels WHERE group_id = ?'),
+    // COM's report channels come and go by themselves: they don't use up the server's channels.
+    channelCount: db.prepare("SELECT COUNT(*) AS n FROM channels WHERE group_id = ? AND kind IS NOT 'com-report'"),
     // A new channel goes at the end (after the voice rooms too: channels and rooms share one order in a category).
     insertChannel: db.prepare(`INSERT INTO channels (id, group_id, name, created_at, position, kind)
       VALUES (?1, ?2, ?3, ?4, (SELECT COALESCE(MAX(p), -1) + 1 FROM (SELECT position AS p FROM channels WHERE group_id = ?5
@@ -729,7 +730,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     const limited = comLimited(group.id, userId);
     if (channel.kind === 'com-update') return limited || group.owner_id === userId;
     if (limited) return false;
-    if (channel.kind === 'com-chat-match' || channel.kind === 'com-chat-party') return canJoinTeam(channel, userId);
+    if (channel.kind === 'com-chat-match' || channel.kind === 'com-chat-party' || channel.kind === 'com-report') return canJoinTeam(channel, userId);
     if (channel.kind !== 'audit' && channel.view_roles == null && !channel.category_id) return true;
     const viewRoles = roleList(channel.view_roles);
     const manager = snapshot.manager ??= can(group, userId, 'manage_channels');
@@ -794,9 +795,9 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   const CHANNEL_KINDS = ['text', 'announcement', 'rules', 'audit', 'tickets', 'updates', 'guess'];
   // Channels that hold something else than messages (tickets, guess-the-rank clips).
   // COM kinds can only be provisioned by the test server, never created or imported by clients.
-  const comViews = ['com', 'com-ranks', 'com-history'];
-  const comKinds = [...comViews, 'com-chat-match', 'com-chat-party', ...['global', 'eu', 'na', 'sa', 'tr', 'asia'].map(region => 'com-chat-' + region)];
-  const NO_MESSAGES = { ...Object.fromEntries(comViews.map(kind => [kind, 'is for matchmaking'])), tickets: 'takes tickets, not messages: open a ticket instead', guess: 'takes clips to guess, not messages: post a clip instead' };
+  const comViews = ['com', 'com-ranks', 'com-history', 'com-ticket'];
+  const comKinds = [...comViews, 'com-report', 'com-chat-match', 'com-chat-party', ...['global', 'eu', 'na', 'sa', 'tr', 'asia'].map(region => 'com-chat-' + region)];
+  const NO_MESSAGES = { ...Object.fromEntries(comViews.map(kind => [kind, 'is for matchmaking'])), 'com-ticket': 'is for opening reports', tickets: 'takes tickets, not messages: open a ticket instead', guess: 'takes clips to guess, not messages: post a clip instead' };
   const kindOf = channel => (comKinds.includes(channel.kind) || CHANNEL_KINDS.includes(channel.kind) ? channel.kind : 'text');
 
   /// Writes [words] (what a moderator did, e.g. "banned ann") into each of the server's audit log channels, as
@@ -1252,7 +1253,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       const { channel, group } = channelFor(req);
       allowedGroup(req, 'manage_channels', group.id);
       if (channel.kind === 'com-update') fail(403, 'COM manages the update channel.');
-      if (channel.kind === 'com-chat-match' || channel.kind === 'com-chat-party') fail(403, 'COM manages private chat.');
+      if (['com-chat-match', 'com-chat-party', 'com-report'].includes(channel.kind)) fail(403, 'COM manages private chat.');
       if (req.body.name != null) {
         const name = channelName(req.body.name);
         q.renameChannel.run(name, channel.id);
