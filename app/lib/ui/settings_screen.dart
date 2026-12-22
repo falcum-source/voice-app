@@ -59,7 +59,6 @@ import 'game_overlay.dart';
 import 'font_choices.dart';
 import 'glass_window.dart';
 import 'message_search.dart' show SearchResults;
-import 'recorder_stub.dart' if (dart.library.io) 'recorder_screen.dart';
 import 'small_picture.dart';
 import 'language_picker.dart';
 import 'theme.dart';
@@ -131,12 +130,6 @@ class SettingsScreen extends StatelessWidget {
               title: strings.streamsReplays,
               onTap: () => open(const StreamOutScreen()),
             ),
-          if (Desktop.available)
-            SettingsNavRow(
-              icon: Icons.videocam_outlined,
-              title: strings.screenRecorder,
-              onTap: () => open(const RecorderScreen()),
-            ),
           // On Windows, Your phone includes AirPlay alongside direct Wi-Fi and USB connections.
           if (PhoneLink.canSend || PhoneLink.canShow)
             SettingsNavRow(
@@ -144,12 +137,6 @@ class SettingsScreen extends StatelessWidget {
               title: PhoneLink.canShow ? strings.yourPhone : strings.connectPc,
               onTap: () => open(const PhoneLinkScreen()),
             ),
-          if (canStartWithWindows) const _StartWithWindowsTile(),
-          // Not the Microsoft Store's copy: Windows starts that one itself, its own way.
-          if (Desktop.available && !storeApp) const _RunAsAdminTile(),
-          if (CloseToTray.available) const _CloseToTrayTile(),
-          // The in-game overlay's on/off, here too so it's easy to find (its other settings: Voice & audio).
-          if (GameOverlay.available) const _GameOverlayTile(),
         ]),
         const SizedBox(height: 8),
         // Which build this is, to tell us when something's wrong (selectable, to copy).
@@ -408,7 +395,7 @@ class _OverlayPlaceTileState extends State<_OverlayPlaceTile> {
   }
 }
 
-/// Turns the in-game overlay on or off, on the main Settings page (the rest of its settings are under Voice & audio).
+/// Turns the in-game overlay on or off, in Accessibility (the rest of its settings are under Voice & audio).
 class _GameOverlayTile extends StatelessWidget {
   const _GameOverlayTile();
 
@@ -592,6 +579,11 @@ class AccessibilitySettings extends StatelessWidget {
             value: state.copsEnabled,
             onChanged: state.setCopsEnabled,
           ),
+          if (canStartWithWindows) const _StartWithWindowsTile(),
+          // Not the Microsoft Store's copy: Windows starts that one itself, its own way.
+          if (Desktop.available && !storeApp) const _RunAsAdminTile(),
+          if (CloseToTray.available) const _CloseToTrayTile(),
+          if (GameOverlay.available) const _GameOverlayTile(),
         ]),
       ],
     );
