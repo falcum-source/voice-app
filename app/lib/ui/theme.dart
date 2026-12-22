@@ -41,6 +41,17 @@ Color surfaceColor = const Color(0xFF191B20);
 Color cardColor = const Color(0xFF22281C); // the accent mixed into the greys: selected things, chips
 const mutedText = Color(0xFFB6BBC5);
 Color dialogColor = const Color(0xFF1E2026); // dialogs, menus and sheets
+
+/// A whole page opened in a dialog (a profile, a scoreboard). In glass it takes the look's own colour (the accent's or
+/// the seasonal theme's glow) and gets darker with the glass sliders, but always covers what's behind enough to read:
+/// [panelColor] alone let the page behind show through the words.
+Color get pageDialogColor {
+  final look = Appearance.instance;
+  if (!look.glassy) return panelColor;
+  final glow = look.seasonGlows?.first ?? accent;
+  final dark = look.seeThrough && canSeeThrough ? look.seeThroughShade : look.glassTint;
+  return Color.lerp(const Color(0xFF111216), glow, .1)!.withValues(alpha: .86 + .1 * dark);
+}
 const lineColor = Color(0x14FFFFFF); // thin borders around them
 
 /// The colours people can pick as the app's accent.
