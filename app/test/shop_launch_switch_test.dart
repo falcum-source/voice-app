@@ -11,14 +11,17 @@ class _Api extends Fake implements Api {
   _Api(this.launch);
   Map<String, dynamic> launch;
   final sent = <bool>[];
+  bool failing = false;
 
   @override
-  Future<Map<String, dynamic>> siteAdmins() async => {
-    'canManage': true,
-    'owners': <String>[],
-    'admins': [],
-    'testers': [],
-  };
+  Future<Map<String, dynamic>> siteAdmins() async => failing
+      ? throw ApiException(0, 'Couldn’t reach the server.')
+      : {
+          'canManage': true,
+          'owners': <String>['boss'],
+          'admins': [],
+          'testers': [],
+        };
   @override
   Future<Map<String, dynamic>> givenMemberships() async => {
     'days': [30],
@@ -73,6 +76,18 @@ void main() {
     expect(api.sent, [true]);
     expect(tester.widget<SwitchListTile>(find.byType(SwitchListTile)).value, true);
     expect(find.textContaining('Launched on 1 Feb 2027 by boss'), findsOneWidget);
+  });
+
+  testWidgets('a refresh that fails says so and keeps the page', (tester) async {
+    final api = _Api({'on': false, 'at': null, 'by': null, 'env': false, 'enabled': true, 'testers': 42, 'styles': 22});
+    await _show(tester, api);
+    api.failing = true;
+    await tester.fling(find.text('boss'), const Offset(0, 400), 1000);
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('boss'), findsOneWidget);
+    expect(find.text('Couldn’t reach the server.'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 8));
   });
 
   testWidgets('launched with SHOP_EVERYONE=1: on, and locked', (tester) async {
