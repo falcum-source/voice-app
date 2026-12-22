@@ -212,6 +212,8 @@ async function signUp(page, name) {
   await press(page, 'Skip');
   await page.getByRole('checkbox', { name: /follow these guidelines/ }).click();
   await press(page, 'Let’s go');
+  // A tester is thanked next, over the page.
+  await button(page, 'Later').click({ timeout: 6000 }).catch(() => {});
   await button(page, 'Create or join a server').waitFor();
   assert.equal(await page.evaluate(() => localStorage.getItem('flutter.token') == null), true);
 }
