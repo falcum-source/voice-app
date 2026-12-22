@@ -25,6 +25,7 @@ import 'window_active.dart';
 
 part 'card_motifs.dart';
 part 'card_upcoming_com.dart';
+part 'card_upcoming_com_ranks.dart';
 part 'card_anime.dart';
 part 'card_upcoming_gpt1.dart';
 part 'card_upcoming_gpt2.dart';
@@ -279,7 +280,17 @@ enum CardDecor {
   comAscent.private('Crimson Steps'),
   comNeon.private('Neon Ronin'),
   comFrost.private('Whiteout'),
-  comEclipse.private('Golden Eclipse');
+  comEclipse.private('Golden Eclipse'),
+  comDune.private('Long Caravan'),
+  comTemple.private('Lost Temple'),
+  comStorm.private('Stormwatch'),
+  comOrbit.private('Orbital Drop'),
+  comGlass.private('Glass Cathedral'),
+  comStriker.private('Crossed Steel'),
+  comVanguard.private('Shield Wall'),
+  comAce.private('Winged Ace'),
+  comElite.private('Amethyst Crown'),
+  comLegend.private('Golden Oath');
 
   const CardDecor() : _privateLabel = null;
   const CardDecor.private(this._privateLabel);
@@ -292,7 +303,8 @@ enum CardDecor {
   /// A full scene that fills the top of the card (the private batches, gpt1- and claude1-): over a banner it plays
   /// once when the card opens and then fades away, so it doesn't hide the person's banner.
   bool get scene => name.startsWith('gpt1') || name.startsWith('claude1') || isCom;
-  bool get isCom => name.startsWith('com');
+  /// The COM cards, listed last (not Comet, which only starts with the same letters).
+  bool get isCom => index >= comTide.index;
   static final selectable = values.where((d) => !d.isPrivate).toList(growable: false);
 
   /// Also draws a layer over the card (its words, the picture): a few things passing in front, for depth. The rest of
@@ -1492,7 +1504,7 @@ class _EffectArea {
   final key = GlobalKey();
   int _overlays = 0;
   Picture? _picture;
-  (Size, _Effect, double, double, Rect?)? _last;
+  (Size, _Effect, double, double, Rect?, bool)? _last;
 
   /// Where the person's banner is on the card, once its [CardEffectOver] has drawn. The batches' scenes
   /// ([CardDecor.isPrivate]) are laid out for a short banner, as in the pickers: on a card with a taller one (a
@@ -1502,9 +1514,13 @@ class _EffectArea {
   /// Notify the background painter after layout, once the new banner position is known.
   final bannerChanges = ValueNotifier(0);
 
-  void setBanner(Rect at, CardDecor decor) {
-    if (banner == at) return;
+  /// The person keeps their banner in view: a COM scene is drawn below it instead of over it.
+  bool bannerClear = false;
+
+  void setBanner(Rect at, CardDecor decor, bool clear) {
+    if (banner == at && bannerClear == clear) return;
     banner = at;
+    bannerClear = clear;
     if (!decor._usesBanner) return;
     WidgetsBinding.instance.addPostFrameCallback((_) => bannerChanges.value++);
   }
@@ -1514,9 +1530,9 @@ class _EffectArea {
   }
 
   void draw(Canvas canvas, Size size, _Effect decor, double radius, double time) {
-    final next = (size, decor, radius, time, decor.$1._usesBanner ? banner : null);
+    final next = (size, decor, radius, time, decor.$1._usesBanner ? banner : null, bannerClear);
     if (_last != next) {
-      final frame = _Frame(null, 0, glow: false, radius: radius, decor: decor.$1, tint: decor.$2, time: time, banner: next.$5);
+      final frame = _Frame(null, 0, glow: false, radius: radius, decor: decor.$1, tint: decor.$2, time: time, banner: next.$5, bannerClear: next.$6);
       // A card without a banner, or one whose scene has faded, has no second consumer of the picture.
       if (_overlays == 0) return frame.paint(canvas, size);
       final recorder = PictureRecorder();
@@ -1637,11 +1653,13 @@ class _CardEffectOverState extends State<CardEffectOver> with SingleTickerProvid
     final scope = context.dependOnInheritedWidgetOfExactType<_CardEffectScope>();
     final scroll = Scrollable.maybeOf(context)?.position;
     final decor = scope?.decor.$1;
+    // A COM card either covers the banner for good or leaves it alone.
     // Only temporary scenes need a timer. Switching to a permanent scene also cancels a pending fade.
     // Keep an earned scene moving over a plain swatch. Reveal personal pictures as usual.
     final photo = widget.child is ProfileBanner ? widget.child as ProfileBanner : null;
     final reveal = decor?.isCom != true || photo?.look?.banner != null || photo?.picture != null;
-    _play(reveal && !widget.keepScene && decor != null && decor.scene ? decor : null,
+    final clear = decor?.isCom == true && reveal && !widget.keepScene;
+    _play(reveal && !clear && !widget.keepScene && decor != null && decor.scene ? decor : null,
         MediaQuery.disableAnimationsOf(context));
     Widget? over;
     if (scope != null) {
@@ -1649,7 +1667,8 @@ class _CardEffectOverState extends State<CardEffectOver> with SingleTickerProvid
         decor: scope.decor,
         area: scope.area,
         radius: scope.radius,
-        clock: scope.moving ? whileShown(context, _StyledCardState._turn) : null,
+        clear: clear,
+        clock: scope.moving && !clear ? whileShown(context, _StyledCardState._turn) : null,
         // Scrolling inside the card moves the banner over the effect: drawn again then too. Not for the list the
         // whole card is in (that redrew the effect on every scroll step for nothing).
         scroll: scroll == scope.outerScroll ? null : scroll,
@@ -1679,7 +1698,8 @@ class _SceneFade extends StatusTransitionWidget {
 }
 
 class _EffectOver extends LeafRenderObjectWidget {
-  const _EffectOver({required this.decor, required this.area, required this.radius, this.clock, this.scroll});
+  const _EffectOver({required this.decor, required this.area, required this.radius, this.clear = false, this.clock, this.scroll});
+  final bool clear;
   final _Effect decor;
   final _EffectArea area;
   final double radius;
@@ -1687,13 +1707,14 @@ class _EffectOver extends LeafRenderObjectWidget {
   final Listenable? scroll;
 
   @override
-  RenderObject createRenderObject(BuildContext context) => _RenderEffectOver(decor, area, radius, clock, scroll);
+  RenderObject createRenderObject(BuildContext context) => _RenderEffectOver(decor, area, radius, clear, clock, scroll);
 
   @override
   void updateRenderObject(BuildContext context, _RenderEffectOver renderObject) => renderObject
     ..decor = decor
     ..area = area
     ..radius = radius
+    ..clear = clear
     ..clock = clock
     ..scroll = scroll;
 }
@@ -1701,7 +1722,14 @@ class _EffectOver extends LeafRenderObjectWidget {
 /// Draws the part of a card's effect that's where this is on the card. Its own layer, so drawing it again doesn't
 /// draw the banner and the rest of the card again; clicks go through it.
 class _RenderEffectOver extends RenderBox {
-  _RenderEffectOver(this._decor, this._area, this._radius, this._clock, this._scroll);
+  _RenderEffectOver(this._decor, this._area, this._radius, this._clear, this._clock, this._scroll);
+
+  bool _clear;
+  set clear(bool value) {
+    if (value == _clear) return;
+    _clear = value;
+    markNeedsPaint();
+  }
 
   _Effect _decor;
   set decor(_Effect value) {
@@ -1777,13 +1805,14 @@ class _RenderEffectOver extends RenderBox {
     if (card is! RenderBox || !card.attached || !card.hasSize) return;
     // Where this is on the card.
     final at = MatrixUtils.transformPoint(getTransformTo(card), Offset.zero);
+    _area.setBanner(at & size, _decor.$1, _clear);
+    if (_clear) return;
     final canvas = context.canvas;
     canvas.save();
     canvas.translate(offset.dx - at.dx, offset.dy - at.dy);
     // Not smoothed, and a pixel past the banner's bottom: the banner's own half-drawn edge row showed as a line
     // across the scene.
     canvas.clipRect(Rect.fromLTWH(at.dx, at.dy, size.width, size.height + 1), doAntiAlias: false);
-    _area.setBanner(at & size, _decor.$1);
     _area.draw(canvas, card.size, _decor, _radius, time);
     canvas.restore();
   }
@@ -1817,7 +1846,9 @@ class _Frame extends CustomPainter {
     this.seed = 0,
     this.layer = _Layer.behind,
     this.banner,
+    this.bannerClear = false,
   });
+  final bool bannerClear;
   final List<Color>? colors;
 
   /// Where the person's banner is on the card, if it has one and the effect leaves room for it (see
@@ -1861,8 +1892,8 @@ class _Frame extends CustomPainter {
     canvas.save();
     canvas.clipRRect(RRect.fromRectAndRadius(rect, Radius.circular(radius)));
     switch (decor) {
-      case CardDecor.comTide || CardDecor.comAscent || CardDecor.comNeon || CardDecor.comFrost || CardDecor.comEclipse:
-        _paintCom(canvas, size, decor, time, banner);
+      case _ when decor.isCom:
+        _paintCom(canvas, size, decor, time, banner, bannerClear);
       case CardDecor.snow:
         _snow(canvas, size);
       case CardDecor.lights:

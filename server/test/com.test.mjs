@@ -8,6 +8,7 @@ import { createApp } from '../app.mjs';
 import { openDatabase } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
 import { createCops } from '../cops.mjs';
+import { divisionOf } from '../com-missions.mjs';
 import { performanceElo, readResult } from '../com-host.mjs';
 
 // Scope each app’s background sweeps to its test and advance host polling without real delays.
@@ -751,7 +752,7 @@ test('auto-host creates one private room, checks IDs, scores once without votes 
   const totals = db.prepare('SELECT totals FROM com_mission_progress WHERE user_id=?');
   assert.equal(JSON.parse(totals.get(a.user.id).totals).values.kills, 13);
   assert.equal(JSON.parse(totals.get(b.user.id).totals).values.kills, 7);
-  const track = await api(a, path + '/com/missions');
+  const track = await api(a, path + '/com/missions?v=2');
   assert.equal(track.missions.find(m => m.id === 'kills').value, 13);
   assert.equal(track.xp, 700);
   assert.equal(result.queues[2].rating, 1017);
@@ -1346,7 +1347,7 @@ test('COM read receipts survive reload and restart, are private and cannot mark 
 test('COM mission progress is private, spans the full rated history and ignores voids and reversals', async t => {
   const { db, api, fill, signup, path } = await fixture(t);
   const [a,b] = await fill(2);
-  const url = path + '/com/missions';
+  const url = path + '/com/missions?v=2';
   const outsider = await signup('stranger');
   await api(outsider, url, null, 404);
   await api(outsider, url, { action:'claim', reward:'com-tide' }, 404);
@@ -1368,7 +1369,7 @@ test('COM mission progress is private, spans the full rated history and ignores 
     games:57, wins:3, streak:2, best:18, kills:354, assists:57, damage:39900, elo:1270, maps:2, modes:2,
   });
   assert.equal(status.xp, 1800);
-  assert.equal(status.level, 3);
+  assert.equal(status.level, 6);
   assert.equal((await api(b,url)).xp, 0);
   db.prepare("UPDATE com_history SET summary=json_set(summary,'$.outcome','reverted') WHERE match_id='g7'").run();
   const after = await api(a,url);
@@ -1379,7 +1380,7 @@ test('COM mission progress is private, spans the full rated history and ignores 
 test('COM progress checkpoints preserve streaks and ties, handle late games and roll back with history', async t => {
   const { db, api, fill, path, start } = await fixture(t);
   const [a,b] = await fill(2);
-  const url = path + '/com/missions';
+  const url = path + '/com/missions?v=2';
   const checkpoint = db.prepare('SELECT through FROM com_mission_progress WHERE user_id=?');
   const save = db.prepare('INSERT OR REPLACE INTO com_history VALUES (?,?,?,?)');
   const win = { size:2, rating:1100, outcome:'win', map:'Raid', kills:null };
@@ -1424,7 +1425,7 @@ test('COM progress checkpoints preserve streaks and ties, handle late games and 
 test('COM yields between batches even for tied end times and rechecks access before granting a card', async t => {
   const { db, api, fill, group, path } = await fixture(t);
   const [a,b] = await fill(2);
-  const url = path + '/com/missions';
+  const url = path + '/com/missions?v=2';
   const save = db.prepare('INSERT INTO com_history VALUES (?,?,?,?)');
   const summary = JSON.stringify({ outcome:'win', rating:1350, size:2, kills:8 });
   const leave = db.prepare('DELETE FROM members WHERE group_id=? AND user_id=?');
@@ -1447,7 +1448,7 @@ test('COM yields between batches even for tied end times and rechecks access bef
 
 test('COM recomputes eligibility before a reward write and never revokes an earned card', async t => {
   const { db, api, path, owner } = await fixture(t);
-  const url = path + '/com/missions';
+  const url = path + '/com/missions?v=2';
   const claim = reward => ({ action:'claim', reward });
   db.prepare('INSERT INTO com_history VALUES (?,?,?,?)').run(owner.user.id, 'win', 1,
     JSON.stringify({ outcome:'win', rating:1300, kills:25, size:5 }));
@@ -1464,7 +1465,7 @@ test('COM recomputes eligibility before a reward write and never revokes an earn
 test('COM claims are earned once, survive restart and equip only the requested owned art', async t => {
   const { db, api, fill, path, start, com } = await fixture(t);
   const [a,b] = await fill(2);
-  const url = path + '/com/missions';
+  const url = path + '/com/missions?v=2';
   const claim = { action:'claim', reward:'com-tide' };
   await api(a, url, {...claim, xp:3000, level:5}, 409);
   await api(a, url, {...claim, reward:'../tide'}, 400);
@@ -1473,9 +1474,17 @@ test('COM claims are earned once, survive restart and equip only the requested o
     outcome:'win', size:[1,2,5][i%3], rating:1300, kills:20, assists:3, damage:2000, map:'Map'+i%10,
   }));
   const status = await api(a, url);
-  assert.equal(status.xp, 3000);
-  assert.equal(status.level, 5);
-  assert.equal(status.rewards.length, 5);
+  // 50 straight wins also pass the fourth streak goal. Totals, maps and modes stop at their third.
+  assert.equal(status.xp, 3100);
+  assert.equal(status.level, 9);
+  assert.equal(status.rewards.length, 10);
+  // Apps from before the second set keep the track they know.
+  const before2 = await api(a, path + '/com/missions');
+  assert.deepEqual(before2.rewards.map(r => [r.id, r.xp, r.level]), [['com-tide',200,1], ['com-ascent',600,2],
+    ['com-neon',1200,3], ['com-frost',2000,4], ['com-eclipse',3000,5]]);
+  assert.equal(before2.level, 5);
+  assert.equal(before2.divisions, undefined);
+  await api(a, url, { action:'claim', reward:'com-glass' }, 409);
   await api(a, url, { action:'equip', reward:'com-tide' }, 403);
   await Promise.all([api(a,url,claim),api(a,url,claim)]);
   assert.equal(db.prepare("SELECT count(*) n FROM shop_items WHERE source='com-mission'").get().n, 1);
@@ -1492,7 +1501,7 @@ test('COM claims are earned once, survive restart and equip only the requested o
   let before = (await com(b)).appearanceVersions;
   assert.deepEqual((await com(b)).appearanceVersions,before);
   const art = new Set();
-  for (const {id} of status.rewards) {
+  for (const {id} of status.rewards.filter(r => r.xp <= status.xp)) {
     await api(a,url,{...claim, reward:id});
     const equipped = await api(a,url,{action:'equip',reward:id});
     assert.deepEqual(equipped.rewards.filter(r => r.equipped).map(r => r.id),[id]);
@@ -1505,12 +1514,100 @@ test('COM claims are earned once, survive restart and equip only the requested o
     before = after;
     art.add(id);
   }
-  assert.equal(art.size,5);
+  assert.equal(art.size,9);
   assert.equal(Buffer.from(db.prepare('SELECT image FROM banners WHERE user_id=?').get(a.user.id).image).toString(),'original');
   await api(a,'me/card-style',{style:null},200,'PUT');
-  assert.ok((await api(a,url)).rewards.every(r => r.claimed && !r.equipped));
+  assert.ok((await api(a,url)).rewards.every(r => r.claimed === (r.id !== 'com-glass') && !r.equipped));
   await api(a,'me/card-style',{style:'com-neon'},200,'PUT');
   assert.ok((await api(a,'shop')).cards.added.includes('com-neon'));
+});
+
+test('COM can show a separate card without touching the profile card', async t => {
+  const { db, api, com, signup, fill, path } = await fixture(t);
+  const [a,b] = await fill(2);
+  const put = (body, status = 200) => api(a, path+'/com/card', body, status, 'PUT');
+  const seen = async (viewer = b) => { const p = await api(viewer, 'users/'+a.user.id); return [p.user.cardStyle, p.comCard]; };
+  const own = (id, item) => db.prepare(`INSERT INTO shop_items(user_id,kind,item,source,created_at,ref)
+    VALUES (?,'style',?,'com-mission',1,?)`).run(id, item, id+item);
+  await api(a, 'me/card-style', { style:'ocean', keepBannerEffect:true }, 200, 'PUT');
+  assert.deepEqual(await seen(), ['ocean', undefined]);
+  await com(a, { action:'invite', other:b.user.id });
+  await com(b, { action:'accept', other:a.user.id });
+  let version = (await com(b)).appearanceVersions[a.user.id];
+  const changed = async () => {
+    const next = (await com(b)).appearanceVersions[a.user.id];
+    assert.notEqual(next, version);
+    version = next;
+  };
+  const outsider = await signup('stranger');
+  await api(outsider, path+'/com/card', { style:'ocean' }, 404, 'PUT');
+  // Unearned, unknown and malformed choices leave nothing behind.
+  await put({ style:'com-legend' }, 403);
+  await put({ style:'Not A Style' }, 400);
+  await put({ style:'forest', keepBannerEffect:'yes' }, 400);
+  assert.deepEqual(await seen(), ['ocean', undefined]);
+
+  assert.deepEqual(await put({ style:'forest', keepBannerEffect:true }), { comCard:{ cardStyle:'forest', keepBannerEffect:true } });
+  assert.deepEqual(await seen(), ['ocean', { cardStyle:'forest', keepBannerEffect:true }]);
+  await changed();
+  // Leaving the banner choice out keeps it; the plain card is a choice of its own.
+  assert.deepEqual(await put({ style:null }), { comCard:{ keepBannerEffect:true } });
+  assert.deepEqual(await seen(), ['ocean', { keepBannerEffect:true }]);
+  assert.deepEqual(await put({ style:'plain', keepBannerEffect:false }), { comCard:{} });
+
+  // Missions put a card on in COM when it has its own, else on the profile.
+  own(a.user.id, 'com-tide'); own(a.user.id, 'com-dune');
+  const url = path + '/com/missions?v=2';
+  let result = await api(a, url, { action:'equip', reward:'com-tide' });
+  assert.deepEqual([result.profile.cardStyle, result.comCard], ['ocean', { cardStyle:'com-tide' }]);
+  assert.deepEqual(result.rewards.filter(r => r.equipped).map(r => r.id), ['com-tide']);
+  assert.deepEqual(await seen(), ['ocean', { cardStyle:'com-tide' }]);
+  // Losing the right to a style shows the plain card, as on the profile.
+  db.prepare("DELETE FROM shop_items WHERE item='com-tide'").run();
+  assert.deepEqual(await seen(), ['ocean', {}]);
+
+  version = (await com(b)).appearanceVersions[a.user.id];
+  assert.deepEqual(await put({ same:true }), { comCard:null });
+  await changed();
+  assert.deepEqual(await seen(), ['ocean', undefined]);
+  result = await api(a, url, { action:'equip', reward:'com-dune' });
+  assert.deepEqual([result.profile.cardStyle, result.comCard], ['com-dune', null]);
+  assert.deepEqual(await seen(), ['com-dune', undefined]);
+});
+
+test('COM rank cards need the Elo from a rated game and stay earned after a drop', async t => {
+  const { db, api, fill, path } = await fixture(t);
+  const [a,b] = await fill(2);
+  const url = path + '/com/missions?v=2';
+  const claim = reward => ({ action:'claim', reward });
+  const save = db.prepare('INSERT INTO com_history VALUES (?,?,?,?)');
+  const game = (id, outcome, rating) => save.run(a.user.id, id, Number(id), JSON.stringify({ outcome, rating, size:2, kills:3 }));
+  // Nobody has a rank card before a rated game, not even for the starting Elo.
+  await api(a, url, claim('com-striker'), 409);
+  game('1', 'adjusted', 5000);
+  await api(a, url, claim('com-legend'), 409);
+  game('2', 'win', 1399);
+  await api(a, url, claim('com-ace'), 409);
+  game('3', 'win', 1400);
+  game('4', 'loss', 1180);
+  const status = await api(a, url);
+  assert.equal(status.peak, 1400);
+  assert.deepEqual(status.divisions.map(d => [d.title, d.elo, d.id]), [['Recruit',0,undefined], ['Scout',800,undefined],
+    ['Striker',1000,'com-striker'], ['Vanguard',1200,'com-vanguard'], ['Ace',1400,'com-ace'],
+    ['Elite',1600,'com-elite'], ['Legend',1800,'com-legend']]);
+  await api(a, url, claim('com-ace'));
+  await api(a, url, claim('com-elite'), 409);
+  await api(b, 'me/card-style', { style:'com-ace' }, 403, 'PUT');
+  db.exec("UPDATE com_history SET summary=json_set(summary,'$.outcome','reverted')");
+  const worn = await api(a, url, { action:'equip', reward:'com-ace' });
+  assert.equal(worn.peak, 0);
+  assert.equal(worn.profile.cardStyle, 'com-ace');
+  assert.equal(worn.divisions.find(d => d.id === 'com-ace').equipped, true);
+});
+
+test('COM names a rank every 200 Elo', () => {
+  assert.deepEqual([0,799,800,999,1000,1199,1200,1400,1600,1799,1800,3000].map(n => divisionOf(n).title),
+    ['Recruit','Recruit','Scout','Scout','Striker','Striker','Vanguard','Ace','Elite','Elite','Legend','Legend']);
 });
 
 test('COM member profiles expose only rated results and ranks, never private match or account data', async t => {
