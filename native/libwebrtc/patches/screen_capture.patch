@@ -27,6 +27,21 @@ index 096e853..b2cc7a7 100644
    // Returns desktop rect covered by this DxgiAdapterDuplicator.
    DesktopRect desktop_rect() const { return desktop_rect_; }
  
+diff --git a/modules/desktop_capture/win/dxgi_context.h b/modules/desktop_capture/win/dxgi_context.h
+index 59c2112..2195d00 100644
+--- a/modules/desktop_capture/win/dxgi_context.h
++++ b/modules/desktop_capture/win/dxgi_context.h
+@@ -23,6 +23,10 @@ struct DxgiOutputContext final {
+   // The updated region DxgiOutputDuplicator::DetectUpdatedRegion() output
+   // during last Duplicate() function call. It's always relative to the (0, 0).
+   DesktopRegion updated_region;
++  // Destinova: DxgiOutputDuplicator::num_frames_captured() when this got its
++  // last picture. Another capturer of the same monitor may have taken newer
++  // ones since.
++  int64_t frames_seen = 0;
+ };
+ 
+ // A DxgiAdapterContext stores the status of a single DxgiFrame of
 diff --git a/modules/desktop_capture/win/dxgi_duplicator_controller.cc b/modules/desktop_capture/win/dxgi_duplicator_controller.cc
 index a140029..f550794 100644
 --- a/modules/desktop_capture/win/dxgi_duplicator_controller.cc
@@ -82,7 +97,7 @@ index c1b8254..aa52814 100644
    // does not support DXGI based capturer.
    DesktopVector system_dpi();
 diff --git a/modules/desktop_capture/win/dxgi_output_duplicator.cc b/modules/desktop_capture/win/dxgi_output_duplicator.cc
-index 946401a..2dbaf0e 100644
+index 946401a..7a1a8a7 100644
 --- a/modules/desktop_capture/win/dxgi_output_duplicator.cc
 +++ b/modules/desktop_capture/win/dxgi_output_duplicator.cc
 @@ -20,6 +20,7 @@
@@ -156,18 +171,40 @@ index 946401a..2dbaf0e 100644
    if (error.Error() != S_OK && error.Error() != DXGI_ERROR_WAIT_TIMEOUT) {
      RTC_LOG(LS_ERROR) << "Failed to capture frame: "
                        << desktop_capture::utils::ComErrorToString(error);
-@@ -212,6 +251,9 @@ bool DxgiOutputDuplicator::Duplicate(Context* context,
+@@ -212,6 +251,15 @@ bool DxgiOutputDuplicator::Duplicate(Context* context,
    }
  
    const bool cursor_embedded_in_frame = ContainsMouseCursor(frame_info);
-+  CurrentScreenNews().Tell(
-+      error.Error() == S_OK && frame_info.AccumulatedFrames > 0 && resource,
-+      ScreenTicksToUs(frame_info.LastPresentTime.QuadPart));
++  // Destinova: also new when another capturer of this monitor (the thumbnails to
++  // pick a screen from) took it off the duplication before us.
++  if (error.Error() == S_OK && frame_info.AccumulatedFrames > 0 && resource) {
++    last_drawn_us_ = ScreenTicksToUs(frame_info.LastPresentTime.QuadPart);
++    CurrentScreenNews().Tell(/*picture_is_new=*/true, last_drawn_us_);
++  } else {
++    CurrentScreenNews().Tell(context->frames_seen != num_frames_captured_,
++                             last_drawn_us_);
++  }
  
    // We need to merge updated region with the one from context, but only spread
    // updated region from current frame. So keeps a copy of updated region from
+@@ -266,6 +314,7 @@ bool DxgiOutputDuplicator::Duplicate(Context* context,
+     target->mutable_updated_region()->AddRegion(updated_region);
+     target->set_may_contain_cursor(cursor_embedded_in_frame);
+     num_frames_captured_++;
++    context->frames_seen = num_frames_captured_;
+     return texture_->Release() && ReleaseFrame();
+   }
+ 
+@@ -285,6 +334,7 @@ bool DxgiOutputDuplicator::Duplicate(Context* context,
+     updated_region.Translate(offset.x(), offset.y());
+     target->mutable_updated_region()->AddRegion(updated_region);
+     target->set_may_contain_cursor(cursor_embedded_in_frame);
++    context->frames_seen = num_frames_captured_;
+   } else {
+     // If we were at the very first frame, and capturing failed, the
+     // context->updated_region should be kept unchanged for next attempt.
 diff --git a/modules/desktop_capture/win/dxgi_output_duplicator.h b/modules/desktop_capture/win/dxgi_output_duplicator.h
-index c12e70e..7a3fe23 100644
+index c12e70e..71339c4 100644
 --- a/modules/desktop_capture/win/dxgi_output_duplicator.h
 +++ b/modules/desktop_capture/win/dxgi_output_duplicator.h
 @@ -72,6 +72,10 @@ class DxgiOutputDuplicator {
@@ -181,7 +218,7 @@ index c12e70e..7a3fe23 100644
    // Returns the desktop rect covered by this DxgiOutputDuplicator.
    DesktopRect desktop_rect() const { return desktop_rect_; }
  
-@@ -137,6 +141,10 @@ class DxgiOutputDuplicator {
+@@ -137,6 +141,12 @@ class DxgiOutputDuplicator {
    Microsoft::WRL::ComPtr<IDXGIOutputDuplication> duplication_;
    DXGI_OUTDUPL_DESC desc_;
    std::vector<uint8_t> metadata_;
@@ -189,11 +226,13 @@ index c12e70e..7a3fe23 100644
 +  bool held_ = false;
 +  DXGI_OUTDUPL_FRAME_INFO held_info_ = {};
 +  Microsoft::WRL::ComPtr<IDXGIResource> held_resource_;
++  // Destinova: when the last captured picture was drawn, on ScreenNow()'s clock.
++  int64_t last_drawn_us_ = 0;
    std::unique_ptr<DxgiTexture> texture_;
    Rotation rotation_;
    DesktopSize unrotated_size_;
 diff --git a/modules/desktop_capture/win/wgc_capture_session.cc b/modules/desktop_capture/win/wgc_capture_session.cc
-index 9a887d7..5a03d67 100644
+index 9a887d7..28086a6 100644
 --- a/modules/desktop_capture/win/wgc_capture_session.cc
 +++ b/modules/desktop_capture/win/wgc_capture_session.cc
 @@ -137,6 +137,30 @@ bool DoesWgcSkipStaticFrames() {
@@ -241,7 +280,7 @@ index 9a887d7..5a03d67 100644
    if (frame_pool_) {
      ComPtr<IClosable> closable;
      HRESULT hr = frame_pool_.As(&closable);
-@@ -328,6 +359,30 @@ HRESULT WgcCaptureSession::StartCapture(const DesktopCaptureOptions& options) {
+@@ -328,6 +359,25 @@ HRESULT WgcCaptureSession::StartCapture(const DesktopCaptureOptions& options) {
          options.wgc_include_secondary_windows());
    }
  
@@ -259,20 +298,15 @@ index 9a887d7..5a03d67 100644
 +  arrival_ = std::make_shared<ScreenArrival>();
 +  arrival_token_ = std::make_unique<EventRegistrationToken>();
 +  auto frame_there = Microsoft::WRL::Make<FrameThereHandler>(arrival_);
-+  if (frame_there && SUCCEEDED(frame_pool_->add_FrameArrived(
-+                         frame_there.Get(), arrival_token_.get()))) {
-+    ScreenNews& news = CurrentScreenNews();
-+    news.arrival = arrival_;
-+    news.take = [this] { TakeNewest(); };
-+    news.owner = this;
-+  } else {
++  if (!frame_there || FAILED(frame_pool_->add_FrameArrived(
++                          frame_there.Get(), arrival_token_.get()))) {
 +    arrival_token_.reset();
 +  }
 +
    hr = session_->StartCapture();
    if (FAILED(hr)) {
      RTC_LOG(LS_ERROR) << "Failed to start CaptureSession: " << hr;
-@@ -345,6 +400,7 @@ bool WgcCaptureSession::WaitForFirstFrame() {
+@@ -345,6 +395,7 @@ bool WgcCaptureSession::WaitForFirstFrame() {
    RTC_CHECK(!has_first_frame_arrived_);
  
    ComPtr<WGC::IDirect3D11CaptureFrame> capture_frame = nullptr;
@@ -280,17 +314,25 @@ index 9a887d7..5a03d67 100644
    // Flush the `frame_pool_` buffers so that we can receive the most recent
    // frames.
    for (int i = 0; i < num_buffers(); ++i) {
-@@ -444,6 +500,9 @@ bool WgcCaptureSession::GetFrame(std::unique_ptr<DesktopFrame>* output_frame,
+@@ -444,6 +495,17 @@ bool WgcCaptureSession::GetFrame(std::unique_ptr<DesktopFrame>* output_frame,
      return false;
    }
  
-+  // Destinova: ProcessFrame() says so when there's a new one.
-+  CurrentScreenNews().Tell(/*picture_is_new=*/false, 0);
++  // Destinova: ProcessFrame() says so when there's a new one. The next is waited
++  // for here, also when the capturer comes back to this session from another (a
++  // slide show's window that closed).
++  ScreenNews& news = CurrentScreenNews();
++  news.Tell(/*picture_is_new=*/false, 0);
++  if (news.owner != this) {
++    news.arrival = arrival_token_ ? arrival_ : nullptr;
++    news.take = [this] { TakeNewest(); };
++    news.owner = this;
++  }
 +
    // Try to process the captured frame and wait some if needed. Avoid trying
    // if we know that the source will not be capturable. This can happen e.g.
    // when captured window is minimized and if EnsureFrame() was called in this
-@@ -507,13 +566,28 @@ HRESULT WgcCaptureSession::CreateMappedTexture(
+@@ -507,13 +569,28 @@ HRESULT WgcCaptureSession::CreateMappedTexture(
    return d3d11_device_->CreateTexture2D(&map_desc, nullptr, &mapped_texture_);
  }
  
@@ -321,7 +363,7 @@ index 9a887d7..5a03d67 100644
    if (FAILED(hr)) {
      RTC_LOG(LS_ERROR) << "TryGetNextFrame failed: " << hr;
      RecordGetFrameResult(GetFrameResult::kTryGetNextFrameFailed);
-@@ -782,6 +856,13 @@ HRESULT WgcCaptureSession::ProcessFrame() {
+@@ -782,6 +859,13 @@ HRESULT WgcCaptureSession::ProcessFrame() {
  
    size_ = new_size;
    RecordGetFrameResult(GetFrameResult::kSuccess);
@@ -335,7 +377,7 @@ index 9a887d7..5a03d67 100644
    return hr;
  }
  
-@@ -861,6 +942,10 @@ void WgcCaptureSession::RemoveEventHandlers() {
+@@ -861,6 +945,10 @@ void WgcCaptureSession::RemoveEventHandlers() {
    RemoveItemClosedEventHandler();
    if (frame_pool_) {
      RemoveFrameArrivedEventHandler();
