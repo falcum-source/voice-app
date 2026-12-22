@@ -179,11 +179,11 @@ export function createHosts({ db, cops, now, fail, transaction, complete, canClo
     db.prepare('INSERT OR REPLACE INTO com_accounts VALUES (?,?,?)').run(id, profile.id, profile.name);
   }
 
-  function joining(id) {
+  function joining(id, username) {
     if (api) {
       const p = account.get(id);
       if (!p) fail(409, 'Every party member needs a Critical Ops name.');
-      if (used.get(p.game_id)) fail(409, 'That Critical Ops player is already playing.');
+      if (used.get(p.game_id)) fail(409, 'That Critical Ops player is already playing.', { players: username ? [username] : [] });
     }
     forget.run(id);
   }
