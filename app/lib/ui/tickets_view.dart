@@ -775,6 +775,7 @@ class _TicketScreenState extends State<TicketScreen> {
       return showMessage(context, 'Wait a moment: the pictures and videos are still being added.');
     }
     final channel = detail?.ticket.channelId;
+    final typed = reply.text, pictures = [...replyPictures.added];
     setState(() => sending = true);
     try {
       final uploaded = channel == null ? null : await replyPictures.upload(api, channel);
@@ -784,8 +785,16 @@ class _TicketScreenState extends State<TicketScreen> {
         pictureIds: uploaded?.pictures ?? const [],
         videoIds: uploaded?.videos ?? const [],
       );
-      reply.clear();
-      replyPictures.clear();
+      if (!mounted) return;
+      // What's been written or added since stays, for the next one.
+      final now = reply.text;
+      if (now == typed) {
+        reply.clear();
+      } else if (now.startsWith(typed)) {
+        final rest = now.substring(typed.length).trimLeft();
+        reply.value = TextEditingValue(text: rest, selection: TextSelection.collapsed(offset: rest.length));
+      }
+      replyPictures.sent(pictures);
       _changes++;
       await _load(fresh: true);
     } catch (e) {
