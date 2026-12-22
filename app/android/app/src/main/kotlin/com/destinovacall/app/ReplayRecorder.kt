@@ -115,7 +115,7 @@ class ReplayRecorder(
                 onNote("The full recording couldn’t be started: ${e.message}", true)
             }
         }
-        onNote("Preparing video", false)
+        if (!failed && !fullFailed) onNote("Preparing video", false)  // else why it couldn’t start stays shown
     }
 
     override fun startRecordImp(fd: FileDescriptor, listener: RecordController.Listener?, tracks: RecordController.RecordTracks) =
@@ -187,7 +187,7 @@ class ReplayRecorder(
                 m.start()
                 fullMuxer = m
                 fullStart = ts
-                onNote(if (seconds > 0) "Replay buffer and full recording on" else "Recording the full session", false)
+                if (!failed) onNote(if (seconds > 0) "Replay buffer and full recording on" else "Recording the full session", false)
             }
             if (ts < fullStart) return
             writeSample(fullMuxer!!, if (video) fullVideo else fullAudio, frame, ts - fullStart)
@@ -209,7 +209,7 @@ class ReplayRecorder(
             file = f
             start = ts
             askedKey = false
-            if (parts.isEmpty() && fullMuxer == null) onNote("Replay buffer on", false)
+            if (parts.isEmpty() && fullMuxer == null && !fullFailed) onNote("Replay buffer on", false)
         } catch (e: Exception) {
             Log.w(TAG, "Replay piece", e)
             f.delete()
