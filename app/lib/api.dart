@@ -1572,6 +1572,9 @@ class VoiceRoom {
   /// Whether you can join it (false: you see it, but only some roles can join).
   final bool canJoin;
 
+  /// A team's or a party's own room in COM: nobody can be moved into it.
+  bool get isCom => id.startsWith('com-');
+
   /// The category it's in (null: none, above them all), and its place there (shared with the text channels).
   final String? categoryId;
   final int position;

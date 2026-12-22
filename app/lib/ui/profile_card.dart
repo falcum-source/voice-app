@@ -407,7 +407,7 @@ Future<void> _act(BuildContext context, AppState state, User person, String acti
           title: Text('Move $name to…'),
           children: [
             for (final room in server.rooms)
-              if (room.id != from?.id)
+              if (room.id != from?.id && !room.isCom)
                 SimpleDialogOption(
                   onPressed: () => Navigator.pop(context, room),
                   child: Row(
@@ -515,7 +515,7 @@ bool canNickname(Group server, String me, String personId) =>
 /// Move members and are above them in the server's roles.
 bool canMoveIn(Group server, String me, String personId) =>
     personId != me &&
-    server.rooms.length > 1 &&
+    server.rooms.any((r) => !r.isCom && !r.inVoice.any((u) => u.id == personId)) &&
     server.can(ServerPermission.move) &&
     server.rooms.any((r) => r.inVoice.any((u) => u.id == personId)) &&
     server.memberById(personId) != null &&

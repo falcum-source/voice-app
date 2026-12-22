@@ -16,10 +16,10 @@ beforeEach(t => t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: Date.
 
 async function fixture(t, testSite = true, cops, directory = ':memory:', extra = {}) {
   const db = openDatabase(directory);
-  const removed = [];
+  const removed = [], kicked = [];
   const voice = { ...liveKit({ url: 'ws://localhost:7880', apiKey: 'devkey', apiSecret: 'secret' }),
     occupants: async names => new Map(names.map(n => [n, []])),
-    removeAll: async id => { removed.push(id); }, removeParticipant: async () => {}, status: async () => 'ok' };
+    removeAll: async id => { removed.push(id); }, removeParticipant: async (room, id) => { kicked.push([room, id]); }, status: async () => 'ok' };
   const options = { db, cops, liveKit: voice, attemptsPerMinute: 1000, accountsFrom: testSite ? 'https://example.test' : null,
     comOwnerEmailHash: createHash('sha256').update('host@example.test').digest('hex'), ...extra };
   let server;
@@ -62,7 +62,7 @@ async function fixture(t, testSite = true, cops, directory = ':memory:', extra =
     return players;
   }
   const com = (u, body, status) => api(u, path + '/com', body, status);
-  return { db, path, owner, group, api, signup, invite, com, start, fill, removed, endpoint };
+  return { db, path, owner, group, api, signup, invite, com, start, fill, removed, kicked, endpoint };
 }
 
 async function acceptAndVote(com, people) {
@@ -1923,6 +1923,89 @@ test('COM party chat follows accepted members and ends on disband', async t => {
   await api(c, messages, null, 404);
   await act(a,'invite',b);
   assert.notEqual((await act(b,'accept',a)).partyChatId, partyChatId);
+});
+
+test('COM party voice is private to the party, follows it and closes with it', async t => {
+  const { com, api, fill, path, db, removed, kicked, owner } = await fixture(t);
+  const [,a,b,c,d] = await fill(5);
+  const act = (who, action, other) => com(who, { action, other: other.user.id });
+  const join = (who, room, status) => api(who, `rooms/${room}/token`, {}, status);
+  const rooms = async who => (await api(who, path)).group.rooms.map(r => r.id);
+  assert.equal((await com(a)).partyVoiceId, undefined);
+  await act(a,'invite',b);
+  const { partyVoiceId } = await act(b,'accept',a);
+  assert.ok(partyVoiceId);
+  assert.equal((await com(a)).partyVoiceId, partyVoiceId);
+  for (const p of [a,b]) {
+    assert.ok((await join(p, partyVoiceId)).token);
+    assert.ok((await rooms(p)).includes(partyVoiceId));
+  }
+  // Nobody else sees it or gets in, the server's owner included, until they're in the party.
+  await act(a,'invite',c);
+  for (const p of [owner,c]) {
+    await join(p, partyVoiceId, 404);
+    assert.ok(!(await rooms(p)).includes(partyVoiceId));
+  }
+  await act(c,'accept',a);
+  await join(c, partyVoiceId);
+  // The same room under a new leader. Someone kicked is taken out of the call, the others stay.
+  await act(a,'transfer',c);
+  assert.equal((await com(c)).partyVoiceId, partyVoiceId);
+  await act(c,'kick',b);
+  await join(b, partyVoiceId, 404);
+  assert.deepEqual(kicked.map(([room, id]) => [room.endsWith(partyVoiceId), id]), [[true, b.user.id]]);
+  assert.equal(removed.length, 0);
+  await join(a, partyVoiceId);
+  // It stays through a search and a match, beside the team's own voice.
+  await com(c, { action:'join', size:2 });
+  for (const p of [b,d]) await com(p, { action:'join', size:2 });
+  const game = await acceptAndVote(com, [a,b,c,d]);
+  assert.equal((await com(a)).partyVoiceId, partyVoiceId);
+  await join(a, partyVoiceId);
+  for (const p of [a,b,c,d]) await com(p, { action:'cancel', matchId:game.id });
+  removed.length = 0;
+  await com(a, { action:'depart' });
+  assert.ok(removed.length === 1 && removed[0].endsWith(partyVoiceId));
+  await join(c, partyVoiceId, 404);
+  assert.equal((await com(c)).partyVoiceId, undefined);
+  assert.equal(db.prepare("SELECT count(*) n FROM rooms WHERE id LIKE 'com-party-%'").get().n, 0);
+});
+
+test('COM party voice opens for parties from before it and closes when the leader leaves the server', async t => {
+  const { com, api, fill, path, db, removed, start } = await fixture(t);
+  const [,a,b] = await fill(3);
+  await com(a, { action:'invite', other:b.user.id });
+  await com(b, { action:'accept', other:a.user.id });
+  db.exec("DELETE FROM rooms WHERE id LIKE 'com-party-%'");
+  await start();
+  const { partyVoiceId } = await com(b);
+  assert.ok((await api(b, `rooms/${partyVoiceId}/token`, {})).token);
+  await api(a, path + '/leave', {});
+  await api(b, `rooms/${partyVoiceId}/token`, {}, 404);
+  t.mock.timers.tick(30_000);
+  assert.ok(removed.some(room => room.endsWith(partyVoiceId)));
+  assert.equal((await com(b)).partyVoiceId, undefined);
+});
+
+test('COM party voice rooms leave room for matches however many parties there are', async t => {
+  const { com, fill, db, group } = await fixture(t);
+  const people = await fill(4);
+  await com(people[0], { action:'invite', other:people[1].user.id });
+  await com(people[1], { action:'accept', other:people[0].user.id });
+  const add = db.prepare('INSERT INTO rooms(id,group_id,name,created_at,view_roles) VALUES (?,?,?,?,?)');
+  const party = db.prepare('INSERT INTO com_party(group_id,leader,user_id,seen,chat_id) VALUES (?,?,?,?,?)');
+  const user = db.prepare('INSERT INTO users(id,email,username,password,created_at) VALUES (?,?,?,?,0)');
+  const member = db.prepare('INSERT INTO members(group_id,user_id,joined_at) VALUES (?,?,?)');
+  for (let i = 0; i < 25; i++) {
+    const id = 'extra' + i;
+    user.run(id, id + '@example.test', id, '-');
+    member.run(group.id, id, Date.now());
+    party.run(group.id, id, id, Date.now(), 'chat' + i);
+    add.run('com-party-chat' + i, group.id, 'Party voice', Date.now(), '');
+  }
+  for (const p of [people[0], people[2], people[3]]) await com(p, { action:'join', size:2 });
+  assert.ok((await acceptAndVote(com, people)).room.id);
+  assert.equal(db.prepare("SELECT count(*) n FROM rooms WHERE id LIKE 'com-party-%'").get().n, 26);
 });
 
 test('COM leaders can revoke, transfer and kick only within their idle party', async t => {

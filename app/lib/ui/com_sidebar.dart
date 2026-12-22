@@ -523,6 +523,12 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
                     ),
                   ),
                 ),
+                // Also there during a match, when the party itself isn't on the page.
+                if (channel.kind == 'com-chat-party' && widget.data?.partyVoiceId != null)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
+                    child: _PartyVoice(widget.state, widget.groupId, widget.data!.partyVoiceId!),
+                  ),
                 const Divider(height: 1),
                 Expanded(
                   child: channel.kind == 'com-tickets'
