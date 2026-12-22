@@ -877,6 +877,33 @@ void main() {
     expect(view.api.uploads.map((pair) => pair.$2), files.take(10).map((file) => file.name));
   });
 
+  check('answering a join line stops an edit first', (tester, view) async {
+    await tester.enterText(view.field, 'Draft');
+    view.state.chat!.messages = [
+      ...view.state.chat!.messages,
+      ChatMessage.fromJson({
+        'id': 'joined',
+        'seq': 2,
+        'kind': 'join',
+        'userId': 'ana',
+        'username': 'ana#1234',
+        'text': 'ana joined the server.',
+        'at': DateTime.now().millisecondsSinceEpoch,
+      }),
+    ];
+    await view.action('Edit');
+    expect(view.input, 'Original');
+    await tester.tap(find.descendant(of: find.byType(IconButton), matching: find.byIcon(Icons.reply_rounded)).last);
+    await tester.pump();
+    // The draft is back, not the text of the message that was being edited.
+    expect(view.input, 'Draft');
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(view.api.edits, isEmpty);
+    expect(view.api.sent.single.$2, 'Draft');
+    expect(view.api.replyIds, ['joined']);
+  });
+
   check('upload batch', (tester, view) async {
     await view.attachFiles();
     await tester.enterText(view.field, 'Caption');

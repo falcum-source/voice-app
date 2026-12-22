@@ -3031,10 +3031,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
 
   /// Answers a join line: the message box replies to it, and the reply's ping (ON/OFF beside it) tags whoever joined.
   void _replyToNotice(ChatMessage m) {
-    setState(() {
-      editing = null;
-      replyTo = m;
-    });
+    if (_savingEdit) return;
+    _reply(m);
     focus.requestFocus();
   }
 
