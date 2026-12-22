@@ -183,16 +183,40 @@ class _DashboardBodyState extends State<_DashboardBody> {
     return [
       if (d['com'] case final Map<String, dynamic> com) ...[
         _Tiles(context.l10n.comStatsTitle, [
-          _Tile(Icons.sports_esports_outlined, context.l10n.comStatsTotal, com['total']),
-          _Tile(Icons.date_range, context.l10n.comStatsPeriod, com['period']),
+          _Tile(
+            Icons.sports_esports_outlined,
+            context.l10n.comStatsGames,
+            com['total'],
+            note: context.l10n.comStatsInPeriod(_num(com['period'])),
+          ),
+          // Servers from before don't count these.
+          if (com['players'] != null)
+            _Tile(
+              Icons.person_outline,
+              context.l10n.comStatsPlayed,
+              com['players'],
+              note: context.l10n.comStatsInPeriod(_num(com['playersPeriod'])),
+            ),
+          if (com['searchers'] != null)
+            _Tile(
+              Icons.person_search_outlined,
+              context.l10n.comStatsSearched,
+              com['searchers'],
+              note: context.l10n.comStatsInPeriod(_num(com['searchersPeriod'])),
+            ),
           _Tile(Icons.play_circle_outline, context.l10n.comStatsLive, com['ongoing'], color: speakingGreen),
           _Tile(Icons.people_outline, context.l10n.comStatsQueue, com['queued']),
         ]),
         for (final mode in _list(com['modes']).cast<Map<String, dynamic>>())
-          _Ranked(context.l10n.comStatsElo(mode['size'] as int), [
-            for (final band in _list(mode['bands']).cast<Map<String, dynamic>>())
-              _Rank('${band['low']}–${(band['low'] as int) + 99}', band['players'] as int, _num(band['players'])),
-          ], empty: context.l10n.comStatsEmpty, showRank: false),
+          _Ranked(
+            context.l10n.comStatsElo(mode['size'] as int),
+            [
+              for (final band in _list(mode['bands']).cast<Map<String, dynamic>>())
+                _Rank('${band['low']}–${(band['low'] as int) + 99}', band['players'] as int, _num(band['players'])),
+            ],
+            empty: context.l10n.comStatsEmpty,
+            showRank: false,
+          ),
       ],
       // Right now.
       _Tiles('Right now', [
@@ -218,7 +242,7 @@ class _DashboardBodyState extends State<_DashboardBody> {
         _Tile(Icons.record_voice_over_outlined, 'People in voice', now['voiceUsers'], before: before['voiceUsers']),
         _Tile(Icons.groups_outlined, 'Most in voice at once', now['voicePeak'], before: before['voicePeak']),
         _Tile(
-          Icons.fiber_new_outlined,
+          Icons.person_add_alt,
           'New accounts joining',
           now['newAccounts'],
           before: before['newAccounts'],
@@ -441,15 +465,22 @@ class _Tiles extends StatelessWidget {
   Widget build(BuildContext context) => SettingsSection(title, [
     LayoutBuilder(
       builder: (context, box) {
-        final columns = box.maxWidth >= 560 ? 3 : 2;
-        final width = (box.maxWidth - 24 - (columns - 1) * 10) / columns;
+        // Four go two by two, so none is left alone under the others.
+        final columns = box.maxWidth >= 560 && tiles.length != 4 ? 3 : 2;
         return Padding(
           padding: const EdgeInsets.all(12),
-          child: Wrap(
+          child: Column(
             spacing: 10,
-            runSpacing: 10,
             children: [
-              for (final t in tiles) SizedBox(width: width, child: _TileView(t)),
+              // Every row is filled, with all its tiles as tall as the tallest.
+              for (var i = 0; i < tiles.length; i += columns)
+                IntrinsicHeight(
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    spacing: 10,
+                    children: [for (final t in tiles.skip(i).take(columns)) Expanded(child: _TileView(t))],
+                  ),
+                ),
             ],
           ),
         );
@@ -482,11 +513,11 @@ class _TileView extends StatelessWidget {
               Icon(t.icon, size: t.icon == Icons.circle ? 10 : 16, color: t.color ?? mutedText),
               const SizedBox(width: 6),
               Expanded(
-                child: Text(
-                  t.label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(color: mutedText, fontSize: 12.5),
+                // Shown whole on a phone too, a little smaller when it has to be.
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(t.label, maxLines: 1, style: const TextStyle(color: mutedText, fontSize: 12.5)),
                 ),
               ),
             ],
@@ -646,10 +677,7 @@ class _Chart extends StatelessWidget {
                                   padding: EdgeInsets.symmetric(horizontal: thin ? 0.3 : 1),
                                   child: Row(
                                     crossAxisAlignment: CrossAxisAlignment.end,
-                                    children: [
-                                      bar(firsts[i], accent),
-                                      if (second != null) bar(seconds[i], danger),
-                                    ],
+                                    children: [bar(firsts[i], accent), if (second != null) bar(seconds[i], danger)],
                                   ),
                                 ),
                               ),
@@ -723,7 +751,7 @@ class _Ranked extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final most = rows.fold<num>(0, (a, r) => r.amount > a ? r.amount : a);
-    return SettingsSection(title, [
+    final shown = [
       if (rows.isEmpty)
         Padding(
           padding: const EdgeInsets.all(16),
@@ -742,7 +770,10 @@ class _Ranked extends StatelessWidget {
                   if (showRank)
                     SizedBox(
                       width: 22,
-                      child: Text('${i + 1}', style: const TextStyle(color: mutedText, fontWeight: FontWeight.w600)),
+                      child: Text(
+                        '${i + 1}',
+                        style: const TextStyle(color: mutedText, fontWeight: FontWeight.w600),
+                      ),
                     ),
                   if (r.person != null) ...[
                     Avatar(r.person!['username'] as String? ?? r.name, size: 28),
@@ -790,7 +821,9 @@ class _Ranked extends StatelessWidget {
               ),
             ),
           ),
-    ]);
+    ];
+    // The section's lines start after a place number: without one, the bars are enough to tell rows apart.
+    return SettingsSection(title, showRank ? shown : [Column(children: shown)]);
   }
 }
 
@@ -840,9 +873,8 @@ class _MemberLogState extends State<_MemberLog> {
       }
     });
     try {
-      final page = await AppScope.of(
-        context,
-      ).api.serverMemberLog(widget.groupId, filter: filter, before: fresh ? null : next, search: search);
+      final page = await AppScope.of(context).api
+          .serverMemberLog(widget.groupId, filter: filter, before: fresh ? null : next, search: search);
       if (!mounted || ask != asked) return;
       setState(() {
         events.addAll(_list(page['events']).cast<Map<String, dynamic>>());
@@ -913,7 +945,10 @@ class _MemberLogState extends State<_MemberLog> {
       if (error != null)
         ListTile(
           title: Text('$error', style: const TextStyle(color: danger)),
-          trailing: TextButton(onPressed: () => _load(fresh: events.isEmpty), child: const Text('Try again')),
+          trailing: TextButton(
+            onPressed: () => _load(fresh: events.isEmpty),
+            child: const Text('Try again'),
+          ),
         )
       else if (events.isEmpty && loading)
         const Padding(
@@ -958,7 +993,11 @@ class _LogRow extends StatelessWidget {
     final (IconData icon, Color color, String what) = switch (kind) {
       'join' => (Icons.login, speakingGreen, _joinWords(e['via'] as String?, byName)),
       'leave' => (Icons.logout, mutedText, 'left'),
-      'kick' => (Icons.person_remove_outlined, danger, byName != null ? 'was kicked by $byName' : 'was kicked ${detail ?? ''}'),
+      'kick' => (
+        Icons.person_remove_outlined,
+        danger,
+        byName != null ? 'was kicked by $byName' : 'was kicked ${detail ?? ''}',
+      ),
       'ban' => (Icons.gavel, danger, byName != null ? 'was banned by $byName' : 'was banned ${detail ?? ''}'),
       'unban' => (Icons.lock_open, mutedText, byName != null ? 'was unbanned by $byName' : 'was unbanned'),
       'mute' => (

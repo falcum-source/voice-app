@@ -3,8 +3,6 @@
   "keepBannerEffect": "Manter o efeito do banner visível",
   "keepBannerEffectHint": "Desative para o efeito sumir e mostrar seu banner depois de alguns segundos.",
   "comStatsTitle": "Matchmaking do COM",
-  "comStatsTotal": "Partidas ranqueadas · total",
-  "comStatsPeriod": "Partidas ranqueadas · período escolhido",
   "comStatsLive": "Partidas em andamento",
   "comStatsQueue": "Jogadores na fila",
   "comStatsElo": "Jogadores por Elo · {size}v{size}",

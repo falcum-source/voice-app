@@ -3,8 +3,6 @@
   "keepBannerEffect": "Banner-Effekt sichtbar lassen",
   "keepBannerEffectHint": "Ausschalten, damit der Effekt nach ein paar Sekunden verblasst und dein Banner zeigt.",
   "comStatsTitle": "COM-Matchmaking",
-  "comStatsTotal": "Gewertete Spiele · gesamt",
-  "comStatsPeriod": "Gewertete Spiele · gewählter Zeitraum",
   "comStatsLive": "Laufende Spiele",
   "comStatsQueue": "Spieler in der Warteschlange",
   "comStatsElo": "Spieler nach Elo · {size}v{size}",
