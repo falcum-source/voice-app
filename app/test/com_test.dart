@@ -1765,9 +1765,9 @@ void main() {
     expect(cues.change(idle, queued), ComCue.searching);
     expect(cues.change(null, queued), isNull);
     expect(cues.change(queued, queued), isNull);
-    expect(cues.change(queued, idle), isNull);
-    expect(cues.change(queued, idle, left: true), ComCue.leaving);
-    expect(cues.change(idle, idle, left: true), isNull);
+    expect(cues.change(queued, idle), ComCue.queueEnded);
+    expect(cues.change(queued, idle, action: 'leave'), ComCue.leaving);
+    expect(cues.change(idle, idle, action: 'leave'), isNull);
     expect(cues.change(idle, queued), ComCue.searching);
     api.queued = null;
     api.offer = _offer;
@@ -1873,9 +1873,66 @@ void main() {
     api.match = _match;
     expect(cues.change(accepted, await api.matchmaking('com')), isNull);
     for (final cue in ComCue.values) {
-      final audio = await rootBundle.load('assets/sounds/com_${cue.name}.wav');
-      expect(audio.lengthInBytes, greaterThan(16000));
+      final audio = await rootBundle.load('assets/sounds/com_${cue.name}.mp3');
+      expect(audio.lengthInBytes, greaterThan(4000));
     }
+  });
+
+  test('results, ranks, parties and invites each sound once', () {
+    ComState at({
+      Map<String, dynamic>? result,
+      int rating = 1000,
+      String title = 'Striker',
+      int wins = 1,
+      int party = 1,
+      Object? invites,
+      Object? offer,
+    }) => ComState.fromJson({
+      'readyCheck': true,
+      'queues': [
+        {'size': 5, 'title': title, 'rating': rating, 'wins': wins, 'losses': 0},
+      ],
+      'party': [
+        for (int i = 0; i < party; i++) {'id': '$i', 'username': 'p$i', 'gameName': 'p$i'},
+      ],
+      'invites': invites,
+      'result': result,
+      'offer': offer,
+    });
+    final idle = at();
+    for (final (outcome, cue) in [
+      ('win', ComCue.win),
+      ('loss', ComCue.loss),
+      ('missed', ComCue.missed),
+      ('void', ComCue.closed),
+    ]) {
+      final cues = ComCues(), ended = at(result: {'matchId': outcome, 'size': 5, 'outcome': outcome});
+      expect(cues.change(idle, ended), cue);
+      expect(cues.change(ended, ended), isNull);
+      expect(cues.change(null, ended), isNull);
+    }
+    final won = {'matchId': 'a', 'size': 5, 'outcome': 'win'};
+    expect(ComCues.rank(idle, at(result: won, rating: 1210, title: 'Vanguard')), ComCue.rankUp);
+    expect(ComCues.rank(idle, at(result: won, rating: 990, title: 'Scout')), ComCue.rankDown);
+    expect(ComCues.rank(idle, at(result: won, rating: 1010)), isNull);
+    expect(ComCues.rank(at(wins: 0, title: 'Unranked'), at(result: won, rating: 1010)), isNull);
+    final cues = ComCues();
+    expect(cues.change(idle, at(party: 2)), ComCue.partyJoin);
+    expect(cues.change(at(party: 2), idle), ComCue.partyLeave);
+    final invited = at(
+      invites: [
+        {'id': 'x', 'username': 'X', 'sent': 1},
+      ],
+    );
+    expect(cues.change(idle, invited), ComCue.invite);
+    expect(cues.change(null, invited), isNull);
+    ComState check(int accepted) => at(
+      offer: {'id': 'o', 'size': 5, 'mode': 'Defuse', 'ready': false, 'accepted': accepted, 'seconds': 9, 'maps': []},
+    );
+    expect(cues.change(idle, check(0)), ComCue.found);
+    expect(cues.change(check(0), check(1)), ComCue.playerAccept);
+    expect(cues.change(check(1), check(2), action: 'acceptMatch'), ComCue.youAccept);
+    expect(cues.change(check(2), check(2)), isNull);
   });
 
   test('every COM map has a bundled widescreen screenshot', () async {

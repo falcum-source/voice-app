@@ -6,6 +6,8 @@ import 'package:flutter/foundation.dart' show listEquals, defaultTargetPlatform,
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'package:shared_preferences/shared_preferences.dart' show SharedPreferences;
+
 import '../api.dart';
 import '../chat.dart';
 import '../com.dart';
@@ -105,6 +107,7 @@ class _ComViewState extends State<ComView> {
   // Between pressing Find a match and the server's answer.
   bool joining = false;
   ComCue? queueMotion;
+  Timer? rankCue;
   int revision = 0, mode = 5;
   DateTime? deadline, joinDeadline, timeout;
   Future<List<ComResult>>? history;
@@ -127,6 +130,7 @@ class _ComViewState extends State<ComView> {
 
   @override
   void dispose() {
+    rankCue?.cancel();
     timer.dispose();
     offerTimer.dispose();
     windowShown.removeListener(_syncVisibility);
@@ -150,11 +154,19 @@ class _ComViewState extends State<ComView> {
     }
   }
 
-  void _apply(ComState next, {bool left = false}) {
+  void _apply(ComState next, {String? action}) {
     final old = data;
-    final cue = (_cues[state] ??= ComCues()).change(old, next, left: left);
+    final cue = (_cues[state] ??= ComCues()).change(old, next, action: action);
     queueMotion = cue;
     if (cue != null) Sounds.instance.matchmaking(cue);
+    if (next.result?.matchId != old?.result?.matchId) {
+      rankCue?.cancel();
+      // After the sound of the result itself.
+      if (ComCues.rank(old, next) case final rank? when next.result != null) {
+        final wait = Duration(milliseconds: cue == ComCue.missed ? 1500 : 2700);
+        rankCue = Timer(wait, () => Sounds.instance.matchmaking(rank));
+      }
+    }
     if (cue == ComCue.cancelled && !next.paused) showMessage(context, context.l10n.comReadyCancelled);
     timer.shown = next.offer == null;
     offerTimer.shown = next.offer != null;
@@ -251,7 +263,7 @@ class _ComViewState extends State<ComView> {
         'lobby': ?lobby,
         'password': ?password,
       });
-      if (mounted) _apply(next, left: action == 'leave');
+      if (mounted) _apply(next, action: action);
     } catch (e) {
       if (mounted) showError(context, _errorText(e));
     } finally {
@@ -1022,7 +1034,12 @@ class _ComViewState extends State<ComView> {
     return _ComChoice(
       selected: chosen,
       radius: radius,
-      onTap: busy || tooBig ? null : () => setState(() => mode = q.size),
+      onTap: busy || tooBig
+          ? null
+          : () {
+              if (mode != q.size) Sounds.instance.matchmaking(ComCue.mode);
+              setState(() => mode = q.size);
+            },
       child: Padding(
         padding: EdgeInsets.all(
           narrow
