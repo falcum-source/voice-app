@@ -877,6 +877,80 @@ void main() {
     expect(view.api.uploads.map((pair) => pair.$2), files.take(10).map((file) => file.name));
   });
 
+  check('every action of a held message can be reached with the phone on its side', phone: true, (tester, view) async {
+    tester.view.physicalSize = const Size(568, 320);
+    await tester.pumpAndSettle();
+    await tester.longPress(find.text('Original', findRichText: true));
+    await tester.pumpAndSettle();
+    // The message is still the right way up, under the reactions and over its actions.
+    final lifted = find.text('Original', findRichText: true).last;
+    expect(tester.getBottomLeft(lifted).dy, greaterThan(tester.getTopLeft(lifted).dy));
+    expect(tester.getTopLeft(find.byTooltip('More emoji')).dy, greaterThanOrEqualTo(0));
+    expect(find.text('Reply').hitTestable(), findsOneWidget);
+    expect(tester.getTopLeft(find.text('Reply')).dy, greaterThan(tester.getBottomLeft(lifted).dy));
+    await tester.drag(find.text('Reply'), const Offset(0, -600));
+    await tester.pumpAndSettle();
+    expect(tester.getBottomLeft(find.text('Delete')).dy, lessThan(320));
+    await tester.tap(find.text('Edit'));
+    await tester.pumpAndSettle();
+    expect(view.input, 'Original');
+  });
+
+  check('holding your own poll doesn’t offer Edit, which the server refuses', phone: true, (tester, view) async {
+    tester.view.physicalSize = const Size(600, 900);
+    view.state.chat!.messages = [
+      ChatMessage.fromJson({
+        'id': 'poll',
+        'seq': 2,
+        'userId': 'me',
+        'username': 'me#0001',
+        'mine': true,
+        'text': 'Which map?',
+        'at': DateTime.now().millisecondsSinceEpoch,
+        'poll': {
+          'question': 'Which map?',
+          'options': [
+            {'text': 'Port', 'votes': 0},
+            {'text': 'Canals', 'votes': 0},
+          ],
+        },
+      }),
+    ];
+    view.state.chat!.appealed(view.state.chat!.messages.single); // shows the change
+    await tester.pumpAndSettle();
+    await tester.longPress(find.text('Which map?', findRichText: true).last);
+    await tester.pumpAndSettle();
+    expect(find.text('Forward'), findsOneWidget);
+    expect(find.text('Edit'), findsNothing);
+  });
+
+  check('answering a join line stops an edit first', (tester, view) async {
+    await tester.enterText(view.field, 'Draft');
+    view.state.chat!.messages = [
+      ...view.state.chat!.messages,
+      ChatMessage.fromJson({
+        'id': 'joined',
+        'seq': 2,
+        'kind': 'join',
+        'userId': 'ana',
+        'username': 'ana#1234',
+        'text': 'ana joined the server.',
+        'at': DateTime.now().millisecondsSinceEpoch,
+      }),
+    ];
+    await view.action('Edit');
+    expect(view.input, 'Original');
+    await tester.tap(find.descendant(of: find.byType(IconButton), matching: find.byIcon(Icons.reply_rounded)).last);
+    await tester.pump();
+    // The draft is back, not the text of the message that was being edited.
+    expect(view.input, 'Draft');
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(view.api.edits, isEmpty);
+    expect(view.api.sent.single.$2, 'Draft');
+    expect(view.api.replyIds, ['joined']);
+  });
+
   check('upload batch', (tester, view) async {
     await view.attachFiles();
     await tester.enterText(view.field, 'Caption');
