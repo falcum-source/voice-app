@@ -204,4 +204,34 @@ void main() {
     expect(find.text('Paying Supporters now'), findsOneWidget);
     expect(find.text('7'), findsOneWidget);
   });
+
+  testWidgets("the owners' four tabs keep their words whole on a narrow phone", (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(336, 740);
+    addTearDown(tester.view.reset);
+    final stats = <String, dynamic>{
+      'users': {'total': 1, 'today': 0, 'week': 0, 'month': 0, 'suspended': 0, 'unverified': 0},
+      'active': {'day': 0, 'week': 0, 'month': 0},
+      'messages': {'today': 0, 'total': 0},
+      'online': 0,
+      'servers': 0,
+      'groupChats': 0,
+      'dms': 0,
+      'signupsPerDay': [],
+      'newest': [],
+    };
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AppScope(
+          state: _State(owner: true),
+          child: Scaffold(
+            body: SingleChildScrollView(child: StatsDashboard(stats: stats)),
+          ),
+        ),
+      ),
+    );
+    for (final tab in ['Overview', 'Growth', 'Earnings', 'Server']) {
+      expect(tester.renderObject<RenderBox>(find.text(tab)).size.height, lessThan(30), reason: '$tab is on one line');
+    }
+  });
 }

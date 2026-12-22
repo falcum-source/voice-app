@@ -105,12 +105,17 @@ class _StatsDashboardState extends State<StatsDashboard> {
       children: [
         SegmentedButton<_Page>(
           showSelectedIcon: false,
+          // Four on a narrow phone: closer to the edges, and smaller rather than a word broken in two.
+          style: const ButtonStyle(padding: WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 6))),
           segments: [
-            ButtonSegment(value: _Page.overview, label: Text('Overview')),
-            ButtonSegment(value: _Page.growth, label: Text('Growth')),
-            // Only the owners: what the shop earns.
-            if (owner) ButtonSegment(value: _Page.earnings, label: Text('Earnings')),
-            ButtonSegment(value: _Page.server, label: Text('Server')),
+            for (final (value, label) in [
+              (_Page.overview, 'Overview'),
+              (_Page.growth, 'Growth'),
+              // Only the owners: what the shop earns.
+              if (owner) (_Page.earnings, 'Earnings'),
+              (_Page.server, 'Server'),
+            ])
+              ButtonSegment(value: value, label: FittedBox(fit: BoxFit.scaleDown, child: Text(label, softWrap: false))),
           ],
           selected: {page},
           onSelectionChanged: (selection) => setState(() => page = selection.single),
