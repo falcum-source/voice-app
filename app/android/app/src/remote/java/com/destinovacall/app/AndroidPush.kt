@@ -5,6 +5,8 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -110,11 +112,16 @@ internal object AndroidPush {
         // A running app supplies its own Answer and Decline actions.
         if (call && activity != null) return
         val sound = data["sound"] == "true"
-        val channel = if (sound) "remote_messages" else "remote_quiet"
+        // COM found a match: its own sound (res/raw/com_found.mp3), by name as an update can renumber it.
+        val match = data["kind"] == "match"
+        val matchSound = Uri.parse("android.resource://${context.packageName}/raw/com_found")
+        val channel = if (!sound) "remote_quiet" else if (match) "remote_matches" else "remote_messages"
         if (Build.VERSION.SDK_INT >= 26) {
-            val config = NotificationChannel(channel, if (sound) "Background messages" else "Quiet messages",
+            val config = NotificationChannel(channel, if (!sound) "Quiet messages" else if (match) "Match found" else "Background messages",
                 if (sound) NotificationManager.IMPORTANCE_HIGH else NotificationManager.IMPORTANCE_LOW)
             if (!sound) config.setSound(null, null)
+            else if (match) config.setSound(matchSound, AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_NOTIFICATION).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
             nm.createNotificationChannel(config)
         }
         val intent = Intent(context, MainActivity::class.java).setAction(action)
@@ -124,6 +131,7 @@ internal object AndroidPush {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val content = when {
             call -> "Incoming call"
+            match -> "Match found"
             data["kind"] == "mention" -> "You were mentioned"
             data["kind"] == "reply" -> "New reply"
             else -> "New message"
@@ -133,7 +141,9 @@ internal object AndroidPush {
             .setContentText(content).setContentIntent(tap).setAutoCancel(true)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
         if (call) builder.setTimeoutAfter(25000)
-        if (sound) builder.setDefaults(NotificationCompat.DEFAULT_SOUND)
+        if (match) builder.setTimeoutAfter(20000)
+        if (sound && match) builder.setSound(matchSound)
+        else if (sound) builder.setDefaults(NotificationCompat.DEFAULT_SOUND)
         try { nm.notify(tag(target), id, builder.build()) } catch (_: SecurityException) { }
     }
 }

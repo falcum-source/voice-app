@@ -99,16 +99,10 @@ class ComView extends StatefulWidget {
 }
 
 class _ComViewState extends State<ComView> {
-  static final _cues = Expando<ComCues>();
   final _watch = ValueNotifier(windowShown.value);
-  // A game covering the Windows app should not stop an active ready check or
-  // silence the match-found alert. Idle panels still pause when covered.
-  void _syncVisibility() {
-    _watch.value =
-        windowShown.value ||
-        (defaultTargetPlatform == TargetPlatform.windows &&
-            (data?.queued != null || data?.offer != null || data?.party.isNotEmpty == true));
-  }
+  // A game covering the app (or another tab) should not stop an active ready
+  // check or silence the match-found alert. Idle panels still pause when covered.
+  void _syncVisibility() => _watch.value = windowShown.value || state.comWatch.keepsGoing(data);
 
   late final VisibleTimer timer;
   late final VisibleTimer offerTimer;
@@ -132,6 +126,7 @@ class _ComViewState extends State<ComView> {
   @override
   void initState() {
     super.initState();
+    state.comWatch.opened(_refresh);
     _refresh();
     windowShown.addListener(_syncVisibility);
     windowActive.addListener(_playResult);
@@ -147,6 +142,7 @@ class _ComViewState extends State<ComView> {
 
   @override
   void dispose() {
+    state.comWatch.closed(_refresh); // it checks on a search from here
     rankCue?.cancel();
     timer.dispose();
     offerTimer.dispose();
@@ -163,7 +159,7 @@ class _ComViewState extends State<ComView> {
     final version = revision;
     try {
       final active = data?.queued != null || data?.party.isNotEmpty == true;
-      final status = await state.api.matchmaking(widget.groupId, active ? {'action': 'pulse'} : null);
+      final status = await state.comWatch.send(widget.groupId, active ? {'action': 'pulse'} : null);
       if (mounted && version == revision && (error != null || !identical(status, data))) _apply(status);
     } catch (e) {
       if (mounted && version == revision) setState(() => error = e);
@@ -174,7 +170,8 @@ class _ComViewState extends State<ComView> {
 
   void _apply(ComState next, {String? action}) {
     final old = data;
-    final cue = (_cues[state] ??= ComCues()).change(old, next, action: action);
+    final cue = state.comWatch.cues.change(old, next, action: action);
+    state.comWatch.follow(widget.groupId, next, target: _playTarget(), cue: cue);
     queueMotion = cue;
     final ended = next.result?.matchId != old?.result?.matchId;
     if (ended) {
@@ -215,11 +212,18 @@ class _ComViewState extends State<ComView> {
     if (old != null && old.match == null && next.match != null) _showPlay();
   }
 
+  TextChannel? get _play {
+    final group = state.group;
+    return group?.id == widget.groupId ? group!.channels.where((c) => c.kind == 'com').firstOrNull : null;
+  }
+
+  // Null while the server on screen has changed already: the watch then keeps the one it had.
+  String? _playTarget() => _play == null ? null : 'group:${widget.groupId}:${_play!.id}';
+
   /// A game that starts while Rank Leaderboards or History is open: to Play, with the room and its join deadline.
   void _showPlay() {
     if (widget.kind != 'com-ranks' && widget.kind != 'com-history') return;
-    final group = state.group;
-    final play = group?.id == widget.groupId ? group!.channels.where((c) => c.kind == 'com').firstOrNull : null;
+    final play = _play;
     if (play == null) return;
     // On a phone this is a page of its own: don't close another one you have open over it.
     if (MediaQuery.sizeOf(context).width < 820 && ModalRoute.of(context)?.isCurrent != true) return;
@@ -298,7 +302,7 @@ class _ComViewState extends State<ComView> {
       joining = action == 'joinReady';
     });
     try {
-      final next = await state.api.matchmaking(widget.groupId, {
+      final next = await state.comWatch.send(widget.groupId, {
         'action': action,
         'other': ?other,
         'enabled': ?enabled,

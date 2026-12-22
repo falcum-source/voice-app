@@ -3063,6 +3063,12 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
       groupChanged(group.id);
       await Promise.allSettled(q.rooms.all(group.id).map(room => liveKit.removeParticipant(voiceRoom(room.id), target)));
     },
+    wake: ids => ids.forEach(callsChanged),
+    canPush: id => push.reaches(id, 'match'),
+    pushMatch: (ids, found) => {
+      const group = com.groupId();
+      push.tell(ids.map(userId => ({ userId, kind: 'match', target: `group:${group}:${com.playId()}`, ...found })));
+    },
     nameOf: username => seenName(username),
     leaveRooms(rooms, id) {
       void Promise.allSettled(rooms.map(room => liveKit.removeParticipant(voiceRoom(room), id)));
