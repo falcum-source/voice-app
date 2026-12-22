@@ -11,7 +11,7 @@ import { createReady } from './com-ready.mjs';
 import { createMissions, divisionOf, legend } from './com-missions.mjs';
 import { createParties } from './com-party.mjs';
 import { createComStaff } from './com-staff.mjs';
-import { createComResults, eloChanges, newPlayerBoost, winValue, withPerformance } from './com-result.mjs';
+import { createComResults, eloChanges, eloBoost, winValue, withPerformance } from './com-result.mjs';
 
 // First TEST build with the complete ready check, map previews and party cards.
 const minimumBuild = 2255;
@@ -63,6 +63,15 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
   if (!db.prepare('PRAGMA table_info(com_setup)').all().some(c => c.name === 'paused')) {
     db.exec('ALTER TABLE com_setup ADD COLUMN paused INTEGER NOT NULL DEFAULT 0');
   }
+  // Everyone gets the Elo boost (eloBoost) for ten games, also whoever played before it existed: the games they had
+  // in each mode by then, taken once, don't count towards it. Nobody's Elo changes here.
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='com_boost_start'").get()) transaction(() => {
+    db.exec(`CREATE TABLE com_boost_start (
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, size INTEGER NOT NULL, games INTEGER NOT NULL,
+        PRIMARY KEY (user_id, size)
+      );
+      INSERT INTO com_boost_start SELECT user_id, size, wins + losses FROM com_ratings WHERE wins + losses > 0;`);
+  });
   const setup = db.prepare('SELECT * FROM com_setup');
   const setPaused = db.prepare('UPDATE com_setup SET paused=? WHERE singleton=1');
   let config = setup.get();
@@ -299,9 +308,10 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     LEFT JOIN com_ratings r ON r.user_id=p.user_id AND r.size=p.size
     WHERE p.match_id IS NULL AND p.size=? ORDER BY p.started, p.rowid`);
   const roster = db.prepare(`SELECT p.user_id id, p.team, p.captain, u.username, a.game_id, a.name game_name, coalesce(r.rating, 1000) rating,
-      coalesce(r.wins + r.losses, 0) played, CASE WHEN p.party_size>1 THEN p.leader END party
+      max(0, coalesce(r.wins + r.losses, 0) - coalesce(s.games, 0)) played, CASE WHEN p.party_size>1 THEN p.leader END party
     FROM com_players p JOIN users u ON u.id=p.user_id LEFT JOIN com_accounts a ON a.user_id=p.user_id
     LEFT JOIN com_ratings r ON r.user_id=p.user_id AND r.size=p.size
+    LEFT JOIN com_boost_start s ON s.user_id=p.user_id AND s.size=p.size
     WHERE p.match_id=? ORDER BY p.team, p.captain DESC, p.rowid`);
   const assigned = db.prepare(`SELECT 1 FROM com_players p JOIN com_matches m ON m.id=p.match_id
     WHERE p.user_id=? AND m.size>1 AND (CASE p.team WHEN 'A' THEN m.room_a ELSE m.room_b END)=? AND m.created>?`);
@@ -322,9 +332,9 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
   const assign = db.prepare('UPDATE com_players SET match_id=?,team=?,captain=? WHERE user_id=?');
   const counts = db.prepare('SELECT size, count(*) n FROM com_players WHERE match_id IS NULL GROUP BY size');
 
-  // `party`: who they searched with, by its leader. `boost`: what a win in this game is worth on top to someone new,
+  // `party`: who they searched with, by its leader. `boost`: what a win in this game is worth on top (eloBoost),
   // whether they won it or not. A corrected result needs both too.
-  const terms = p => ({ party: p.party ?? undefined, boost: newPlayerBoost(p.played) || undefined });
+  const terms = p => ({ party: p.party ?? undefined, boost: eloBoost(p.played) || undefined });
   const brief = p => ({ id: p.id, team: p.team, rating: p.rating, ...terms(p) });
   // A game that never got a room: who turned it down, or who hadn't accepted.
   function logCancelled(id, why, by) {

@@ -7,14 +7,14 @@ import { performanceElo } from './com-host.mjs';
 /** The Elo a win is worth, going by how much higher the winners' average is. */
 export const winValue = difference => Math.max(1, Math.round(32 / (1 + 10 ** (difference / 400))));
 
-/** The extra Elo a win gives someone new to a mode, who has [played] this many rated games in it: 20 in their first
- * game, 2 less after every game, won or lost, and nothing from their eleventh on (the owner asked for a boost over
- * about ten games that can't break the ranks, Dec 22, 2026). A fixed amount, not a multiple of the win: at most 110
- * altogether, less than half of the climb to Vanguard, whoever they beat. */
-export const newPlayerBoost = played => Math.max(0, 20 - 2 * played);
+/** The extra Elo a win gives in someone's first ten rated games in a mode, going by how many they [played]: 30 in the
+ * first, 3 less after every game, won or lost, and nothing from the eleventh on (the owner wants 30 to 40 at most,
+ * Dec 22, 2026). Whoever played before the boost existed has ten too, from then on (com_boost_start). A fixed amount,
+ * not a multiple of the win: at most 165 altogether, less than the climb to Vanguard, whoever they beat. */
+export const eloBoost = played => Math.max(0, 30 - 3 * played);
 
-/** What the game itself changes everyone's Elo by, in the order of [people]: [value] for a win, with their `boost` if
- * they're new, as much off for a defeat, and double for the team that [left]. Someone in a party with a higher Elo
+/** What the game itself changes everyone's Elo by, in the order of [people]: [value] for a win, with their `boost`
+ * if they have one, as much off for a defeat, and double for the team that [left]. Someone in a party with a higher Elo
  * than theirs had to play above their own, so theirs counts instead of their team's average: more for a win, less off
  * for a defeat, never the other way. */
 export function eloChanges(people, { winner, value, left = false }) {
