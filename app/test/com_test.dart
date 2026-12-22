@@ -145,18 +145,23 @@ class _Api extends Api {
   final staffCalls = <Map<String, dynamic>>[];
   final logReads = <(String, String, int?)>[];
   bool watching = false, staffGame = true;
+  Map<String, dynamic>? boost;
 
   @override
   Future<Map<String, dynamic>> comStaff(String groupId, [Map<String, dynamic>? action]) async {
     if (action != null) staffCalls.add(action);
     if (action?['action'] == 'join') watching = true;
     if (action?['action'] == 'close') staffGame = false;
+    if (action?['action'] == 'boost') boost = {'elo': action!['elo'], 'xp': action['xp'], 'until': 1750000000000};
+    if (action?['action'] == 'endBoost') boost = null;
     final team = [
       for (final (i, p) in [..._party, ..._party].indexed)
         {...p, 'id': 'p$i', 'team': i < 5 ? 'A' : 'B', 'rating': 1000 + i, 'gameName': 'A long game name', 'joined': i != 3},
     ];
     return {
       'canClose': true,
+      'canBoost': true,
+      'boost': boost,
       'paused': false,
       'day': {'found': 9, 'ended': 7, 'cancelled': 2},
       'queue': [
@@ -683,6 +688,7 @@ class _Api extends Api {
       'isAdmin': admin,
       'isStaff': staff,
       'canReview': admin || staff,
+      'boost': boost,
       'paused': paused,
       'result': result,
       'roomNotice': roomNotice,
@@ -3284,6 +3290,40 @@ void main() {
     expect(find.text('Join voice'), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  for (final size in [const Size(1400, 980), const Size(320, 740)]) {
+    testWidgets('Staff start and stop a boost for everyone on $size', (tester) async {
+      final api = _Api()..staff = true;
+      await _open(tester, api, size, kind: 'com-log');
+      Future<void> tap(Finder finder) async {
+        await tester.ensureVisible(finder);
+        await tester.pumpAndSettle();
+        await tester.tap(finder);
+        await tester.pumpAndSettle();
+      }
+
+      await tap(find.text('Start boost'));
+      await tap(find.text('+15'));
+      await tap(find.text('3×'));
+      await tester.enterText(find.descendant(of: find.byType(AlertDialog), matching: find.byType(TextField)), '90');
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      await tap(find.widgetWithText(FilledButton, 'Start boost').last);
+      expect(api.staffCalls.last, {'action': 'boost', 'elo': 15, 'xp': 3, 'minutes': 90});
+      expect(find.text('+15 Elo per win · 3× mission XP'), findsOneWidget);
+      await tap(find.text('Stop boost'));
+      expect(api.staffCalls.last, {'action': 'endBoost'});
+      expect(find.text('Start boost'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('Players see the boost that is on for everyone on $size', (tester) async {
+      await _open(tester, _Api()..boost = {'elo': 10, 'xp': 1, 'until': 1750000000000}, size);
+      expect(find.textContaining('+10 Elo per win · Until'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
 
   testWidgets('Staff can review and close a private COM ticket in chat', (tester) async {
     final api = _Api()..admin = true;

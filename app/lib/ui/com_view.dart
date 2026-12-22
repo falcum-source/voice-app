@@ -1075,6 +1075,15 @@ class _ComViewState extends State<ComView> {
             );
           },
         ),
+        if (current.boost case final boost?)
+          Padding(
+            padding: const EdgeInsets.only(top: 12),
+            child: Text(
+              '${_boostText(strings, boost.elo, boost.xp)} · ${strings.comBoostUntil(_dateTime(context, boost.until))}',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: accent, fontWeight: FontWeight.w700),
+            ),
+          ),
         if (current.paused)
           Padding(
             padding: const EdgeInsets.only(top: 16),
