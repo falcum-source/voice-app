@@ -12,6 +12,7 @@ import 'package:destinova/voice.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart' show AppLifecycleState, WidgetsBinding;
 import 'package:livekit_client/livekit_client.dart' show LocalVideoTrack, Room;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:web/web.dart' as web;
@@ -243,6 +244,60 @@ void main() {
     skip: token.isEmpty || friendToken.isEmpty
         ? 'Needs local LiveKit, LIVEKIT_TEST_TOKEN and LIVEKIT_TEST_FRIEND_TOKEN'
         : false,
+    timeout: const Timeout(Duration(minutes: 2)),
+  );
+
+  test(
+    'the camera goes off when a phone app was left while it was starting',
+    () async {
+      const channel = MethodChannel('dev.fluttercommunity.plus/connectivity');
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (_) async => ['wifi']);
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      SharedPreferences.setMockInitialValues({});
+      final voice = VoiceController();
+      addTearDown(() => voice.leave());
+      await voice.join(
+        Api('http://127.0.0.1'),
+        groupId: 'qa',
+        roomId: 'qa',
+        roomName: 'qa',
+        gameAudio: true,
+        loadPass: () async => VoicePass(url, token, 'qa'),
+      );
+      expect(voice.connected, isTrue, reason: voice.error);
+      final opening = Completer<void>();
+      final devices = web.window.navigator.mediaDevices as JSObject;
+      devices['getUserMedia'] = ((JSAny? _) => opening.future.then((_) => _picture()).toJS).toJS;
+      addTearDown(() => devices.delete('getUserMedia'.toJS));
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      void leave() => [
+        AppLifecycleState.inactive,
+        AppLifecycleState.hidden,
+        AppLifecycleState.paused,
+      ].forEach(WidgetsBinding.instance.handleAppLifecycleStateChanged);
+      void comeBack() => [
+        AppLifecycleState.hidden,
+        AppLifecycleState.inactive,
+        AppLifecycleState.resumed,
+      ].forEach(WidgetsBinding.instance.handleAppLifecycleStateChanged);
+
+      final first = voice.setCamera(true);
+      leave();
+      opening.complete();
+      expect(await first, isNull);
+      expect(voice.cameraOn, isFalse);
+      // Turned on again once back.
+      comeBack();
+      expect(await voice.setCamera(true), isNull);
+      expect(voice.cameraOn, isTrue);
+      leave();
+      await Future<void>.delayed(const Duration(seconds: 1));
+      expect(voice.cameraOn, isFalse);
+      comeBack();
+    },
+    skip: token.isEmpty ? 'Needs local LiveKit and LIVEKIT_TEST_TOKEN' : false,
     timeout: const Timeout(Duration(minutes: 2)),
   );
 }

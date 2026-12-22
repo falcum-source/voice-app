@@ -2739,8 +2739,9 @@ class VoiceController extends ChangeNotifier {
         debugPrint('Chosen camera: $e');
         await local.setCameraEnabled(true, cameraCaptureOptions: _cameraOptions(chosen: false));
       }
-      // Left (or the call ended) while the camera was starting: it mustn't stay on.
-      if (_room?.localParticipant != local) await _stopCamera(local);
+      // Left (the call, or a phone's app: see below) while the camera was starting: it mustn't stay on.
+      final away = onPhone && WidgetsBinding.instance.lifecycleState == AppLifecycleState.paused;
+      if (away || _room?.localParticipant != local) await _stopCamera(local);
       // A phone can't film from the background (and it would be a surprise): the camera goes off when you leave the
       // app, and you turn it on again when you're back.
       if (onPhone) {
