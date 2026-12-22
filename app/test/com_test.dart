@@ -186,6 +186,11 @@ class _Api extends Api {
       'events': before != null
           ? [row(1, 'found', {'size': 1, 'matchId': 'old-game'})]
           : [
+              if (cancelled)
+                row(32, 'cancelled', {
+                  'why': 'expired', 'size': 5, 'matchId': 'cccc3333-long',
+                  'players': [{..._guest, 'team': 'B', 'rating': 1014}], 'waiting': [_guest],
+                }),
               if (corrected)
                 row(31, 'result', {
                   'actor': _me, 'winner': 'B', 'left': 'A', 'size': 5, 'scores': [1, 13], 'matchId': 'bbbb2222-long',
@@ -204,7 +209,7 @@ class _Api extends Api {
     };
   }
 
-  bool canCorrect = true, corrected = false;
+  bool canCorrect = true, corrected = false, cancelled = false;
   int? resultError;
   final resultCalls = <Map<String, dynamic>>[];
 
@@ -3417,6 +3422,17 @@ void main() {
     // Also on a server from before this.
     await open(_Api()..admin = true..canCorrect = false, owner: true);
     expect(find.text('Change result'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    // One that was cancelled may have been played all the same.
+    final other = _Api()..admin = true..cancelled = true;
+    await _open(tester, other, const Size(1350, 900), kind: 'com-log', owner: false);
+    await tester.tap(find.text('Log'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Cancelled: not everyone accepted'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Change result'));
+    await tester.pumpAndSettle();
+    expect(other.resultCalls.single, {'matchId': 'cccc3333-long'});
     await tester.pumpWidget(const SizedBox.shrink());
     final api = _Api()..admin = true;
     await open(api, owner: true);
