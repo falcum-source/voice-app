@@ -18,6 +18,7 @@ export function storyStore(db, dir) {
   const purge = db.prepare('DELETE FROM stories WHERE expires <= ?');
   const ids = db.prepare('SELECT id FROM stories');
   const has = db.prepare('SELECT 1 FROM stories WHERE id = ?');
+  const drop = db.prepare('DELETE FROM stories WHERE id = ? AND author = ?');
   const videos = db.prepare("SELECT id FROM stories WHERE type LIKE 'video/%' AND expires > ? ORDER BY expires DESC");
   const insert = db.prepare('INSERT INTO stories (id, author, expires, type, official) VALUES (?, ?, ?, ?, ?)');
   const path = id => join(dir, id);
@@ -52,6 +53,15 @@ export function storyStore(db, dir) {
     insert.run(id, author, Date.now() + 86400000, type, Number(official));
     return id;
   }
+  // Takes `author`'s own story down before its day is over; false if it isn't theirs (or is gone already).
+  function remove(id, author) {
+    if (!drop.run(id, author).changes) return false;
+    for (const kind of ['', '.layers', '.poster', '.small']) {
+      try { rmSync(path(id) + kind, { force: true }); }
+      catch (error) { console.error('Story removal failed:', error.message); } // the next sweep tries again
+    }
+    return true;
+  }
   // Makes video `id`'s smaller copy with `make(input, output, seconds)` (media.mjs), then plays that one.
   async function shrink(id, make) {
     // Its own name: during an update the old and the new server can both be at it.
@@ -70,7 +80,7 @@ export function storyStore(db, dir) {
     const file = path(id) + '.layers';
     return existsSync(file) ? readFileSync(file, 'ascii') : null;
   }
-  return { sweep, save, saveVideo, shrink, small, unshrunk, poster, path, layers };
+  return { sweep, save, saveVideo, remove, shrink, small, unshrunk, poster, path, layers };
 }
 
 // Bound the sidecar and validate all transforms before returning them to viewers.
@@ -86,6 +96,9 @@ export function validLayers(value) {
           !Number.isInteger(l.color) || !within(l.color,0,7) ||
           typeof l.text !== 'string' || !l.text.trim() || /[\u0000-\u0009\u000b-\u001f\u202a-\u202e\u2066-\u2069]/.test(l.text)) return false;
       if (l.kind !== 'link') return l.text.length <= (l.kind === 'text' ? 320 : 24);
+      // A link can have its own wording (one line) in place of its site's name.
+      if (l.label !== undefined && (typeof l.label !== 'string' || l.label.length > 160 ||
+          /[\u0000-\u001f\u202a-\u202e\u2066-\u2069]/.test(l.label))) return false;
       const url = new URL(l.text);
       return l.text.length <= 512 && /^https?:\/\/[^\s\\]+$/i.test(l.text) &&
         ['https:', 'http:'].includes(url.protocol) && !!url.hostname && !url.username && !url.password;
