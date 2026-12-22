@@ -27,7 +27,7 @@
 //
 // Streamer keeps the original membership identifiers in the API, purchase records and phone stores. This preserves
 // existing subscriptions, renewals and gifts. Both gifted and paid Streamer access remove the iPhone watermark.
-import { isComCard } from './com-missions.mjs';
+import { isComCard, isDivisionCard } from './com-missions.mjs';
 import { productSync } from './store-products.mjs';
 import { createEarnings } from './earnings.mjs';
 import { playBilling } from './google-play.mjs';
@@ -453,7 +453,8 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
         betaOnly.push(id);
         continue;
       }
-      if (status === 'free') continue;
+      // Reaching the division is the only way to its card.
+      if (status === 'free' || isDivisionCard(id)) continue;
       if (status === 'hidden') unreleased.push(id);
       // A seasonal card in its season is free to claim in the shop anyway.
       if (v.claimable(id, now())) continue;

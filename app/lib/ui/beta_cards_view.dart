@@ -96,7 +96,10 @@ Future<void> showBetaThanks(BuildContext context) async {
 
 /// A card on your own profile: your banner, your picture and your name in [style], as others would see it.
 class CardOnMyProfile extends StatelessWidget {
-  const CardOnMyProfile(this.style, {this.subtitle, super.key});
+  const CardOnMyProfile(this.style, {this.subtitle, this.keepScene, super.key});
+
+  /// Whether a scene covers the banner; your profile's own choice when null.
+  final bool? keepScene;
   final String? subtitle;
   final CardStyle style;
 
@@ -138,7 +141,7 @@ class CardOnMyProfile extends StatelessWidget {
                       right: 0,
                       height: height,
                       child: CardEffectOver(
-                        keepScene: look?.keepBannerEffect ?? false,
+                        keepScene: keepScene ?? look?.keepBannerEffect ?? false,
                         child: me == null
                             ? ColoredBox(color: banner)
                             : ProfileBanner(userId: me.id, username: me.username, look: look, height: height),

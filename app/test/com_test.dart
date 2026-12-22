@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show File;
 import 'dart:ui' as ui;
 
 import 'package:destinova/api.dart';
@@ -7,6 +8,7 @@ import 'package:destinova/l10n/language.dart';
 import 'package:destinova/main.dart';
 import 'package:destinova/state.dart';
 import 'package:destinova/ui/card_styles.dart';
+import 'package:destinova/ui/com_emblem.dart';
 import 'package:destinova/ui/com_view.dart';
 import 'package:destinova/ui/chat_view.dart';
 import 'package:destinova/ui/profile_banner.dart';
@@ -249,7 +251,7 @@ class _Api extends Api {
     };
     return ComMissions.fromJson({
       'xp': 1500,
-      'level': 3,
+      'level': 5,
       'xpPerTier': 100,
       if (equipped != null) 'profile': {'cardStyle': equipped},
       'missions': [
@@ -262,13 +264,26 @@ class _Api extends Api {
           },
       ],
       'rewards': [
-        for (final (i, name) in ['tide', 'ascent', 'neon', 'frost', 'eclipse'].indexed)
+        for (final (i, name) in [
+          'tide', 'dune', 'ascent', 'temple', 'neon', 'storm', 'frost', 'orbit', 'eclipse', 'glass',
+        ].indexed)
           {
             'id': 'com-$name',
-            'xp': [200, 600, 1200, 2000, 3000][i],
+            'xp': [200, 400, 600, 900, 1200, 1600, 2000, 2500, 3000, 3500][i],
             'level': i + 1,
             'claimed': claims.contains('com-$name'),
             'equipped': equipped == 'com-$name',
+          },
+      ],
+      'peak': 1088,
+      'divisions': [
+        for (final (i, title) in ComEmblem.titles.indexed)
+          {
+            'title': title,
+            'elo': i == 0 ? 0 : 600 + 200 * i,
+            if (i > 1) 'id': 'com-${title.toLowerCase()}',
+            'claimed': claims.contains('com-${title.toLowerCase()}'),
+            'equipped': equipped == 'com-${title.toLowerCase()}',
           },
       ],
     });
@@ -314,6 +329,13 @@ class _Api extends Api {
   bool hosted = false, fullParty = false;
   final profiles = <String>[];
   String? peerStyle;
+  ComCard? comCard, peerComCard;
+
+  @override
+  Future<ComCard?> setComCard(String groupId, {String? style, bool? keepBannerEffect, bool same = false}) async {
+    calls.add({'comStyle': style, 'cover': keepBannerEffect, 'same': same});
+    return comCard = same ? null : ComCard(style, keepBannerEffect ?? false);
+  }
 
   @override
   Future<Profile> profile(String userId, {String? serverId}) async {
@@ -327,10 +349,12 @@ class _Api extends Api {
       mutualServers: [],
       friend: null,
       blocked: false,
-      look: ProfileLook(cardStyle: style),
+      look: ProfileLook(cardStyle: style, banner: bannerVersion),
+      comCard: userId == 'me' ? comCard : userId == 'other' ? peerComCard : null,
     );
   }
 
+  String? bannerVersion;
   int historyReads = 0, officialReads = 0;
   bool rated = false, noHistory = false;
   @override
@@ -647,7 +671,7 @@ void main() {
     await tester.pump();
     final preview = find.byWidgetPredicate((w) => w is StyledCard && w.style.id == 'com-tide');
     final tiles = find.byWidgetPredicate((w) => w is CustomPaint && w.painter is ComCardThumbnail);
-    expect(tiles, findsNWidgets(5));
+    expect(tiles, findsNWidgets(15));
     expect(TickerMode.valuesOf(tester.element(preview)).enabled, isFalse);
     await step(tester);
     expect(TickerMode.valuesOf(tester.element(preview)).enabled, isTrue);
@@ -725,6 +749,51 @@ void main() {
     await step(tester);
     expect(find.text('Moonwake'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final size in [const Size(320, 740), const Size(1540, 1020)]) {
+    testWidgets('Missions lists every rank with its emblem and hands out the cards reached on $size', (tester) async {
+      final api = _Api();
+      await _open(tester, api, size);
+      await tester.tap(find.byTooltip('Missions'));
+      await step(tester);
+      final list = find.descendant(of: find.byType(CustomScrollView).last, matching: find.byType(Scrollable)).first;
+      for (final title in ComEmblem.titles) {
+        final emblem = find.byWidgetPredicate((w) => w is ComEmblem && w.title == title && w.size == 40);
+        await tester.scrollUntilVisible(emblem, 160, scrollable: list);
+        expect(emblem, findsOneWidget);
+      }
+      Future<void> preview(String name) async {
+        final tile = find.byTooltip('Preview $name');
+        await tester.ensureVisible(tile);
+        await tester.pump();
+        await tester.tap(tile);
+        await step(tester);
+      }
+
+      await preview('Shield Wall');
+      expect(find.text('Reach Vanguard at 1200 Elo in a rated match'), findsOneWidget);
+      expect(find.text('Claim'), findsNothing);
+      await preview('Crossed Steel');
+      await tester.ensureVisible(find.text('Claim'));
+      await tester.pump();
+      await tester.tap(find.text('Claim'));
+      await step(tester);
+      expect(api.claims, {'com-striker'});
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  test('every rank the server can give has a card and an emblem of its own', () {
+    final server = File('../server/com-missions.mjs').readAsStringSync();
+    final rows = RegExp(r"\{ title: '(\w+)', elo: \d+(?:, card: '([a-z-]+)')? \}").allMatches(server).toList();
+    expect([for (final m in rows) m[1]], ComEmblem.titles);
+    final ids = {for (final s in upcomingComCardStyles) s.id};
+    expect([for (final m in rows) ?m[2]], [for (final s in comRankCardStyles) s.id]);
+    for (final m in RegExp(r"\['(com-[a-z]+)', \d+\]").allMatches(server)) {
+      expect(ids, contains(m[1]));
+    }
+    expect(ids.length, 15);
   });
 
   testWidgets('Missions leaves queue heartbeats and new matches active', (tester) async {
@@ -1106,6 +1175,54 @@ void main() {
     expect(tester.widgetList<StyledCard>(find.byType(StyledCard)).elementAt(1).style.id, 'com-ascent');
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  testWidgets('party seats wear the COM card, the profile card stays as it is', (tester) async {
+    tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    final api = _Api()
+      ..fullParty = true
+      ..comCard = const ComCard('com-neon', false)
+      ..peerComCard = const ComCard(null, false);
+    await _open(tester, api, const Size(940, 780));
+    final styles = tester.widgetList<StyledCard>(find.byType(StyledCard)).map((w) => w.style.id);
+    expect(styles, ['midnight', cardStyleOf(null).id, 'com-neon', 'forest', 'sunset']);
+    final cards = AppScope.of(tester.element(find.byType(StyledCard).first)).profileCards;
+    expect(cards.myLook!.cardStyle, 'sakura');
+    expect(cards.myComLook!.cardStyle, 'com-neon');
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final size in [const Size(320, 740), const Size(1540, 900)]) {
+    testWidgets('your COM profile sets and resets a separate card at ${size.width}', (tester) async {
+      tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
+      addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+      final api = _Api()
+        ..comCard = const ComCard('com-neon', true)
+        ..bannerVersion = 'v1';
+      await _open(tester, api, size, phoneRoute: size.width < 700);
+      await tester.tap(find.byTooltip('Profile'));
+      await tester.pumpAndSettle();
+      final id = find.byType(StyledCard);
+      expect(tester.widgetList<StyledCard>(id).last.style.id, 'com-neon');
+      final show = find.text('Show my banner');
+      await tester.ensureVisible(show);
+      await tester.pumpAndSettle();
+      await tester.tap(show);
+      await tester.pumpAndSettle();
+      expect(api.calls.last, {'comStyle': 'com-neon', 'cover': false, 'same': false});
+      final reset = find.text('Use my profile card');
+      await tester.ensureVisible(reset);
+      await tester.pumpAndSettle();
+      await tester.tap(reset);
+      await tester.pumpAndSettle();
+      expect(api.calls.last!['same'], true);
+      expect(reset, findsNothing);
+      expect(find.text('Show my banner'), findsNothing);
+      expect(tester.widgetList<StyledCard>(id).last.style.id, 'sakura');
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
 
   testWidgets('room details and result reference the current match', (tester) async {
     final api = _Api()..match = _match;

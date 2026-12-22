@@ -160,7 +160,20 @@ class _LeaderboardState extends State<_Leaderboard> {
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(fontWeight: FontWeight.w700),
                             ),
-                            Text(p.rank.title, style: _ComViewState._hint),
+                            Row(
+                              children: [
+                                ComEmblem.of(p.rank, size: 18),
+                                const SizedBox(width: 5),
+                                Flexible(
+                                  child: Text(
+                                    p.rank.title,
+                                    style: _ComViewState._hint,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ],
+                            ),
                           ],
                         ),
                       ),
