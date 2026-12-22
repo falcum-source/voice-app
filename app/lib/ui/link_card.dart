@@ -11,9 +11,10 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../api.dart';
 import '../main.dart';
+import '../markdown.dart';
 import '../pictures.dart' show Pictures, pictureSizeOf;
 import 'app_links.dart';
-import 'gif_picker.dart' show GifFavouriteStar, isLoneGifLink;
+import 'gif_picker.dart' show GifFavouriteStar, forgetFavouriteGifs, isLoneGifLink;
 import 'picture_full.dart';
 import 'theme.dart';
 import 'chat_preview.dart';
@@ -41,6 +42,7 @@ class LinkCards {
 
   /// URLs, previews and image dimensions belong to the previous account.
   void clear() {
+    forgetFavouriteGifs(); // the stars on the GIFs here
     _cards.clear();
     _sizes.clear();
     forgetPictures();
@@ -135,16 +137,40 @@ class LinkCards {
 
   static final _links = RegExp(r'(<)?(https?://[^\s<>"]+[^\s<>".,;:!?)\]])', caseSensitive: false);
 
-  /// The addresses in [text] that get a card: at most three, each once, and not ones inside angle brackets.
+  /// The addresses in [text] that get a card: at most three, each once, and not ones inside angle brackets or `code`,
+  /// or hidden in a spoiler.
   static List<String> linksIn(String text) {
+    if (!_links.hasMatch(text)) return const [];
     final found = <String>[];
-    for (final m in _links.allMatches(text)) {
-      if (m[1] != null) continue;
-      final url = m[2]!;
-      if (!found.contains(url)) found.add(url);
-      if (found.length == 3) break;
+    for (final words in hasMarkdown(text) ? _shown(text) : [text]) {
+      for (final m in _links.allMatches(words)) {
+        if (m[1] != null) continue;
+        final url = m[2]!;
+        if (!found.contains(url)) found.add(url);
+        if (found.length == 3) return found;
+      }
     }
     return found;
+  }
+
+  // As the message shows them: the marks around an address (**, _, ||) aren't part of it.
+  static Iterable<String> _shown(String text) sync* {
+    for (final block in parseBlocks(text)) {
+      final lines = switch (block) {
+        MdWords(:final lines) || MdQuote(:final lines) => lines.map((l) => l.text),
+        MdFold(:final title, :final lines) => [title, ...lines.map((l) => l.text)],
+        MdCode() => const <String>[],
+      };
+      if (block is MdCode) yield block.code;
+      for (final line in lines) {
+        var before = '';
+        for (final run in parseInline(line)) {
+          // An address is a run of its own, so the < before it is at the end of the last one.
+          if (!run.code && run.spoiler == null) yield before.endsWith('<') ? '<${run.text}' : run.text;
+          before = run.code ? '' : run.text;
+        }
+      }
+    }
   }
 }
 

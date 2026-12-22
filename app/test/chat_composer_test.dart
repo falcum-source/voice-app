@@ -988,6 +988,38 @@ void main() {
     expect(view.api.sent.single, ('dm chat', 'Original'));
   });
 
+  check('a friend to forward to is found by the name shown', (tester, view) async {
+    view.state.friends = Friends([User('bea', 'purple_fox#1234', displayName: 'Bea')], [], []);
+    await view.action('Forward');
+    final search = find.descendant(of: find.byType(AlertDialog), matching: find.byType(TextField));
+    for (final typed in ['bea', 'purple']) {
+      await tester.enterText(search, typed);
+      await tester.pump();
+      expect(find.widgetWithText(ListTile, 'Bea'), findsOneWidget, reason: typed);
+    }
+  });
+
+  check('channels that take no messages aren’t offered to forward to', (tester, view) async {
+    view.api.server = Group.fromJson({
+      'id': 's',
+      'name': 'Squad',
+      'inviteCode': 'abc',
+      'rooms': <Object>[],
+      'members': <Object>[],
+      'channels': [
+        for (final kind in ['text', 'announcement', 'tickets', 'guess', 'com', 'com-ticket', 'com-report'])
+          {'id': 'c-$kind', 'name': 'a-$kind', 'kind': kind, 'canSend': true},
+      ],
+    });
+    view.state.groups = [GroupSummary('s', 'Squad', true)];
+    await view.action('Forward');
+    final offered = [
+      for (final e in find.descendant(of: find.byType(ListTile), matching: find.textContaining('a-')).evaluate())
+        (e.widget as Text).data,
+    ];
+    expect(offered, ['a-text', 'a-announcement', 'a-com-report']);
+  });
+
   check('answering a join line stops an edit first', (tester, view) async {
     await tester.enterText(view.field, 'Draft');
     view.state.chat!.messages = [
