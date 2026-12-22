@@ -1,10 +1,10 @@
 part of 'com_view.dart';
 
 /// A finished game's result and scoreboard, as [member] (or you) had it.
-void _showGame(BuildContext context, AppState state, ComResult result, {User? member}) => showDialog<void>(
+void _showGame(BuildContext context, AppState state, ComResult result, {User? member}) => showAppDialog<void>(
   context: context,
   builder: (dialog) => Dialog(
-    backgroundColor: panelColor,
+    backgroundColor: pageDialogColor,
     insetPadding: const EdgeInsets.all(8),
     child: _ComRecap(state, result, () => Navigator.pop(dialog), historical: true, member: member),
   ),

@@ -192,7 +192,7 @@ class _ComStaffState extends State<_ComStaff> {
     final saved = await showAppDialog<bool>(
       context: context,
       builder: (_) => Dialog(
-        backgroundColor: panelColor,
+        backgroundColor: pageDialogColor,
         insetPadding: const EdgeInsets.all(12),
         child: _ComResultEditor(widget.state, widget.groupId, matchId),
       ),
