@@ -79,6 +79,11 @@ internal object AndroidPush {
         val owner = activity ?: return null
         val binding = prefs(owner).getString("binding", null) ?: return null
         if (intent.getStringExtra("binding") != binding) return null
+        // Android opens the app again later (from the recent apps, after closing it to free memory) with the notification
+        // it was first opened from: that one has been opened already.
+        val sent = intent.getLongExtra("sent", 0)
+        if (sent != 0L && sent == prefs(owner).getLong("opened", 0)) return null
+        prefs(owner).edit().putLong("opened", sent).apply()
         val target = intent.getStringExtra("target")
         intent.removeExtra("target")
         return target
@@ -125,7 +130,8 @@ internal object AndroidPush {
             nm.createNotificationChannel(config)
         }
         val intent = Intent(context, MainActivity::class.java).setAction(action)
-            .putExtra("target", route).putExtra("binding", binding).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            .putExtra("target", route).putExtra("binding", binding)
+            .putExtra("sent", System.currentTimeMillis()).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         intent.addCategory(tag(target))
         val tap = PendingIntent.getActivity(context, id, intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
