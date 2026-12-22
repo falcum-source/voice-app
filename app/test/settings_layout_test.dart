@@ -128,6 +128,19 @@ class _SlowApi extends _Api {
   }
 }
 
+/// The linked channels fail to load the first time.
+class _ChannelsApi extends _Api {
+  var channels = const MyChannels(youtube: '@mine');
+  bool offline = true;
+
+  @override
+  Future<MyChannels> myChannels() async => offline ? throw ApiException(0, 'offline') : channels;
+
+  @override
+  Future<MyChannels> setMyChannels({String? twitch, String? youtube, bool? show}) async =>
+      channels = MyChannels(twitch: twitch, youtube: youtube, show: show ?? channels.show);
+}
+
 Future<AppState> _state(WidgetTester tester, [_Api? api]) async {
   for (final name in ['FlutterWebRTC.Method', 'FlutterWebRTC.Event', 'destinova/audioRoutes', 'destinova/desktop']) {
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
@@ -295,6 +308,39 @@ void main() {
     api.saves.removeAt(0).complete();
     await settle();
     expect(api.badges.shown, isEmpty);
+    state.settingsSync.stop();
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 8));
+  });
+
+  testWidgets('linking a channel that couldn’t be loaded first keeps the other one', (tester) async {
+    final api = _ChannelsApi();
+    final state = await _state(tester, api);
+    addTearDown(tester.view.reset);
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(900, 3000);
+    await tester.pumpWidget(
+      AppScope(
+        state: state,
+        child: MaterialApp(theme: buildTheme(), home: const SafetySettings()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Still offline: nothing to change yet.
+    await tester.tap(find.text('Twitch channel'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.text('offline'), findsOneWidget);
+
+    api.offline = false;
+    await tester.tap(find.text('Twitch channel'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.descendant(of: find.byType(AlertDialog), matching: find.byType(TextField)), 'me');
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect((api.channels.twitch, api.channels.youtube), ('me', '@mine'));
+    expect(find.text('@mine'), findsOneWidget);
     state.settingsSync.stop();
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(seconds: 8));

@@ -3896,6 +3896,20 @@ class _LiveChannelsState extends State<_LiveChannels> {
   }
 
   Future<void> _edit(String site) async {
+    // Both are saved together: not knowing the other one (they couldn't be loaded) would unlink it.
+    if (channels == null) {
+      setState(() => saving = site);
+      try {
+        final loaded = await widget.api.myChannels();
+        if (mounted) setState(() => channels = loaded);
+      } catch (e) {
+        if (mounted) showError(context, e);
+        return;
+      } finally {
+        if (mounted) setState(() => saving = null);
+      }
+      if (!mounted) return;
+    }
     final now = channels;
     final current = site == 'twitch' ? now?.twitch : now?.youtube;
     final typed = await _askChannel(context, site, current ?? '');
