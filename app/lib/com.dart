@@ -391,6 +391,7 @@ class ComState {
       appearanceVersions = Map<String, String>.from(json['appearanceVersions'] as Map? ?? const {}),
       partyChatId = json['partyChatId'] as String?,
       partyVoiceId = json['partyVoiceId'] as String?,
+      partyUnread = json['partyUnread'] as int? ?? 0,
       party = _people(json['party']),
       cooldown = json['cooldown'] as int? ?? 0,
       invites = [for (final row in json['invites'] as List? ?? const []) ComInvite.fromJson(row)],
@@ -426,6 +427,9 @@ class ComState {
 
   /// Your party's own chat and voice room. No voice room from servers without one.
   final String? partyChatId, partyVoiceId;
+
+  /// How many messages in the party's chat are new to you.
+  final int partyUnread;
   final List<PartyMember> party, pending;
   final List<ComInvite> invites;
   final ComOffer? offer;
