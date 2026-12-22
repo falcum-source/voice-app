@@ -682,6 +682,7 @@ Future<void> _open(
       rooms: [],
       channels: [
         if (phoneRoute != null) TextChannel('play-id', 'play', kind: 'com'),
+        if (phoneRoute != null && kind != 'com') TextChannel('page-id', 'page', kind: kind),
         for (final key in ['global', 'eu', 'na', 'sa', 'tr', 'asia'])
           TextChannel(
             key,
@@ -694,7 +695,7 @@ Future<void> _open(
       members: [User('me', 'Scout#4567'), User('other', 'Echo#1234')],
     );
   addTearDown(state.dispose);
-  if (phoneRoute != null) state.openChannel(state.group!.channels.first);
+  if (phoneRoute != null) state.openChannel(state.group!.channels.firstWhere((c) => c.kind == kind));
   await tester.pumpWidget(
     AppScope(
       state: state,
@@ -707,7 +708,10 @@ Future<void> _open(
             ? Scaffold(body: ComView(state, 'com', kind: kind))
             : phoneRoute
             ? ChatScreen(state, state.chat!)
-            : Scaffold(body: ChatView(state, state.chat!)),
+            : ListenableBuilder(
+                listenable: state,
+                builder: (_, _) => Scaffold(body: ChatView(state, state.chat!, key: ObjectKey(state.chat))),
+              ),
       ),
     ),
   );
@@ -2255,6 +2259,38 @@ void main() {
       expect(find.textContaining('Match cancelled'), findsNothing);
       await tester.pumpWidget(const SizedBox.shrink());
     });
+  }
+
+  for (final (kind, entry) in [('com-ranks', '1005 Elo'), ('com-history', '13 – 8')]) {
+    testWidgets('$kind keeps showing its own list during a game, which is only on Play', (tester) async {
+      final api = _Api()..match = {..._match};
+      await _open(tester, api, const Size(1540, 1020), kind: kind);
+      expect(find.textContaining(entry), findsOneWidget);
+      expect(find.text('Critical Ops room'), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _open(tester, api, const Size(1540, 1020));
+      expect(find.text('Critical Ops room'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    for (final phone in [false, true]) {
+      testWidgets('a game that starts on $kind opens Play on a ${phone ? 'phone' : 'PC'}', (tester) async {
+        final api = _Api()..offer = {..._offer};
+        await _open(tester, api, phone ? const Size(402, 874) : const Size(1540, 1020), kind: kind, phoneRoute: phone);
+        final state = tester.widget<ChatView>(find.byType(ChatView)).state;
+        expect(state.chat!.channelId, 'page-id');
+        await tester.tap(find.text('Accept match'));
+        await tester.pumpAndSettle();
+        api
+          ..offer = null
+          ..match = {..._match};
+        await tester.pump(const Duration(seconds: 1));
+        await tester.pumpAndSettle();
+        expect(state.chat!.channelId, 'play-id');
+        expect(find.text('Critical Ops room'), findsOneWidget);
+        await tester.pumpWidget(const SizedBox.shrink());
+      });
+    }
   }
 
   testWidgets('a failed ready check dismisses the prompt and restores Play', (tester) async {

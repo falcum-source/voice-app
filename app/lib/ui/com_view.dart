@@ -78,6 +78,15 @@ bool openComProfile(BuildContext context, User user, {int? mode}) {
   return true;
 }
 
+/// On a phone a COM channel is a page of its own: back to the list first, so [channel] opens over that.
+void _openFromCom(BuildContext context, AppState state, TextChannel channel) {
+  final navigator = Navigator.of(context);
+  final root = navigator.overlay?.context;
+  if (root == null) return;
+  if (MediaQuery.sizeOf(root).width < 820) navigator.popUntil((route) => route.isFirst);
+  openChannel(root, state, channel);
+}
+
 class ComView extends StatefulWidget {
   const ComView(this.state, this.groupId, {this.kind = 'com', this.showBack = false, super.key});
   final AppState state;
@@ -202,6 +211,18 @@ class _ComViewState extends State<ComView> {
     });
     _playResult();
     _syncVisibility();
+    if (old != null && old.match == null && next.match != null) _showPlay();
+  }
+
+  /// A game that starts while Rank Leaderboards or History is open: to Play, with the room and its join deadline.
+  void _showPlay() {
+    if (widget.kind != 'com-ranks' && widget.kind != 'com-history') return;
+    final group = state.group;
+    final play = group?.id == widget.groupId ? group!.channels.where((c) => c.kind == 'com').firstOrNull : null;
+    if (play == null) return;
+    // On a phone this is a page of its own: don't close another one you have open over it.
+    if (MediaQuery.sizeOf(context).width < 820 && ModalRoute.of(context)?.isCurrent != true) return;
+    _openFromCom(context, state, play);
   }
 
   void _playResult() {
@@ -430,6 +451,8 @@ class _ComViewState extends State<ComView> {
     final past = widget.kind == 'com-history';
     final ranks = widget.kind == 'com-ranks';
     final tickets = widget.kind == 'com-ticket';
+    // Your game, its results and your party are only on Play.
+    final play = !past && !ranks && !tickets;
     final recap = current?.result;
     // The staff log stays open during your own games and results.
     if (widget.kind == 'com-log') {
@@ -459,7 +482,7 @@ class _ComViewState extends State<ComView> {
         ],
       );
     }
-    if (!past && !ranks && !tickets && match == null && current?.queued == null && recap != null && recap.showRecap) {
+    if (play && match == null && current?.queued == null && recap != null && recap.showRecap) {
       return _ComRecap(
         state,
         recap,
@@ -478,7 +501,7 @@ class _ComViewState extends State<ComView> {
         final split =
             controls != null && space.maxWidth < (widget.showBack ? 488 : 414) + (current?.canManage == true ? 50 : 0);
         final inset = wide ? (space.maxWidth * .046).clamp(24.0, 98.0) : 16.0;
-        final maxWidth = past || ranks || tickets || match != null ? 1120.0 : (space.maxHeight * 1.4).clamp(900.0, 1660.0);
+        final maxWidth = !play || match != null ? 1120.0 : (space.maxHeight * 1.4).clamp(900.0, 1660.0);
         final vertical = tall
             ? 38.0
             : split
@@ -563,11 +586,10 @@ class _ComViewState extends State<ComView> {
                             ],
                           ),
                         if (current == null && error == null) const Center(child: CircularProgressIndicator()),
-                        // Reporting someone doesn't have to wait until the match is over.
-                        if (match != null && !tickets)
+                        if (play && match != null)
                           ..._game(match, matchChat)
                         else if (current != null && selected != null) ...[
-                          if (past || ranks || tickets) ...[
+                          if (!play) ...[
                             if (current.queued != null) _searching(current, selected, wide, tall),
                           ] else ...[
                             if (summary != null)
@@ -603,7 +625,7 @@ class _ComViewState extends State<ComView> {
                     SliverToBoxAdapter(
                       child: _ComTickets(state, widget.groupId, staff: current.canReview, page: true),
                     ),
-                  if (!tickets && match == null && current != null && selected != null) ...[
+                  if (current != null && selected != null) ...[
                     if (past) _history(),
                     if (ranks) _Leaderboard(state.api, widget.groupId, state.user?.id, current.queues, _errorText),
                   ],
