@@ -2,9 +2,14 @@ part of 'com_view.dart';
 
 /// Your friends: who is in a COM match, queue or party, who else is online, then everyone offline.
 class _ComFriends extends StatefulWidget {
-  const _ComFriends(this.state, this.groupId);
+  const _ComFriends(this.state, this.groupId, this.data, {required this.invite, required this.message});
   final AppState state;
   final String groupId;
+  final ComState? data;
+
+  /// Null while another COM action is on its way.
+  final void Function(User user)? invite;
+  final void Function(DmChat dm) message;
   @override
   State<_ComFriends> createState() => _ComFriendsState();
 }
@@ -51,6 +56,48 @@ class _ComFriendsState extends State<_ComFriends> {
     }
   }
 
+  // The friend whose DM is being opened.
+  String? _opening;
+
+  Future<void> _message(User user) async {
+    if (_opening != null) return;
+    setState(() => _opening = user.id);
+    try {
+      final dm = await widget.state.dmWithUser(user.id);
+      if (mounted) widget.message(dm);
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => _opening = null);
+    }
+  }
+
+  /// Whether you can add anyone to your party now: you lead it, there's room and you aren't in a queue or match.
+  bool get _canInvite {
+    final data = widget.data;
+    if (data == null || data.queued != null || data.match != null || data.offer != null) return false;
+    if (data.party.isNotEmpty && data.party.first.id != widget.state.user?.id) return false;
+    return math.max(1, data.party.length) + data.pending.length < 5;
+  }
+
+  Widget? _inviteButton(ComFriend f) {
+    final strings = context.l10n;
+    if (widget.data?.pending.any((p) => p.id == f.user.id) == true) {
+      return IconButton(
+        tooltip: strings.comPending,
+        icon: const Icon(Icons.schedule_rounded, size: 20),
+        onPressed: null,
+      );
+    }
+    // Someone already in a party, queue or match can't be invited.
+    if (!f.member || !f.online || f.activity != null || !_canInvite) return null;
+    return IconButton(
+      tooltip: strings.comInviteParty,
+      icon: Icon(Icons.person_add_alt, size: 20, color: accent),
+      onPressed: widget.invite == null ? null : () => widget.invite!(f.user),
+    );
+  }
+
   Widget _row(ComFriend f) {
     final strings = context.l10n;
     final mode = '${f.size}v${f.size}';
@@ -62,7 +109,7 @@ class _ComFriendsState extends State<_ComFriends> {
     };
     return ListTile(
       key: ValueKey(f.user.id),
-      contentPadding: const EdgeInsets.symmetric(horizontal: 17),
+      contentPadding: const EdgeInsets.only(left: 17, right: 8),
       leading: Opacity(
         opacity: f.online ? 1 : .5,
         child: Avatar(f.user.username, size: 36, status: f.status),
@@ -89,6 +136,17 @@ class _ComFriendsState extends State<_ComFriends> {
                 ),
               ],
             ),
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ?_inviteButton(f),
+          IconButton(
+            tooltip: strings.message,
+            icon: const Icon(Icons.chat_bubble_outline_rounded, size: 20),
+            onPressed: _opening == null ? () => _message(f.user) : null,
+          ),
+        ],
+      ),
       // Someone who isn't in the COM server has no COM profile.
       onTap: () {
         if (!f.member || !openComProfile(context, f.user)) showProfile(context, widget.state, f.user);
