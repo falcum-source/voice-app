@@ -527,7 +527,13 @@ class _ComStaffState extends State<_ComStaff> {
             style: const TextStyle(fontWeight: FontWeight.w600),
           ),
         if (g['lobby'] != null) ...[
-          SelectableText(s.comStaffGameRoom('${g['lobby']}'), style: const TextStyle(fontWeight: FontWeight.w600)),
+          _RoomDetail(
+            widget.state,
+            '${g['lobby']}',
+            s.comStaffGameRoom,
+            canCopy: false,
+            style: const TextStyle(fontWeight: FontWeight.w600),
+          ),
           Text(s.comStaffGameRoomHint, style: _ComViewState._hint),
         ],
         if (!offered && ((votes['a'] as int) > 0 || (votes['b'] as int) > 0)) ...[
