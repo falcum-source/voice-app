@@ -3672,10 +3672,14 @@ class Api {
       _send('POST', '/api/groups/$groupId/com/admin', action);
 
   /// Reports an opponent. Gives the report's own channel (null from a server from before those).
-  Future<String?> comReport(String groupId, String target, String game, String proof) async {
-    final body = {'target': target, 'game': game, 'proof': proof};
+  Future<String?> comReport(String groupId, String target, String game, String proof, String reason) async {
+    final body = {'target': target, 'game': game, 'proof': proof, 'reason': reason};
     return (await _send('POST', '/api/groups/$groupId/com/reports', body))['chatId'] as String?;
   }
+
+  /// Who a report's channel is about, and their game.
+  Future<ComReport> comReportAbout(String groupId, String channelId) async =>
+      ComReport.fromJson(await _send('GET', '/api/groups/$groupId/com/reports/$channelId'));
 
   Future<List<ComOpponent>> comOpponents(String groupId) async => [
     for (final o in (await _send('GET', '/api/groups/$groupId/com/opponents'))['opponents'] as List)

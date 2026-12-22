@@ -3278,6 +3278,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
             ),
           if (!chat.isServer && widget.showCall) DmCallPanel(widget.state, chat.channelId, keyboard: _keyboardNow),
           if (!chat.isServer) _SecurityBar(widget.state, chat),
+          if (_isComReport && !chat.unavailable)
+            ComReportBar(widget.state, chat.channelId, keyboard: _keyboardNow, key: ValueKey('report:${chat.channelId}')),
           if (chat.error != null && chat.loaded)
             Container(
               width: double.infinity,
@@ -3445,6 +3447,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   TextChannel? get _comChannel => chat.isServer
       ? widget.state.group?.channels.where((c) => c.id == chat.channelId && c.isCom).firstOrNull
       : null;
+
+  bool get _isComReport =>
+      chat.isServer && widget.state.group?.channels.any((c) => c.id == chat.channelId && c.isComReport) == true;
 
   /// These channels have their own view and don't accept message shortcuts.
   bool get _isTickets =>

@@ -1,6 +1,14 @@
 part of 'com_view.dart';
 
+/// What staff time people out for, and what players report them for. Except for the last, the server has preset times.
+const _offences = ['teamkill', 'griefing', 'afk', 'toxicity', 'cheating', 'abuse', 'other'];
+
+/// For everything else staff do.
+const _reasons = [..._offences, 'correction'];
+
 String _reason(AppLocalizations s, String reason) => switch (reason) {
+  'teamkill' => s.comTeamkill,
+  'afk' => s.comAfk,
   'toxicity' => s.comToxicity,
   'griefing' => s.comGriefing,
   'cheating' => s.comCheating,
@@ -10,6 +18,13 @@ String _reason(AppLocalizations s, String reason) => switch (reason) {
   'left' => s.comLeftReason, // this one too
   _ => s.comOtherReason,
 };
+
+/// How long [minutes] are: "30 min", "2 h", "1 d 12 h".
+String _span(AppLocalizations s, int minutes) => [
+  if (minutes >= 1440) s.comForDays('${minutes ~/ 1440}'),
+  if (minutes ~/ 60 % 24 > 0) s.comForHours('${minutes ~/ 60 % 24}'),
+  if (minutes % 60 > 0) s.comForMinutes('${minutes % 60}'),
+].join(' ');
 
 /// [role]: the COM role a 'revoke' takes away.
 String _adminLabel(AppLocalizations s, String key, {Object? role}) => switch (key) {
@@ -30,11 +45,15 @@ class _ComAdmin extends StatefulWidget {
     this.groupId,
     this.close, {
     this.reported,
+    this.offence,
     required this.staff,
     required this.paused,
     required this.setMatchmaking,
   });
   final User? reported;
+
+  /// What [reported] was reported for.
+  final String? offence;
 
   /// COM staff, not an admin: only queue timeouts.
   final bool staff;
@@ -63,7 +82,8 @@ class _ComAdminState extends State<_ComAdmin> {
   String search = '', action = 'timeout', reason = 'toxicity';
   int mode = 5;
   final minutes = TextEditingController(text: '15'), elo = TextEditingController();
-  bool busy = false, reverse = false;
+  // A time of their own instead of the preset one.
+  bool busy = false, reverse = false, custom = false;
   String? matchId;
   Map<String, dynamic>? data, preview;
   final games = <Map<String, dynamic>>[];
@@ -75,9 +95,14 @@ class _ComAdminState extends State<_ComAdmin> {
   String _roleInfo(AppLocalizations s) =>
       action == 'staff' || action == 'revoke' && data?['role'] == 'staff' ? s.comStaffInfo : s.comAdminInfo;
   int? get duration => int.tryParse(minutes.text);
+
+  /// How often [target] was timed out for what, and the preset times for it.
+  Map<String, dynamic>? _record(String reason) =>
+      (data?['offences'] as List? ?? const []).cast<Map<String, dynamic>>().where((o) => o['reason'] == reason).firstOrNull;
+  bool get preset => !custom && _record(reason) != null;
   int? get rating => int.tryParse(elo.text);
   bool get valid => switch (action) {
-    'timeout' => duration != null && duration! >= 1 && duration! <= 43200,
+    'timeout' => preset || duration != null && duration! >= 1 && duration! <= 43200,
     'elo' => rating != null && rating! >= 0 && rating! <= 10000,
     'revert' => matchId != null,
     _ => true,
@@ -118,7 +143,7 @@ class _ComAdminState extends State<_ComAdmin> {
 
   void _choose(String key) {
     action = key;
-    reverse = false;
+    reverse = custom = false;
     matchId = null;
     reason = key == 'timeout' || key == 'ban' ? 'toxicity' : 'correction';
   }
@@ -132,6 +157,7 @@ class _ComAdminState extends State<_ComAdmin> {
       minutes.text = '15';
       elo.clear();
       _choose(user.id == widget.state.user?.id ? 'elo' : 'timeout');
+      if (action == 'timeout' && user.id == widget.reported?.id) reason = widget.offence ?? reason;
     }
     _send({'action': 'inspect', 'target': user.id, 'offset': games.length}, (result) {
       target = user;
@@ -148,7 +174,7 @@ class _ComAdminState extends State<_ComAdmin> {
         'action': action,
         'target': user.id,
         if (!roleChange) 'reason': reason,
-        if (action == 'timeout') 'minutes': duration,
+        if (action == 'timeout' && !preset) 'minutes': duration,
         if (action == 'elo') ...{'size': mode, 'rating': rating},
         if (action == 'ban') 'reverse': reverse,
         if (action == 'revert') 'matchId': matchId,
@@ -390,7 +416,6 @@ class _ComAdminState extends State<_ComAdmin> {
           ],
         ),
         const SizedBox(height: 22),
-        if (action == 'timeout') _number(minutes, s.comMinutes),
         if (action == 'elo') ...[
           Wrap(
             spacing: 8,
@@ -413,6 +438,8 @@ class _ComAdminState extends State<_ComAdmin> {
           Text(_roleInfo(s), style: _ComViewState._hint)
         else ...[
           if (action == 'ban') Text(s.comBanHint, style: _ComViewState._hint),
+          // Only staff's own timeouts are offences.
+          if (action == 'lift' && _reasons.contains(info['reason'])) Text(s.comLiftHint, style: _ComViewState._hint),
           const SizedBox(height: 14),
           Text(s.comReason, style: const TextStyle(fontWeight: FontWeight.bold)),
           const SizedBox(height: 8),
@@ -420,9 +447,14 @@ class _ComAdminState extends State<_ComAdmin> {
             spacing: 8,
             runSpacing: 6,
             children: [
-              for (final r in ['cheating', 'toxicity', 'griefing', 'abuse', 'correction', 'other'])
+              for (final r in action == 'timeout' ? _offences : _reasons)
                 ChoiceChip(
-                  label: Text(_reason(s, r)),
+                  label: Text(
+                    [
+                      _reason(s, r),
+                      if (action == 'timeout' && (_record(r)?['count'] ?? 0) > 0) '×${_record(r)!['count']}',
+                    ].join(' '),
+                  ),
                   selected: reason == r,
                   onSelected: (_) => setState(() {
                     if (reason == r) return;
@@ -433,6 +465,7 @@ class _ComAdminState extends State<_ComAdmin> {
             ],
           ),
         ],
+        if (action == 'timeout') ..._time(s),
         if (action == 'ban')
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
@@ -468,8 +501,35 @@ class _ComAdminState extends State<_ComAdmin> {
     );
   }
 
+  /// The preset time for [reason], longer each time they did it, or one of your own.
+  List<Widget> _time(AppLocalizations s) {
+    final record = _record(reason);
+    final steps = (record?['steps'] as List? ?? const []).cast<int>();
+    final count = record?['count'] as int? ?? 0;
+    return [
+      const SizedBox(height: 20),
+      if (record != null) ...[
+        if (preset)
+          Text(
+            '${_span(s, steps[math.min(count, steps.length - 1)])} · ${s.comOffence(count + 1)}',
+            style: TextStyle(color: accent, fontSize: 17, fontWeight: FontWeight.w800),
+          ),
+        const SizedBox(height: 4),
+        Text(s.comPresetHint(steps.map((m) => _span(s, m)).join(' → ')), style: _ComViewState._hint),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: Text(s.comCustomTime),
+          value: custom,
+          onChanged: (value) => setState(() => custom = value),
+        ),
+      ],
+      if (!preset) _number(minutes, s.comMinutes),
+    ];
+  }
+
   Widget _review(AppLocalizations s, Map<String, dynamic> review) {
     final changes = review['changes'] as List;
+    final given = review['minutes'] as int?, until = data?['until'] as int?;
     return ListView.builder(
       key: const ValueKey('review'),
       primary: false,
@@ -482,13 +542,16 @@ class _ComAdminState extends State<_ComAdmin> {
               Text(
                 [
                   _adminLabel(s, action, role: data?['role']),
-                  if (action == 'timeout') s.comForMinutes('$duration'),
+                  if (given != null) _span(s, given),
                   if (!roleChange) _reason(s, reason),
+                  if (review['offence'] != null) s.comOffence(review['offence'] as int),
                 ].join(' · '),
                 style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 17),
               ),
               const SizedBox(height: 10),
               if (roleChange) Text(_roleInfo(s), style: _ComViewState._hint),
+              if (given != null && until != null && until > DateTime.now().millisecondsSinceEpoch + given * 60000)
+                Text(s.comTimeoutStays, style: _ComViewState._hint),
               if (action == 'ban') Text(s.comBanHint, style: _ComViewState._hint),
               if (action == 'ban' || action == 'revert') ...[
                 const SizedBox(height: 14),

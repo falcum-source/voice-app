@@ -120,9 +120,27 @@ class _Api extends Api {
     else if (close != 7)
       {
         'id': 7, 'target': 'other', 'username': 'Echo', 'reporter': 'Scout', 'proof': 'Clip at 00:45',
+        'reason': 'teamkill',
         'game': {'size': 5, 'at': 1750000000000, 'id': 'game'},
       },
   ];
+
+  /// What the open report's game was like: over, still played, or not known by this server (null).
+  Map<String, dynamic>? about = {
+    'target': {..._guest, 'gameName': 'EchoGame'},
+    'reporter': _me,
+    'game': {'size': 5, 'at': 1750000000000, 'id': 'game', 'map': 'Castello'},
+    'live': false,
+    'result': _finalBoard(5, won: false),
+  };
+  int aboutReads = 0;
+
+  @override
+  Future<ComReport> comReportAbout(String groupId, String channelId) async {
+    aboutReads++;
+    if (about == null) throw ApiException(404, 'Not found');
+    return ComReport.fromJson(about!);
+  }
 
   final staffCalls = <Map<String, dynamic>>[];
   final logReads = <(String, String, int?)>[];
@@ -246,8 +264,8 @@ class _Api extends Api {
   }
 
   @override
-  Future<String?> comReport(String groupId, String target, String game, String proof) async {
-    calls.add({'target': target, 'game': game, 'proof': proof});
+  Future<String?> comReport(String groupId, String target, String game, String proof, String reason) async {
+    calls.add({'target': target, 'game': game, 'proof': proof, 'reason': reason});
     return 'report7';
   }
 
@@ -393,6 +411,7 @@ class _Api extends Api {
 
   final adminCalls = <Map<String, dynamic>>[];
   String? targetRole;
+  int? targetUntil;
   bool staff = false;
   @override
   Future<Map<String, dynamic>> comAdmin(String groupId, Map<String, dynamic> action) async {
@@ -401,6 +420,12 @@ class _Api extends Api {
       return {
         'admin': targetRole == 'admin',
         'role': targetRole,
+        'until': ?targetUntil,
+        if (targetUntil != null) 'reason': 'toxicity',
+        'offences': [
+          {'reason': 'teamkill', 'steps': [30, 120, 720, 1440, 4320, 10080], 'count': 1},
+          {'reason': 'toxicity', 'steps': [30, 120, 720, 1440, 4320, 10080], 'count': 0},
+        ],
         'queues': [
           for (final size in [5, 2, 1]) {'size': size, 'title': 'Unranked', 'rating': 1000, 'wins': 0, 'losses': 0},
         ],
@@ -419,6 +444,7 @@ class _Api extends Api {
     if (action['confirm'] == 'version') return {'applied': true};
     return {
       'version': 'version',
+      if (action['action'] == 'timeout') ...{'minutes': action['minutes'] ?? 120, 'offence': 2},
       'games': action['reverse'] == true ? 21 : 0,
       'changes': [
         {..._guest, 'size': 1, 'before': 1020, 'after': 1000},
@@ -481,6 +507,7 @@ class _Api extends Api {
   String? gameName;
   bool partyVoice = true;
   int cooldown = 0;
+  String? timeoutReason, timeoutPlayer;
   final readChannels = <String>[];
   final sent = <(String, String)>[];
   // What others wrote in the open chat, and how far the app said you've seen it.
@@ -658,6 +685,8 @@ class _Api extends Api {
       'result': result,
       'roomNotice': roomNotice,
       'cooldown': cooldown,
+      'timeoutReason': timeoutReason,
+      'timeoutPlayer': timeoutPlayer,
       'gameName': gameName,
       'queues': [
         for (final size in [5, 2, 1])
@@ -1382,13 +1411,20 @@ void main() {
       await tester.tap(echo);
       await tester.pumpAndSettle();
       expect(api.viewed, 'other');
-      await tester.tap(find.byTooltip('Report opponent'));
+      await tester.tap(find.byTooltip('Report player'));
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField).last, 'Clip at 00:45');
       await tester.pump();
-      await tester.tap(find.text('Send').last);
+      final send = find.widgetWithText(FilledButton, 'Send').last;
+      expect(tester.widget<FilledButton>(send).onPressed, isNull);
+      await tester.tap(find.text('What did they do?'));
       await tester.pumpAndSettle();
-      expect(api.calls.last, {'target': 'other', 'game': 'game', 'proof': 'Clip at 00:45'});
+      await tester.tap(find.text('Team killing').last);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(send);
+      await tester.tap(send);
+      await tester.pumpAndSettle();
+      expect(api.calls.last, {'target': 'other', 'game': 'game', 'proof': 'Clip at 00:45', 'reason': 'teamkill'});
       await tester.tap(find.byTooltip('Close'));
       await tester.pumpAndSettle();
       expect(find.text('Defeat'), findsOneWidget);
@@ -2020,8 +2056,10 @@ void main() {
     await tester.pumpAndSettle();
     await tester.pump(const Duration(seconds: 4));
     await tester.pumpAndSettle();
-    expect(find.text('Party queue timeout'), findsOneWidget);
-    expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Find a match')).onPressed, isNull);
+    expect(find.text('Find a match'), findsNothing);
+    final blocked = find.widgetWithText(FilledButton, 'You can’t search for a match');
+    expect(tester.widget<FilledButton>(blocked).onPressed, isNull);
+    expect(find.textContaining('Missed a game · '), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -3156,7 +3194,7 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('The ticket channel opens a report with the opponent form and lists your own', (tester) async {
+  testWidgets('The ticket channel opens a report with the report form and lists your own', (tester) async {
     for (final size in [const Size(1400, 980), const Size(360, 740)]) {
       final api = _Api();
       await _open(tester, api, size, kind: 'com-ticket', owner: false);
@@ -3172,12 +3210,93 @@ void main() {
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField).last, 'Clip at 00:45');
       await tester.pump();
-      await tester.tap(find.text('Send').last);
+      final send = find.widgetWithText(FilledButton, 'Send').last;
+      expect(tester.widget<FilledButton>(send).onPressed, isNull);
+      await tester.tap(find.text('What did they do?'));
       await tester.pumpAndSettle();
-      expect(api.calls.whereType<Map<String, dynamic>>().last, {'target': 'other', 'game': 'game', 'proof': 'Clip at 00:45'});
+      await tester.tap(find.text('Team killing').last);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(send);
+      await tester.tap(send);
+      await tester.pumpAndSettle();
+      expect(api.calls.whereType<Map<String, dynamic>>().last, {'target': 'other', 'game': 'game', 'proof': 'Clip at 00:45', 'reason': 'teamkill'});
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
     }
+  });
+
+  testWidgets('A report shows who it is about, opens their COM profile and shows how the game went', (tester) async {
+    for (final size in [const Size(1400, 980), const Size(360, 740)]) {
+      final phone = size.width < 700;
+      final api = _Api();
+      await _open(tester, api, size, kind: 'com-report', phoneRoute: phone);
+      Future<void> tap(Finder f) async {
+        await tester.tap(f);
+        await tester.pumpAndSettle();
+      }
+
+      expect(find.text('Reported player'), findsOneWidget);
+      expect(find.textContaining('Castello'), findsOneWidget);
+      expect(find.text('Defeat  ·  8 – 13'), findsOneWidget); // Their own score first.
+      expect(find.text('21 kills · 12 deaths · 7 assists · 2300 damage'), findsOneWidget);
+
+      await tap(find.text('Echo  ·  EchoGame'));
+      expect(api.viewed, 'other');
+      expect(find.text('Profile'), findsOneWidget);
+      expect(find.text('75.0%'), findsOneWidget);
+      await tap(find.byTooltip('Close'));
+      expect(find.text('75.0%'), findsNothing);
+
+      await tap(find.text('21 kills · 12 deaths · 7 assists · 2300 damage'));
+      expect(find.text('Scoreboard'), findsOneWidget);
+      expect(find.text('Orion'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      // A name on that scoreboard opens their profile over it.
+      api.viewed = null;
+      final orion = find.text('Orion');
+      await tester.ensureVisible(orion);
+      await tester.pumpAndSettle();
+      await tap(orion);
+      expect(api.viewed, 'p6');
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    }
+  });
+
+  testWidgets('Staff see who reported the player, and the stats come once the game is over', (tester) async {
+    final api = _Api();
+    final over = api.about!;
+    api.about = {...over, 'reporter': {'id': 'nova', 'username': 'Nova#7729'}, 'live': true, 'result': null};
+    await _open(tester, api, const Size(1400, 980), kind: 'com-report', phoneRoute: false);
+    expect(find.text('Reported player  ·  Reported by Nova'), findsOneWidget);
+    expect(find.text('Still being played. The stats show here once it ends.'), findsOneWidget);
+    expect(find.byIcon(Icons.leaderboard_outlined), findsNothing);
+    final state = tester.widget<ComReportBar>(find.byType(ComReportBar)).state;
+    api.about = over;
+    final group = state.group!;
+    state.group = Group(
+      id: group.id,
+      name: group.name,
+      isOwner: true,
+      inviteCode: 'test',
+      rooms: [],
+      channels: group.channels,
+      members: group.members,
+    );
+    // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+    state.notifyListeners();
+    await tester.pumpAndSettle();
+    expect(find.text('21 kills · 12 deaths · 7 assists · 2300 damage'), findsOneWidget);
+    expect(api.aboutReads, 2);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('A report from a server that doesn’t say what it is about is just its conversation', (tester) async {
+    await _open(tester, _Api()..about = null, const Size(1400, 980), kind: 'com-report', phoneRoute: false);
+    expect(find.text('Reported player'), findsNothing);
+    expect(find.byType(TextField), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('Staff see and close open reports in the ticket channel', (tester) async {
@@ -3187,6 +3306,57 @@ void main() {
     await tester.tap(find.text('Close ticket'));
     await tester.pumpAndSettle();
     expect(find.text('No open reports'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Reviewing a reported player opens on a timeout for what they were reported for', (tester) async {
+    final api = _Api()..staff = true;
+    await _open(tester, api, const Size(1400, 980), owner: false);
+    api.admin = true; // for the ticket
+    await tester.pump(const Duration(seconds: 4));
+    for (final item in [find.byTooltip('Chat'), find.text('Global'), find.text('#tickets')]) {
+      await tester.tap(item);
+      await tester.pumpAndSettle();
+    }
+    expect(find.text('Team killing'), findsOneWidget);
+    await tester.tap(find.text('Review player'));
+    await tester.pumpAndSettle();
+    expect(find.text('2 h · Offence 2'), findsOneWidget);
+    expect(tester.widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Team killing ×1')).selected, true);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('a timeout takes over the search button with its reason and the time left', (tester) async {
+    final api = _Api()
+      ..hosted = true
+      ..gameName = 'Scout'
+      ..timeoutReason = 'teamkill';
+    for (final (size, seconds, left) in [
+      (const Size(1400, 980), 6 * 86400 + 5 * 3600 + 60, '6 d 5 h'),
+      (const Size(360, 740), 2 * 3600 + 5, '2:00:05'),
+      (const Size(360, 740), 65, '1:05'),
+    ]) {
+      api.cooldown = seconds;
+      await _open(tester, api, size);
+      expect(find.text('Find a match'), findsNothing);
+      final button = find.widgetWithText(FilledButton, 'You can’t search for a match');
+      expect(tester.widget<FilledButton>(button).onPressed, isNull);
+      expect(find.descendant(of: button, matching: find.text('Team killing · $left left')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    }
+    // Someone else's in the party: who, not what for.
+    api
+      ..guest = true
+      ..timeoutReason = null
+      ..timeoutPlayer = 'other';
+    await _open(tester, api, const Size(1400, 980));
+    expect(find.text('Echo can’t search for a match'), findsOneWidget);
+    expect(find.text('1:05 left'), findsOneWidget);
+    api.cooldown = 0;
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+    expect(find.text('Find a match'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -3284,6 +3454,7 @@ void main() {
     await _open(tester, api, const Size(320, 715), owner: false);
     Future<void> tap(Finder f) async {
       await tester.ensureVisible(f);
+      await tester.pumpAndSettle();
       await tester.tap(f);
       await tester.pumpAndSettle();
     }
@@ -3295,8 +3466,38 @@ void main() {
     for (final label in ['Ban from COM', 'Set Elo', 'Revert a game', 'Make COM Staff', 'Grant COM Admin']) {
       expect(find.text(label), findsNothing);
     }
+    expect(find.text('30 min · Offence 1'), findsOneWidget);
+    await tap(find.text('Team killing ×1'));
+    expect(find.text('2 h · Offence 2'), findsOneWidget);
+    expect(find.textContaining('30 min → 2 h → 12 h → 1 d → 3 d → 7 d'), findsOneWidget);
     await tap(find.text('Review changes'));
-    expect(api.adminCalls.last, {'action': 'timeout', 'reason': 'toxicity', 'minutes': 15, 'target': 'other'});
+    // The server picks the preset time.
+    expect(api.adminCalls.last, {'action': 'timeout', 'reason': 'teamkill', 'target': 'other'});
+    expect(find.text('Queue timeout · 2 h · Team killing · Offence 2'), findsOneWidget);
+    expect(find.textContaining('lasts longer'), findsNothing);
+    await tap(find.byTooltip('Back'));
+    await tap(find.text('Custom time'));
+    await tester.enterText(find.byType(TextField), '90');
+    await tester.pump();
+    await tap(find.text('Review changes'));
+    expect(api.adminCalls.last, {'action': 'timeout', 'reason': 'teamkill', 'minutes': 90, 'target': 'other'});
+    expect(find.text('Queue timeout · 1 h 30 min · Team killing · Offence 2'), findsOneWidget);
+    // 'Other' has no preset, so it always needs a time.
+    await tap(find.byTooltip('Back'));
+    await tap(find.text('Other'));
+    expect(find.text('Custom time'), findsNothing);
+    await tester.enterText(find.byType(TextField), '');
+    await tester.pump();
+    expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Review changes')).onPressed, isNull);
+    // One that lasts longer stays. Lifting it says what that does.
+    await tap(find.byTooltip('Back'));
+    api.targetUntil = DateTime.now().add(const Duration(days: 2)).millisecondsSinceEpoch;
+    await tap(find.widgetWithText(ListTile, 'Echo#1234'));
+    await tap(find.text('Lift queue timeout'));
+    expect(find.textContaining('takes the offence back'), findsOneWidget);
+    await tap(find.text('Queue timeout'));
+    await tap(find.text('Review changes'));
+    expect(find.textContaining('lasts longer'), findsOneWidget);
     api.staff = false;
     await tester.pump(const Duration(seconds: 4));
     await tester.pumpAndSettle();

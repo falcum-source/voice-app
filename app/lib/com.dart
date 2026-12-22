@@ -325,6 +325,9 @@ class ComResult {
 
   /// The losing team walked out before the end.
   final bool left;
+
+  /// The score with this player's own team first, where it's known which one that was.
+  List<int> get ownScores => team != null && firstTeam != null && team != firstTeam ? scores.reversed.toList() : scores;
   bool get showRecap => matchId != null && outcome != 'failed';
   final List<int> scores;
   final int? kills, deaths, assists, damage, ended, delta, rating;
@@ -363,6 +366,7 @@ class ComState {
       isAdmin = json['isAdmin'] == true,
       isStaff = json['isStaff'] == true,
       timeoutReason = json['timeoutReason'] as String?,
+      timeoutPlayer = json['timeoutPlayer'] as String?,
       queues = ComRank.list(json['queues']),
       queued = json['queued'] as int?,
       secondsLeft = json['secondsLeft'] as int?,
@@ -401,7 +405,9 @@ class ComState {
 
   /// Whether they get the management page: staff see only what staff can do there.
   bool get canManage => isAdmin || isStaff;
-  final String? timeoutReason;
+
+  /// What your own timeout is for (null: a game you missed), and the party member whose timeout it is instead.
+  final String? timeoutReason, timeoutPlayer;
   final ComResult? result;
   final ComRoomNotice? roomNotice;
   final Map<String, String> appearanceVersions;
@@ -523,7 +529,7 @@ class ComFriend {
   bool get online => status != 'offline';
 }
 
-/// Someone you can report: an opponent, with the matches you played against them.
+/// Someone you can report, with the matches you were both in.
 class ComOpponent {
   ComOpponent(this.player, this.games);
   ComOpponent.fromJson(Map<String, dynamic> json)
@@ -531,6 +537,26 @@ class ComOpponent {
       games = (json['games'] as List).cast<Map<String, dynamic>>();
   final User player;
   final List<Map<String, dynamic>> games;
+}
+
+/// What a report's channel is about: the reported player, and how the game went for them.
+class ComReport {
+  ComReport.fromJson(Map<String, dynamic> json)
+    : target = User(json['target']['id'] as String, json['target']['username'] as String),
+      gameName = json['target']['gameName'] as String?,
+      reporter = User(json['reporter']['id'] as String, json['reporter']['username'] as String),
+      game = json['game'] as Map<String, dynamic>,
+      live = json['live'] == true,
+      result = json['result'] == null ? null : ComResult.fromJson(json['result'] as Map<String, dynamic>);
+  final User target, reporter;
+
+  /// The reported player's name in Critical Ops.
+  final String? gameName;
+  final Map<String, dynamic> game;
+
+  /// The game is still being played, so [result] is still to come.
+  final bool live;
+  final ComResult? result;
 }
 
 class ComMemberStats {

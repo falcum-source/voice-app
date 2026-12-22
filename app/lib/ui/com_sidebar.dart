@@ -42,6 +42,9 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
   bool closing = false;
   String? selected;
   User? member;
+
+  /// What [member] was reported for, when the management page opens from a report.
+  String? offence;
   // A friend's DM, shown here so that reading it doesn't leave the queue or party.
   DmChat? dm;
   int? profileMode;
@@ -225,6 +228,7 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
       toast = null;
     }
     if (next == _Panel.admin) member = player;
+    if (player == null) offence = null;
     panel = next;
     if (next == _Panel.notifications) {
       toast = null;
@@ -238,9 +242,11 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
     }
   });
 
-  /// Someone a report is about: the management page for COM admins and staff, else their profile.
-  void _review(User user) {
+  /// Someone a report is about: the management page for COM admins and staff, ready to time them out for [reason],
+  /// else their profile.
+  void _review(User user, String? reason) {
     if (widget.data?.canManage == true) {
+      offence = reason;
       _open(_Panel.admin, player: user);
     } else {
       showProfile(context, widget.state, user, server: widget.state.group);
@@ -656,6 +662,7 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
                                         widget.groupId,
                                         () => _open(null),
                                         reported: member,
+                                        offence: offence,
                                         staff: widget.data?.isAdmin != true,
                                         paused: widget.data?.paused == true,
                                         setMatchmaking: widget.busy ? null : widget.setMatchmaking,

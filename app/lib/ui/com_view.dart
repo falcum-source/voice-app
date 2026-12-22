@@ -30,6 +30,7 @@ import 'game_overlay.dart' show GameChat;
 import 'home_screen.dart' show openChannel, showInvite;
 import 'profile_banner.dart';
 import 'profile_card.dart' show showProfile;
+import 'swipe_back.dart' show SwipeBackRoute;
 import 'theme.dart';
 import 'unsaved_work.dart';
 import 'window_active.dart' show SlowClock, whileShown, windowActive, windowShown;
@@ -79,6 +80,28 @@ bool openComProfile(BuildContext context, User user, {int? mode}) {
   if (frame == null) return false;
   frame._open(_Panel.profile, player: user, mode: mode);
   return true;
+}
+
+/// The same profile where no COM page is behind it (a report's channel, an old game's scoreboard): over what's open,
+/// or as its own page on a phone.
+void showComProfile(BuildContext context, AppState state, String groupId, User user, {int? mode}) {
+  if (openComProfile(context, user, mode: mode)) return;
+  final member = state.group?.memberById(user.id) ?? user;
+  Widget profile(BuildContext page) =>
+      _ComProfile(state, groupId, null, mode ?? 5, () => Navigator.pop(page), member: member);
+  if (MediaQuery.sizeOf(context).width < 820) {
+    Navigator.push(context, SwipeBackRoute<void>(builder: (page) => Scaffold(body: profile(page))));
+  } else {
+    showDialog<void>(
+      context: context,
+      builder: (page) => Dialog(
+        backgroundColor: panelColor,
+        clipBehavior: Clip.antiAlias,
+        insetPadding: const EdgeInsets.all(28),
+        child: profile(page),
+      ),
+    );
+  }
 }
 
 /// On a phone a COM channel is a page of its own: back to the list first, so [channel] opens over that.
@@ -997,12 +1020,13 @@ class _ComViewState extends State<ComView> {
     final canStart =
         !current.paused &&
         current.readyCheck &&
-        timeout == null &&
         !busy &&
         _leader(current) &&
         selected.size >= current.party.length;
     final identify = current.autoHost && current.gameName == null;
     final waitingForNames = current.autoHost && current.needsNames && !identify;
+    // The party member whose timeout it is, when it isn't yours.
+    final blocked = current.party.where((p) => p.id == current.timeoutPlayer).firstOrNull?.username;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -1069,23 +1093,6 @@ class _ComViewState extends State<ComView> {
             padding: const EdgeInsets.only(top: 12),
             child: Text(strings.comWaitingServer, style: _hint, textAlign: TextAlign.center),
           ),
-        if (timeout != null)
-          Padding(
-            padding: const EdgeInsets.only(top: 14),
-            child: Wrap(
-              alignment: WrapAlignment.center,
-              spacing: 10,
-              children: [
-                Text(
-                  current.timeoutReason == null
-                      ? strings.comTimeout
-                      : '${strings.comRestrict} · ${_reason(strings, current.timeoutReason!)}',
-                  style: const TextStyle(color: danger),
-                ),
-                _Countdown(timeout!),
-              ],
-            ),
-          ),
         if (identify)
           Padding(
             padding: const EdgeInsets.only(top: 12),
@@ -1107,6 +1114,20 @@ class _ComViewState extends State<ComView> {
             width: wide ? 520 : 350,
             child: joining
                 ? _SearchingButton(strings.comSearching(selected.mode), wide: wide, tall: tall)
+                : timeout != null && !identify
+                ? _TimeoutButton(
+                    blocked == null
+                        ? strings.comCantSearch
+                        : strings.comPlayerCantSearch(state.group?.nameOf(blocked) ?? shownName(blocked)),
+                    timeout!,
+                    reason: blocked != null
+                        ? null
+                        : current.timeoutReason == null
+                        ? strings.comStaffNoShow
+                        : _reason(strings, current.timeoutReason!),
+                    wide: wide,
+                    tall: tall,
+                  )
                 : FilledButton.icon(
                     style: FilledButton.styleFrom(
                       minimumSize: Size(0, _findHeight(wide, tall)),
@@ -1540,8 +1561,11 @@ class _ComViewState extends State<ComView> {
 }
 
 class _Countdown extends StatefulWidget {
-  const _Countdown(this.deadline);
+  const _Countdown(this.deadline, {this.text});
   final DateTime deadline;
+
+  /// The words around the time. Without them, only the time.
+  final String Function(String time)? text;
   @override
   State<_Countdown> createState() => _CountdownState();
 }
@@ -1564,8 +1588,15 @@ class _CountdownState extends State<_Countdown> {
   @override
   Widget build(BuildContext context) {
     final s = math.max(0, (widget.deadline.difference(DateTime.now()).inMilliseconds / 1000).ceil());
+    String two(int n) => n.toString().padLeft(2, '0');
+    final time = s >= 86400
+        ? _span(context.l10n, s ~/ 3600 * 60)
+        : s >= 3600
+        ? '${s ~/ 3600}:${two(s ~/ 60 % 60)}:${two(s % 60)}'
+        : '${s ~/ 60}:${two(s % 60)}';
     return Text(
-      '${s ~/ 60}:${(s % 60).toString().padLeft(2, '0')}',
+      widget.text?.call(time) ?? time,
+      textAlign: TextAlign.center,
       style: const TextStyle(fontFeatures: [FontFeature.tabularFigures()], fontWeight: FontWeight.w600),
     );
   }

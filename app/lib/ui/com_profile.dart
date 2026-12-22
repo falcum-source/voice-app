@@ -131,7 +131,7 @@ class _ComProfileState extends State<_ComProfile> {
                       Expanded(child: Text(s.profile, style: _ComViewState._heading)),
                       if (peer != null && peer.encounters.isNotEmpty)
                         IconButton(
-                          tooltip: s.comReportOpponent,
+                          tooltip: s.comReportSomeone,
                           icon: const Icon(Icons.flag_outlined),
                           onPressed: () async {
                             final sent = await showDialog<String>(
@@ -448,20 +448,7 @@ class _ComProfileState extends State<_ComProfile> {
   Widget _summary(ComResult r) {
     final s = context.l10n;
     final locale = MaterialLocalizations.of(context);
-    final tone = switch (r.outcome) {
-      'win' => accent,
-      'loss' || 'missed' => danger,
-      _ => mutedText,
-    };
-    final label = switch (r.outcome) {
-      'reverted' => s.comReverted,
-      'refund' => s.comRefund,
-      'adjusted' => s.comAdjusted,
-      'win' => s.comVictory,
-      'loss' => s.comDefeat,
-      'missed' => s.comMissed,
-      _ => r.staff ? s.comStaffClosed : s.comVoid,
-    };
+    final tone = _outcomeTone(r);
     final stats = [r.kills, r.deaths, r.assists, r.damage];
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 14),
@@ -478,7 +465,7 @@ class _ComProfileState extends State<_ComProfile> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  [label, ?_walkout(s, r), if (r.scores.isNotEmpty) r.scores.join(' – '), ?r.map].join('  ·  '),
+                  [_outcome(s, r), ?_walkout(s, r), if (r.scores.isNotEmpty) r.scores.join(' – '), ?r.map].join('  ·  '),
                   style: TextStyle(color: tone, fontWeight: FontWeight.w700),
                 ),
                 if (stats.any((n) => n != null))
@@ -514,6 +501,22 @@ class _ComProfileState extends State<_ComProfile> {
     );
   }
 }
+
+Color _outcomeTone(ComResult r) => switch (r.outcome) {
+  'win' => accent,
+  'loss' || 'missed' => danger,
+  _ => mutedText,
+};
+
+String _outcome(AppLocalizations s, ComResult r) => switch (r.outcome) {
+  'reverted' => s.comReverted,
+  'refund' => s.comRefund,
+  'adjusted' => s.comAdjusted,
+  'win' => s.comVictory,
+  'loss' => s.comDefeat,
+  'missed' => s.comMissed,
+  _ => r.staff ? s.comStaffClosed : s.comVoid,
+};
 
 /// Why a game ended before its last round, if a team walked out of it.
 String? _walkout(AppLocalizations s, ComResult r) => !r.left
