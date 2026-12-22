@@ -501,6 +501,29 @@ test('PayPal uses only matching modes, verifies approval, captures once and hand
   assert.equal(await owned(), false);
 });
 
+test('a payment PayPal reverses takes the item back, whichever way the notice names it', async () => {
+  const paypal = { ...paypalConfig({ PAYPAL_MODE: 'sandbox', PAYPAL_CLIENT_ID: 'client', PAYPAL_CLIENT_SECRET: 'secret',
+    PAYPAL_WEBHOOK_ID: 'hook', ACCOUNTS_FROM: 'live' }), request: async url => Response.json(
+    url.endsWith('/oauth2/token') ? { access_token: 'test', expires_in: 3600 } : { verification_status: 'SUCCESS' }) };
+  const db = openDatabase(':memory:');
+  const { base, signUp } = await start({ enabled: true, paypal }, db);
+  const { user } = await signUp('boss@example.com', 'boss');
+  const add = db.prepare("INSERT INTO shop_items (user_id, kind, item, source, created_at, ref) VALUES (?, 'style', 'holo', 'paypal', 1, ?)");
+  const kept = () => db.prepare('SELECT ref FROM shop_items ORDER BY ref').all().map(r => r.ref);
+  for (const ref of ['CAP1', 'CAP2', 'CAP3']) add.run(user.id, ref);
+  const reversed = async resource => (await fetch(base + '/api/shop/paypal/webhook', {
+    method: 'POST', headers: { 'content-type': 'application/json', 'paypal-transmission-sig': 'ok', 'paypal-transmission-id': 'id',
+      'paypal-transmission-time': 'time', 'paypal-cert-url': 'url', 'paypal-auth-algo': 'algo' },
+    body: JSON.stringify({ event_type: 'PAYMENT.CAPTURE.REVERSED', resource }),
+  })).status;
+  const link = path => [{ rel: 'up', href: 'https://api-m.sandbox.paypal.com/v2/' + path }];
+  // A refund of the capture (what PayPal documents), then the capture itself, which links up to its order.
+  assert.equal(await reversed({ id: 'REFUND1', links: link('payments/captures/CAP1') }), 200);
+  assert.deepEqual(kept(), ['CAP2', 'CAP3']);
+  assert.equal(await reversed({ id: 'CAP2', links: link('checkout/orders/ORDER2') }), 200);
+  assert.deepEqual(kept(), ['CAP3']);
+});
+
 test('Stripe live charge restriction gives a safe message and does not block the next checkout', async () => {
   let restricted = true;
   const stripe = { test: false, key: 'fake', secret: 'fake', origin: 'https://destinovacall.com',
