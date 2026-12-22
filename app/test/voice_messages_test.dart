@@ -101,6 +101,26 @@ void main() {
     recorder.dispose();
   });
 
+  testWidgets('holding the mic again while a cancelled recording still opens records', (tester) async {
+    final native = _Recorder()..nativeStart = Completer<void>();
+    final recorder = native.recorder;
+    native.permission.complete(true);
+    final first = recorder.start();
+    await tester.pump();
+    expect(native.started, hasLength(1));
+    await recorder.cancel();
+    final second = recorder.start();
+    native.nativeStart!.complete();
+    await tester.pump();
+    expect(native.stops, 1, reason: 'the cancelled recording is thrown away');
+    expect(await first, isTrue);
+    expect(await second, isTrue);
+    expect(native.started, hasLength(2));
+    expect(recorder.recording, isTrue);
+    await recorder.cancel();
+    recorder.dispose();
+  });
+
   testWidgets('disposing the chat while the device starts the mic discards the recording', (tester) async {
     final native = _Recorder()..nativeStart = Completer<void>();
     final recorder = native.recorder;
