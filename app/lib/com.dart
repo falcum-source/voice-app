@@ -295,6 +295,7 @@ class ComResult {
       staff = json['staff'] == true,
       cheater = json['cheater'] == true,
       left = json['left'] == true,
+      leaver = json['leaver'] == true,
       ended = json['ended'] as int?,
       delta = json['delta'] as int?,
       rating = json['rating'] as int?,
@@ -340,6 +341,9 @@ class ComResult {
 
   /// The losing team walked out before the end.
   final bool left;
+
+  /// They left a 5v5 by themselves and never came back: double Elo off for a defeat, nothing for a win.
+  final bool leaver;
 
   /// The score with this player's own team first, where it's known which one that was.
   List<int> get ownScores => team != null && firstTeam != null && team != firstTeam ? scores.reversed.toList() : scores;

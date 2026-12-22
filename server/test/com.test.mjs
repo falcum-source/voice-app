@@ -1697,6 +1697,10 @@ test('being players short gives more for a win and takes less for a defeat, neve
   assert.deepEqual(eloChanges(people, { winner: 'A', value: 16 }), [54, 46 - 30, -16]);
   assert.deepEqual(eloChanges(people, { winner: 'B', value: 16 }), [-8, -16, 16]);
   assert.deepEqual(eloChanges(people, { winner: 'B', value: 16, left: true }), [-32, -32, 16]);
+  // Whoever left for good loses double or wins nothing, boost or party or not.
+  const quit = people.map((p, i) => i ? p : { ...p, party: 'p', leaver: true });
+  assert.deepEqual(eloChanges(quit, { winner: 'A', value: 16 }), [0, 16, -16]);
+  assert.deepEqual(eloChanges(quit, { winner: 'B', value: 16 }), [-32, -16, 16]);
   // Nobody in a party gets it, whoever it was that left.
   const party = people.map(p => p.team === 'A' ? { ...p, party: 'p' } : p);
   for (const winner of ['A', 'B']) {
@@ -1707,14 +1711,14 @@ test('being players short gives more for a win and takes less for a defeat, neve
 });
 
 for (const wins of [true, false]) {
-  test(`COM 5v5 gives the team that played on short-handed Elo after a ${wins ? 'win' : 'defeat'}, but not whoever left`, async t => {
+  test(`COM 5v5 gives the team that played on short-handed Elo after a ${wins ? 'win' : 'defeat'}, and penalises whoever left`, async t => {
     const all = Array.from({ length: 10 }, (_, i) => i + 1);
     let teams;
     const row = id => ({ user_id: id, team: teams ? Number(teams.B.includes(id)) : id % 2, kills: 5, deaths: 5, assists: 1, damage_dealt: 100 });
     const host = { id: 61, status: 'open', players: [], match_started_at: 1, room: { code: 'FIVE', has_password: true } };
     const cops = { routes() {}, lookUp: async name => ({ name, id: Number(name) }),
       hosting: { createRoom: async () => host, poll: async () => [host], close: async () => {}, addOwner: async () => {} } };
-    const { api, com, fill, path, owner, start } = await fixture(t, true, cops);
+    const { api, com, fill, path, owner, start, db } = await fixture(t, true, cops);
     const people = await fill(10);
     for (const [i, p] of people.entries()) await api(p, path + '/com/player', { name: String(i + 1) });
     // The first two are in a party, everyone else is on their own.
@@ -1746,18 +1750,40 @@ for (const wins of [true, false]) {
     await start(); // A server update in between doesn't forget it.
     await advance(150);
     host.results = [{ ended_at: 100, winning_team: wins ? 0 : 1, rounds_played: 6, scores: [4, 2],
-      players: all.map(id => ({ ...row(id), left_match: id === leaver, leave_reason: null })) }];
+      // Whoever was removed didn't leave, and a drop just before the end is no reason for a penalty.
+      players: all.map(id => ({ ...row(id), left_match: [leaver, teams.B[0], teams.B[1]].includes(id),
+        leave_reason: id === teams.B[1] ? 'Kicked' : id === leaver ? 'Left' : 'Timeout' })) }];
     await advance(5);
     // Half of the game a player short: a quarter of the 16 a win between equal teams is worth.
     for (const [i, p] of people.entries()) {
-      const { result } = await com(p), inA = teams.A.includes(i + 1), helped = inA && i > 1 && i + 1 !== leaver;
+      const { result, cooldown, timeoutReason } = await com(p), inA = teams.A.includes(i + 1), helped = inA && i > 1 && i + 1 !== leaver;
       const won = inA === wins;
+      if (i + 1 === leaver) {
+        assert.deepEqual([result.outcome, result.delta, result.leaver, result.boost, result.performance, result.shortBonus],
+          [won ? 'win' : 'loss', won ? 0 : -32, true, undefined, undefined, undefined]);
+        assert.deepEqual([cooldown, timeoutReason], [300, 'left']);
+        assert.equal((await api(p, path + '/com/history')).history[0].leaver, true);
+        continue;
+      }
+      assert.deepEqual([cooldown, result.leaver], [0, undefined]);
       assert.deepEqual([result.outcome, result.delta, result.shortBonus],
         [won ? 'win' : 'loss', (won ? 46 : -16) + (helped ? 4 : 0), helped ? 4 : undefined]);
     }
     // Correcting it to the same result changes nothing, so the bonus is kept.
     const same = { matchId: match.id, winner: wins ? short : short === 'A' ? 'B' : 'A', left: false, scores: [], players: [] };
     for (const c of (await api(owner, path + '/com/staff/result', same)).changes) assert.equal(c.before, c.after);
+    // Corrected to the other result, whoever left still left.
+    const quitter = people[leaver - 1], other = { ...same, winner: same.winner === 'A' ? 'B' : 'A' };
+    const { version, changes } = await api(owner, path + '/com/staff/result', other);
+    assert.equal(changes.find(c => c.id === quitter.user.id).after, wins ? 968 : 1000);
+    await api(owner, path + '/com/staff/result', { ...other, confirm: version });
+    assert.equal((await com(quitter)).cooldown, 300);
+    // Reverting the game takes the timeout back too.
+    const revert = { action: 'revert', target: quitter.user.id, matchId: match.id, reason: 'other' };
+    const review = await api(owner, path + '/com/admin', revert);
+    await api(owner, path + '/com/admin', { ...revert, confirm: review.version });
+    assert.equal((await com(quitter)).cooldown, 0);
+    assert.equal(db.prepare('SELECT 1 FROM com_penalties WHERE user_id=?').get(quitter.user.id), undefined);
   });
 }
 
