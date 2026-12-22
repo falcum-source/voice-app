@@ -2345,6 +2345,8 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     });
     forgetName(currentName);
     growth.removed(req.user.id);
+    // Out of the servers that stay: without it their dashboards' member counts would be off from here on.
+    for (const g of servers) dashboard.record(g.id, 'leave', req.user.id, { removed: true });
     // Everyone following their servers (deleted with them, or one member fewer) and chats hears at once, as when a
     // server is deleted, instead of waiting out their 25-second wait into a "not found".
     for (const g of [...servers, ...chats]) groupChanged(g.id);
