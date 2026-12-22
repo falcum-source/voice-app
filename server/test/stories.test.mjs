@@ -4,8 +4,7 @@ import { createApp } from '../app.mjs';
 import { openDatabase } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
 
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, existsSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { storyStore } from '../stories.mjs';
@@ -35,14 +34,6 @@ async function person(username, at = base) {
 async function befriend(a, b) {
   await api('POST', '/api/friends', { token: a.token, body: { username: b.username } });
   await api('POST', `/api/friends/${a.id}/accept`, { token: b.token });
-}
-
-// Another server of its own, for tests that need different settings; its address.
-async function start(t, options) {
-  const own = createApp({ mail: { ready: false }, liveKit: liveKit({}), attemptsPerMinute: 1000, ...options }).listen(0);
-  await new Promise(resolve => own.once('listening', resolve));
-  t.after(() => { own.closeAllConnections(); own.close(); });
-  return `http://127.0.0.1:${own.address().port}`;
 }
 
 test('stories are friends-only, viewed independently, replayable until expiry', async () => {
@@ -165,153 +156,4 @@ test('only the owner can share as Destinova with everyone, independently of pers
   assert.deepEqual(await feed(stranger), []);
   assert.equal((await read()).status, 404);
   assert.equal((await api('POST', path + '/view', stranger)).status, 404);
-});
-
-const hasFfmpeg = (() => { try { execFileSync('ffmpeg', ['-version'], { stdio: 'ignore' }); return true; } catch { return false; } })();
-const made = {};
-function clip(seconds, { size = '180x320', codec = ['-c:v', 'libx264', '-preset', 'ultrafast'], ending = 'mp4' } = {}) {
-  return made[[seconds, size, ending]] ??= (() => {
-    const file = join(root, `clip-${seconds}-${size}.${ending}`);
-    execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', `testsrc2=size=${size}:rate=10`,
-      '-f', 'lavfi', '-i', 'sine', '-t', String(seconds), ...codec, '-c:a', 'aac', file]);
-    return readFileSync(file);
-  })();
-}
-const writeClip = name => {
-  const file = join(root, name);
-  writeFileSync(file, clip(2));
-  return file;
-};
-const postVideo = (user, bytes, { at = base, path = '/api/stories/videos', headers } = {}) => fetch(at + path, {
-  method: 'POST', headers: { authorization: 'Bearer ' + user.token, 'content-type': 'video/mp4', ...headers }, body: bytes });
-const probe = file => {
-  try { execFileSync('ffmpeg', ['-hide_banner', '-nostdin', '-i', file], { stdio: ['ignore', 'ignore', 'pipe'] }); } catch (error) {
-    return error.stderr.toString();
-  }
-};
-
-test('a video story plays for friends only, and older apps get its first frame', { skip: !hasFfmpeg && 'no ffmpeg' }, async () => {
-  const video = clip(2);
-  const a = await person('filmer'), b = await person('watcher'), c = await person('outsider');
-  await befriend(a, b);
-  const layers = Buffer.from(JSON.stringify([{ kind: 'text', text: 'Hi', x: .5, y: .5, scale: 1, angle: 0, style: 0, color: 0 }])).toString('base64url');
-  assert.equal((await postVideo(a, video, { headers: { 'x-story-layers': 'e30' } })).status, 400);
-  const posted = await postVideo(a, video, { headers: { 'x-story-layers': layers } });
-  assert.equal(posted.status, 200);
-  const { id } = await posted.json();
-  const story = (await api('GET', '/api/dms', b)).body.stories.find(s => s.id === id);
-  assert.equal(story.video, 1);
-  // What apps from before video stories ask for: a picture they can show, with what's on top of it.
-  const get = (user, path, headers) => fetch(base + path, { headers: { ...(user && { authorization: 'Bearer ' + user.token }), ...headers } });
-  const picture = await get(b, '/api/stories/' + id);
-  assert.equal(picture.headers.get('content-type'), 'image/jpeg');
-  assert.equal(picture.headers.get('x-story-layers'), layers);
-  assert.deepEqual([...new Uint8Array(await picture.arrayBuffer()).subarray(0, 3)], [0xff, 0xd8, 0xff]);
-  // The video: whole, and in parts through a link that needs no sign-in.
-  assert.deepEqual(Buffer.from(await (await get(b, `/api/stories/${id}/video`)).arrayBuffer()), video);
-  const { url } = (await api('GET', `/api/stories/${id}/stream`, b)).body;
-  const part = await get(null, url, { range: 'bytes=10-19' });
-  assert.equal(part.status, 206);
-  assert.equal(part.headers.get('content-type'), 'video/mp4');
-  assert.equal(part.headers.get('content-range'), `bytes 10-19/${video.length}`);
-  assert.deepEqual(Buffer.from(await part.arrayBuffer()), video.subarray(10, 20));
-  // Nobody else, and no made-up links.
-  for (const path of ['', '/video', '/stream']) assert.equal((await get(c, `/api/stories/${id}${path}`)).status, 404);
-  assert.equal((await get(null, `/api/stories/${id}/video`)).status, 401);
-  assert.equal((await get(null, url.replace(b.id, c.id))).status, 403);
-  assert.equal((await get(null, url.replace('f=&', 'f=small&'))).status, 403);
-  assert.equal((await get(null, url.replace('/api/stories/', '/api/media/').replace('/play', ''))).status, 403);
-  assert.equal((await get(null, `/api/stories/${id}/play`)).status, 403);
-  // A picture story has no video.
-  const photo = await (await fetch(base + '/api/stories', { method: 'POST', headers: { authorization: 'Bearer ' + a.token },
-    body: Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64') })).json();
-  assert.equal((await get(b, `/api/stories/${photo.id}/stream`)).status, 404);
-  assert.equal((await api('GET', '/api/dms', b)).body.stories.find(s => s.id === photo.id).video, 0);
-  // A link made before stops working once you're no longer friends, and everything goes when the day is over.
-  await api('DELETE', '/api/friends/' + b.id, a);
-  assert.equal((await get(null, url)).status, 404);
-  const store = storyStore(db, mediaDir + '-stories');
-  assert.ok(store.poster(id));
-  db.prepare('UPDATE stories SET expires = 0 WHERE id = ?').run(id);
-  assert.equal((await get(a, `/api/stories/${id}/video`)).status, 404);
-  store.sweep();
-  assert.deepEqual(readdirSync(mediaDir + '-stories').filter(name => name.startsWith(id)), []);
-});
-
-test('video stories are at most 30 seconds, and only videos that open', { skip: !hasFfmpeg && 'no ffmpeg' }, async () => {
-  const a = await person('longfilm');
-  const refused = async (bytes, why) => {
-    const answer = await postVideo(a, bytes);
-    assert.equal(answer.status, 400);
-    assert.match((await answer.json()).error, why);
-  };
-  await refused(clip(34), /up to 30 seconds/);
-  await refused(Buffer.from('not a video at all'), /MP4, MOV or WebM/);
-  await refused(Buffer.concat([clip(2).subarray(0, 32), Buffer.alloc(4000, 1)]), /can’t be opened/);
-  assert.equal((await postVideo(a, clip(30.5))).status, 200);
-  assert.equal(db.prepare('SELECT count(*) AS n FROM stories WHERE author = ?').get(a.id).n, 1);
-  assert.deepEqual(readdirSync(mediaDir), []); // nothing refused is left behind
-});
-
-test('the owner can share a video as Destinova with everyone', { skip: !hasFfmpeg && 'no ffmpeg' }, async t => {
-  const at = await start(t, { db: openDatabase(':memory:'), mediaDir: join(root, 'official'), adminEmails: ['chief@example.com'],
-    mail: { ready: false, trustTestOwners: true } });
-  const chief = await person('chief', at), other = await person('anyone', at);
-  assert.equal((await postVideo(other, clip(2), { at, path: '/api/destinova/stories/videos' })).status, 403);
-  const { id } = await (await postVideo(chief, clip(2), { at, path: '/api/destinova/stories/videos' })).json();
-  const story = (await api('GET', '/api/dms', { ...other, at })).body.stories.find(s => s.id === id);
-  assert.deepEqual([story.author, story.video], ['destinova', 1]);
-  const { url } = (await api('GET', `/api/stories/${id}/stream`, { ...other, at })).body;
-  assert.equal((await fetch(at + url)).status, 200);
-});
-
-test('the picture check looks at a story’s video', { skip: !hasFfmpeg && 'no ffmpeg' }, async t => {
-  const own = openDatabase(':memory:'), dir = join(root, 'checked');
-  let looked = 0;
-  const at = await start(t, { db: own, mediaDir: dir, scanner: { enabled: true, check: async () => (looked++,
-    { verdict: 'block', explicit: .99, sexy: 0 }) } });
-  const a = await person('checked', at);
-  const answer = await postVideo(a, clip(2), { at });
-  assert.equal(answer.status, 400);
-  assert.match((await answer.json()).error, /video can’t be sent/);
-  assert.ok(looked > 0);
-  assert.equal(own.prepare('SELECT count(*) AS n FROM stories').get().n, 0);
-  assert.deepEqual([...readdirSync(dir), ...readdirSync(dir + '-stories')], []);
-});
-
-test('a story’s video gets a copy that plays everywhere, also after a restart', { skip: !hasFfmpeg && 'no ffmpeg' }, async t => {
-  const own = openDatabase(':memory:'), dir = join(root, 'smaller');
-  const at = await start(t, { db: own, mediaDir: dir, compressVideos: true });
-  const a = await person('phone', at);
-  // Big, and in a format many players can't open.
-  const video = clip(3, { size: '1440x2560', codec: ['-c:v', 'mpeg4', '-q:v', '2'], ending: 'mov' });
-  const { id } = await (await postVideo(a, video, { at })).json();
-  const store = storyStore(own, dir + '-stories');
-  const until = async (ready, ms = 60e3) => {
-    for (const end = Date.now() + ms; !ready(); await new Promise(resolve => setTimeout(resolve, 100))) assert.ok(Date.now() < end, 'took too long');
-  };
-  await until(() => store.small(id));
-  const small = store.path(id) + '.small';
-  const info = probe(small);
-  assert.match(info, /Video: h264.*yuv420p/);
-  assert.match(info, /1080x1920/);
-  assert.match(info, /Audio: aac/);
-  const { url } = (await api('GET', `/api/stories/${id}/stream`, { ...a, at })).body;
-  assert.match(url, /&f=small&/);
-  assert.deepEqual(Buffer.from(await (await fetch(at + url)).arrayBuffer()), readFileSync(small));
-  // The one sent stays a moment for whoever is watching it, then goes; the smaller one stays.
-  store.sweep();
-  assert.ok(existsSync(store.path(id)));
-  utimesSync(small, new Date(), new Date(Date.now() - 3600e3));
-  store.sweep();
-  assert.ok(!existsSync(store.path(id)));
-  assert.ok(existsSync(small) && store.poster(id));
-  assert.deepEqual(store.unshrunk(), []);
-  assert.equal((await fetch(at + url)).status, 200);
-  // Sent just before the server stopped: made when it's back.
-  const late = store.saveVideo(a.id, 'video/mp4', writeClip('late'), null, null);
-  assert.deepEqual(store.unshrunk(), [late]);
-  await start(t, { db: own, mediaDir: dir, compressVideos: true });
-  await until(() => store.small(late));
-  assert.deepEqual(readdirSync(dir + '-stories').filter(name => name.endsWith('.part')), []);
 });

@@ -1,40 +1,24 @@
-import { mkdirSync, readFileSync, existsSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, existsSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { randomBytes, randomUUID } from 'node:crypto';
-
-/** How long a story's video can be, in seconds. */
-export const STORY_SECONDS = 30;
+import { randomUUID } from 'node:crypto';
 
 // Keep large files outside SQLite so expiration returns their space to the filesystem.
-//
-// A story is <id> (its picture, or its video as it was sent) with, next to it: <id>.layers (what's on top of it), and
-// for a video <id>.poster (its first frame, which apps from before video stories show as a picture story) and
-// <id>.small (the copy that plays everywhere, once it's made; the one sent is then let go).
-const FILE = /^[a-f0-9-]{36}(?:\.(?:layers|poster|small|[a-f0-9]{8}\.part))?$/;
-const SENT_KEPT_MS = 10 * 60e3; // for players part way through the one sent when its smaller copy was made
-
 export function storyStore(db, dir) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const purge = db.prepare('DELETE FROM stories WHERE expires <= ?');
   const ids = db.prepare('SELECT id FROM stories');
-  const has = db.prepare('SELECT 1 FROM stories WHERE id = ?');
-  const videos = db.prepare("SELECT id FROM stories WHERE type LIKE 'video/%' AND expires > ? ORDER BY expires DESC");
   const insert = db.prepare('INSERT INTO stories (id, author, expires, type, official) VALUES (?, ?, ?, ?, ?)');
   const path = id => join(dir, id);
   function sweep() {
     purge.run(Date.now());
     // Also recover from interrupted uploads, deleted accounts and failed file removals.
     const active = new Set(ids.all().map(row => row.id));
-    for (const name of readdirSync(dir)) {
-      if (!FILE.test(name) || (active.has(name.slice(0, 36)) && !replaced(name))) continue;
-      try { rmSync(path(name), { force: true }); }
-      catch (error) { console.error('Story removal failed:', error.message); }
+    for (const id of readdirSync(dir)) {
+      if (!active.has(id.slice(0, 36)) && /^[a-f0-9-]{36}(?:\.layers)?$/.test(id)) {
+        try { rmSync(path(id), { force: true }); }
+        catch (error) { console.error('Story removal failed:', error.message); }
+      }
     }
-  }
-  // Whether `name` is a video as it was sent, whose smaller copy has been there a while.
-  function replaced(name) {
-    const small = name.length === 36 && statSync(path(name) + '.small', { throwIfNoEntry: false });
-    return Boolean(small) && Date.now() - small.mtimeMs > SENT_KEPT_MS;
   }
   function save(author, type, bytes, layers, official = false) {
     const id = randomUUID();
@@ -43,34 +27,11 @@ export function storyStore(db, dir) {
     insert.run(id, author, Date.now() + 86400000, type, Number(official));
     return id;
   }
-  // The same for a video received as the file `from`, which moves here; `poster`: its first frame, if there is one.
-  function saveVideo(author, type, from, poster, layers, official = false) {
-    const id = randomUUID();
-    renameSync(from, path(id));
-    if (poster) writeFileSync(path(id) + '.poster', poster, { flag: 'wx', mode: 0o600 });
-    if (layers) writeFileSync(path(id) + '.layers', layers, { flag: 'wx', mode: 0o600 });
-    insert.run(id, author, Date.now() + 86400000, type, Number(official));
-    return id;
-  }
-  // Makes video `id`'s smaller copy with `make(input, output, seconds)` (media.mjs), then plays that one.
-  async function shrink(id, make) {
-    // Its own name: during an update the old and the new server can both be at it.
-    const part = `${path(id)}.${randomBytes(4).toString('hex')}.part`;
-    try {
-      if (await make(path(id), part, STORY_SECONDS + 1) && !small(id) && has.get(id)) renameSync(part, path(id) + '.small');
-    } finally {
-      rmSync(part, { force: true });
-    }
-  }
-  const small = id => existsSync(path(id) + '.small');
-  // Videos still without one (the server stopped before it was made).
-  const unshrunk = () => videos.all(Date.now()).map(row => row.id).filter(id => !small(id));
-  const poster = id => (existsSync(path(id) + '.poster') ? path(id) + '.poster' : null);
   function layers(id) {
     const file = path(id) + '.layers';
     return existsSync(file) ? readFileSync(file, 'ascii') : null;
   }
-  return { sweep, save, saveVideo, shrink, small, unshrunk, poster, path, layers };
+  return { sweep, save, path, layers };
 }
 
 // Bound the sidecar and validate all transforms before returning them to viewers.

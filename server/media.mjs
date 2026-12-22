@@ -31,8 +31,6 @@ const STEPS = [
   { after: 7 * DAY, long: 1280, fps: 60, crf: 24, maxrate: '5M', preset: 'medium', audio: '128k' },
   { after: 30 * DAY, long: 854, fps: 30, crf: 27, maxrate: '1500k', preset: 'medium', audio: '96k' },
 ];
-// A story's video: watched once or twice for a day, mostly on phones, so it has to start at once on mobile data.
-const STORY = { long: 1920, fps: 30, crf: 23, maxrate: '6M', preset: 'faster', audio: '128k' };
 
 /**
  * Whether two fingerprints (createMedia's fingerprint) are of the same clip: about as long (within a second), and their
@@ -143,16 +141,17 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
   // ---------- Signed links ----------
   const sign = (id, userId, file, expires) =>
     createHmac('sha256', key).update(`${id}\n${userId}\n${file}\n${expires}`).digest('base64url');
-  const signed = (id, userId, file) => {
-    const expires = now() + LINK_MS;
-    return `u=${encodeURIComponent(userId)}&f=${file}&e=${expires}&k=${sign(id, userId, file, expires)}`;
-  };
   // A link that plays picture/video `id` for `userId` (who may see it: checked by the caller) without signing in.
-  const link = (id, userId) => `/api/media/${encodeURIComponent(id)}?${signed(id, userId, q.row.get(id)?.file ?? '')}`;
+  function link(id, userId) {
+    const file = q.row.get(id)?.file ?? '';
+    const expires = now() + LINK_MS;
+    const sig = sign(id, userId, file, expires);
+    return `/api/media/${encodeURIComponent(id)}?u=${encodeURIComponent(userId)}&f=${file}&e=${expires}&k=${sig}`;
+  }
   // The file a link names ('' for one kept in the database), or undefined when it isn't valid (or has run out).
-  function opened(id, query, names = FILE_NAME) {
+  function opened(id, query) {
     const userId = String(query.u ?? ''), file = String(query.f ?? ''), expires = Number(query.e);
-    if (!Number.isFinite(expires) || expires < now() || (file && !names.test(file))) return undefined;
+    if (!Number.isFinite(expires) || expires < now() || (file && !FILE_NAME.test(file))) return undefined;
     const given = Buffer.from(String(query.k ?? ''));
     const right = Buffer.from(sign(id, userId, file, expires));
     return given.length === right.length && timingSafeEqual(given, right) ? file : undefined;
@@ -224,7 +223,7 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
     '-movflags', '+faststart', '-f', 'mp4', output,
   ];
 
-  // A queue of [id, step] (or [work]: a function): one video at a time (the machine also carries voice and streams).
+  // A queue of [id, step]: one video at a time (the machine also carries voice and streams).
   const queue = [];
   let busy = false;
   function compressLater(id, step = 1) {
@@ -246,8 +245,7 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
     busy = true;
     const [id, step, done] = queue.shift();
     try {
-      if (typeof id === 'function') await id();
-      else if (done) done(await hideOne(id).catch(error => {
+      if (done) done(await hideOne(id).catch(error => {
         log.error(`Video ${id}'s kill feed couldn't be taken out:`, error.message);
         return 'failed';
       }));
@@ -298,31 +296,6 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
     setTimeout(() => {
       if (retired.delete(row.file)) remove(row.file);
     }, LINK_MS).unref?.();
-  }
-
-  /**
-   * Makes a story's video (`input`, a path: stories.mjs keeps those files itself) play everywhere and stream well, as
-   * `output`, at most `seconds` long. Before the older videos in the queue: friends are waiting to watch it. Whether it
-   * was made; false when the server doesn't make videos smaller, or can't read this one.
-   */
-  function shrinkStory(input, output, seconds) {
-    if (!compress) return Promise.resolve(false);
-    return new Promise(resolve => {
-      queue.unshift([async () => {
-        try {
-          if (!(await hasFfmpeg())) return resolve(false);
-          const args = smaller(input, output, STORY);
-          args.splice(-3, 0, '-t', String(seconds));
-          const made = await run(args, 10 * 60e3);
-          if (!made.ok) log.error(`A story's video couldn't be made smaller: ${made.error.trim().split('\n').pop()}`);
-          resolve(made.ok);
-        } catch (error) {
-          resolve(false);
-          throw error;
-        }
-      }]);
-      void next();
-    });
   }
 
   // ---------- Hiding the kill feed (guess-the-rank clips) ----------
@@ -482,13 +455,6 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
     child.on('error', () => { clearTimeout(timer); resolve({ out: null, error }); });
     child.on('close', code => { clearTimeout(timer); resolve({ out: code === 0 ? Buffer.concat(out) : null, error }); });
   });
-  // How long a video file is, in seconds (0 when it doesn't say): ffmpeg with no output says so (and fails, as it was
-  // given nothing to do).
-  async function lengthOf(input) {
-    const probe = await output(['-hide_banner', '-nostdin', '-i', input], 20e3);
-    const [, h, m, sec] = probe.error.match(/Duration: (\d+):(\d+):([\d.]+)/) ?? [];
-    return h == null ? 0 : Number(h) * 3600 + Number(m) * 60 + Number(sec);
-  }
   /**
    * Up to `count` frames spread through a video file (JPEGs, 480 on the long side), for the picture check; [] when
    * ffmpeg isn't here or can't read it.
@@ -496,7 +462,10 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
   async function frames(name, count = 4) {
     if (!(await hasFfmpeg())) return [];
     const input = pathOf(name);
-    const length = await lengthOf(input);
+    // ffmpeg with no output says how long the video is (and fails, as it was given nothing to do).
+    const probe = await output(['-hide_banner', '-nostdin', '-i', input], 20e3);
+    const [, h, m, sec] = probe.error.match(/Duration: (\d+):(\d+):([\d.]+)/) ?? [];
+    const length = h == null ? 0 : Number(h) * 3600 + Number(m) * 60 + Number(sec);
     const times = length > 0.5 ? Array.from({ length: count }, (_, i) => length * (i + 0.5) / count) : [0];
     const shots = [];
     for (const at of times) {
@@ -518,7 +487,9 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
     const row = q.row.get(id);
     if (!row?.file || row.enc || !row.video || !(await hasFfmpeg())) return null;
     const input = pathOf(row.file);
-    const length = await lengthOf(input);
+    const probe = await output(['-hide_banner', '-nostdin', '-i', input], 20e3);
+    const [, h, m, sec] = probe.error.match(/Duration: (\d+):(\d+):([\d.]+)/) ?? [];
+    const length = h == null ? 0 : Number(h) * 3600 + Number(m) * 60 + Number(sec);
     if (!(length > 0.5)) return null;
     const hashes = [];
     for (let i = 0; i < count; i++) {
@@ -533,22 +504,6 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
   }
 
   // ---------- First frames ----------
-  // A video file's first frame, a JPEG at most `side` on its long side; null when it can't be read.
-  async function firstFrame(input, side) {
-    const { out } = await output(['-hide_banner', '-loglevel', 'error', '-nostdin', '-i', input,
-      '-frames:v', '1', '-vf', `scale='if(gte(iw,ih),min(${side},iw),-2)':'if(gte(iw,ih),-2,min(${side},ih))'`,
-      '-f', 'image2pipe', '-c:v', 'mjpeg', '-q:v', '5', 'pipe:1'], 30e3);
-    return out?.length ? out : null;
-  }
-  /**
-   * What a video just received (`name`, see receive) is, for a story: { length (seconds, 0 when it doesn't say),
-   * poster (its first frame; null when it can't be read) }. null without ffmpeg here.
-   */
-  async function look(name) {
-    if (!(await hasFfmpeg())) return null;
-    const [length, poster] = await Promise.all([lengthOf(pathOf(name)), firstFrame(pathOf(name), 1280)]);
-    return { length, poster };
-  }
   /**
    * Keeps video `id`'s first frame (a JPEG, 640 on the long side) as its poster, shown in the chat before it plays.
    * Whether it was made; one that can't be read gets an empty poster (none shown, and not tried again).
@@ -556,7 +511,9 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
   async function makePoster(id) {
     const row = q.row.get(id);
     if (!row?.file || row.enc || !row.video || !(await hasFfmpeg())) return false;
-    const out = await firstFrame(pathOf(row.file), 640);
+    const { out } = await output(['-hide_banner', '-loglevel', 'error', '-nostdin', '-i', pathOf(row.file),
+      '-frames:v', '1', '-vf', "scale='if(gte(iw,ih),min(640,iw),-2)':'if(gte(iw,ih),-2,min(640,ih))'",
+      '-f', 'image2pipe', '-c:v', 'mjpeg', '-q:v', '5', 'pipe:1'], 30e3);
     q.setPoster.run(out?.length ? out : Buffer.alloc(0), id);
     return Boolean(out?.length);
   }
@@ -626,5 +583,5 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
     setInterval(age, 6 * 3600e3).unref();
   }
 
-  return { receive, link, signed, opened, send, frames, look, shrinkStory, pathOf, fingerprint, makePoster, hideKillFeed, hidesKillFeed: compress, postersForOld, compressLater, age, sweep, start, remove, moveOldVideos, idle: () => !busy && !queue.length, dir };
+  return { receive, link, opened, send, frames, fingerprint, makePoster, hideKillFeed, hidesKillFeed: compress, postersForOld, compressLater, age, sweep, start, remove, moveOldVideos, idle: () => !busy && !queue.length, dir };
 }
