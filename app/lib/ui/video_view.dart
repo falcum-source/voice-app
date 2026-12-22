@@ -27,8 +27,11 @@ import 'window_active.dart' show windowShown;
 
 bool get _androidPlayback => isPhone && defaultTargetPlatform == TargetPlatform.android;
 
-/// Where the movie's own details (its 'moov' box) are in an MP4 or MOV.
-(int, int) _movieBox(Uint8List bytes, ByteData data) {
+/// A video's width and height from its own header (MP4 and MOV), turned the way it's shown; null when it can't tell.
+(int, int)? videoSizeOf(Uint8List bytes) {
+  // Each track has a 'tkhd' box: its matrix (how it's turned) and its width and height (16.16 fixed point).
+  final data = ByteData.sublistView(bytes);
+  if (videoTypeOf(bytes) == 'video/webm') return null;
   // Skip the encoded media, which may be hundreds of MB before the movie
   // metadata. Retain the original scan for unusual or incomplete containers.
   var start = 4, end = bytes.length;
@@ -53,33 +56,6 @@ bool get _androidPlayback => isPhone && defaultTargetPlatform == TargetPlatform.
     if (type == 0x6d646174) start = at + length; // mdat
     at += length;
   }
-  return (start, end);
-}
-
-/// How long a video is, from its own header (MP4 and MOV); null when it can't tell.
-Duration? videoLengthOf(Uint8List bytes) {
-  final type = videoTypeOf(bytes);
-  if (type == null || type == 'video/webm') return null;
-  final data = ByteData.sublistView(bytes);
-  final (start, end) = _movieBox(bytes, data);
-  for (var i = start; i + 32 <= end; i++) {
-    if (data.getUint32(i) != 0x6d766864) continue; // mvhd: its clock (ticks a second), then its length in ticks
-    final long = bytes[i + 4] == 1;
-    final clock = data.getUint32(i + (long ? 24 : 16));
-    if (long && i + 36 > end) return null;
-    final ticks = long ? data.getUint32(i + 28) * 0x100000000 + data.getUint32(i + 32) : data.getUint32(i + 20);
-    if (clock == 0 || ticks == 0 || ticks == 0xffffffff) return null;
-    return Duration(milliseconds: ticks * 1000 ~/ clock);
-  }
-  return null;
-}
-
-/// A video's width and height from its own header (MP4 and MOV), turned the way it's shown; null when it can't tell.
-(int, int)? videoSizeOf(Uint8List bytes) {
-  // Each track has a 'tkhd' box: its matrix (how it's turned) and its width and height (16.16 fixed point).
-  final data = ByteData.sublistView(bytes);
-  if (videoTypeOf(bytes) == 'video/webm') return null;
-  final (start, end) = _movieBox(bytes, data);
   for (var i = start; i + 4 <= end; i++) {
     if (bytes[i] != 0x74 || bytes[i + 1] != 0x6b || bytes[i + 2] != 0x68 || bytes[i + 3] != 0x64) continue; // tkhd
     final version = i + 4 < bytes.length ? bytes[i + 4] : 0;
@@ -92,58 +68,6 @@ Duration? videoLengthOf(Uint8List bytes) {
     return a == 0 && b != 0 ? (height, width) : (width, height);
   }
   return null;
-}
-
-/// A player for video [id], ready to play: streamed from its [link] or, where that doesn't work (and for a video
-/// without one), played from its whole bytes ([load]). Null when it's gone, or no longer [wanted].
-Future<VideoPlayerController?> readyVideo(
-  String id, {
-  required bool Function() wanted,
-  required Future<Uint8List?> Function() load,
-  Future<String?> Function()? link,
-  VoidCallback? starting,
-  void Function(double?)? progress,
-}) async {
-  VideoPlayerController? made;
-  var ready = false;
-  try {
-    if (link != null && !await hasKeptVideo(id)) {
-      if (!wanted()) return null;
-      try {
-        final url = await link();
-        if (!wanted()) return null;
-        if (url != null && downloadsBeforePlaying) {
-          starting?.call();
-          made = await downloadedVideo(
-            id,
-            url,
-            progress: (done) {
-              if (wanted()) progress?.call(done);
-            },
-          );
-          if (!wanted()) return null;
-          await made?.initialize();
-        } else if (url != null) {
-          made = VideoPlayerController.networkUrl(Uri.parse(url));
-          await made.initialize().timeout(const Duration(seconds: 15));
-        }
-      } catch (_) {
-        // A stream link or decoder can fail while a local copy still works.
-        unawaited(made?.dispose());
-        made = null;
-      }
-    }
-    if (!wanted()) return null;
-    if (made == null) {
-      made = await videoController(id, load);
-      if (made == null || !wanted()) return null;
-      await made.initialize();
-    }
-    ready = wanted();
-    return ready ? made : null;
-  } finally {
-    if (!ready) unawaited(made?.dispose());
-  }
 }
 
 class ChatVideo extends StatefulWidget {
@@ -288,18 +212,42 @@ class _ChatVideoState extends State<ChatVideo> with AutomaticKeepAliveClientMixi
       error = null;
     });
     VideoPlayerController? made;
-    final volume = VideoVolume.load();
+    final volume = _VideoVolume.load();
     try {
-      made = await readyVideo(
-        sent.id,
-        wanted: current,
-        link: sent.enc == null ? () => api.videoLink(sent.id) : null,
-        load: () => api.picture(sent),
-        starting: () => _progress.value = null,
-        progress: (done) => _progress.value = done,
-      );
+      if (sent.enc == null && !await hasKeptVideo(sent.id)) {
+        if (!current()) return;
+        try {
+          final link = await api.videoLink(sent.id);
+          if (!current()) return;
+          if (link != null && downloadsBeforePlaying) {
+            _progress.value = null;
+            made = await downloadedVideo(
+              sent.id,
+              link,
+              progress: (done) {
+                if (current()) _progress.value = done;
+              },
+            );
+            if (!current()) return;
+            if (made != null) await made.initialize();
+          } else if (link != null) {
+            made = VideoPlayerController.networkUrl(Uri.parse(link));
+            await made.initialize().timeout(const Duration(seconds: 15));
+          }
+        } catch (_) {
+          // A stream link or decoder can fail while a local copy still works.
+          unawaited(made?.dispose());
+          made = null;
+        }
+      }
       if (!current()) return;
-      if (made == null) throw ApiException(404, 'That video is gone.');
+      if (made == null) {
+        made = await videoController(sent.id, () => api.picture(sent));
+        if (made == null) throw ApiException(404, 'That video is gone.');
+        if (!current()) return;
+        await made.initialize();
+      }
+      if (!current()) return;
       await made.setVolume(await volume);
       if (!current()) return;
       if (_resumeAt > Duration.zero && _resumeAt < made.value.duration) {
@@ -835,7 +783,7 @@ class _ChatVideoPlayerState extends State<ChatVideoPlayer> {
 }
 
 /// How loud videos play, kept on the device so the next video starts the same (1 is full).
-class VideoVolume {
+class _VideoVolume {
   static const _key = 'videoVolume';
   static double? _level;
 
@@ -881,7 +829,7 @@ class _VolumeState extends State<_Volume> {
 
   void _set(double level, {bool save = true}) {
     unawaited(widget.player.setVolume(level));
-    if (save) VideoVolume.save(level);
+    if (save) _VideoVolume.save(level);
     widget.onUsed();
   }
 
@@ -913,7 +861,7 @@ class _VolumeState extends State<_Volume> {
                         child: Slider(
                           value: volume.clamp(0.0, 1.0),
                           onChanged: (v) => _set(v, save: false),
-                          onChangeEnd: VideoVolume.save,
+                          onChangeEnd: _VideoVolume.save,
                         ),
                       ),
                     )
@@ -928,7 +876,7 @@ class _VolumeState extends State<_Volume> {
             tooltip: volume == 0 ? 'Sound on' : 'Sound off',
             onPressed: () {
               if (volume == 0) {
-                _set(before ?? VideoVolume._level ?? 1);
+                _set(before ?? _VideoVolume._level ?? 1);
               } else {
                 before = volume;
                 unawaited(widget.player.setVolume(0));

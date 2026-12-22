@@ -110,10 +110,6 @@ class ChannelChat extends ChangeNotifier {
   /// not only when the app's state changes: a chat opened (or opened again) while the app is away starts unseen too.
   bool get visible => windowActive.value;
 
-  /// Whether someone is there to see the chat, for a view that can stay open with nobody looking (COM's chats beside
-  /// Play; null: as long as it's [visible]). Its view calls [markRead] once they're back.
-  bool Function()? watched;
-
   /// How far you had read when the chat opened (null until the server's first page says, or from a server too old to
   /// say). The chat is marked read as soon as it shows, so this is kept from before that: the "New messages" line
   /// stays above the first message you hadn't seen for as long as the chat is open.
@@ -506,7 +502,7 @@ class ChannelChat extends ChangeNotifier {
 
   /// Tells the server you've seen the newest message, when the chat is in view.
   void markRead() {
-    if (_markingUnread || !visible || !active || _mark == null || !(watched?.call() ?? true)) return;
+    if (_markingUnread || !visible || !active || _mark == null) return;
     final newest = _newestSeq;
     if (_heldUnread > 0) {
       if (newest <= _heldUnread) return;

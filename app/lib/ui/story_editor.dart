@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -7,14 +6,8 @@ import 'dart:ui' show ImageFilter;
 import 'package:flutter/rendering.dart' show RenderStack;
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
-import 'package:video_player/video_player.dart';
 
-import '../api.dart' show videoTypeOf;
-import '../l10n/language.dart';
-import '../video_poster.dart';
-import '../video_source.dart';
 import 'theme.dart';
-import 'video_view.dart' show VideoVolume;
 
 const _palette = [
   Colors.white,
@@ -167,57 +160,6 @@ class StoryPicture extends StatelessWidget {
   );
 }
 
-/// A story's video on the same canvas: whole, in the middle, on a blurred copy of its first frame ([poster]), which
-/// also shows until the video is ready ([player]) and where it can't be played.
-class StoryVideo extends StatelessWidget {
-  const StoryVideo(this.player, {super.key, this.poster, this.onDisplayed});
-  final VideoPlayerController? player;
-  final Uint8List? poster;
-
-  /// The first frame is there.
-  final VoidCallback? onDisplayed;
-
-  @override
-  Widget build(BuildContext context) {
-    final player = this.player, poster = this.poster;
-    final ready = player != null && player.value.isInitialized;
-    return ColoredBox(
-      color: Colors.black,
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          if (poster != null) StoryPicture(poster, onDisplayed: onDisplayed),
-          // Taps and swipes are the story's, not the video's (a browser's own video would take them).
-          if (ready)
-            IgnorePointer(
-              child: Center(
-                child: AspectRatio(aspectRatio: player.value.aspectRatio, child: VideoPlayer(player)),
-              ),
-            ),
-        ],
-      ),
-    );
-  }
-}
-
-/// Opens a video that isn't sent yet in a player; tests put their own in.
-@visibleForTesting
-Future<VideoPlayerController?> Function(Uint8List bytes) storyClipOpener = _openClip;
-
-var _clips = 0;
-Future<VideoPlayerController?> _openClip(Uint8List bytes) async {
-  // Never the name of a video kept from before (they outlive the app).
-  final id = 'story-new-${DateTime.now().millisecondsSinceEpoch}-${_clips++}';
-  final player = await videoController(id, () async => bytes);
-  try {
-    await player?.initialize();
-    return player;
-  } catch (_) {
-    unawaited(player?.dispose());
-    rethrow;
-  }
-}
-
 // Keep a single 360 × 640 design space across editor, preview and viewer.
 class StoryCanvas extends StatelessWidget {
   const StoryCanvas({
@@ -359,7 +301,7 @@ class _MoveLayerState extends State<_MoveLayer> {
   );
 }
 
-/// What the editor shares: the picture or video (a new one if it was retaken) and its elements, encoded (empty for none).
+/// What the editor shares: the picture (a new one if it was retaken) and its elements, encoded (empty for none).
 class StoryDraft {
   const StoryDraft(this.bytes, this.layers, {this.official = false});
   final bool official;
@@ -367,7 +309,7 @@ class StoryDraft {
   final String layers;
 }
 
-/// Makes a story out of a picture or a video ([bytes] say which): text, stickers and links on top, a preview, then share. Pops with a [StoryDraft],
+/// Makes a story out of a picture: text, stickers and links on top, a preview, then share. Pops with a [StoryDraft],
 /// or nothing when closed.
 class StoryEditor extends StatefulWidget {
   const StoryEditor(this.bytes, {super.key, this.username, this.retake, this.canPostOfficial = false});
@@ -377,7 +319,7 @@ class StoryEditor extends StatefulWidget {
   /// Who is posting, for the small picture on the "Your story" button.
   final String? username;
 
-  /// Takes another picture (or films another video) in place of this one (the camera button); none hides the button.
+  /// Takes another picture in place of this one (the camera button); none hides the button.
   final Future<Uint8List?> Function(BuildContext context)? retake;
   @override
   State<StoryEditor> createState() => _StoryEditorState();
@@ -388,60 +330,6 @@ class _StoryEditorState extends State<StoryEditor> {
   StoryLayer? selected;
   bool preview = false;
   late Uint8List bytes = widget.bytes;
-
-  /// The video playing over and over behind the elements, and its first frame (null for a picture, or until ready).
-  VideoPlayerController? clip;
-  Uint8List? poster;
-
-  /// This device can't play the video (a format it doesn't know). It can still be shared: the server makes it one
-  /// everyone can play.
-  bool unplayable = false;
-
-  bool get video => videoTypeOf(bytes) != null;
-
-  @override
-  void initState() {
-    super.initState();
-    unawaited(_open());
-  }
-
-  @override
-  void dispose() {
-    unawaited(clip?.dispose());
-    super.dispose();
-  }
-
-  Future<void> _open() async {
-    final old = clip, shown = bytes, type = videoTypeOf(bytes);
-    clip = null;
-    poster = null;
-    unplayable = false;
-    unawaited(old?.dispose());
-    if (type == null) return;
-    bool current() => mounted && identical(shown, bytes);
-    unawaited(
-      videoPoster(shown, type).then((frame) {
-        if (current() && frame != null) setState(() => poster = frame);
-      }, onError: (Object _) {}),
-    );
-    VideoPlayerController? made;
-    try {
-      made = await storyClipOpener(shown);
-      if (made == null) throw StateError('no player');
-      if (!current()) return;
-      await made.setLooping(true);
-      await made.setVolume(await VideoVolume.load());
-      if (!current()) return;
-      final ready = made;
-      made = null;
-      setState(() => clip = ready);
-      await ready.play();
-    } catch (_) {
-      if (current() && clip == null) setState(() => unplayable = true);
-    } finally {
-      unawaited(made?.dispose());
-    }
-  }
 
   /// Whether the tool column shows each tool's name, like the chevron under it in other story apps.
   bool labels = false;
@@ -554,7 +442,6 @@ class _StoryEditorState extends State<StoryEditor> {
     final next = await widget.retake?.call(context);
     if (next == null || !mounted) return;
     setState(() => bytes = next);
-    unawaited(_open());
   }
 
   @override
@@ -590,8 +477,7 @@ class _StoryEditorState extends State<StoryEditor> {
       ('Sticker', const Icon(Icons.emoji_emotions_outlined), () => edit('sticker')),
       ('Link', const Icon(Icons.link), () => edit('link')),
       ('Preview', const Icon(Icons.visibility_outlined), () => setState(() => preview = true)),
-      if (widget.retake != null)
-        ('Camera', Icon(video ? Icons.videocam_outlined : Icons.photo_camera_outlined), _retake),
+      if (widget.retake != null) ('Camera', const Icon(Icons.photo_camera_outlined), _retake),
     ];
 
     final canvas = Stack(
@@ -602,7 +488,7 @@ class _StoryEditorState extends State<StoryEditor> {
             onTap: preview || i == null ? null : () => setState(() => selected = null),
             child: StoryCanvas(
               radius: 20,
-              image: video ? StoryVideo(clip, poster: poster) : StoryPicture(bytes),
+              image: StoryPicture(bytes),
               layers: layers,
               selected: preview ? null : i,
               onSelect: preview ? null : select,
@@ -611,21 +497,6 @@ class _StoryEditorState extends State<StoryEditor> {
             ),
           ),
         ),
-        if (video && clip == null)
-          Center(
-            child: unplayable
-                ? Container(
-                    margin: const EdgeInsets.symmetric(horizontal: 40),
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                    decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(14)),
-                    child: Text(
-                      context.l10n.storyVideoNoPreview,
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(color: Colors.white),
-                    ),
-                  )
-                : const CircularProgressIndicator(color: Colors.white),
-          ),
         Positioned(
           left: 10,
           top: 10,

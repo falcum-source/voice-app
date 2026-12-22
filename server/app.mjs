@@ -4,8 +4,7 @@ import { watchTogether } from './watch.mjs';
 // text channels, voice access tokens, blocking and reporting. (Servers, DMs and group chats are all rows of the
 // groups table, told apart by their kind.)
 // Every phone, PC and web client talks to this; the live audio itself goes to LiveKit.
-import { storyStore, validLayers, STORY_SECONDS } from './stories.mjs';
-import { videoType } from './core.mjs';
+import { storyStore, validLayers } from './stories.mjs';
 import express from 'express';
 import { reportCipher, reportKeyFor } from './ticket-secrets.mjs';
 import { createHash, createHmac, randomBytes, randomInt, randomUUID, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
@@ -20,7 +19,7 @@ import { authenticators } from './security.mjs';
 import { codeEmail } from './mail.mjs';
 import { createMedia } from './media.mjs';
 import { createPieces } from './pieces.mjs';
-import { createChat, isEmoji, isLoneGifLink, MAX_VIDEO_BYTES, readsEncrypted, viewer, viewerBuild, viewerPlatform } from './chat.mjs';
+import { createChat, isEmoji, isLoneGifLink, readsEncrypted, viewer, viewerBuild, viewerPlatform } from './chat.mjs';
 import { hasProfanity, muteMinutesFor, punishmentOf, tidyBlockedWords, tidyPunishment } from './word-filter.mjs';
 import { createLinks } from './links.mjs';
 import { createGifs } from './gifs.mjs';
@@ -2375,8 +2374,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   // Keep the uploader for accountability, but expose a fixed system identity independent of user-chosen names.
   const activeStories = db.prepare(`SELECT s.id,
     CASE WHEN s.official THEN 'destinova' ELSE s.author END AS author,
-    CASE WHEN s.official THEN 'Destinova' ELSE u.username END AS username, s.author = @me AS mine, s.expires, v.story IS NOT NULL AS seen,
-    s.type LIKE 'video/%' AS video
+    CASE WHEN s.official THEN 'Destinova' ELSE u.username END AS username, s.author = @me AS mine, s.expires, v.story IS NOT NULL AS seen
     FROM stories s JOIN users u ON u.id = s.author
     LEFT JOIN story_views v ON v.story = s.id AND v.viewer = @me
     WHERE s.expires > @at AND (s.official = 1 OR s.author IN (SELECT friend_id FROM friends WHERE user_id = @me UNION SELECT @me))
@@ -2395,100 +2393,25 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   const readStory = (req, res, next) => storyBody(req, res, error =>
     next(error?.type === 'entity.too.large' ? new ApiError(413, 'Stories can be up to 10 MB.') : error));
   const storyLimit = limiter(30, 3600e3, req => req.user.id);
-  const checkStory = (req, official) => {
-    if (official && !moderation.isOwner(req.user)) fail(403, 'Only the owner can post as Destinova.');
-    const layers = req.get('x-story-layers');
-    if (layers && !validLayers(layers)) fail(400, 'Invalid story elements.');
-    return layers;
-  };
   const postStory = official => route(async req => {
-    const layers = checkStory(req, official);
+    if (official && !moderation.isOwner(req.user)) fail(403, 'Only the owner can post as Destinova.');
     const type = Buffer.isBuffer(req.body) && imageType(req.body);
     if (!type) fail(400, 'Choose a PNG, JPEG, WebP or GIF picture.');
     await moderation.checkPicture(req.body, type, req.user, { where: 'a story' });
+    const layers = req.get('x-story-layers');
+    if (layers && !validLayers(layers)) fail(400, 'Invalid story elements.');
     return { id: stories.save(req.user.id, type, req.body, layers, official) };
   });
   app.post('/api/stories', auth, storyLimit, readStory, postStory(false));
   app.post('/api/destinova/stories', auth, storyLimit, readStory, postStory(true));
-  // A video (MP4, MOV or WebM), like one sent in a chat: written straight to a file and checked from a few of its
-  // frames. A copy that plays everywhere takes its place once it's made.
-  const shrinkStory = id => stories.shrink(id, media.shrinkStory)
-    .catch(error => console.error(`Story ${id} kept its first video:`, error.message));
-  const postStoryVideo = official => route(async req => {
-    const layers = checkStory(req, official);
-    const got = await media.receive(req, randomUUID(), MAX_VIDEO_BYTES, () => new ApiError(413, 'Videos can be up to 250 MB.'));
-    let id;
-    try {
-      const type = got.size ? videoType(got.head) : undefined;
-      if (!type) fail(400, 'Choose an MP4, MOV or WebM video.');
-      const seen = await media.look(got.name); // null without ffmpeg here: then the app's own check has to do
-      // A little over is fine: cameras stop a moment late.
-      if (seen?.length > STORY_SECONDS + 1) fail(400, `Story videos can be up to ${STORY_SECONDS} seconds.`);
-      if (seen && !seen.poster) fail(400, 'That video can’t be opened. Choose another one.');
-      await moderation.checkVideo(() => media.frames(got.name), req.user, { where: 'a story' });
-      id = stories.saveVideo(req.user.id, type, media.pathOf(got.name), seen?.poster, layers, official);
-    } catch (error) {
-      media.remove(got.name);
-      throw error;
-    }
-    void shrinkStory(id);
-    return { id };
-  });
-  app.post('/api/stories/videos', auth, storyLimit, postStoryVideo(false));
-  app.post('/api/destinova/stories/videos', auth, storyLimit, postStoryVideo(true));
-  if (mediaDir) for (const id of stories.unshrunk()) void shrinkStory(id);
   app.get('/api/stories/:id', auth, (req, res, next) => {
     const id = req.params.id;
     const story = visibleStory.get({ id, me: req.user.id, at: now() });
     if (!story) return next(new ApiError(404, 'Story unavailable.'));
     const layers = stories.layers(id);
     if (layers) res.set('x-story-layers', layers);
-    // A video's first frame: apps from before video stories show it as a picture story, the others until it plays.
-    const video = story.type.startsWith('video/');
-    const file = video ? stories.poster(id) : stories.path(id);
-    if (!file) return next(new ApiError(404, 'Story unavailable.'));
-    res.set({ 'cache-control': 'private, no-store', 'content-type': video ? 'image/jpeg' : story.type })
-      .sendFile(file, { cacheControl: false, lastModified: false });
-  });
-  const visibleVideo = (id, me) => {
-    const story = visibleStory.get({ id, me, at: now() });
-    if (!story?.type.startsWith('video/')) fail(404, 'Story unavailable.');
-    return story;
-  };
-  // `copy`: 'small' for the copy that plays everywhere, '' for the video as it was sent.
-  const sendStoryVideo = (res, next, id, type, copy) => {
-    res.set({ 'cache-control': 'private, no-store', 'content-type': copy ? 'video/mp4' : type });
-    res.sendFile(stories.path(id) + (copy && '.small'), { cacheControl: false, lastModified: false }, error => {
-      if (error && !res.headersSent) next(error.code === 'ENOENT' || error.status === 404 ? new ApiError(404, 'Story unavailable.') : error);
-    });
-  };
-  // A link that plays a story's video, for players that can't send the sign-in header (see media.mjs)…
-  app.get('/api/stories/:id/stream', auth, route(req => {
-    const id = req.params.id;
-    visibleVideo(id, req.user.id);
-    return { url: `/api/stories/${id}/play?${media.signed(`story:${id}`, req.user.id, stories.small(id) ? 'small' : '')}` };
-  }));
-  // …what it plays, in parts as the player asks for them…
-  app.get('/api/stories/:id/play', (req, res, next) => {
-    try {
-      const id = req.params.id, me = String(req.query.u);
-      const copy = media.opened(`story:${id}`, req.query, /^small$/);
-      // They may have been unfriended or suspended since the link was made.
-      const user = copy === undefined ? null : q.userById.get(me);
-      if (!user || moderation.suspension(user)) fail(403, 'That link has run out. Open the story again.');
-      sendStoryVideo(res, next, id, visibleVideo(id, me).type, copy);
-    } catch (error) {
-      next(error);
-    }
-  });
-  // …and the video itself, where streaming it doesn't work.
-  app.get('/api/stories/:id/video', auth, (req, res, next) => {
-    try {
-      const id = req.params.id;
-      sendStoryVideo(res, next, id, visibleVideo(id, req.user.id).type, stories.small(id) ? 'small' : '');
-    } catch (error) {
-      next(error);
-    }
+    res.set({ 'cache-control': 'private, no-store', 'content-type': story.type })
+      .sendFile(stories.path(id), { cacheControl: false, lastModified: false });
   });
   app.get('/api/stories/:id/viewers', auth, route((req, res) => {
     const id = req.params.id;

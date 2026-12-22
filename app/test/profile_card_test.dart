@@ -477,7 +477,7 @@ void main() {
     await tester.pumpAndSettle();
     // "Add" in your story closes it and goes on to a new picture.
     final picks = <bool>[];
-    storyPicturePicker = (_, {bool camera = false, bool video = false}) async {
+    storyPicturePicker = (_, {bool camera = false}) async {
       picks.add(camera);
       return null;
     };
@@ -485,8 +485,8 @@ void main() {
     await tester.tap(find.byTooltip('Add to your story').last);
     await tester.pumpAndSettle();
     expect(find.text('Viewers'), findsNothing);
-    // It asks: take a photo, film a video or choose one.
-    await tester.tap(find.text('Choose a picture or video'));
+    // It asks: take a photo or choose a picture.
+    await tester.tap(find.text('Choose a picture'));
     await tester.pumpAndSettle();
     expect(picks, [false]);
     // Your own stories stay with you: going on from them closes the viewer instead of running into your friends'.
@@ -637,16 +637,16 @@ void main() {
     expect(find.text('Replay story'), findsOneWidget);
     expect(api.views, ['first', 'second']);
 
-    // With no story of your own, your bubble asks: take a photo, film a video or choose one (rather than opening a story).
+    // With no story of your own, your bubble asks: take a photo or choose a picture (rather than opening a story).
     final picks = <bool>[];
-    storyPicturePicker = (_, {bool camera = false, bool video = false}) async {
+    storyPicturePicker = (_, {bool camera = false}) async {
       picks.add(camera);
       return null;
     };
     addTearDown(() => storyPicturePicker = pickStoryPicture);
     await tester.tap(find.text('Your story'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Choose a picture or video'));
+    await tester.tap(find.text('Choose a picture'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Your story'));
     await tester.pumpAndSettle();
