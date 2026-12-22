@@ -110,4 +110,15 @@ void main() {
     expect(find.text(_url), findsOneWidget);
     expect(tester.getSize(find.text(_url)).width, greaterThan(37));
   });
+
+  test('addresses between marks get their card, hidden ones none', () {
+    const a = 'https://example.com/a', b = 'https://example.com/b_c';
+    for (final text in ['see **$a**', '_${a}_', '~~$a~~', '__${a}__', '> *$a*', '# **$a**', '>>> More\n- **$a**', a]) {
+      expect(LinkCards.linksIn(text), [a], reason: text);
+    }
+    expect(LinkCards.linksIn('$b **$a** $a'), [b, a]);
+    expect(LinkCards.linksIn('**bold** <$a> **<$b>**'), isEmpty);
+    expect(LinkCards.linksIn('||$a|| and || $b ||'), isEmpty);
+    expect(LinkCards.linksIn('`$a` $b'), [b]);
+  });
 }
