@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
+import 'package:flutter/gestures.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:permission_handler/permission_handler.dart' show Permission, PermissionActions, PermissionStatusGetters;
@@ -37,6 +38,33 @@ class StoryRow extends StatefulWidget {
 
 class _StoryRowState extends State<StoryRow> {
   bool busy = false;
+  final _scroll = ScrollController();
+
+  /// The last wheel notch the row took (a gliding notch keeps its own time).
+  Duration? _wheelAt;
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  /// The mouse wheel over the row scrolls it sideways. Once it's at its end the wheel scrolls the conversations below
+  /// again, but not within the same spin: that would carry the row off just as you reach the last story. Touchpads
+  /// and middle-click scrolling go sideways by themselves, so their up and down is left to the list around it.
+  void _wheel(PointerSignalEvent event) {
+    if (event is! PointerScrollEvent || event.kind != PointerDeviceKind.mouse || !_scroll.hasClients) return;
+    final position = _scroll.position;
+    final by = event.scrollDelta.dy;
+    if (by == 0 || position.maxScrollExtent <= position.minScrollExtent) return;
+    final moves = by > 0 ? position.pixels < position.maxScrollExtent : position.pixels > position.minScrollExtent;
+    final last = _wheelAt;
+    if (!moves && (last == null || event.timeStamp - last > const Duration(milliseconds: 300))) return;
+    GestureBinding.instance.pointerSignalResolver.register(event, (_) {
+      _wheelAt = event.timeStamp;
+      position.pointerScroll(by);
+    });
+  }
 
   /// Takes a picture (or, where there's no camera, chooses one) and opens it in the editor, ready to share.
   Future<void> _add({bool camera = false}) async {
@@ -247,37 +275,41 @@ class _StoryRowState extends State<StoryRow> {
     final mineWatched = hasStory && mine.every(state.watched);
     return SizedBox(
       height: 96,
-      child: ListView(
-        scrollDirection: Axis.horizontal,
-        children: [
-          bubble(
-            'Your story',
-            me != null ? face(me) : CircleAvatar(radius: picture / 2, backgroundColor: Colors.white12),
-            busy
-                ? null
-                : hasStory
-                ? () => _watch(context, state, [mine], 0, onAdd: _addStory)
-                : _addStory,
-            key: const ValueKey('story-mine'),
-            ringColor: hasStory ? (mineWatched ? seenRing : accent) : null,
-            longPress: busy ? null : _addStory,
-            badges: [plus],
-          ),
-          for (final f in state.friends.friends)
-            if (f.streaming != null || f.live.isNotEmpty)
-              bubble(f.name, face(f.username), () => showProfile(context, state, f), ringColor: pink, live: true),
-          for (final (i, list) in authors.indexed)
+      child: Listener(
+        onPointerSignal: _wheel,
+        child: ListView(
+          controller: _scroll,
+          scrollDirection: Axis.horizontal,
+          children: [
             bubble(
-              shownName(list.first.username),
-              list.first.official
-                  ? ClipOval(child: Image.asset('assets/icon/icon.png', width: picture, height: picture))
-                  : face(list.first.username),
-              () => _watch(context, state, authors, i),
-              key: ValueKey('story-${list.first.author}'),
-              ringColor: i < fresh.length ? accent : seenRing,
-              dim: i >= fresh.length,
+              'Your story',
+              me != null ? face(me) : CircleAvatar(radius: picture / 2, backgroundColor: Colors.white12),
+              busy
+                  ? null
+                  : hasStory
+                  ? () => _watch(context, state, [mine], 0, onAdd: _addStory)
+                  : _addStory,
+              key: const ValueKey('story-mine'),
+              ringColor: hasStory ? (mineWatched ? seenRing : accent) : null,
+              longPress: busy ? null : _addStory,
+              badges: [plus],
             ),
-        ],
+            for (final f in state.friends.friends)
+              if (f.streaming != null || f.live.isNotEmpty)
+                bubble(f.name, face(f.username), () => showProfile(context, state, f), ringColor: pink, live: true),
+            for (final (i, list) in authors.indexed)
+              bubble(
+                shownName(list.first.username),
+                list.first.official
+                    ? ClipOval(child: Image.asset('assets/icon/icon.png', width: picture, height: picture))
+                    : face(list.first.username),
+                () => _watch(context, state, authors, i),
+                key: ValueKey('story-${list.first.author}'),
+                ringColor: i < fresh.length ? accent : seenRing,
+                dim: i >= fresh.length,
+              ),
+          ],
+        ),
       ),
     );
   }
