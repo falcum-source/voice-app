@@ -281,6 +281,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         AND m.seq > COALESCE((SELECT seq FROM channel_reads cr WHERE cr.channel_id = c.id AND cr.user_id = ?), 0)
         AND ((r.user_id = ? AND m.no_reply_ping = 0) OR m.text LIKE '%@' || ? || '%' OR role_ping)
         AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = ? AND b.blocked_id = m.user_id)
+        AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.user_id = ? AND h.message_id = m.id)
       ORDER BY m.seq DESC LIMIT 500`),
     usernameOf: db.prepare('SELECT username FROM users WHERE id = ?'),
     pin: db.prepare('UPDATE messages SET pinned_at = ?, pinned_by = ? WHERE id = ?'),
@@ -920,7 +921,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     const counts = new Map();
     if (!username) return counts;
     const named = viewerInfo.named ??= namesYou(username);
-    for (const row of q.mentionsOf.all(userId, groupId, userId, userId, userId, username, userId)) {
+    for (const row of q.mentionsOf.all(userId, groupId, userId, userId, userId, username, userId, userId)) {
       if (!visible.has(row.channel_id)) continue;
       const tagged = named.test(row.text) || row.role_ping === 1;
       if (row.reply_user === userId || tagged) {
