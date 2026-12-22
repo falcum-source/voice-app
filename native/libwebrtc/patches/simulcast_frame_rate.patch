@@ -1,0 +1,18 @@
+diff --git a/media/engine/simulcast_encoder_adapter.cc b/media/engine/simulcast_encoder_adapter.cc
+index ea001c0..5553be1 100644
+--- a/media/engine/simulcast_encoder_adapter.cc
++++ b/media/engine/simulcast_encoder_adapter.cc
+@@ -516,7 +516,12 @@ int SimulcastEncoderAdapter::InitEncode(
+     bool is_paused = stream_start_bitrate_kbps[stream_idx] == 0;
+     stream_contexts_.emplace_back(
+         parent, std::move(encoder_context),
+-        std::make_unique<FramerateController>(stream_codec.maxFramerate),
++        // Destinova: a stream at the full frame rate keeps every frame. This
++        // goes by the frames' own times and left one out wherever two came a
++        // little closer together than usual.
++        stream_codec.maxFramerate < codec_.maxFramerate
++            ? std::make_unique<FramerateController>(stream_codec.maxFramerate)
++            : nullptr,
+         stream_idx, stream_codec.width, stream_codec.height, is_paused);
+     encoder_context = nullptr;
+   }
