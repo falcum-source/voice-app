@@ -1048,6 +1048,7 @@ class _ComViewState extends State<ComView> {
               message: [
                 if (current.autoHost) ...[strings.comRatedHint, strings.comJoinRule] else strings.comElo,
                 strings.comPartyEloHint,
+                strings.comNewPlayerHint,
               ].join('\n'),
               triggerMode: TooltipTriggerMode.tap,
               child: const Padding(

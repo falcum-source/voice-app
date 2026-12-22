@@ -658,10 +658,12 @@ class _ComRecapState extends State<_ComRecap> with SingleTickerProviderStateMixi
             children: [
               if (result.performance case final adjustment?)
                 Text(
-                  s.comPerformanceElo(_signed(change - adjustment), _signed(adjustment)),
+                  s.comPerformanceElo(_signed(change - adjustment - result.boost), _signed(adjustment)),
                   textAlign: TextAlign.center,
                   style: _caption,
                 ),
+              if (result.boost > 0)
+                Text(s.comNewPlayerElo(_signed(result.boost)), textAlign: TextAlign.center, style: _caption),
               Text('${rating - change}  →  $rating', style: _numbers.copyWith(color: mutedText, fontSize: 13)),
             ],
           ),

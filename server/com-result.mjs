@@ -7,18 +7,25 @@ import { performanceElo } from './com-host.mjs';
 /** The Elo a win is worth, going by how much higher the winners' average is. */
 export const winValue = difference => Math.max(1, Math.round(32 / (1 + 10 ** (difference / 400))));
 
-/** What the game itself changes everyone's Elo by, in the order of [people]: [value] for a win, as much off for a
- * defeat, and double for the team that [left]. Someone in a party with a higher Elo than theirs had to play above their
- * own, so theirs counts instead of their team's average: more for a win, less off for a defeat, never the other way. */
+/** The extra Elo a win gives someone new to a mode, who has [played] this many rated games in it: 20 in their first
+ * game, 2 less after every game, won or lost, and nothing from their eleventh on (the owner asked for a boost over
+ * about ten games that can't break the ranks, Dec 22, 2026). A fixed amount, not a multiple of the win: at most 110
+ * altogether, less than half of the climb to Vanguard, whoever they beat. */
+export const newPlayerBoost = played => Math.max(0, 20 - 2 * played);
+
+/** What the game itself changes everyone's Elo by, in the order of [people]: [value] for a win, with their `boost` if
+ * they're new, as much off for a defeat, and double for the team that [left]. Someone in a party with a higher Elo
+ * than theirs had to play above their own, so theirs counts instead of their team's average: more for a win, less off
+ * for a defeat, never the other way. */
 export function eloChanges(people, { winner, value, left = false }) {
   return people.map(p => {
     const win = p.team === winner;
     if (left && !win) return -2 * value;
-    const change = win ? value : -value;
-    if (!p.party || !people.some(o => o.party === p.party && o.rating > p.rating)) return change;
+    const change = win ? value : -value, extra = win ? p.boost ?? 0 : 0;
+    if (!p.party || !people.some(o => o.party === p.party && o.rating > p.rating)) return change + extra;
     const rivals = people.filter(o => o.team !== p.team);
     const above = rivals.reduce((sum, o) => sum + o.rating, 0) / rivals.length - p.rating;
-    return Math.max(change, win ? winValue(-above) : -winValue(above));
+    return Math.max(change, win ? winValue(-above) : -winValue(above)) + extra;
   });
 }
 /** With how well they played. A defeat always costs something, also one that costs a party's lower player little. */
@@ -83,7 +90,7 @@ export function createComResults({ db, fail, ranks, gameId, person, log, settled
     const given = new Map(history.all(matchId).map(r => [r.user_id, { ...JSON.parse(r.summary), ended: r.ended }]));
     // Their Elo going into the game decides what it's worth, not what they have by now.
     const people = game.players.map(p => ({ ...person(p.id), team: p.team, had: given.get(p.id),
-      party: p.party, start: p.rating - (p.delta ?? 0), delta: p.delta ?? 0, ...(typed.get(p.id) ?? statsOf(p)) }));
+      party: p.party, boost: p.boost, start: p.rating - (p.delta ?? 0), delta: p.delta ?? 0, ...(typed.get(p.id) ?? statsOf(p)) }));
     const team = side => people.filter(p => p.team === side);
     const sum = side => side.reduce((n, p) => n + p.start, 0);
     const won = team(winner), lost = people.filter(p => p.team !== winner);
@@ -140,7 +147,7 @@ export function createComResults({ db, fail, ranks, gameId, person, log, settled
     }
     log('result', { match: matchId, size: game.size, actor, note: note?.trim() || undefined, ...about, winner,
       ...(left && { left: winner === 'A' ? 'B' : 'A' }),
-      players: people.map(p => ({ id: p.id ?? null, team: p.team, party: p.party, rating: p.rating, delta: p.delta, ...statsOf(p) })) });
+      players: people.map(p => ({ id: p.id ?? null, team: p.team, party: p.party, boost: p.boost, rating: p.rating, delta: p.delta, ...statsOf(p) })) });
     return { applied: true };
   }
   return { read, playedIn, correct };
