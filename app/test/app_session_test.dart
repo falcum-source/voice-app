@@ -179,6 +179,10 @@ class _Api extends Api {
     required List<({bool room, String id, String? categoryId})> items,
   }) => (layouts..add(([for (final i in items) i.id], Completer()))).last.$2.future;
 
+  final leaving = Completer<void>();
+  @override
+  Future<void> leaveGroup(String id) => leaving.future;
+
   @override
   Future<VoicePass> voicePass(String roomId) async => throw ApiException(409, 'Room full.');
 
@@ -794,6 +798,25 @@ void main() {
     await tester.pump();
     expect([for (final c in state.group!.channels) c.id], ['a', 'c', 'b']);
     await tester.pumpWidget(const SizedBox.shrink());
+    await state.signOut();
+  });
+
+  testWidgets('leaving a server leaves alone what was opened in the meantime', (tester) async {
+    final (state, api) = await _open(tester);
+    api.leaving.complete();
+    api.pending.complete(_group('Team'));
+    state.group = _group('Team');
+    state.openChannel(TextChannel('general', 'General'));
+    final chat = state.chat;
+    await state.leaveOrDeleteGroup(Group(id: 'left', name: 'Left', isOwner: false, inviteCode: '', rooms: [], members: []));
+    expect(state.group?.id, 'team');
+    expect(state.chat, same(chat));
+    state.openDmChat(_dm);
+    api.removed = true;
+    await state.leaveOrDeleteGroup(_group('Team'));
+    expect(state.group, isNull);
+    expect(state.groups, isEmpty);
+    expect(state.chat?.channelId, 'private');
     await state.signOut();
   });
 

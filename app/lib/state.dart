@@ -2793,10 +2793,8 @@ class AppState extends ChangeNotifier {
     } else {
       await api.leaveGroup(g.id);
     }
-    _unwatchGroup();
-    group = null;
-    closeChannel(notify: false);
-    await refreshGroups(openFirst: true);
+    if (group?.id == g.id) return _groupGone(g.id);
+    await refreshGroups(); // you've opened another one meanwhile: it stays
   }
 
   Future<void> joinVoice(VoiceRoom room, {bool keepChannel = false}) async {
