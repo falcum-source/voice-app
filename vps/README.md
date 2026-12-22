@@ -175,11 +175,77 @@ The apps don't need an update: they use the same addresses.
   ```
   Videos sent in its servers are files, swept an hour after the deletion: only Hetzner's server backups have them.
 
+## Relay for Russia
+
+Networks in Russia cut connections to many foreign server companies, ours (Hetzner) included, after about 16 KB:
+signing in may work, but pictures, updates and voice hang. The way around it is a second, small server at a company
+that isn't cut there. DNS gives that server's address to people in Russia and the main server's to everyone else, so
+installed apps and the website need no update. The relay ([relay.sh](relay.sh)) hands the encrypted connections on
+without opening them: no certificates, keys or data are on it. If it's down, only people in Russia notice.
+
+1. **Rent the relay**: the smallest Ubuntu 24.04 server with its own IPv4 address is enough. Which companies are cut
+   changes, and nobody publishes a reliable list, so rent by the hour or month and do step 4 before anything else
+   depends on it. Not Hetzner, OVH, DigitalOcean or Cloudflare. Screen sharing goes through it too when UDP is
+   blocked (3.6 GB an hour per viewer), so look at the traffic it includes.
+2. **On the main server**, with the relay's IP. The apps reconnect to the site for a moment; calls carry on:
+
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/falcum-source/voice-app/main/vps/relay-origin.sh -o relay-origin.sh
+   ```
+
+   ```bash
+   sudo bash relay-origin.sh <relay IP>
+   ```
+
+   It also closes port 7881, for everyone: people whose network blocks UDP then get voice over 443 (`turn`). `sudo
+   bash relay-origin.sh off` undoes all of it.
+3. **On the relay**:
+
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/falcum-source/voice-app/main/vps/relay.sh -o relay.sh
+   ```
+
+   ```bash
+   sudo bash relay.sh 5.222.104.119 destinovacall.com
+   ```
+
+   It ends with a check of every address.
+4. **Have someone in Russia try it, without a VPN**, before touching the DNS. In a Windows Command Prompt, first
+   without and then with the relay:
+
+   ```bat
+   curl.exe -o NUL -m 20 https://destinovacall.com/api/probe
+   ```
+
+   ```bat
+   curl.exe -o NUL -m 20 --resolve destinovacall.com:443:<relay IP> https://destinovacall.com/api/probe
+   ```
+
+   The second must get all 49152 bytes. If it stalls, that company is cut too: rent elsewhere (steps 2 and 3 again).
+   Then the real app: they add this line to `C:\Windows\System32\drivers\etc\hosts` (Notepad as administrator),
+   restart Destinova, and try pictures, a call and a screen share. They take the line out afterwards.
+
+   ```text
+   <relay IP> destinovacall.com www.destinovacall.com test.destinovacall.com voice.destinovacall.com turn.destinovacall.com
+   ```
+5. **DNS**: Hostinger's can't answer by country, so the domain's DNS moves to one that can, such as Gcore Managed DNS
+   (check its current plan; the free one had one by-country record per domain, which is enough like this):
+   - Copy **every** record from Hostinger first, email included (MX, and the SPF, DKIM and DMARC TXT records), or
+     email stops. If DNSSEC is on, turn it off a day earlier.
+   - `@` is the by-country record: Russia → the relay's IP; everyone else (the default) → `5.222.104.119`.
+   - `www`, `test`, `voice` and `turn` are CNAMEs to `destinovacall.com`, so they follow it.
+   - Compare the new DNS server's answers with the old ones, then change the domain's nameservers at Hostinger.
+
+To stop: make `@` answer `5.222.104.119` for everyone, wait an hour, then `relay-origin.sh off` on the main server.
+
+People in Russia who use a foreign DNS service that hides their country get the main server's address, as before the
+relay. Voice still goes straight to the main server where UDP works; the relay carries it only where UDP doesn't.
+
 ## Good to know
 
 - Ports used: TCP 80, 443, 7881; UDP 443, 3478, 50000–60000. If the server company has a firewall in its panel,
   open them there too.
-- Networks that block UDP fall back to TCP 7881. Very strict networks that only allow port 443 (some offices,
+- Networks that block UDP fall back to TCP 7881 (closed when there is a relay for Russia, see above). Very strict networks that only allow port 443 (some offices,
   schools and countries) use a voice relay at `turn.destinovacall.com:443`, which looks like an ordinary HTTPS site.
   It needs the `turn` A record to point at the server and `setup.sh` run again; the apps need no update. Caddy
   passes those connections to LiveKit (Caddy's layer4 add-on, installed by `setup.sh`). If Caddy can't take it,
