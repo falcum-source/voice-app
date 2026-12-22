@@ -483,8 +483,8 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
                             Expanded(child: Text(label(c))),
                             if (c.id == channel.id)
                               Icon(Icons.check_rounded, color: accent, size: 18)
-                            else if (c.unread > 0)
-                              Badge.count(count: c.unread),
+                            else if (c.mentions > 0)
+                              Badge.count(count: c.mentions),
                           ],
                         ),
                       ),
@@ -577,13 +577,14 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
       _unreadInvites.length + (_unreadRoom ? 1 : 0),
     );
     final friends = _button(_Panel.friends, Icons.people_outline_rounded, strings.friends, 0);
+    // Only messages for you (an @mention or a reply) count here: the regional chats are always busy.
     final chat = _button(
       _Panel.chat,
       Icons.chat_bubble_outline_rounded,
       strings.comChat,
       chats.fold<int>(
         0,
-        (n, c) => n + (panel == _Panel.chat && c.id == (selected ?? chats.firstOrNull?.id) ? 0 : c.unread),
+        (n, c) => n + (panel == _Panel.chat && c.id == (selected ?? chats.firstOrNull?.id) ? 0 : c.mentions),
       ),
     );
     final desktop = MediaQuery.sizeOf(context).width >= 820;
