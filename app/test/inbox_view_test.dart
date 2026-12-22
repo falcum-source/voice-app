@@ -10,10 +10,10 @@ class _Api extends Api {
   _Api() : super('https://example.test', token: 'test');
 
   List<Map<String, Object?>> rows = [];
-  bool more = false;
+  bool more = false, offline = false;
 
   @override
-  Future<InboxPage> inbox({String? groupId, int? beforeSeq}) async => InboxPage.fromJson({
+  Future<InboxPage> inbox({String? groupId, int? beforeSeq}) async => offline ? throw ApiException(0, 'No connection.') : InboxPage.fromJson({
     'messages': [
       for (final (i, row) in rows.indexed)
         {
@@ -70,5 +70,31 @@ void main() {
     );
     expect(find.text('📎 plan.pdf'), findsOneWidget);
     expect(find.text('🎤 Voice message'), findsOneWidget);
+  });
+
+  testWidgets('older messages that don’t load leave the ones shown, to try again', (tester) async {
+    final api = await _open(
+      tester,
+      _Api()
+        ..more = true
+        ..rows = [
+          {'text': 'the newest'},
+        ],
+    );
+    api.offline = true;
+    await tester.tap(find.text('Show older'));
+    await tester.pumpAndSettle();
+    expect(find.text('the newest'), findsOneWidget);
+    expect(find.text('No connection.'), findsOneWidget);
+    api
+      ..offline = false
+      ..rows = [
+        {'text': 'an older one'},
+      ];
+    await tester.tap(find.text('Show older'));
+    await tester.pumpAndSettle();
+    expect(find.text('the newest'), findsOneWidget);
+    expect(find.text('an older one'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 10));
   });
 }

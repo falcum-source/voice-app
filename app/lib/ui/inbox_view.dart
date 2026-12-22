@@ -68,8 +68,10 @@ class _InboxDialogState extends State<_InboxDialog> {
       });
     } catch (e) {
       if (!mounted || ticket != _ticket) return;
+      // What's shown stays, with "Show older" to try again.
+      if (more) showError(context, e);
       setState(() {
-        error = e.toString();
+        if (!more) error = e.toString();
         loading = false;
       });
     }
