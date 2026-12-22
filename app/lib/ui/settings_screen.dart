@@ -4037,6 +4037,7 @@ class _SpotifyLinkState extends State<_SpotifyLink> {
     try {
       final url = await widget.api.spotifyLinkUrl();
       await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+      if (!mounted) return;
       // Looked at every few seconds for a few minutes, until Spotify sent the browser back.
       _waitUntil = DateTime.now().add(const Duration(minutes: 5));
       _stopWaiting();

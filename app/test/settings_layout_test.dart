@@ -141,6 +141,21 @@ class _ChannelsApi extends _Api {
       channels = MyChannels(twitch: twitch, youtube: youtube, show: show ?? channels.show);
 }
 
+/// The address to link Spotify at comes when the test says.
+class _SpotifyApi extends _Api {
+  final link = Completer<String>();
+  int looks = 0;
+
+  @override
+  Future<MySpotify> mySpotify() async {
+    looks++;
+    return const MySpotify(ready: true);
+  }
+
+  @override
+  Future<String> spotifyLinkUrl() => link.future;
+}
+
 Future<AppState> _state(WidgetTester tester, [_Api? api]) async {
   for (final name in ['FlutterWebRTC.Method', 'FlutterWebRTC.Event', 'destinova/audioRoutes', 'destinova/desktop']) {
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
@@ -344,6 +359,34 @@ void main() {
     state.settingsSync.stop();
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(seconds: 8));
+  });
+
+  testWidgets('linking Spotify stops looking once its page is closed', (tester) async {
+    final api = _SpotifyApi();
+    final state = await _state(tester, api);
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('plugins.flutter.io/url_launcher'),
+      (call) async => true,
+    );
+    addTearDown(tester.view.reset);
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(900, 3000);
+    await tester.pumpWidget(
+      AppScope(
+        state: state,
+        child: MaterialApp(theme: buildTheme(), home: const SafetySettings()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Link'));
+    await tester.pump();
+    state.settingsSync.stop();
+    await tester.pumpWidget(const SizedBox.shrink());
+    final before = api.looks;
+    api.link.complete('https://accounts.example.test');
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 30));
+    expect(api.looks, before);
   });
 
   testWidgets('set up, verify and disable optional 2FA in Privacy & Security', (tester) async {
