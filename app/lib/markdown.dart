@@ -367,7 +367,11 @@ String plainMarkdown(String words, {bool keepEmojis = false}) {
       (m) => '\uE000${(codes..add(m[0]!)).length - 1}\uE001',
     );
     if (codes.isEmpty) return plainMarkdown(words);
-    return plainMarkdown(hidden).replaceAllMapped(RegExp('\uE000(\\d+)\uE001'), (m) => codes[int.parse(m[1]!)]);
+    return plainMarkdown(hidden).replaceAllMapped(RegExp('\uE000(\\d+)\uE001'), (m) {
+      final n = int.tryParse(m[1]!);
+      // The message's own words can have these characters too: one that isn't a code set aside stays as it is.
+      return n != null && n < codes.length ? codes[n] : m[0]!;
+    });
   }
   final text = words.contains('<:')
       ? words.replaceAllMapped(RegExp(r'<:([A-Za-z0-9_]{2,32}):[A-Za-z0-9-]{8,64}>'), (m) => ':${m[1]}:')

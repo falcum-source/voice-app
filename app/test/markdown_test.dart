@@ -48,4 +48,11 @@ void main() {
     final voice = b[1] as MdFold;
     expect([voice.title, voice.lines.length, voice.lines[0].bullet, voice.lines[0].text], ['Voice', 2, '•', 'rooms']);
   });
+
+  test('emoji codes kept beside the characters that stand in for them', () {
+    expect(plainMarkdown('**hi** :joy_cat: _x_', keepEmojis: true), 'hi :joy_cat: x');
+    // Words with those characters of their own: they used to throw, which broke every place that shows the message.
+    expect(plainMarkdown(':joy: \uE0009\uE001', keepEmojis: true), ':joy: \uE0009\uE001');
+    expect(plainMarkdown(':joy: \uE000${'9' * 40}\uE001', keepEmojis: true), ':joy: \uE000${'9' * 40}\uE001');
+  });
 }
