@@ -478,20 +478,12 @@ test('COM discards lobby counts and failed searches after commits on another con
   assert.equal((await com(a, { action:'pulse' })).offer.size, 1);
 });
 
-test('COM poll cleanup honours the last heartbeat and exact party and invitation deadlines', async t => {
+test('COM poll cleanup honours the last heartbeat and exact queue and invitation deadlines', async t => {
   const { com, fill } = await fixture(t);
   const [a,b,c] = await fill(3);
-  await com(a, { action:'invite', other:b.user.id });
-  await com(b, { action:'accept', other:a.user.id });
   await com(a, { action:'invite', other:c.user.id });
   assert.equal((await com(c)).invites[0].remainingMs, 120000);
-  t.mock.timers.tick(1250);
-  await com(a, { action:'pulse' });
-  await com(b, { action:'pulse' });
-  t.mock.timers.tick(59999);
-  assert.equal((await com(a)).party.length, 2);
-  t.mock.timers.tick(1);
-  assert.deepEqual((await com(a)).party, []);
+  t.mock.timers.tick(61250);
   await com(b, { action:'join', size:5 });
   t.mock.timers.tick(58749);
   assert.equal((await com(c)).invites[0].remainingMs, 1);
@@ -501,6 +493,73 @@ test('COM poll cleanup honours the last heartbeat and exact party and invitation
   assert.equal((await com(a)).queues[0].waiting, 1);
   t.mock.timers.tick(1);
   assert.equal((await com(b, { action:'pulse' })).queued, null);
+});
+
+test('COM parties outlast members being away, a match and a restart, and only end once everyone is long gone', async t => {
+  const { com, fill, start } = await fixture(t);
+  const [a,b,c,d] = await fill(4);
+  for (const p of [b,c]) {
+    await com(a, { action:'invite', other:p.user.id });
+    await com(p, { action:'accept', other:a.user.id });
+  }
+  const ids = [a,b,c].map(p => p.user.id);
+  const { partyChatId } = await com(a);
+  const together = async () => {
+    for (const p of [a,b,c]) {
+      const state = await com(p);
+      assert.deepEqual(state.party.map(u => u.id), ids);
+      assert.equal(state.partyChatId, partyChatId);
+    }
+  };
+  // Nobody has COM open: they're all in the game, or their phones are locked.
+  t.mock.timers.tick(3600_000);
+  await together();
+  await start();
+  await together();
+
+  // A search only starts with everyone there to accept the match. The leader is, by starting it.
+  const join = { action:'join', size:5 };
+  await com(b, { action:'pulse' });
+  await com(a, join, 409);
+  await com(c, { action:'pulse' });
+  t.mock.timers.tick(59_999);
+  assert.equal((await com(a, join)).queued, 5);
+  // Someone going away ends the search, not the party.
+  t.mock.timers.tick(60_000);
+  assert.equal((await com(a)).queued, null);
+  await together();
+
+  // One member still around keeps it for the others.
+  t.mock.timers.tick(11 * 3600_000);
+  await com(b, { action:'pulse' });
+  t.mock.timers.tick(12 * 3600_000 - 1);
+  await together();
+  t.mock.timers.tick(1);
+  for (const p of [a,b,c]) assert.deepEqual((await com(p)).party, []);
+  await com(d, { action:'invite', other:a.user.id });
+  assert.equal((await com(a, { action:'accept', other:d.user.id })).party.length, 2);
+});
+
+test('COM party stays together after a match ends while everyone is in another app', async t => {
+  const { com, fill } = await fixture(t);
+  const people = await fill(4), [a,b] = people;
+  await com(a, { action:'invite', other:b.user.id });
+  await com(b, { action:'accept', other:a.user.id });
+  for (const p of [a, people[2], people[3]]) await com(p, { action:'join', size:2 });
+  const game = await acceptAndVote(com, people);
+  for (const p of people) await com(p, { action:'cancel', matchId:game.id });
+  t.mock.timers.tick(600_000);
+  assert.deepEqual((await com(b)).party.map(u => u.id), [a.user.id, b.user.id]);
+});
+
+test('COM leader can invite again after their only party member leaves the server', async t => {
+  const { com, api, fill, path } = await fixture(t);
+  const [a,b,c] = await fill(3);
+  await com(a, { action:'invite', other:b.user.id });
+  await com(b, { action:'accept', other:a.user.id });
+  await api(b, path + '/leave', {});
+  await com(a, { action:'invite', other:c.user.id });
+  assert.deepEqual((await com(c, { action:'accept', other:a.user.id })).party.map(u => u.id), [a.user.id, c.user.id]);
 });
 
 test('accepting party invites, party size, shared search, team placement, decline and disband', async t => {
