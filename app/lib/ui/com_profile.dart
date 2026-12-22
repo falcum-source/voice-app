@@ -438,7 +438,7 @@ class _ComProfileState extends State<_ComProfile> {
       'win' => s.comVictory,
       'loss' => s.comDefeat,
       'missed' => s.comMissed,
-      _ => s.comVoid,
+      _ => r.staff ? s.comStaffClosed : s.comVoid,
     };
     final stats = [r.kills, r.deaths, r.assists, r.damage];
     return Padding(

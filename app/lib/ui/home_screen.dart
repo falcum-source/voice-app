@@ -2629,6 +2629,7 @@ String channelLabel(BuildContext context, TextChannel channel) => switch ((chann
   ('com', 'play') => context.l10n.comPlay,
   ('com-history', 'history') => context.l10n.comHistory,
   ('com-ranks', 'rank-leaderboards') => context.l10n.comBoards,
+  ('com-log', 'staff-log') => context.l10n.comStaffLog,
   _ => channel.name,
 };
 
@@ -2636,6 +2637,7 @@ String channelLabel(BuildContext context, TextChannel channel) => switch ((chann
 IconData channelIcon(TextChannel channel) => switch (channel.kind) {
   'com-history' => Icons.history_rounded,
   'com-ranks' => Icons.leaderboard_outlined,
+  'com-log' => Icons.manage_search_rounded,
   'com-ticket' => Icons.flag_outlined,
   'com-report' => Icons.forum_outlined,
   'com' => Icons.play_circle_outline,

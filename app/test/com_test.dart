@@ -112,6 +112,84 @@ class _Api extends Api {
       },
   ];
 
+  final staffCalls = <Map<String, dynamic>>[];
+  final logReads = <(String, String, int?)>[];
+  bool watching = false, staffGame = true;
+
+  @override
+  Future<Map<String, dynamic>> comStaff(String groupId, [Map<String, dynamic>? action]) async {
+    if (action != null) staffCalls.add(action);
+    if (action?['action'] == 'join') watching = true;
+    if (action?['action'] == 'close') staffGame = false;
+    final team = [
+      for (final (i, p) in [..._party, ..._party].indexed)
+        {...p, 'id': 'p$i', 'team': i < 5 ? 'A' : 'B', 'rating': 1000 + i, 'gameName': 'A long game name', 'joined': i != 3},
+    ];
+    return {
+      'canClose': true,
+      'paused': false,
+      'day': {'found': 9, 'ended': 7, 'cancelled': 2},
+      'queue': [
+        {
+          'size': 2,
+          'started': 1750000000000,
+          'players': [
+            {..._guest, 'rating': 1234, 'gameName': 'Echo'},
+          ],
+        },
+      ],
+      'timeouts': [
+        {..._guest, 'until': 1750000000000, 'reason': 'toxicity'},
+      ],
+      'games': [
+        if (staffGame)
+          {
+            'id': 'aaaa1111-long',
+            'size': 5,
+            'created': 1750000000000,
+            'map': 'Castello',
+            'stage': 'playing',
+            'scores': [3, 5],
+            'maps': [],
+            'lobby': 'ABCD',
+            'votes': {'a': 1, 'b': 0, 'needed': 3},
+            'rooms': [
+              {'team': 'A', 'id': 'com-a', 'name': 'A'},
+              {'team': 'B', 'id': 'com-b', 'name': 'B'},
+            ],
+            'watchers': [if (watching) _me],
+            'watching': watching,
+            'playing': false,
+            'players': team,
+          },
+      ],
+    };
+  }
+
+  @override
+  Future<Map<String, dynamic>> comStaffLog(String groupId, {String topic = 'all', String search = '', int? before}) async {
+    logReads.add((topic, search, before));
+    Map<String, dynamic> row(int id, String kind, [Map<String, dynamic> more = const {}]) => {
+      'id': id, 'at': 1750000000000, 'kind': kind, ...more,
+    };
+    return {
+      'more': before == null,
+      'events': before != null
+          ? [row(1, 'found', {'size': 1, 'matchId': 'old-game'})]
+          : [
+              row(30, 'close', {'actor': _me, 'reason': 'toxicity', 'note': 'Fighting', 'matchId': 'aaaa1111-long', 'size': 5}),
+              row(29, 'ended', {
+                'why': 'won', 'winner': 'A', 'size': 1, 'map': 'Warehouse', 'scores': [7, 2],
+                'players': [
+                  {..._me, 'team': 'A', 'rating': 1016, 'delta': 16, 'kills': 9, 'deaths': 2, 'assists': 0, 'damage': 900},
+                  {'id': null, 'username': null, 'team': 'B', 'rating': 984, 'delta': -16},
+                ],
+              }),
+              row(28, 'account', {'target': _guest, 'name': 'EchoGame'}),
+            ],
+    };
+  }
+
   @override
   Future<String?> comReport(String groupId, String target, String game, String proof) async {
     calls.add({'target': target, 'game': game, 'proof': proof});
@@ -1933,6 +2011,59 @@ void main() {
     expect(tester.getSize(find.byType(StyledCard)).height, greaterThan(450));
     expect(tester.getBottomLeft(find.text('Find a match')).dy, lessThan(1320));
     expect(find.byIcon(Icons.add_rounded), findsNWidgets(4));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final (locale, size) in [
+    (const Locale('en'), const Size(1540, 1020)),
+    (const Locale('en'), const Size(320, 640)),
+    (const Locale('de'), const Size(320, 640)),
+  ]) {
+    testWidgets('staff follow a game, join its chat, close it and read the log ($locale, ${size.width})', (tester) async {
+      final api = _Api()..admin = true;
+      await _open(tester, api, size, kind: 'com-log', locale: locale);
+      final s = tester.element(find.byType(ComView)).l10n;
+      Future<void> tap(Finder what) async {
+        await tester.ensureVisible(what);
+        await tester.tap(what);
+        await tester.pumpAndSettle();
+      }
+
+      expect(find.text(s.comStaffDay('9', '7', '2')), findsOneWidget);
+      await tap(find.text('5v5 · Castello'));
+      expect(find.textContaining('3 – 5'), findsOneWidget);
+      expect(find.text(s.comStaffClose), findsOneWidget);
+      await tap(find.text(s.comStaffClose));
+      expect(find.text(s.comStaffCloseHint), findsOneWidget);
+      await tap(find.text(s.comToxicity));
+      await tap(find.widgetWithText(FilledButton, s.comStaffClose));
+      expect(api.staffCalls.single, {'action': 'close', 'matchId': 'aaaa1111-long', 'reason': 'toxicity', 'note': ''});
+      expect(find.text(s.comStaffNoGames), findsOneWidget);
+
+      await tap(find.text(s.comStaffEvents));
+      expect(find.text(s.comLogClose), findsOneWidget);
+      final won = find.text(s.comLogWon(s.comSideCoalition));
+      await tap(won);
+      expect(find.text('1016 (+16)'), findsOneWidget);
+      expect(find.textContaining(s.comLogDeleted), findsOneWidget);
+      await tap(find.text(s.comStaffPlayers));
+      expect(api.logReads.last, ('player', '', null));
+      await tester.enterText(find.byType(TextField), 'Echo');
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+      expect(api.logReads.last, ('player', 'Echo', null));
+      await tester.scrollUntilVisible(find.text(s.more), 100, scrollable: find.byType(Scrollable).last);
+      await tap(find.text(s.more));
+      expect(api.logReads.last, ('player', 'Echo', 28));
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets('the staff log stays closed to players', (tester) async {
+    await _open(tester, _Api(), const Size(1350, 900), kind: 'com-log');
+    expect(find.text('Live games'), findsNothing);
+    expect(find.text('COM is unavailable here.'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 }

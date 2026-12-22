@@ -61,7 +61,7 @@ export function performanceElo(stats, base) {
   return new Map(changes.map((c,i) => [c.id, c.value + Number(i < remainder)]));
 }
 
-export function createHosts({ db, cops, now, fail, transaction, complete, canClose }) {
+export function createHosts({ db, cops, now, fail, transaction, complete, canClose, onStart = () => {} }) {
   const api = cops.hosting;
   db.exec(`
     CREATE TABLE IF NOT EXISTS com_accounts (
@@ -145,6 +145,7 @@ export function createHosts({ db, cops, now, fail, transaction, complete, canClo
     const full = ids.length === 2 * room.size && ids.every(n => seen.has(n));
     storeAttendance.run(id, deadline, JSON.stringify([...seen]), reliable ? JSON.stringify(present) : null,
       reliable ? time : row?.last_good ?? null, Number(unsafe), Number(full));
+    if (full && !row?.full) onStart(id);
     // Count the latest roster before acting on votes. Once everyone has joined,
     // a later disconnect must never reopen voting.
     if (!full && reliable && canClose(id)) return complete(id, null);
