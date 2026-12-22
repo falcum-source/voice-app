@@ -20,10 +20,10 @@
     "held": true
   },
   "ios": {
-    "id": "0.1.41-ios-faster-chat",
+    "id": "1.0.3-ios-languages",
     "version": "1.0.3",
-    "text": "## Added\n- Chats, mentions and message search load faster\n- Notifications from a server show the server's name\n## Fixed\n- Game sound from your screen share stops as soon as you stop sharing or leave the call\n- Others no longer hear themselves when you switch between headphones and speaker\n- \"LIVE\" goes away as soon as someone leaves the call they were sharing in\n- Your look stays as you set it on each device, also after signing out\n- A watched story only greys its ring, not the picture or the name\n- Crosshair previews in chat are the size they have in the game\n## To test\n- Scrolling back in a busy chat and searching messages\n- Sharing your screen with Share sound on, switching between headphones and speaker\n- Stopping a share from Control Center",
-    "build": 2288,
+    "text": "## Added\n- Destinova is now in Portuguese, Turkish, French, Dutch, German, Spanish and Italian\n  Pick it in Settings → Accessibility\n- Manage someone's roles from their profile menu\n  Their roles show next to their name; tap a role to remove it\n- Servers with 100 members can ask for a custom invite link in Moderation\n- Critical Ops commands are now under one switch in Settings → Accessibility\n## Fixed\n- Your iPhone stays cooler in calls and while watching or sharing screens\n  Mic audio also keeps going through mute and reconnects\n- Chat reconnects by itself after a Wi-Fi login page or a network change\n- If the app can't reach your account, it tries another way or offers the browser\n- The unmute sound plays in full on speakers again\n- A message stopped by the word filter can be edited and sent again\n- Unread DMs stay in the right order, long card names fit on one line\n- Three-character invite links open in the app\n## To test\n- Switching language\n- A long call and screen sharing: does the phone stay cooler?\n- Chat after switching between Wi-Fi and mobile data",
+    "build": 2294,
     "held": true
   }
 }
