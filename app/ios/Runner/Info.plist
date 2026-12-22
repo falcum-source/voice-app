@@ -5,13 +5,13 @@
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Destinova sends your screen and sound to the Destinova app on your PC when you connect them on the same Wi-Fi.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>Destinova lets you choose a picture from your photos for your profile.</string>
+	<string>Destinova lets you choose pictures and videos from your photos, for your profile, chats and stories.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Destinova saves the pictures and videos you choose to save from chats into your photos.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Destinova uses the microphone so your friends can hear you in voice rooms and voice messages.</string>
+	<string>Destinova uses the microphone so your friends can hear you in voice rooms, voice messages and the videos you film.</string>
 	<key>NSCameraUsageDescription</key>
-	<string>Destinova uses the camera when you take a picture to send, or turn it on in a call so your friends can see you.</string>
+	<string>Destinova uses the camera when you take a picture or film a video to send, or turn it on in a call so your friends can see you.</string>
 	<key>RTCAppGroupIdentifier</key>
 	<string>group.com.destinovacall.app</string>
 	<key>RTCScreenSharingExtension</key>
