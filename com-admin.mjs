@@ -5,6 +5,16 @@ import { createHash, randomUUID } from 'node:crypto';
 // Only the owner gives or takes a role. A role ends on leaving the server. Queue restrictions survive a rejoin.
 const staffActions = ['inspect', 'timeout', 'lift'];
 const acceptTimeout = 2 * 60_000;
+// The preset queue timeouts, in minutes: how long the first one is for each offence, the second one, and so on.
+// The last step repeats. Each offence counts by itself, and staff can always pick their own time.
+export const offences = {
+  teamkill: { name: 'Team killing', steps: [30, 120, 720, 1440, 4320, 10080] },
+  griefing: { name: 'Griefing', steps: [60, 360, 1440, 4320, 10080] },
+  afk: { name: 'Going AFK', steps: [15, 60, 180, 720, 1440, 4320] },
+  toxicity: { name: 'Toxicity', steps: [30, 120, 720, 1440, 4320, 10080] },
+  cheating: { name: 'Cheating', steps: [10080, 43200] },
+  abuse: { name: 'Abuse', steps: [60, 360, 1440, 4320, 10080] },
+};
 
 export function createComAdmin({ db, now, q, fail, transaction, ranks, protectedMember, interrupt, forgive, onAction = () => {} }) {
   db.exec(`
@@ -81,7 +91,12 @@ export function createComAdmin({ db, now, q, fail, transaction, ranks, protected
       WHERE json_extract(summary,'$.outcome')='refund'`).all()) erase(user_id, size);
   });
   const record = db.prepare('INSERT INTO com_actions VALUES (?,?,?,?,?,?,?)');
-  const reasons = ['cheating','toxicity','griefing','abuse','correction','other'];
+  const reasons = [...Object.keys(offences),'correction','other'];
+  // The timeouts staff gave someone, per reason. Lifting one takes it back: whatever was running then doesn't count.
+  const given = db.prepare(`SELECT reason,count(*) n FROM com_actions t WHERE target=? AND action='timeout'
+    AND NOT EXISTS (SELECT 1 FROM com_actions l WHERE l.target=t.target AND l.action='lift' AND l.rowid>t.rowid
+      AND l.at<t.at+json_extract(t.details,'$.minutes')*60000) GROUP BY reason`);
+  const strikes = id => new Map(given.all(id).map(row => [row.reason, row.n]));
   const stale = () => fail(409, 'Review the updated COM action.');
   const invalid = () => fail(400, 'Choose a valid COM action.');
   const forbidden = () => fail(403, 'You can’t manage this player.');
@@ -101,8 +116,9 @@ export function createComAdmin({ db, now, q, fail, transaction, ranks, protected
     if (action === 'inspect') {
       const offset = body.offset ?? 0;
       if (!Number.isSafeInteger(offset) || offset < 0) invalid();
-      const games = page.all(target, offset);
+      const games = page.all(target, offset), counts = strikes(target);
       return { admin: targetRole === 'admin', role: targetRole, queues, until: restriction?.until, reason: restriction?.reason,
+        offences: Object.entries(offences).map(([reason, { steps }]) => ({ reason, steps, count: counts.get(reason) ?? 0 })),
         more: games.length > 20, games: games.slice(0,20).map(({id,ended,summary}) => {
           const { size, delta, scores, outcome, map } = JSON.parse(summary);
           return { id, ended, size, delta, scores, outcome, map };
@@ -120,8 +136,10 @@ export function createComAdmin({ db, now, q, fail, transaction, ranks, protected
         if (action === 'revoke') params.role = targetRole; // Which one, for the staff log.
         break;
       case 'timeout':
-        if (!Number.isInteger(minutes) || minutes < 1 || minutes > 43200) invalid();
-        params.minutes = minutes;
+        params.offence = (strikes(target).get(reason) ?? 0) + 1;
+        // Without a time of its own, the offence's next step.
+        params.minutes = minutes ?? offences[reason]?.steps[Math.min(params.offence, offences[reason].steps.length) - 1];
+        if (!Number.isInteger(params.minutes) || params.minutes < 1 || params.minutes > 43200) invalid();
         break;
       case 'lift':
         if (!restriction) stale();
@@ -174,7 +192,7 @@ export function createComAdmin({ db, now, q, fail, transaction, ranks, protected
     // a different reason or another admin's edit invalidates the confirmation.
     const rev = revision.get(target).n;
     const version = createHash('sha256').update(JSON.stringify([group.id,actor,target,action,reason,rev,details])).digest('hex');
-    if (confirm == null) return { version, games:games.size, changes };
+    if (confirm == null) return { version, games:games.size, changes, minutes:params.minutes, offence:params.offence };
     if (confirm !== version) stale();
     const at = now(), id = randomUUID();
     const lastGame = new Map();
@@ -199,7 +217,8 @@ export function createComAdmin({ db, now, q, fail, transaction, ranks, protected
     if (action === 'grant') db.prepare('INSERT INTO com_admins VALUES (?,?)').run(group.id,target);
     if (action === 'staff') db.prepare('INSERT INTO com_staff VALUES (?,?)').run(group.id,target);
     if (action === 'lift') db.prepare('DELETE FROM com_timeouts WHERE user_id=?').run(target);
-    if (action === 'timeout') db.prepare('INSERT OR REPLACE INTO com_timeouts VALUES (?,?,?)').run(target,at+minutes*60000,reason);
+    // One that already lasts longer stays, with its reason. To shorten a timeout, lift it first.
+    if (action === 'timeout') hold(target,at+params.minutes*60000,reason);
     if (action === 'timeout' || action === 'ban') interrupt(target, action === 'ban', closed);
     if (action === 'ban') {
       q.insertBan.run(group.id,target);
