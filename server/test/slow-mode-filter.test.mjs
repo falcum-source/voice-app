@@ -136,6 +136,10 @@ test('word filter: matching whole words and phrases, any case', () => {
   assert.equal(hasBlockedWord('fine words', list), false);
   assert.equal(hasBlockedWord('a.b (c)', ['a.b']), true);
   assert.equal(hasBlockedWord('axb', ['a.b']), false);
+  // Words saved in other letters that read the same: an accent as its own character (as macOS writes them), or full-width.
+  assert.equal(hasBlockedWord('no caf\u00e9 here', ['cafe\u0301']), true);
+  assert.equal(hasBlockedWord('no cafe\u0301 here', ['cafe\u0301']), true);
+  assert.equal(hasBlockedWord('oh darn', ['\uff44\uff41\uff52\uff4e']), true);
   assert.throws(() => tidyBlockedWords(['x'.repeat(61)], (status, message) => { throw new Error(message); }), /up to 60/);
 });
 

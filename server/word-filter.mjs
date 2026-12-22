@@ -39,7 +39,8 @@ function entriesFor(words) {
   const key = words.join('\n');
   let entries = cache.get(key);
   if (entries === undefined) {
-    entries = words.map(word => ({
+    // Written the same way as the message they're looked for in (hasBlockedWord): one saved with an accent apart matches too.
+    entries = words.map(word => word.normalize('NFKC')).map(word => ({
       start: word.startsWith('*'), end: word.endsWith('*'),
       core: word.replace(/^\*+|\*+$/g, '').trim().split(' ').filter(Boolean).join(' ').toLowerCase(),
     })).filter(entry => entry.core);
