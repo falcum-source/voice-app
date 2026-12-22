@@ -1,5 +1,7 @@
-// A search is one ticket, either a party or a solo player. Its rating is
-// the average of its members' Elo in the requested mode.
+// A search is one ticket, either a party or a solo player. A party searches by the
+// highest Elo among its members in the requested mode, so a strong player can't get
+// easier games by bringing a weaker friend (the owner, Dec 22, 2026). The teams are
+// still balanced by everyone's own Elo.
 import { randomInt } from 'node:crypto';
 import { core } from './core.mjs';
 
@@ -25,20 +27,22 @@ export function matchTeams(rows, size, now) {
   for (const p of rows) {
     let party = byLeader.get(p.leader);
     if (!party) {
-      party = { started: p.started, sum: 0, players: [] };
+      party = { started: p.started, sum: 0, top: 0, players: [] };
       byLeader.set(p.leader, party);
     }
     party.players.push(p);
     party.sum += p.rating;
+    party.top = Math.max(party.top, p.rating);
   }
   // One synchronous trip to Rust. Names and player IDs stay in Node.
   const tickets = [...byLeader.values()];
   const offset = core.com_queue_buffer(tickets.length);
-  const input = new Float64Array(core.memory.buffer, offset, tickets.length * 3);
+  const input = new Float64Array(core.memory.buffer, offset, tickets.length * 4);
   let i = 0;
   for (const t of tickets) {
     input[i++] = t.players.length;
     input[i++] = t.sum;
+    input[i++] = t.top;
     input[i++] = spread(now - t.started);
   }
   const count = core.com_teams(size);

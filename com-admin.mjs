@@ -219,7 +219,7 @@ export function createComAdmin({ db, now, q, fail, transaction, ranks, protected
     if (action === 'lift') db.prepare('DELETE FROM com_timeouts WHERE user_id=?').run(target);
     // One that already lasts longer stays, with its reason. To shorten a timeout, lift it first.
     if (action === 'timeout') hold(target,at+params.minutes*60000,reason);
-    if (action === 'timeout' || action === 'ban') interrupt(target, action === 'ban', closed);
+    if (action === 'timeout' || action === 'ban') interrupt(target, action === 'ban', closed, reason);
     if (action === 'ban') {
       q.insertBan.run(group.id,target);
       q.deleteMember.run(group.id,target);

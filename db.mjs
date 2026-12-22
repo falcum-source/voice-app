@@ -652,6 +652,10 @@ export function openDatabase(dataDir) {
   if (!db.prepare('PRAGMA table_info(messages)').all().some(c => c.name === 'no_reply_ping')) {
     db.exec('ALTER TABLE messages ADD COLUMN no_reply_ping INTEGER NOT NULL DEFAULT 0');
   }
+  // A reply to a story: which one, so apps can show it above the words while it's up (see story_id in chat.mjs).
+  if (!db.prepare('PRAGMA table_info(messages)').all().some(c => c.name === 'story_id')) {
+    db.exec('ALTER TABLE messages ADD COLUMN story_id TEXT');
+  }
   // Pinned messages: when (pinned_at; NULL when not pinned) and by whom.
   if (!db.prepare('PRAGMA table_info(messages)').all().some(c => c.name === 'pinned_at')) {
     db.exec('ALTER TABLE messages ADD COLUMN pinned_at INTEGER');
