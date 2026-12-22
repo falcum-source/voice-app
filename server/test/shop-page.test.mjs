@@ -24,7 +24,7 @@ test('public shop follows the current catalog without opening the account shop',
   assert.doesNotMatch(html, /<form|<button|\/api\/|stripe\.com|paypal\.com/);
   assert.doesNotMatch(html, /Every paid style|Membership|id="supporter"/);
   const withSupporter = shopPage(createCatalog({ db, now }).view(), now(), '', true);
-  assert.match(withSupporter, /id="supporter"[\s\S]*€2\.99[\s\S]*Supporter badge[\s\S]*100 members/);
+  assert.match(withSupporter, /id="supporter"[\s\S]*€29\.99[\s\S]*Supporter badge[\s\S]*100 members/);
   assert.equal((await fetch(base + '/api/shop')).status, 401);
 
   createCatalog({ db, now }).edit(data => {

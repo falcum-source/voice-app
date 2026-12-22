@@ -188,7 +188,7 @@ test('Supporter includes the current shop, optional badge and reviewed small-ser
   assert.doesNotMatch(await (await fetch(base + '/shop')).text(), /id="supporter"/);
   assert.equal((await buy()).status, 400);
   assert.equal((await call('POST', feature + '/people', admin.token, { name: owner.user.username })).status, 200);
-  assert.equal((await shop()).supporter.price, 299);
+  assert.equal((await shop()).supporter.price, 2999);
   assert.equal((await shop()).supporter.apple, 'supporter_monthly');
   assert.equal((await request('small')).status, 403);
   assert.equal((await wear('holo')).status, 403);
@@ -354,7 +354,7 @@ test('Stripe Checkout binds paid sessions to the server quote, applies once and 
   assert.ok(until > Date.now() + 29 * 864e5);
   assert.equal(await send(session), 200);
   assert.equal((await shop()).memberUntil, until);
-  const supporter = { kind: 'supporter', price: 299 };
+  const supporter = { kind: 'supporter', price: 2999 };
   assert.equal((await buy({ ...supporter, price: 1 })).status, 409);
   assert.equal((await buy(supporter)).status, 200);
   assert.equal(await send(session), 200);
@@ -366,7 +366,7 @@ test('Stripe Checkout binds paid sessions to the server quote, applies once and 
   assert.equal((await buy(style)).status, 409);
   const report = (await call('GET', '/api/admin/earnings', token)).body;
   assert.equal(report.supporters, 1);
-  assert.equal(report.byKind.find(k => k.key === 'supporter').gross, 299);
+  assert.equal(report.byKind.find(k => k.key === 'supporter').gross, 2999);
   assert.equal(await send({ ...session, refunded: true }, 'charge.refunded'), 200);
   await send(session);
   assert.equal((await shop()).supporterUntil, null);
