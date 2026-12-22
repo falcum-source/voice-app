@@ -1773,6 +1773,51 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('a team that walks out sees what it costs, and the other one what it wins', (tester) async {
+    final api = _Api()
+      ..hosted = true
+      ..gameName = 'Scout'
+      ..match = {
+        ..._match,
+        'autoHost': true,
+        'lobby': 'JOIN',
+        'started': true,
+        'scores': [4, 2],
+        'room': null,
+      };
+    await _open(tester, api, const Size(320, 720));
+    expect(find.textContaining('If your whole team leaves before the end'), findsOneWidget);
+    expect(find.textContaining('The other team left'), findsNothing);
+    for (final (team, text) in [
+      ('B', 'The other team left. You win if they don’t come back in time.'),
+      ('A', 'Your team left the game. Rejoin in time, or you lose double Elo and can’t queue for a while.'),
+    ]) {
+      api.match = {
+        ...api.match!,
+        'walkout': {'team': team, 'seconds': 115},
+      };
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pump();
+      expect(find.text(text), findsOneWidget);
+      expect(find.text('1:55'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    }
+    api.match = null;
+    api.cooldown = 300;
+    api.result = {..._finalBoard(1, won: false), 'left': true, 'delta': -32, 'rating': 968, 'performance': null};
+    windowActive.value = true;
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+    expect(find.text('Defeat'), findsOneWidget);
+    expect(find.text('Left early, double Elo lost'), findsOneWidget);
+    expect(find.text('-32 Elo'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    api.result = {..._finalBoard(1), 'left': true, 'matchId': 'next'};
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('1v1 shows live roster, chat and no voice button, timeout blocks new searches', (tester) async {
     final api = _Api()
       ..hosted = true

@@ -193,6 +193,8 @@ class ComMatch {
       roomName = json['room']?['name'] as String?,
       chatId = json['chatId'] as String?,
       joinSeconds = json['joinSeconds'] as int?,
+      walkoutTeam = json['walkout']?['team'] as String?,
+      walkoutSeconds = json['walkout']?['seconds'] as int?,
       lobby = json['lobby'] as String?,
       password = json['password'] as String?,
       closeVote = json['closeVote'] == null ? null : ComCloseVote.fromJson(json['closeVote']),
@@ -201,6 +203,10 @@ class ComMatch {
 
   final String id, team;
   final int? joinSeconds;
+
+  /// The team that's gone from the room while the other one stayed, and how long it has to come back.
+  final String? walkoutTeam;
+  final int? walkoutSeconds;
   final String? roomId, roomName, chatId, map, mode;
   final int size;
   final bool captain;
@@ -270,6 +276,7 @@ class ComResult {
       size = json['size'] as int,
       outcome = json['outcome'] as String,
       staff = json['staff'] == true,
+      left = json['left'] == true,
       ended = json['ended'] as int?,
       delta = json['delta'] as int?,
       rating = json['rating'] as int?,
@@ -301,6 +308,9 @@ class ComResult {
 
   /// COM's staff closed the game.
   final bool staff;
+
+  /// The losing team walked out before the end.
+  final bool left;
   bool get showRecap => matchId != null && outcome != 'failed';
   final List<int> scores;
   final int? kills, deaths, assists, damage, ended, delta, rating;

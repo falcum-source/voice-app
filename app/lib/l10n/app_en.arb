@@ -1789,5 +1789,21 @@
   "comStreamerHint": "Covers the Critical Ops room and password, so your viewers can’t see them.",
   "comStreamerCovered": "Hidden",
   "comShowRoom": "Show room",
-  "comHideRoom": "Hide room"
+  "comHideRoom": "Hide room",
+  "comLeaveRule": "If your whole team leaves before the end, you lose double Elo and can’t queue for a while.",
+  "@comLeaveRule": {"x-pendingTranslation": true},
+  "comTeamGone": "Your team left the game. Rejoin in time, or you lose double Elo and can’t queue for a while.",
+  "@comTeamGone": {"x-pendingTranslation": true},
+  "comOpponentsGone": "The other team left. You win if they don’t come back in time.",
+  "@comOpponentsGone": {"x-pendingTranslation": true},
+  "comOpponentsLeft": "The other team left",
+  "@comOpponentsLeft": {"x-pendingTranslation": true},
+  "comLeftEarly": "Left early, double Elo lost",
+  "@comLeftEarly": {"x-pendingTranslation": true},
+  "comLeftReason": "Left a game early",
+  "@comLeftReason": {"x-pendingTranslation": true},
+  "comLogWalkout": "Ended: {side} left the game",
+  "@comLogWalkout": {"x-pendingTranslation": true, "placeholders": {"side": {"type": "String"}}},
+  "comLogLeftEarly": "{name} left a game early",
+  "@comLogLeftEarly": {"x-pendingTranslation": true, "placeholders": {"name": {"type": "String"}}}
 }

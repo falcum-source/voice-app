@@ -9,7 +9,7 @@ import { openDatabase } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
 import { createCops } from '../cops.mjs';
 import { divisionOf } from '../com-missions.mjs';
-import { performanceElo, readResult } from '../com-host.mjs';
+import { performanceElo, readResult, teamGone } from '../com-host.mjs';
 
 // Scope each app’s background sweeps to its test and advance host polling without real delays.
 beforeEach(t => t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: Date.now() }));
@@ -1322,6 +1322,170 @@ test('COM recognises players who arrived before the deadline even after disconne
   host.players = [{ user_id: 1 }];
   await advance(15);
   assert.equal((await com(b)).match.players.find(p => p.id === b.user.id).joined, false);
+});
+
+// Both players in the room, some rounds in.
+async function startedGame(t) {
+  const game = await hostedGame(t);
+  const { host, advance } = game;
+  const one = { user_id: 1, team: 0, kills: 4, deaths: 2, assists: 0, damage_dealt: 500, left_match: false };
+  const two = { user_id: 2, team: 1, kills: 2, deaths: 4, assists: 1, damage_dealt: 300, left_match: false };
+  Object.assign(host, { match_started_at: 1, round: 7, scores: [4, 2], players: [one, two] });
+  await advance(5);
+  return { ...game, one, two };
+}
+
+test('COM scores a walkout after two minutes: double Elo and a timeout for whoever left, the win for whoever stayed', async t => {
+  const { host, a, b, one, two, advance, com, join, closed, api, path, db, start } = await startedGame(t);
+  const { match } = await com(a);
+  assert.equal(match.walkout, null);
+  host.players = [one];
+  await advance(5);
+  const gone = match.team === 'A' ? 'B' : 'A';
+  assert.deepEqual((await com(a)).match.walkout, { team: gone, seconds: 120 });
+  await advance(60);
+  // Back in time: nothing happened, and the next time starts over.
+  host.players = [one, two];
+  await advance(5);
+  assert.equal((await com(b)).match.walkout, null);
+  host.players = [one];
+  await advance(60);
+  await start(); // A server update in between doesn't forget it.
+  await advance(60);
+  assert.equal((await com(a)).match.walkout.seconds, 5);
+  await advance(5);
+  assert.deepEqual([...new Set(closed)], [1]); // Both test servers are still polling.
+  const won = await com(a), left = await com(b);
+  assert.equal(won.result.outcome, 'win');
+  assert.equal(won.result.left, true);
+  assert.equal(won.result.delta, 16);
+  assert.equal(won.result.performance, undefined);
+  assert.equal(won.cooldown, 0);
+  assert.deepEqual([won.queues[2].rating, won.queues[2].wins, won.queues[2].losses], [1016, 1, 0]);
+  assert.equal(left.result.outcome, 'loss');
+  assert.equal(left.result.left, true);
+  assert.equal(left.result.delta, -32);
+  assert.deepEqual([left.queues[2].rating, left.queues[2].wins, left.queues[2].losses], [968, 0, 1]);
+  assert.equal(left.cooldown, 300);
+  assert.equal(left.timeoutReason, 'left');
+  await com(b, { action: 'join', size: 1 }, 409);
+  // The game so far, though the host forgot about whoever left.
+  assert.deepEqual(left.result.scores, [4, 2]);
+  assert.equal(left.result.firstTeam, match.team);
+  assert.deepEqual(left.result.scoreboard.find(p => p.id === b.user.id), { id: b.user.id, username: b.user.username, gameName: 'Second',
+    team: gone, rating: 968, delta: -32, kills: 2, deaths: 4, assists: 1, damage: 300 });
+  assert.equal((await api(a, path + '/com/profiles/' + b.user.id)).history[0].left, true);
+  const log = kind => JSON.parse(db.prepare('SELECT details FROM com_log WHERE kind=? ORDER BY id DESC').get(kind).details);
+  assert.deepEqual([log('ended').why, log('ended').winner, log('ended').left], ['won', match.team, gone]);
+  assert.equal(log('missed').left, true);
+  // Staff can lift it, and the next one lasts longer.
+  const review = { action: 'lift', target: b.user.id, reason: 'other' };
+  const { version } = await api(a, path + '/com/admin', review);
+  await api(a, path + '/com/admin', { ...review, confirm: version });
+  assert.equal((await com(b)).cooldown, 0);
+  host.players = [one, two];
+  await join();
+  await advance(5);
+  host.players = [one];
+  await advance(125);
+  assert.equal((await com(b)).cooldown, 900);
+});
+
+test('COM gives the win to whoever stayed longest when the room closes before the two minutes', async t => {
+  const { host, a, b, one, advance, com } = await startedGame(t);
+  host.players = [one];
+  await advance(15);
+  Object.assign(host, { status: 'ended', players: [], scores: [], match_started_at: null, room: { code: null, has_password: true } });
+  await advance(5);
+  assert.equal((await com(a)).result.delta, 16);
+  assert.equal((await com(b)).result.delta, -32);
+  assert.deepEqual((await com(b)).result.scores, [4, 2]);
+  assert.equal((await com(b)).roomNotice, undefined);
+});
+
+test('COM blames nobody when everyone drops out at once, or while the host is out of reach', async t => {
+  const { host, a, b, one, two, advance, com, join } = await startedGame(t);
+  host.players = [one];
+  await advance(5);
+  Object.assign(host, { status: 'ended', players: [] });
+  await advance(5);
+  for (const p of [a, b]) {
+    const status = await com(p);
+    assert.equal(status.result.outcome, 'failed');
+    assert.equal(status.queues[2].rating, 1000);
+    assert.equal(status.cooldown, 0);
+  }
+  Object.assign(host, { status: 'open', players: [one, two] });
+  await join();
+  await advance(5);
+  host.players = [one];
+  await advance(60);
+  host.player_count = 9; // Snapshots that don't add up.
+  await advance(60);
+  assert.equal((await com(a)).match.walkout, null);
+  host.player_count = 1;
+  await advance(5);
+  assert.equal((await com(a)).match.walkout.seconds, 120);
+});
+
+test('COM goes by who left in a finished match, whatever team Critical Ops names the winner', async t => {
+  const { host, a, b, one, two, advance, com } = await startedGame(t);
+  host.results = [{ ended_at: 100, winning_team: 1, rounds_played: 6, scores: [4, 2],
+    players: [one, { ...two, left_match: true, leave_reason: 'Left' }] }];
+  await advance(5);
+  assert.equal((await com(a)).result.delta, 16);
+  assert.equal((await com(b)).result.delta, -32);
+  assert.equal((await com(b)).result.rounds, 6);
+  assert.equal((await com(b)).cooldown, 300);
+});
+
+test('COM 2v2 goes on when one player leaves, and only a whole team gone loses double', async t => {
+  const room = ids => ids.map(user_id => ({ user_id, team: user_id % 2, kills: user_id, deaths: 1, assists: 0, damage_dealt: 100 }));
+  const host = { id: 51, status: 'open', players: room([1, 2, 3, 4]), match_started_at: 1, room: { code: 'DUO', has_password: true } };
+  const cops = { routes() {}, lookUp: async name => ({ name, id: Number(name) }),
+    hosting: { createRoom: async () => host, poll: async () => [host], close: async () => {}, addOwner: async () => {} } };
+  const { api, com, fill, path } = await fixture(t, true, cops);
+  const people = await fill(4);
+  for (const [i, p] of people.entries()) {
+    await api(p, path + '/com/player', { name: String(i + 1) });
+    await com(p, { action: 'join', size: 2 });
+  }
+  const match = await acceptAndVote(com, people);
+  const teamOf = p => match.players.find(x => x.id === p.user.id).team;
+  const idsOf = team => people.flatMap((p, i) => teamOf(p) === team ? [i + 1] : []);
+  const advance = async seconds => {
+    for (let n = 0; n < seconds; n += 5) {
+      t.mock.timers.tick(5000);
+      await new Promise(resolve => setImmediate(resolve));
+    }
+  };
+  await advance(5);
+  host.players = room([...idsOf('A'), idsOf('B')[0]]);
+  await advance(300);
+  assert.equal((await com(people[0])).match.walkout, null);
+  // One of the winners being away at the end doesn't matter.
+  host.players = room([idsOf('A')[0]]);
+  await advance(125);
+  for (const p of people) {
+    const { result, cooldown } = await com(p);
+    assert.deepEqual([result.delta, cooldown], teamOf(p) === 'A' ? [16, 0] : [-32, 300]);
+  }
+});
+
+test('only a whole team gone counts as a walkout, and never one that was removed', () => {
+  const roster = [1, 2, 3, 4].map(game_id => ({ game_id, team: game_id <= 2 ? 'A' : 'B' }));
+  const gone = (ids, leave_reason = 'Left') => teamGone({ players: roster.map(p => ({ user_id: p.game_id,
+    ...(ids.includes(p.game_id) ? { left_match: true, leave_reason } : { left_match: false, leave_reason: null }) })) }, roster);
+  assert.equal(gone([]), null);
+  assert.equal(gone([1]), null);
+  assert.equal(gone([1, 3]), null);
+  assert.equal(gone([1, 2]), 'A');
+  assert.equal(gone([1, 2, 3], 'Timeout'), 'A');
+  assert.equal(gone([3, 4], 'AFK'), 'B');
+  assert.equal(gone([1, 2, 3, 4]), 'both');
+  for (const reason of ['Kicked', 'Banned', 'PingLimit']) assert.equal(gone([3, 4], reason), null);
+  assert.equal(teamGone({ players: [] }, roster), null);
+  assert.equal(teamGone(null, roster), null);
 });
 
 test('uncertain host attendance voids the game without penalising either player', async t => {

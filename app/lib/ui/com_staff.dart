@@ -656,6 +656,7 @@ class _ComStaffState extends State<_ComStaff> {
         e['why'] == 'won' ? Icons.emoji_events_outlined : Icons.stop_circle_outlined,
         e['why'] == 'won' ? accent : mutedText,
         switch (e['why']) {
+          'won' when e['left'] != null => s.comLogWalkout(_sideName(s, e['left'] as String)),
           'won' => s.comLogWon(_sideName(s, e['winner'] as String)),
           'failed' => s.comLogFailed,
           'missed' => s.comLogNoShow,
@@ -675,7 +676,11 @@ class _ComStaffState extends State<_ComStaff> {
       'report' => (Icons.flag_outlined, danger, s.comLogReport(target)),
       'reportClosed' => (Icons.flag_outlined, mutedText, s.comLogReportClosed(target)),
       'account' => (Icons.sports_esports_outlined, mutedText, s.comLogAccount(target, '${e['name']}')),
-      'missed' => (Icons.person_off_outlined, danger, s.comLogMissed(target)),
+      'missed' => (
+        Icons.person_off_outlined,
+        danger,
+        e['left'] == true ? s.comLogLeftEarly(target) : s.comLogMissed(target),
+      ),
       _ => (Icons.shield_outlined, danger, '${_adminLabel(s, kind, role: e['role'])} · $target'),
     };
   }
