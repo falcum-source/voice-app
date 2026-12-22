@@ -364,6 +364,8 @@ class _Api extends Api {
   bool invite = false, guest = false;
   Map<String, dynamic>? match, result, roomNotice, offer;
   bool hosted = false, fullParty = false;
+  // What the server answers to starting a search, if it refuses.
+  ApiException? refusal;
   final profiles = <String>[];
   String? peerStyle;
   ComCard? comCard, peerComCard;
@@ -534,6 +536,7 @@ class _Api extends Api {
         paused = action!['enabled'] == false;
         if (paused) queued = null;
       case 'joinReady':
+        if (refusal != null) throw refusal!;
         result = null;
         queued = action!['size'];
         waiting = 1;
@@ -1007,6 +1010,31 @@ void main() {
       await tester.pump(const Duration(seconds: 3));
     });
   }
+
+  testWidgets('a refused search says which party members it is about', (tester) async {
+    final api = _Api()..fullParty = true;
+    await _open(tester, api, const Size(1350, 900));
+    const away = 'A party member is unavailable.', timeout = 'Your party has a matchmaking timeout.';
+    for (final (message, players, shown) in [
+      (away, ['Echo#1234'], 'Echo is unavailable.'),
+      (away, ['Echo#1234', 'Nova#7729'], 'These players are unavailable: Echo, Nova'),
+      (timeout, ['Nova#7729'], 'Nova has a matchmaking timeout.'),
+      (timeout, ['Echo#1234', 'Nova#7729'], 'These players have a matchmaking timeout: Echo, Nova'),
+      ('That Critical Ops player is already playing.', ['Ace#1477'], 'Ace is already queued or playing.'),
+      // From a server that doesn't say who, or a search on your own.
+      (away, <String>[], away),
+      (timeout, <String>[], 'A party member has a matchmaking timeout.'),
+    ]) {
+      api.refusal = ApiException(409, message, players: players);
+      await tester.tap(find.text('Find a match'));
+      await tester.pumpAndSettle();
+      expect(find.text(shown), findsOneWidget);
+      await tester.pump(const Duration(seconds: 10));
+      await tester.pumpAndSettle();
+      expect(find.text(shown), findsNothing);
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets('phone shows live search count, widening range, remaining time and leave', (tester) async {
     final api = _Api();
