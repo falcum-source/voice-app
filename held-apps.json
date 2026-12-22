@@ -1,0 +1,16 @@
+{
+  "windows": {
+    "version": "0.1.2293",
+    "name": "1.0.3",
+    "build": 2293,
+    "url": "https://github.com/falcum-source/voice-app/releases/download/v1.0.3/DestinovaSetup-2293.exe",
+    "sha256": "043ff6a6a3e51b0ca777faa425960d8e5c3614fa2cf863450c8c2f5975d9de72"
+  },
+  "android": {
+    "version": "0.1.2293",
+    "name": "1.0.3",
+    "build": 2293,
+    "url": "https://github.com/falcum-source/voice-app/releases/download/v1.0.3/Destinova-2293.apk",
+    "sha256": "3f2af877abde1b1f2d017eb1b0b0a9fa40d32cbb709cbe029af15a264ae81eeb"
+  }
+}
