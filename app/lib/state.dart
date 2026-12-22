@@ -177,6 +177,8 @@ class AppState extends ChangeNotifier {
       ..onDismiss = push.read
       ..onNotificationsChanged = ((on) => unawaited(push.set(on && signedIn)));
     settingsSync = SettingsSync(api, alerts)
+      ..kept = (() => _prefs.getString('settingsUnsaved'))
+      ..keep = ((text) => unawaited(text == null ? _prefs.remove('settingsUnsaved') : _prefs.setString('settingsUnsaved', text)))
       ..onProfile = profileCards.syncLook
       ..favorites = (() => favoriteEmojis)
       ..applyFavorites = _applyFavorites

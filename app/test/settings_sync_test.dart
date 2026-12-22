@@ -42,13 +42,22 @@ class FakeApi extends Api {
 
 /// One of your devices: its own copy of what follows the account.
 class Device {
-  Device(Account account) : api = FakeApi(account) {
+  /// [before]: the same device before the app was closed and opened again.
+  Device(Account account, [Device? before]) : api = FakeApi(account) {
+    if (before != null) {
+      servers = before.servers;
+      pins = before.pins;
+      disk = before.disk;
+      before.api.offline = true;
+    }
     sync =
         SettingsSync.bare(
             api,
             notifications: () => const {'muted': <String>[]},
             applyNotifications: (_) {},
           )
+          ..kept = (() => disk)
+          ..keep = ((text) => disk = text)
           ..serverFolders = (() => servers)
           ..applyServerFolders = ((json) => servers = [...(json as List).cast<Object>()])
           ..hiddenStreaks = (() => hidden)
@@ -62,6 +71,7 @@ class Device {
   List<Object> servers = [];
   List<String> hidden = [];
   List<String> pins = [];
+  String? disk;
 
   void move(List<Object> order) {
     servers = order;
@@ -199,6 +209,69 @@ void main() {
       pc.api.offline = false;
       async.elapse(const Duration(seconds: 20));
       expect(account.settings['serverFolders'], ['b', 'a']);
+    });
+  });
+
+  test('a change made offline, or right before the app closed, survives until the next start', () {
+    fakeAsync((async) {
+      final account = Account()
+        ..settings = {
+          'serverFolders': ['a', 'b'],
+          'pinnedDms': ['old'],
+        };
+      final pc = Device(account);
+      pc.sync.start();
+      async.flushMicrotasks();
+      pc.move(['b', 'a']); // closed before the second is over
+      var opened = Device(account, pc);
+      opened.sync.start();
+      async.flushMicrotasks();
+      expect(opened.servers, ['b', 'a']);
+      expect(account.settings['serverFolders'], ['b', 'a']);
+      expect(opened.pins, ['old']);
+
+      // Opened and closed offline: the next start finds the network again.
+      opened = Device(account, opened)..api.offline = true;
+      opened.sync.start();
+      async.flushMicrotasks();
+      opened.pins = ['old', 'new'];
+      opened.sync.pinnedDmsChanged();
+      async.elapse(const Duration(seconds: 30));
+      final saves = account.saves;
+      opened = Device(account, opened);
+      opened.sync.start();
+      async.flushMicrotasks();
+      expect(opened.pins, ['old', 'new']);
+      expect(account.settings['pinnedDms'], ['old', 'new']);
+      expect(account.saves, saves + 1);
+
+      // Nothing left to save after that.
+      opened = Device(account, opened);
+      opened.sync.start();
+      async.flushMicrotasks();
+      expect(account.saves, saves + 1);
+    });
+  });
+
+  test('a change kept from an earlier start doesn\'t undo what another device chose since', () {
+    fakeAsync((async) {
+      final account = Account()..settings = {'serverFolders': ['a', 'b', 'c']};
+      final phone = Device(account), pc = Device(account);
+      phone.sync.start();
+      pc.sync.start();
+      async.flushMicrotasks();
+      phone.api.offline = true;
+      phone.move(['b', 'a', 'c']);
+      async.elapse(second);
+      pc.move(['c', 'b', 'a']);
+      async.elapse(second);
+      final opened = Device(account, phone);
+      opened.sync.start();
+      async.flushMicrotasks();
+      expect(opened.servers, ['c', 'b', 'a']);
+      expect(account.settings['serverFolders'], ['c', 'b', 'a']);
+      phone.sync.stop();
+      expect(phone.disk, isNull, reason: 'signed out: the next account has its own');
     });
   });
 
