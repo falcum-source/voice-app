@@ -27,7 +27,7 @@ export function fcmSender(file, request = fetch) {
   }
   return async (token, data) => {
     if (!cached || Date.now() >= expires) await (pending ??= authorize().finally(() => { pending = null; }));
-    const android = { priority: data.read ? 'NORMAL' : 'HIGH', ttl: data.call ? '25s' : '3600s' };
+    const android = { priority: data.read ? 'NORMAL' : 'HIGH', ttl: data.call ? '25s' : data.kind === 'match' ? '20s' : '3600s' };
     const response = await request(url, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(8000),
       headers: { authorization: 'Bearer ' + cached, 'content-type': 'application/json' },
       body: JSON.stringify({ message: { token, data, android } }) });

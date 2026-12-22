@@ -29,7 +29,8 @@ function rank(row) {
 }
 
 export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, text, q, chat, dashboard, inviteCode,
-  groupChanged, closeRoom, leaveRooms, nameOf, maxRooms, mutedUntil, canBan, protectedMember, onComBan, profileShape, cardChoice, shownCardStyle, hidesFrom, withStatus }) {
+  groupChanged, closeRoom, leaveRooms, nameOf, maxRooms, mutedUntil, canBan, protectedMember, onComBan, profileShape, cardChoice, shownCardStyle, hidesFrom, withStatus,
+  wake = () => {}, canPush = () => false, pushMatch = () => {} }) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS com_setup (
       singleton INTEGER PRIMARY KEY CHECK(singleton = 1), group_id TEXT NOT NULL, channel_id TEXT NOT NULL
@@ -293,13 +294,22 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
   function logCancelled(id, why, by) {
     const game = match.get(id);
     if (!game) return;
+    staff.write('cancelled', { match: id, size: game.size, why, by, players: roster.all(id).map(brief),
+      ...(why === 'expired' && { waiting: unanswered(id) }) });
+  }
+  function unanswered(id) {
     const answered = new Set(ready.ballots(id).map(b => b.user_id));
-    const people = roster.all(id);
-    staff.write('cancelled', { match: id, size: game.size, why, by, players: people.map(brief),
-      ...(why === 'expired' && { waiting: people.filter(p => !answered.has(p.id)).map(p => p.id) }) });
+    return roster.all(id).map(p => p.id).filter(p => !answered.has(p));
+  }
+  // Only whoever declined, or let the time run out. A check the server restarted in is nobody's fault.
+  const startedAt = now();
+  function refused(id, why, by) {
+    if (why === 'declined') return [by];
+    return why === 'expired' && match.get(id).created >= startedAt ? unanswered(id) : [];
   }
   const ready = createReady({ db, now, fail, activate, discard: (id, why, by) => {
     logCancelled(id, why, by);
+    for (const p of refused(id, why, by)) admin.notAccepted(p);
     for (const p of roster.all(id)) parties.pulse(p.id);
     dropMatch.run(id);
   } });
@@ -386,6 +396,23 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     createChat.run(game.id, game.group_id, game.created);
     if (game.size === 1) for (const id of [game.room_a, game.room_b]) q.deleteRoom.run(id);
   }
+  // People whose app gets a push when a match is found (it says so: `reach`) stay in the queue without checking in,
+  // as phones freeze an app in the background: `seen` then lies ahead, for as long as a search can last.
+  const reachable = new Set();
+  const seenUntil = id => now() + (reachable.has(id) && canPush(id) ? searchLimit : 0);
+  const away = db.prepare('SELECT user_id id FROM com_players WHERE match_id=? AND seen>?');
+  const found = [];
+  // Once the match is saved: every player's app looks at once, and the phones get their push.
+  function tellFound() {
+    for (const id of found.splice(0)) {
+      const people = roster.all(id).map(p => p.id);
+      const { offer } = ready.status(match.get(id), people[0]);
+      wake(people);
+      pushMatch(away.all(id, now()).map(p => p.id), { title: 'Match found',
+        body: `${offer.size}v${offer.size} ${offer.mode}. Accept within ${offer.seconds} seconds.`, seconds: offer.seconds });
+    }
+  }
+
   function form(groupId, size) {
     const at = now();
     if (poll.searched(size, at)) return false;
@@ -404,6 +431,7 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       members.forEach((p, index) => assign.run(id, i ? 'B' : 'A', Number(index === 0), p.user_id));
     }
     staff.write('found', { match: id, size, players: roster.all(id).map(brief) });
+    found.push(id);
     return false;
   }
 
@@ -1023,6 +1051,8 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
         return state(id, group);
       }
       clean();
+      if (req.body?.reach === true) reachable.add(id);
+      found.length = 0; // one that was rolled back
       const closed = [];
       const formed = transaction(() => {
         const me = player.get(id);
@@ -1050,7 +1080,7 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
         if (action === 'pulse') {
           parties.pulse(id);
           if (!me || me.match_id) return;
-          pulse.run(now(), id);
+          pulse.run(seenUntil(id), id);
           return form(group.id, me.size);
         }
         if (['invite', 'accept', 'decline', 'revoke', 'depart', 'kick', 'transfer'].includes(action)) {
@@ -1076,7 +1106,7 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
             if (cooldown(member.id)) fail(409, 'Your party has a matchmaking timeout.');
             hosts.joining(member.id);
             parties.clear(member.id);
-            add.run(group.id, member.id, size, start, id, members.length, start);
+            add.run(group.id, member.id, size, seenUntil(member.id), id, members.length, start);
           }
           return form(group.id, size);
         }
@@ -1116,13 +1146,14 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
         if (other === vote) return finish(game, closed, { winner: vote });
         db.prepare(`UPDATE com_matches SET ${me.team === 'A' ? 'vote_a' : 'vote_b'}=? WHERE id=?`).run(vote, matchId);
       });
+      tellFound();
       if (formed) groupChanged(group.id);
       if (formed || closed.length || action === 'closeMap' || action === 'cancel') void hosts.tick();
       notify(closed);
       return state(id, group);
     }));
   }
-  return { provision, profile, routes, dashboardStats, groupId: () => config?.group_id ?? null,
+  return { provision, profile, routes, dashboardStats, groupId: () => config?.group_id ?? null, playId: () => config?.channel_id ?? null,
     limited: (groupId, build) => groupId === config?.group_id && (build ?? 0) < minimumBuild,
     ready: () => Boolean(config && q.member.get(config.group_id, q.group.get(config.group_id)?.owner_id ?? '')),
     isStaff, staffIn,
