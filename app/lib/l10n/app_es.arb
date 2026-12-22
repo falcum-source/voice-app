@@ -3,8 +3,6 @@
   "keepBannerEffect": "Mantener visible el efecto del banner",
   "keepBannerEffectHint": "Desactívalo para que el efecto se desvanezca y muestre tu banner tras unos segundos.",
   "comStatsTitle": "Emparejamiento de COM",
-  "comStatsTotal": "Partidas clasificatorias · total",
-  "comStatsPeriod": "Partidas clasificatorias · periodo elegido",
   "comStatsLive": "Partidas en curso",
   "comStatsQueue": "Jugadores en cola",
   "comStatsElo": "Jugadores por Elo · {size}v{size}",

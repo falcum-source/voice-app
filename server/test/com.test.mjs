@@ -1020,6 +1020,38 @@ test('COM dashboard reuses only current games and rating bands across ranges and
   assert.equal((await stats('30d')).total,0);
 });
 
+test('COM dashboard counts who played and who searched, also from before searches were kept', async t => {
+  const { db, api, com, fill, owner, path, start } = await fixture(t);
+  const [a,b,c] = await fill(3);
+  const people = async range => {
+    const s = (await api(owner,path+'/dashboard?range='+range)).dashboard.com;
+    return [s.players, s.playersPeriod, s.searchers, s.searchersPeriod];
+  };
+  assert.deepEqual(await people('7d'), [0,0,0,0]);
+  // Leaving the queue again, twice, still counts once.
+  for (let i = 0; i < 2; i++) {
+    await com(a, { action:'join', size:5 });
+    await com(a, { action:'leave' });
+  }
+  assert.deepEqual(await people('7d'), [0,0,1,1]);
+  db.prepare('UPDATE com_searchers SET last=?').run(Date.now()-14*86400000);
+  assert.deepEqual(await people('7d'), [0,0,1,0]);
+  assert.deepEqual(await people('30d'), [0,0,1,1]);
+  const game = db.prepare('INSERT INTO com_history VALUES (?,?,?,?)');
+  const old = Date.now()-14*86400000;
+  for (const id of ['g1','g2']) game.run(b.user.id,id,old,JSON.stringify({ outcome:'win', size:5 }));
+  game.run(c.user.id,'fix',old,JSON.stringify({ outcome:'adjusted', size:5 }));
+  assert.deepEqual((await people('7d')).slice(0,2), [1,0]);
+  assert.deepEqual((await people('30d')).slice(0,2), [1,1]);
+  // An update of a server from before: found games and the queue fill it in, staff's Elo corrections don't.
+  await com(a, { action:'join', size:5 });
+  db.exec('DROP TRIGGER com_searched; DROP TABLE com_searchers');
+  await start();
+  assert.deepEqual(db.prepare('SELECT user_id FROM com_searchers ORDER BY user_id').all().map(r=>r.user_id),
+    [a.user.id,b.user.id].sort());
+  assert.deepEqual(await people('7d'), [1,0,2,1]);
+});
+
 test('auto-host creates one private room, checks IDs, scores once without votes and closes it', async t => {
   const calls = [];
   let final = null;
