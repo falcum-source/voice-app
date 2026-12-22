@@ -896,6 +896,34 @@ void main() {
     expect(view.input, 'Original');
   });
 
+  check('holding your own poll doesn’t offer Edit, which the server refuses', phone: true, (tester, view) async {
+    tester.view.physicalSize = const Size(600, 900);
+    view.state.chat!.messages = [
+      ChatMessage.fromJson({
+        'id': 'poll',
+        'seq': 2,
+        'userId': 'me',
+        'username': 'me#0001',
+        'mine': true,
+        'text': 'Which map?',
+        'at': DateTime.now().millisecondsSinceEpoch,
+        'poll': {
+          'question': 'Which map?',
+          'options': [
+            {'text': 'Port', 'votes': 0},
+            {'text': 'Canals', 'votes': 0},
+          ],
+        },
+      }),
+    ];
+    view.state.chat!.appealed(view.state.chat!.messages.single); // shows the change
+    await tester.pumpAndSettle();
+    await tester.longPress(find.text('Which map?', findRichText: true).last);
+    await tester.pumpAndSettle();
+    expect(find.text('Forward'), findsOneWidget);
+    expect(find.text('Edit'), findsNothing);
+  });
+
   check('answering a join line stops an edit first', (tester, view) async {
     await tester.enterText(view.field, 'Draft');
     view.state.chat!.messages = [

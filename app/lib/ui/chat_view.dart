@@ -2804,7 +2804,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         if (_canPin(message)) message.pinned ? _HoldAction.unpin : _HoldAction.pin,
         // DMs and group chats: shows as unread in the DM list again, from this message on.
         if (!chat.isServer && !message.mine && message.seq > 0) _HoldAction.markUnread,
-        if (message.mine && !message.deleted) _HoldAction.edit,
+        if (_editable(message)) _HoldAction.edit,
         _HoldAction.delete,
         if (!message.mine && !message.deleted && message.kind == null) _HoldAction.report,
       ],
