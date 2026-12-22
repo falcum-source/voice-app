@@ -755,6 +755,9 @@ class AppState extends ChangeNotifier {
   ChannelChat? chat;
 
   List<Story> stories = [];
+
+  /// The stories have come in once: one that's not in [stories] is gone.
+  bool storiesLoaded = false;
   final _watched = <String>{};
   Timer? _storyExpiry;
 
@@ -783,6 +786,7 @@ class AppState extends ChangeNotifier {
 
   void _updateStories(List<Story> loaded) {
     _storyExpiry?.cancel();
+    storiesLoaded = true;
     stories = loaded.where((s) => s.active).toList();
     _watched.retainAll(stories.map((s) => s.id));
     if (stories.isEmpty) return;
@@ -2552,10 +2556,10 @@ class AppState extends ChangeNotifier {
   }
 
   /// Sends [text] to someone in your DM with them (started if needed), without opening it: the profile card's
-  /// message bar.
-  Future<void> sendDm(String userId, String text) async {
+  /// message bar, and replies to a story ([storyId]).
+  Future<void> sendDm(String userId, String text, {String? storyId}) async {
     final dm = await _startDm([userId]);
-    await api.sendMessage(dm.channelId, text);
+    await api.sendMessage(dm.channelId, text, storyId: storyId);
     notifyListeners();
   }
 

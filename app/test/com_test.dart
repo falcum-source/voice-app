@@ -539,6 +539,7 @@ class _Api extends Api {
     List<String> morePictureIds = const [],
     bool forwarded = false,
     bool replyPing = true,
+    String? storyId,
     String? fallback,
     String? sendTag,
   }) async {

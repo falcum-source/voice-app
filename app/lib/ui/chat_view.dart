@@ -66,6 +66,7 @@ import 'font_choices.dart' show nameStyleOf;
 import 'role_name.dart';
 import 'voice_view.dart' show DmCallPanel, ReturnToCallBar;
 import 'snowfall.dart';
+import 'stories.dart' show StoryReplyPreview;
 import 'small_picture.dart';
 import 'theme.dart';
 import 'guess_view.dart';
@@ -6250,6 +6251,17 @@ class _Bubble extends StatelessWidget {
                     });
             },
           ),
+        ],
+      );
+    }
+    // A reply to a story: the story above it.
+    if (m.storyId case final story? when !m.deleted) {
+      body = Column(
+        crossAxisAlignment: mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          StoryReplyPreview(AppScope.of(context), story, mine: mine, opens: !lifted),
+          body,
         ],
       );
     }
