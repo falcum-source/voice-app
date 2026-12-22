@@ -83,6 +83,10 @@ export function createHosts({ db, cops, now, fail, transaction, complete, canClo
     CREATE TABLE IF NOT EXISTS com_close (
       host_id INTEGER PRIMARY KEY, expires INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS com_owners (
+      match_id TEXT NOT NULL REFERENCES com_matches(id) ON DELETE CASCADE,
+      game_id INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(match_id, game_id)
+    );
     CREATE TABLE IF NOT EXISTS com_results (
       user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, summary TEXT NOT NULL
     );
@@ -103,6 +107,14 @@ export function createHosts({ db, cops, now, fail, transaction, complete, canClo
   const game = db.prepare('SELECT size,lobby FROM com_matches WHERE id=?');
   const expected = db.prepare(`SELECT a.game_id FROM com_players p JOIN com_accounts a ON a.user_id=p.user_id
     WHERE p.match_id=?`);
+  // Squad games: one owner per team, the captains, still to be made owners of their room.
+  const wantOwners = db.prepare(`INSERT OR IGNORE INTO com_owners(match_id, game_id)
+    SELECT p.match_id, a.game_id FROM com_players p JOIN com_accounts a ON a.user_id=p.user_id
+    JOIN com_matches m ON m.id=p.match_id WHERE m.id=? AND m.size>1 AND p.captain=1`);
+  const owners = db.prepare(`SELECT o.match_id, o.game_id, h.host_id FROM com_owners o JOIN com_hosts h ON h.match_id=o.match_id
+    JOIN com_matches m ON m.id=o.match_id WHERE m.lobby IS NOT NULL AND o.tries<10 ORDER BY o.tries, o.rowid LIMIT 4`);
+  const ownerAdded = db.prepare('DELETE FROM com_owners WHERE match_id=? AND game_id=?');
+  const ownerFailed = db.prepare('UPDATE com_owners SET tries=tries+1 WHERE match_id=? AND game_id=?');
   const attendanceRow = db.prepare('SELECT * FROM com_attendance WHERE match_id=?');
   const storeAttendance = db.prepare('INSERT OR REPLACE INTO com_attendance VALUES (?,?,?,?,?,?,?)');
   const overdue = db.prepare('SELECT match_id FROM com_attendance WHERE full=0 AND deadline<=?');
@@ -222,8 +234,22 @@ export function createHosts({ db, cops, now, fail, transaction, complete, canClo
     transaction(() => {
       db.prepare('UPDATE com_hosts SET host_id=? WHERE match_id=?').run(host.id, id);
       db.prepare('UPDATE com_matches SET password=? WHERE id=?').run(password, id);
+      wantOwners.run(id);
     });
     update(id, host);
+  }
+
+  // Critical Ops refuses this until the room is open, which can be just after its name
+  // appears here, so a refusal is tried again on the next ticks. Never fails the match.
+  async function addOwner({ match_id, game_id, host_id }) {
+    try {
+      await api.addOwner(host_id, game_id);
+      if (db.isOpen !== false) ownerAdded.run(match_id, game_id);
+    } catch (e) {
+      if (e.busy || db.isOpen === false) return; // Over the request limit: nothing was sent.
+      ownerFailed.run(match_id, game_id);
+      console.warn('COM room owner not added', e.status ?? 'unavailable');
+    }
   }
 
   const polled = db.prepare('UPDATE com_hosts SET last_poll=? WHERE match_id=?');
@@ -254,6 +280,8 @@ export function createHosts({ db, cops, now, fail, transaction, complete, canClo
           for (const row of rows) update(row.match_id, hosts.find(h => h.id === row.host_id));
         }
       }
+      await Promise.all(owners.all().map(addOwner));
+      if (db.isOpen === false) return;
       // An unavailable or stale API cannot keep a lobby open indefinitely or
       // justify penalising players. Allow one polling interval for the last sample.
       for (const { match_id } of overdue.all(now() - 5000)) complete(match_id, null);
