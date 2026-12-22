@@ -5,7 +5,7 @@ import { createHash, randomUUID } from 'node:crypto';
 // Only the owner gives or takes a role. A role ends on leaving the server. Queue restrictions survive a rejoin.
 const staffActions = ['inspect', 'timeout', 'lift'];
 
-export function createComAdmin({ db, now, q, fail, ranks, protectedMember, interrupt }) {
+export function createComAdmin({ db, now, q, fail, ranks, protectedMember, interrupt, onAction = () => {} }) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS com_admins (
       group_id TEXT NOT NULL, user_id TEXT PRIMARY KEY,
@@ -49,6 +49,7 @@ export function createComAdmin({ db, now, q, fail, ranks, protectedMember, inter
     rating=excluded.rating,wins=max(0,wins-?),losses=max(0,losses-?)`);
   const correction = db.prepare('INSERT INTO com_history VALUES (?,?,?,?)');
   const record = db.prepare('INSERT INTO com_actions VALUES (?,?,?,?,?,?,?)');
+  const reasons = ['cheating','toxicity','griefing','abuse','correction','other'];
   const stale = () => fail(409, 'Review the updated COM action.');
   const invalid = () => fail(400, 'Choose a valid COM action.');
   const forbidden = () => fail(403, 'You can’t manage this player.');
@@ -78,12 +79,13 @@ export function createComAdmin({ db, now, q, fail, ranks, protectedMember, inter
     const assigning = ['grant','staff','revoke'].includes(action);
     if (actor === target && !['elo','revert'].includes(action)) forbidden();
     if (assigning && !owner) forbidden();
-    if (!assigning && !['cheating','toxicity','griefing','abuse','correction','other'].includes(reason)) invalid();
+    if (!assigning && !reasons.includes(reason)) invalid();
     const params = {};
     let rows = [];
     switch (action) {
       case 'grant': case 'staff': case 'revoke':
         if (targetRole === { grant:'admin', staff:'staff', revoke:null }[action]) stale();
+        if (action === 'revoke') params.role = targetRole; // Which one, for the staff log.
         break;
       case 'timeout':
         if (!Number.isInteger(minutes) || minutes < 1 || minutes > 43200) invalid();
@@ -169,7 +171,8 @@ export function createComAdmin({ db, now, q, fail, ranks, protectedMember, inter
       q.deleteMember.run(group.id,target);
     }
     record.run(id,actor,target,at,action,assigning ? null : reason,JSON.stringify(details));
+    onAction(action,actor,target,assigning ? null : reason,details);
     return { applied:true };
   }
-  return { role, active, act };
+  return { role, active, act, reasons };
 }

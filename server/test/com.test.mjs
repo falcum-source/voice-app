@@ -211,7 +211,7 @@ test('COM is provisioned once for the owner email and available only by membersh
   assert.deepEqual(group.channels.map(c => [c.kind, c.name]), [
     ['com', 'play'], ['com-ranks', 'rank-leaderboards'], ['com-history', 'history'],
     ...['global','eu','na','sa','tr','asia'].map(region => ['com-chat-' + region, region]),
-    ['com-ticket', 'ticket'], ['text', 'update-required'],
+    ['com-log', 'staff-log'], ['com-ticket', 'ticket'], ['text', 'update-required'],
   ]);
   assert.equal(group.members.length, 1);
   assert.ok(group.icon);
@@ -583,7 +583,7 @@ test('COM upgrades the existing pilot once without replacing its channel, member
   for (let i = 0; i < 2; i++) {
     await start();
     const upgraded = (await api(owner, path)).group;
-    assert.deepEqual(upgraded.channels.map(c => c.name), ['play','rank-leaderboards','history','global','eu','na','sa','tr','asia','ticket','update-required']);
+    assert.deepEqual(upgraded.channels.map(c => c.name), ['play','rank-leaderboards','history','global','eu','na','sa','tr','asia','staff-log','ticket','update-required']);
     assert.equal(upgraded.channels[0].id, play.id);
     assert.deepEqual(upgraded.rooms.map(r => r.name), ['Custom room']);
     assert.equal(upgraded.channels[3].id, global.id);
@@ -1182,6 +1182,15 @@ test('COM staff only handle queue timeouts and reports, below admins, and only t
   const {tickets} = await api(mod,path+'/com/tickets',{});
   assert.equal(tickets.length,1);
   assert.equal((await api(mod,path+'/com/tickets',{close:tickets[0].id})).tickets.length,0);
+  const [a,b] = people.slice(3), live = path+'/com/staff';
+  for (const u of [a,b]) await com(u,{action:'join',size:1});
+  const open = await acceptAndVote(com,[a,b]);
+  const view = await api(mod,live,{action:'join',matchId:open.id});
+  assert.equal(view.canClose,false);
+  await api(mod,'channels/'+open.id+'/messages');
+  await api(mod,live,{action:'close',matchId:open.id,reason:'other'},403);
+  assert.equal((await api(owner,live,{action:'close',matchId:open.id,reason:'other'})).canClose,true);
+  assert.equal((await api(mod,live+'/log?topic=staff')).events.filter(x=>x.kind==='staff').length,1);
   // What only admins or the owner can.
   const adminOnly = [{action:'ban',reverse:false,reason:'cheating'},{action:'elo',size:1,rating:2000,reason:'correction'},
     {action:'revert',matchId:game.id,reason:'other'}];
@@ -1205,6 +1214,8 @@ test('COM staff only handle queue timeouts and reports, below admins, and only t
   await apply(owner,mod,revoke);
   assert.deepEqual(await roles(mod),[false,false,false]);
   await review(mod,other,timeout,403);
+  await api(mod,live,null,403);
+  assert.equal((await api(owner,live+'/log?topic=staff')).events[0].role,'staff');
   await api(d,path+'/leave',{});
   assert.equal(db.prepare('SELECT count(*) n FROM com_staff').get().n,0);
 });
@@ -1761,4 +1772,138 @@ test('COM gives reports from before channels their own one, and drops it with th
   assert.equal(channels.filter(c=>c.kind==='com-report').length,1);
   db.prepare('DELETE FROM users WHERE id=?').run(b.user.id);
   assert.equal(db.prepare("SELECT count(*) n FROM channels WHERE kind='com-report'").get().n,0);
+});
+
+test('COM staff log: games from found to finished, joining a chat openly, closing a game and who may do what', async t => {
+  const { db, com, api, path, people, owner, apply, play, start } = await moderation(t);
+  const [, mod, a, b, player] = people;
+  const staff = path + '/com/staff', log = async (u, query = '') => (await api(u, staff + '/log' + query)).events;
+  const channel = async u => (await api(u, path)).group.channels.find(c => c.kind === 'com-log');
+  for (const endpoint of [staff, staff + '/log']) await api(player, endpoint, null, 403);
+  await api(player, staff, { action: 'join', matchId: 'x' }, 403);
+  assert.equal(await channel(player), undefined);
+  const { id: logChannel } = await channel(owner);
+  await api(player, 'channels/' + logChannel + '/messages', null, 404);
+  await api(owner, 'channels/' + logChannel + '/messages', { text: 'hi' }, 400);
+  await apply(owner, mod, { action: 'grant' });
+  assert.ok(await channel(mod));
+
+  await com(a, { action: 'join', size: 1 });
+  let view = await api(mod, staff);
+  assert.equal(view.queue[0].players[0].id, a.user.id);
+  assert.deepEqual(view.games, []);
+  await com(b, { action: 'join', size: 1 });
+  view = await api(mod, staff);
+  const pending = view.games[0];
+  assert.equal(pending.stage, 'ready');
+  await api(mod, staff, { action: 'join', matchId: pending.id }, 409);
+  await com(a, { action: 'declineMatch', matchId: pending.id });
+  assert.equal((await log(mod))[0].why, 'declined');
+  assert.equal((await log(mod))[0].by, a.user.id);
+
+  for (const u of [a, b]) await com(u, { action: 'join', size: 1 });
+  const game = await acceptAndVote(com, [a, b]);
+  const messages = 'channels/' + game.id + '/messages';
+  await api(a, messages, { text: 'gl' });
+  for (const u of [owner, mod]) await api(u, messages, null, 404);
+  view = await api(mod, staff, { action: 'join', matchId: game.id });
+  assert.equal(view.games[0].watching, true);
+  assert.equal(view.games[0].password, undefined);
+  await api(mod, staff, { action: 'join', matchId: game.id });
+  const seen = (await api(a, messages)).messages;
+  assert.deepEqual(seen.map(m => m.kind ?? 'text'), ['text', 'join']);
+  assert.match(seen[1].text, /COM staff/);
+  await api(mod, messages, { text: 'Hello' });
+  await api(owner, messages, null, 404);
+  await start();
+  await api(mod, messages);
+  await api(mod, staff, { action: 'leave', matchId: game.id });
+  await api(mod, messages, null, 404);
+  await api(mod, staff, { action: 'join', matchId: game.id });
+  await apply(owner, mod, { action: 'revoke' });
+  await api(mod, messages, null, 404);
+  await api(mod, staff, null, 403);
+  await apply(owner, mod, { action: 'grant' });
+  await api(mod, messages, null, 404);
+
+  const close = { action: 'close', matchId: game.id, reason: 'toxicity', note: 'Fighting' };
+  await api(mod, staff, { ...close, reason: 'bored' }, 400);
+  await apply(owner, a, { action: 'grant' });
+  await api(a, staff, { ...close }, 403); // Playing in it.
+  await api(mod, staff, close);
+  assert.equal((await com(a)).match, undefined);
+  await api(mod, staff, close, 409);
+  await api(a, messages, null, 404);
+  assert.equal(db.prepare('SELECT count(*) n FROM com_watchers').get().n, 0);
+  assert.equal((await com(a)).queues.find(q => q.size === 1).rating, 1000);
+  const about = await log(mod, '?match=' + game.id);
+  assert.deepEqual(about.map(e => e.kind), ['ended', 'close', 'watch', 'unwatch', 'watch', 'opened', 'found']);
+  assert.equal(about[0].why, 'staff');
+  assert.equal(about[1].note, 'Fighting');
+  assert.equal(about[1].actor.id, mod.user.id);
+
+  const rated = await play([a, b]);
+  const [ended] = await log(mod, '?topic=game&match=' + rated.id);
+  assert.equal(ended.winner, 'A');
+  assert.equal(ended.players.length, 2);
+  assert.ok(ended.players.every(p => p.username && Math.abs(p.delta) === 16));
+  assert.ok((await log(mod, '?topic=staff')).every(e => ['grant', 'revoke', 'watch', 'unwatch', 'close'].includes(e.kind)));
+  assert.equal((await log(mod, '?search=nobody%25')).length, 0);
+  assert.ok((await log(mod, '?search=' + a.user.username.slice(0, 5))).length > 3);
+  await api(mod, staff + '/log?topic=junk', null, 400);
+  db.prepare('DELETE FROM users WHERE id=?').run(b.user.id);
+  const [after] = await log(mod, '?topic=game&match=' + rated.id);
+  assert.equal(after.players.filter(p => p.username === null && p.id === null).length, 1);
+  assert.equal(after.players.length, 2);
+  db.prepare('UPDATE com_log SET at=at-?').run(91 * 86400_000);
+  t.mock.timers.tick(60_000);
+  assert.equal(db.prepare('SELECT count(*) n FROM com_log').get().n, 0);
+});
+
+test('COM staff listen in on a team without taking its seat, and leave its voice with the chat', async t => {
+  const { com, api, path, people, owner } = await moderation(t);
+  const players = people.slice(1), staff = path + '/com/staff';
+  for (const u of players) await com(u, { action: 'join', size: 2 });
+  const game = await acceptAndVote(com, players);
+  await api(owner, 'rooms/' + game.room.id + '/token', {}, 404);
+  const [live] = (await api(owner, staff, { action: 'join', matchId: game.id })).games;
+  assert.equal(live.rooms.length, 2);
+  for (const room of live.rooms) await api(owner, 'rooms/' + room.id + '/token', {});
+  for (const u of players) await api(u, 'rooms/' + (await com(u)).match.room.id + '/token', {});
+  await api(owner, staff, { action: 'leave', matchId: game.id });
+  await api(owner, 'rooms/' + live.rooms[0].id + '/token', {}, 404);
+});
+
+test('COM staff access never opens a private party chat', async t => {
+  const { com, api, path, people, owner } = await moderation(t);
+  const [, a, b] = people;
+  await com(a, { action: 'invite', other: b.user.id });
+  const { partyChatId } = await com(b, { action: 'accept', other: a.user.id });
+  const messages = 'channels/' + partyChatId + '/messages';
+  await api(a, messages, { text: 'Private' });
+  await api(owner, path + '/com/staff', { action: 'join', matchId: partyChatId }, 409);
+  await api(owner, messages, null, 404);
+});
+
+test('a reported staff member never sees the report about them in the log', async t => {
+  const { people, owner, api, path, play, apply } = await moderation(t);
+  const [, a, b] = people;
+  const game = await play([a, b]);
+  await api(a, path + '/com/reports', { target: b.user.id, game: game.id, proof: 'clip' });
+  await apply(owner, b, { action: 'grant' });
+  const reports = async u => (await api(u, path + '/com/staff/log?topic=player')).events.filter(e => e.kind === 'report');
+  assert.equal((await reports(owner)).length, 1);
+  assert.equal((await reports(b)).length, 0);
+});
+
+test('the staff log reaches an existing COM server once and starts with earlier admin actions', async t => {
+  const { db, path, owner, api, apply, people, start } = await moderation(t);
+  await apply(owner, people[2], { action: 'timeout', minutes: 15, reason: 'toxicity' });
+  db.exec(`DELETE FROM channels WHERE kind='com-log'; DROP TABLE com_log_people; DROP TABLE com_log; DROP TABLE com_watchers`);
+  for (let i = 0; i < 2; i++) {
+    await start();
+    assert.equal((await api(owner, path)).group.channels.filter(c => c.kind === 'com-log').length, 1);
+    const { events } = await api(owner, path + '/com/staff/log');
+    assert.deepEqual(events.map(e => [e.kind, e.reason, e.minutes]), [['timeout', 'toxicity', 15]]);
+  }
 });

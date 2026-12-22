@@ -1,4 +1,4 @@
-import 'dart:async' show unawaited;
+import 'dart:async' show Timer, unawaited;
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show listEquals, defaultTargetPlatform, TargetPlatform;
@@ -35,6 +35,7 @@ part 'com_profile.dart';
 part 'com_ready.dart';
 part 'com_recap.dart';
 part 'com_sidebar.dart';
+part 'com_staff.dart';
 
 // COM's internal team IDs describe the assigned starting side, even when
 // the game swaps factions at halftime.
@@ -384,6 +385,29 @@ class _ComViewState extends State<ComView> {
     final ranks = widget.kind == 'com-ranks';
     final tickets = widget.kind == 'com-ticket';
     final recap = current?.result;
+    // The staff log stays open during your own games and results.
+    if (widget.kind == 'com-log') {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (widget.showBack || controls != null)
+            Row(
+              children: [
+                if (widget.showBack) const BackButton(),
+                const Spacer(),
+                ?controls,
+              ],
+            ),
+          Expanded(
+            child: current == null && error == null
+                ? const Center(child: CircularProgressIndicator())
+                : current?.canReview == true
+                ? _ComStaff(state, widget.groupId)
+                : Center(child: Text(error == null ? strings.comUnavailable : _errorText(error!))),
+          ),
+        ],
+      );
+    }
     if (!past && !ranks && !tickets && match == null && current?.queued == null && recap != null && recap.showRecap) {
       return _ComRecap(
         state,
@@ -612,7 +636,7 @@ class _ComViewState extends State<ComView> {
       'loss' => strings.comDefeat,
       'failed' => strings.comAutoFail,
       'missed' => strings.comMissed,
-      'void' => strings.comVoid,
+      'void' => r.staff ? strings.comStaffClosed : strings.comVoid,
       _ => strings.comNoRating,
     };
     final locale = MaterialLocalizations.of(context);

@@ -100,7 +100,7 @@ class _ComRecap extends StatelessWidget {
       'win' => s.comVictory,
       'loss' => s.comDefeat,
       'missed' => s.comMissed,
-      _ => s.comVoid,
+      _ => result.staff ? s.comStaffClosed : s.comVoid,
     };
     final scores = result.firstTeam == 'B' ? result.scores.reversed : result.scores;
     return ClipRRect(
