@@ -398,21 +398,21 @@ extension _ComRankArt on _ComArt {
   void _ridge(double y, double height, double shift, int light, int shade) {
     double top(double x) => _crest(x, y, height, shift);
     final path = Path()..moveTo(-4, 480);
-    for (double x = -4; x <= 324; x += 4) {
+    for (double x = -4; x <= end + 4; x += 4) {
       path.lineTo(x, top(x));
     }
     c.drawPath(
       path
-        ..lineTo(324, 480)
+        ..lineTo(end + 4, 480)
         ..close(),
       pen(light),
     );
     // The lee side of each crest falls into shadow.
     final lee = Path()..moveTo(-4, top(-4));
-    for (double x = -4; x <= 324; x += 4) {
+    for (double x = -4; x <= end + 4; x += 4) {
       lee.lineTo(x, top(x));
     }
-    for (double x = 324; x >= -4; x -= 4) {
+    for (double x = end + 4; x >= -4; x -= 4) {
       lee.lineTo(x, top(x - 26) + 15 + height * .55 + 5 * sin(x * .031 + shift * 2));
     }
     c.drawPath(lee..close(), pen(shade));
@@ -422,7 +422,7 @@ extension _ComRankArt on _ComArt {
   void _ripples(double y, double height, double shift, int shade) {
     final ripples = Path();
     for (int i = 0; i < 3; i++) {
-      for (double x = -4; x <= 324; x += 8) {
+      for (double x = -4; x <= end + 4; x += 8) {
         final v = _crest(x, y, height, shift) + height * .7 + 20 + i * 6 + 1.6 * sin(x * .08 + i + phase);
         x < 0 ? ripples.moveTo(x, v) : ripples.lineTo(x, v);
       }
@@ -480,25 +480,22 @@ extension _ComRankArt on _ComArt {
     }
   }
 
-  void _temple() {
-    sky(const [Color(0xff06302f), Color(0xff1c8566), Color(0xffe3ff9c)]);
-    glow(160, 56, 128, 0xffd9ff8f);
-    _rays(160, 42, 190, 13, 0x55f4ffcf, .06 * sin(phase), .42);
-    still(0, () {
-      hills(1, 96, 0xff2b8a6a, 1);
-      hills(-1, 104, 0xff1b6653, 3);
-      // Six steps, a stair up the middle and a lit doorway.
-      for (int i = 0; i < 6; i++) {
-        final y = 143.0 - i * 14, w = 92.0 - i * 13;
-        box(160 - w, y, w * 2, 15, i.isEven ? 0xff2d5b4a : 0xff274f43);
-        box(160 - w, y, w * 2, 2.4, 0xff9cc48a);
-        box(160 + w * .45, y + 2.4, w * .55, 12.6, 0x55061f1c);
-        for (int j = 0; j < 9 - i; j++) {
-          final x = 160 - w + 6 + j * (w * 2 - 12) / (9 - i);
-          line(x, y + 3, x, y + 14, 0x5507221d, .9);
-        }
+  /// The temple's six steps, with a stair up the middle.
+  void _steps() {
+    for (int i = 0; i < 6; i++) {
+      final y = 143.0 - i * 14, w = 92.0 - i * 13;
+      box(160 - w, y, w * 2, 15, i.isEven ? 0xff2d5b4a : 0xff274f43);
+      box(160 - w, y, w * 2, 2.4, 0xff9cc48a);
+      box(160 + w * .45, y + 2.4, w * .55, 12.6, 0x55061f1c);
+      for (int j = 0; j < 9 - i; j++) {
+        final x = 160 - w + 6 + j * (w * 2 - 12) / (9 - i);
+        line(x, y + 3, x, y + 14, 0x5507221d, .9);
       }
-    });
+    }
+  }
+
+  /// The moss on [_steps] and the lit house on top.
+  void _doorway() {
     for (int i = 0; i < 6; i++) {
       final y = 143.0 - i * 14, w = 92.0 - i * 13;
       for (int j = 0; j < 4; j++) {
@@ -524,6 +521,18 @@ extension _ComRankArt on _ComArt {
       disc(x, 60, 4, 0xff17392f);
       disc(x, 60, 1.8, 0xff8dffb0);
     }
+  }
+
+  void _temple() {
+    sky(const [Color(0xff06302f), Color(0xff1c8566), Color(0xffe3ff9c)]);
+    glow(160, 56, 128, 0xffd9ff8f);
+    _rays(160, 42, 190, 13, 0x55f4ffcf, .06 * sin(phase), .42);
+    still(0, () {
+      hills(1, 96, 0xff2b8a6a, 1);
+      hills(-1, 104, 0xff1b6653, 3);
+      _steps();
+    });
+    _doorway();
     // Falls on both sides.
     _mirrored(160, 0, () {
       still(2, () {
@@ -560,6 +569,25 @@ extension _ComRankArt on _ComArt {
       _frond(24, -20, 58, 2.75 - sway, 0xff07302a);
       c.restore();
     }
+  }
+
+  /// The lighthouse and the keeper's cottage on their cliff.
+  void _tower() {
+    poly(0xffe6eaf8, [221, 120, 225, 62, 239, 62, 244, 120]);
+    for (int i = 0; i < 3; i++) {
+      final y = 70 + i * 18.0, w = 7 + (y - 62) * .07;
+      poly(0xffd8405a, [232 - w - .5, y, 232 + w - .3, y, 232 + w + .5, y + 9, 232 - w - 1, y + 9]);
+    }
+    poly(0x55101a40, [233, 62, 239, 62, 244, 120, 234, 120]);
+    box(218, 59, 28, 4, 0xff0d1330);
+    box(224, 43, 16, 16, 0xfffff2ae);
+    line(232, 43, 232, 59, 0xff0d1330, 1);
+    poly(0xffd8405a, [221, 43, 232, 32, 243, 43]);
+    line(232, 32, 232, 26, 0xff0d1330, 1.2);
+    box(230, 108, 7, 12, 0xff0d1330);
+    box(254, 108, 24, 14, 0xff1a2450);
+    poly(0xff0d1330, [250, 109, 266, 98, 282, 109]);
+    box(261, 112, 5, 5, 0xffffd97a);
   }
 
   void _lighthouse() {
@@ -616,21 +644,7 @@ extension _ComRankArt on _ComArt {
       // Cliff and tower.
       poly(0xff0d1330, [184, 190, 192, 152, 200, 146, 204, 128, 214, 120, 250, 116, 278, 124, 330, 112, 330, 480, 184, 480]);
       poly(0xff1e2a58, [204, 128, 214, 120, 250, 116, 278, 124, 330, 112, 330, 118, 276, 131, 248, 123, 216, 127, 206, 140]);
-      poly(0xffe6eaf8, [221, 120, 225, 62, 239, 62, 244, 120]);
-      for (int i = 0; i < 3; i++) {
-        final y = 70 + i * 18.0, w = 7 + (y - 62) * .07;
-        poly(0xffd8405a, [232 - w - .5, y, 232 + w - .3, y, 232 + w + .5, y + 9, 232 - w - 1, y + 9]);
-      }
-      poly(0x55101a40, [233, 62, 239, 62, 244, 120, 234, 120]);
-      box(218, 59, 28, 4, 0xff0d1330);
-      box(224, 43, 16, 16, 0xfffff2ae);
-      line(232, 43, 232, 59, 0xff0d1330, 1);
-      poly(0xffd8405a, [221, 43, 232, 32, 243, 43]);
-      line(232, 32, 232, 26, 0xff0d1330, 1.2);
-      box(230, 108, 7, 12, 0xff0d1330);
-      box(254, 108, 24, 14, 0xff1a2450);
-      poly(0xff0d1330, [250, 109, 266, 98, 282, 109]);
-      box(261, 112, 5, 5, 0xffffd97a);
+      _tower();
     }, at: Rect.fromLTRB(183, 24, 321, view.bottom + 1));
     glow(232, 51, 34 + 4 * sin(phase * 2), 0xccfff0a8);
     for (int i = 0; i < 4; i++) {
@@ -651,57 +665,85 @@ extension _ComRankArt on _ComArt {
     lines(rain, 0x449fb8ff, .8);
   }
 
+  static const _planet = Offset(206, 66);
+  static const _tilt = -.32;
+
+  /// The ringed planet, back to front: the far half of its rings, [_globe], [_night], the near half.
+  void _rings(bool front) {
+    c.save();
+    c.translate(_planet.dx, _planet.dy);
+    c.rotate(_tilt);
+    for (final (r, w, color) in [(62.0, 3.0, 0xccffc3ea), (70.0, 6.5, 0xbbd77adf), (79.0, 2.2, 0xcc9ce9ff), (86.0, 1.0, 0x99ffffff)]) {
+      c.drawArc(Rect.fromCenter(center: Offset.zero, width: r * 2, height: r * .5), front ? 0 : pi, pi, false, pen(color, w));
+    }
+    c.restore();
+  }
+
+  void _globe() {
+    glow(_planet.dx, _planet.dy, 74, 0xaaff7ac6);
+    c.save();
+    c.clipPath(Path()..addOval(Rect.fromCircle(center: _planet, radius: 42)));
+    disc(_planet.dx, _planet.dy, 42, 0xffff9d7a);
+    c.translate(_planet.dx, _planet.dy);
+    c.rotate(_tilt);
+    for (final (y, h, color) in [
+      (-34.0, 9.0, 0xffffc08c), (-20.0, 6.0, 0xfff0708a), (-9.0, 11.0, 0xffffb58a), (6.0, 7.0, 0xffd9558f), (18.0, 5.0, 0xffff9f8f), (27.0, 12.0, 0xffb8428c),
+    ]) {
+      box(-50, y, 100, h, color);
+    }
+    c.restore();
+  }
+
+  /// Night on the planet's side away from the light.
+  void _night() {
+    c.save();
+    c.clipPath(Path()..addOval(Rect.fromCircle(center: _planet, radius: 42)));
+    c.drawPath(
+      Path.combine(
+        PathOperation.difference,
+        Path()..addOval(Rect.fromCircle(center: _planet, radius: 43)),
+        Path()..addOval(Rect.fromCircle(center: _planet.translate(-17, -13), radius: 47)),
+      ),
+      pen(0x99200a3c),
+    );
+    c.restore();
+  }
+
+  /// A troop carrier round the origin.
+  void _carrier() {
+    poly(0xff120a2c, [-46, 0, -30, -8, 34, -10, 58, -2, 40, 6, -34, 8]);
+    poly(0xff3d2670, [-30, -8, 34, -10, 58, -2, -40, -2]);
+    box(-8, -17, 20, 9, 0xff120a2c);
+    box(-4, -14, 12, 2, 0xff8fe9ff);
+    glow(-47, 1, 16, 0xff7fdcff);
+  }
+
+  /// A falling pod and its trail, [fade] its opacity as a colour's top byte.
+  void _pod(int fade) {
+    poly((fade ~/ 2 & 0xff000000) | 0x00ff7a4a, [-4, 0, 0, -56, 4, 0]);
+    poly(fade | 0x00ffe08a, [-2, 0, 0, -32, 2, 0]);
+    poly(fade | 0x00190f38, [-5, -5, 5, -5, 6, 4, 0, 11, -6, 4]);
+    line(-4, 5, 0, 10, fade | 0x00ffb36b, 1.8);
+    line(4, 5, 0, 10, fade | 0x00ffb36b, 1.8);
+  }
+
   void _drop() {
     sky(const [Color(0xff0a0620), Color(0xff391a66), Color(0xffa13d8f)]);
     glow(60, 40, 110, 0x887a3dff);
     stars(80, 0xffffe2fb);
-    const planet = Offset(206, 66);
-    const tilt = -.32;
-    void ring(bool front) {
-      c.save();
-      c.translate(planet.dx, planet.dy);
-      c.rotate(tilt);
-      for (final (r, w, color) in [(62.0, 3.0, 0xccffc3ea), (70.0, 6.5, 0xbbd77adf), (79.0, 2.2, 0xcc9ce9ff), (86.0, 1.0, 0x99ffffff)]) {
-        c.drawArc(Rect.fromCenter(center: Offset.zero, width: r * 2, height: r * .5), front ? 0 : pi, pi, false, pen(color, w));
-      }
-      c.restore();
-    }
-
     still(0, () {
-      ring(false);
-      glow(planet.dx, planet.dy, 74, 0xaaff7ac6);
-      c.save();
-      c.clipPath(Path()..addOval(Rect.fromCircle(center: planet, radius: 42)));
-      disc(planet.dx, planet.dy, 42, 0xffff9d7a);
-      c.translate(planet.dx, planet.dy);
-      c.rotate(tilt);
-      for (final (y, h, color) in [
-        (-34.0, 9.0, 0xffffc08c), (-20.0, 6.0, 0xfff0708a), (-9.0, 11.0, 0xffffb58a), (6.0, 7.0, 0xffd9558f), (18.0, 5.0, 0xffff9f8f), (27.0, 12.0, 0xffb8428c),
-      ]) {
-        box(-50, y, 100, h, color);
-      }
-      c.restore();
-    }, at: Rect.fromCircle(center: planet, radius: 88));
+      _rings(false);
+      _globe();
+    }, at: Rect.fromCircle(center: _planet, radius: 88));
     c.save();
-    c.translate(planet.dx, planet.dy);
-    c.rotate(tilt);
+    c.translate(_planet.dx, _planet.dy);
+    c.rotate(_tilt);
     c.drawOval(Rect.fromCenter(center: Offset(14 + 6 * sin(phase), 9), width: 18, height: 8), pen(0xffffe3c4));
     c.restore();
     const world = Offset(150, 477);
     still(1, () {
-      // Night on the side away from the light.
-      c.save();
-      c.clipPath(Path()..addOval(Rect.fromCircle(center: planet, radius: 42)));
-      c.drawPath(
-        Path.combine(
-          PathOperation.difference,
-          Path()..addOval(Rect.fromCircle(center: planet, radius: 43)),
-          Path()..addOval(Rect.fromCircle(center: planet.translate(-17, -13), radius: 47)),
-        ),
-        pen(0x99200a3c),
-      );
-      c.restore();
-      ring(true);
+      _night();
+      _rings(true);
       // The world below, its air lit along the edge.
       disc(150, 470, 344, 0x55ff8fd2);
       disc(150, 474, 342, 0xffffb7e6);
@@ -725,13 +767,7 @@ extension _ComRankArt on _ComArt {
     // Carrier overhead.
     c.save();
     c.translate(66 + 3 * sin(phase), 34);
-    still(2, () {
-      poly(0xff120a2c, [-46, 0, -30, -8, 34, -10, 58, -2, 40, 6, -34, 8]);
-      poly(0xff3d2670, [-30, -8, 34, -10, 58, -2, -40, -2]);
-      box(-8, -17, 20, 9, 0xff120a2c);
-      box(-4, -14, 12, 2, 0xff8fe9ff);
-      glow(-47, 1, 16, 0xff7fdcff);
-    }, at: const Rect.fromLTRB(-64, -19, 60, 19));
+    still(2, _carrier, at: const Rect.fromLTRB(-64, -19, 60, 19));
     for (int i = 0; i < 6; i++) {
       disc(-24 + i * 11, 2, 1, sin(phase * 2 + i) > 0 ? 0xffffe08a : 0xff8fe9ff);
     }
@@ -745,23 +781,72 @@ extension _ComRankArt on _ComArt {
       c.translate(x, y);
       c.rotate(-.42);
       c.scale(s);
-      poly((fade ~/ 2 & 0xff000000) | 0x00ff7a4a, [-4, 0, 0, -56, 4, 0]);
-      poly(fade | 0x00ffe08a, [-2, 0, 0, -32, 2, 0]);
-      poly(fade | 0x00190f38, [-5, -5, 5, -5, 6, 4, 0, 11, -6, 4]);
-      line(-4, 5, 0, 10, fade | 0x00ffb36b, 1.8);
-      line(4, 5, 0, 10, fade | 0x00ffb36b, 1.8);
+      _pod(fade);
       c.restore();
     }
   }
 
+  static const _glass = [0xffff3f5f, 0xffffc24d, 0xff3fa9ff, 0xffb14dff, 0xff34d6a4, 0xffff7a3d];
+
+  /// Stained glass with the light behind it slowly changing.
+  int _lit(int color, int i) {
+    final t = .72 + .28 * sin(phase + i * 1.1);
+    return Color.lerp(const Color(0xff2a0f28), Color(color), t)!.toARGB32();
+  }
+
+  /// The rose window round (160, 78): lit glass, then its leading and shine.
+  void _rose() {
+    c.save();
+    c.translate(160, 78);
+    const rose = Rect.fromLTRB(-104, -104, 104, 104);
+    still(5, () {
+      glow(0, 0, 104, 0xaaff5a6e);
+      disc(0, 0, 64, 0xff130818);
+      disc(0, 0, 62, 0xffc98a4a, 1.6);
+    }, at: rose);
+    final petal = Path()
+      ..moveTo(0, -20)
+      ..cubicTo(-14, -34, -13, -48, 0, -52)
+      ..cubicTo(13, -48, 14, -34, 0, -20)
+      ..close();
+    for (int i = 0; i < 12; i++) {
+      c.save();
+      c.rotate(i * pi / 6);
+      c.drawPath(petal, pen(_lit(_glass[i % 6], i)));
+      c.rotate(pi / 12);
+      disc(0, -54, 4.8, _lit(_glass[(i + 2) % 6], i + 3));
+      c.restore();
+    }
+    still(6, () {
+      for (int i = 0; i < 12; i++) {
+        c.save();
+        c.rotate(i * pi / 6);
+        poly(0x55ffffff, [0, -24, -6, -40, 0, -49]);
+        c.drawPath(petal, pen(0xff130818, 1.8));
+        c.rotate(pi / 12);
+        disc(0, -54, 4.8, 0xff130818, 1.3);
+        c.restore();
+      }
+    }, at: const Rect.fromLTRB(-62, -62, 62, 62));
+    for (int i = 0; i < 12; i++) {
+      c.save();
+      c.rotate(i * pi / 6 + pi / 12);
+      poly(_lit(_glass[(i + 4) % 6], i + 5), [0, -29, -3.4, -23, 0, -17, 3.4, -23]);
+      c.restore();
+    }
+    disc(0, 0, 17, 0xff130818);
+    for (int i = 0; i < 8; i++) {
+      c.save();
+      c.rotate(i * pi / 4 + pi / 8);
+      poly(_lit(_glass[i % 2], i), [0, 0, -5.4, -12, 0, -15, 5.4, -12]);
+      c.restore();
+    }
+    disc(0, 0, 4.5, 0xfffff3c4);
+    c.restore();
+  }
+
   void _cathedral() {
     sky(const [Color(0xff0c0716), Color(0xff2a1130), Color(0xff57203c)]);
-    const colours = [0xffff3f5f, 0xffffc24d, 0xff3fa9ff, 0xffb14dff, 0xff34d6a4, 0xffff7a3d];
-    int lit(int color, int i) {
-      final t = .72 + .28 * sin(phase + i * 1.1);
-      return Color.lerp(const Color(0xff2a0f28), Color(color), t)!.toARGB32();
-    }
-
     still(0, () {
       // Vault ribs meeting over the window.
       for (int i = 0; i < 5; i++) {
@@ -781,12 +866,12 @@ extension _ComRankArt on _ComArt {
       for (int k = 0; k < 2; k++) {
         final x = 82 + k * 38.0;
         still(1 + k, () => _arch(x - 3, 47 + k * 7, 32, 106, 0xff130818), at: Rect.fromLTRB(x - 4, 38 + k * 7, x + 30, 154 + k * 7));
-        _arch(x, 52 + k * 7, 26, 97, lit(colours[k + 2], k));
+        _arch(x, 52 + k * 7, 26, 97, _lit(_glass[k + 2], k));
         c.save();
         c.clipRect(Rect.fromLTWH(x, 62 + k * 7, 26, 86));
         for (int j = 0; j < 6; j++) {
           final y = 72 + k * 7 + j * 15.0;
-          poly(lit(colours[(j + k) % 6], j + k), [x + 13, y - 9, x + 24, y, x + 13, y + 9, x + 2, y]);
+          poly(_lit(_glass[(j + k) % 6], j + k), [x + 13, y - 9, x + 24, y, x + 13, y + 9, x + 2, y]);
         }
         c.restore();
         // The leading over the glass.
@@ -798,60 +883,13 @@ extension _ComRankArt on _ComArt {
         }, at: Rect.fromLTRB(x - 1, 47 + k * 7, x + 27, 152));
       }
     });
-    // The rose window: lit glass, then its leading and shine.
-    c.save();
-    c.translate(160, 78);
-    const rose = Rect.fromLTRB(-104, -104, 104, 104);
-    still(5, () {
-      glow(0, 0, 104, 0xaaff5a6e);
-      disc(0, 0, 64, 0xff130818);
-      disc(0, 0, 62, 0xffc98a4a, 1.6);
-    }, at: rose);
-    final petal = Path()
-      ..moveTo(0, -20)
-      ..cubicTo(-14, -34, -13, -48, 0, -52)
-      ..cubicTo(13, -48, 14, -34, 0, -20)
-      ..close();
-    for (int i = 0; i < 12; i++) {
-      c.save();
-      c.rotate(i * pi / 6);
-      c.drawPath(petal, pen(lit(colours[i % 6], i)));
-      c.rotate(pi / 12);
-      disc(0, -54, 4.8, lit(colours[(i + 2) % 6], i + 3));
-      c.restore();
-    }
-    still(6, () {
-      for (int i = 0; i < 12; i++) {
-        c.save();
-        c.rotate(i * pi / 6);
-        poly(0x55ffffff, [0, -24, -6, -40, 0, -49]);
-        c.drawPath(petal, pen(0xff130818, 1.8));
-        c.rotate(pi / 12);
-        disc(0, -54, 4.8, 0xff130818, 1.3);
-        c.restore();
-      }
-    }, at: const Rect.fromLTRB(-62, -62, 62, 62));
-    for (int i = 0; i < 12; i++) {
-      c.save();
-      c.rotate(i * pi / 6 + pi / 12);
-      poly(lit(colours[(i + 4) % 6], i + 5), [0, -29, -3.4, -23, 0, -17, 3.4, -23]);
-      c.restore();
-    }
-    disc(0, 0, 17, 0xff130818);
-    for (int i = 0; i < 8; i++) {
-      c.save();
-      c.rotate(i * pi / 4 + pi / 8);
-      poly(lit(colours[i % 2], i), [0, 0, -5.4, -12, 0, -15, 5.4, -12]);
-      c.restore();
-    }
-    disc(0, 0, 4.5, 0xfffff3c4);
-    c.restore();
+    _rose();
     // Coloured light across the floor.
     box(0, 150, 320, 330, 0xff150a1b);
     for (int i = 0; i < 6; i++) {
       final x = 95 + i * 26.0, lean = (i - 2.5) * 13 + 5 * sin(phase);
-      poly((lit(colours[i], i) & 0x00ffffff) | 0x3a000000, [x - 5, 92, x + 5, 92, x + 14 + lean, 186, x - 14 + lean, 186]);
-      c.drawOval(Rect.fromCenter(center: Offset(x + lean * .8, 162), width: 30, height: 7), pen((lit(colours[i], i) & 0x00ffffff) | 0x99000000));
+      poly((_lit(_glass[i], i) & 0x00ffffff) | 0x3a000000, [x - 5, 92, x + 5, 92, x + 14 + lean, 186, x - 14 + lean, 186]);
+      c.drawOval(Rect.fromCenter(center: Offset(x + lean * .8, 162), width: 30, height: 7), pen((_lit(_glass[i], i) & 0x00ffffff) | 0x99000000));
     }
     _mirrored(160, 0, () {
       still(7, () {
@@ -871,40 +909,46 @@ extension _ComRankArt on _ComArt {
 
   // ---- Ranks ----
 
-  void _striker() {
-    sky(const [Color(0xff14171d), Color(0xff363d48), Color(0xffa3512a)]);
-    glow(160, 150, 150, 0xffff7a33);
-    _rays(160, 88, 180, 16, 0x33cbd6e4, phase / 16, .5);
-    still(0, () {
-      // A round target ring, riveted.
-      disc(160, 88, 54, 0xff1b1f26);
-      disc(160, 88, 52, 0xff59636f, 5);
-      disc(160, 88, 44, 0xff2c323b);
-      disc(160, 88, 43, 0xff8894a3, 1);
-      for (int i = 0; i < 12; i++) {
-        final p = const Offset(160, 88) + Offset.fromDirection(i * pi / 6 + pi / 12, 52);
-        disc(p.dx, p.dy, 1.9, 0xffd3dce6);
-      }
-      for (final r in [30.0, 18.0]) {
-        disc(160, 88, r, 0xff48515d, 1.6);
-      }
-      for (int i = 0; i < 2; i++) {
-        c.save();
-        c.translate(160, 88);
-        c.scale(i == 0 ? -1 : 1, 1);
-        c.rotate(.82);
-        c.translate(0, 36);
-        _sword(104, 0xff8b98a8, 0xfff0f5fa, 0xffb5753f, 0xffff6b35);
-        c.restore();
-      }
-    }, at: const Rect.fromLTRB(60, -10, 260, 190));
-    // Sparks where the edges meet.
+  /// Crossed swords on a round, riveted target ring at (160, 88).
+  void _steel() {
+    disc(160, 88, 54, 0xff1b1f26);
+    disc(160, 88, 52, 0xff59636f, 5);
+    disc(160, 88, 44, 0xff2c323b);
+    disc(160, 88, 43, 0xff8894a3, 1);
+    for (int i = 0; i < 12; i++) {
+      final p = const Offset(160, 88) + Offset.fromDirection(i * pi / 6 + pi / 12, 52);
+      disc(p.dx, p.dy, 1.9, 0xffd3dce6);
+    }
+    for (final r in [30.0, 18.0]) {
+      disc(160, 88, r, 0xff48515d, 1.6);
+    }
+    for (int i = 0; i < 2; i++) {
+      c.save();
+      c.translate(160, 88);
+      c.scale(i == 0 ? -1 : 1, 1);
+      c.rotate(.82);
+      c.translate(0, 36);
+      _sword(104, 0xff8b98a8, 0xfff0f5fa, 0xffb5753f, 0xffff6b35);
+      c.restore();
+    }
+  }
+
+  /// Sparks where the edges of [_steel] meet.
+  void _sparks() {
     final spark = .6 + .4 * sin(phase * 3);
     glow(160, 86, 20 + 10 * spark, 0xffffb560);
     for (int i = 0; i < 10; i++) {
       final p = Offset.fromDirection(i * pi / 5 + .3, 7 + 13 * spark * (i.isEven ? 1 : .55));
       line(160 + p.dx * .3, 86 + p.dy * .3, 160 + p.dx, 86 + p.dy, 0xfffff0c8, 1.3);
     }
+  }
+
+  void _striker() {
+    sky(const [Color(0xff14171d), Color(0xff363d48), Color(0xffa3512a)]);
+    glow(160, 150, 150, 0xffff7a33);
+    _rays(160, 88, 180, 16, 0x33cbd6e4, phase / 16, .5);
+    still(0, _steel, at: const Rect.fromLTRB(60, -10, 260, 190));
+    _sparks();
     _pips(1, 0xffb5753f, 0xffffd9b0);
     box(0, 158, 320, 320, 0xff0f1115);
     poly(0xff191d23, [64, 152, 256, 152, 236, 160, 208, 166, 208, 190, 112, 190, 112, 166, 84, 160]);
@@ -955,27 +999,36 @@ extension _ComRankArt on _ComArt {
         final x = i * 40.0, y = 136 + (i - 4).abs() * 1.6;
         _shield(x, y, .52, 0xff1b4a52, 0xff27636a, 0xffb8794a);
       }
-      _shield(160, 90, 1.2, 0xff14535c, 0xff1f7b82, 0xffe0a064);
-      c.save();
-      c.translate(160, 90);
-      for (int i = 0; i < 2; i++) {
-        final y = -14 + i * 19.0;
-        poly(0xffffdca8, [-23, y + 12, 0, y - 6, 23, y + 12, 23, y + 21, 0, y + 3, -23, y + 21]);
-        poly(0xffc98650, [0, y - 6, 23, y + 12, 23, y + 21, 0, y + 3]);
-      }
-      c.restore();
+      _greatShield();
     }, top: 30);
+    _glint();
+    _pips(2, 0xffc98650, 0xffffe7c4);
+    box(0, 172, 320, 300, 0xff081a1f);
+  }
+
+  /// The great shield with its two chevrons, at (160, 90).
+  void _greatShield() {
+    _shield(160, 90, 1.2, 0xff14535c, 0xff1f7b82, 0xffe0a064);
     c.save();
     c.translate(160, 90);
-    // A slow glint down the face.
+    for (int i = 0; i < 2; i++) {
+      final y = -14 + i * 19.0;
+      poly(0xffffdca8, [-23, y + 12, 0, y - 6, 23, y + 12, 23, y + 21, 0, y + 3, -23, y + 21]);
+      poly(0xffc98650, [0, y - 6, 23, y + 12, 23, y + 21, 0, y + 3]);
+    }
+    c.restore();
+  }
+
+  /// A slow glint down the face of [_greatShield].
+  void _glint() {
+    c.save();
+    c.translate(160, 90);
     c.save();
     c.clipPath(_shieldPath(1.2));
     final x = -90 + 180 * ((phase / pi) % 1);
     poly(0x44ffffff, [x, -60, x + 14, -60, x - 16, 70, x - 30, 70]);
     c.restore();
     c.restore();
-    _pips(2, 0xffc98650, 0xffffe7c4);
-    box(0, 172, 320, 300, 0xff081a1f);
   }
 
   Path _shieldPath(double s) => Path()
@@ -999,17 +1052,8 @@ extension _ComRankArt on _ComArt {
     c.restore();
   }
 
-  void _ace() {
-    sky(const [Color(0xff16050c), Color(0xff6b0f24), Color(0xffff5a4e)]);
-    glow(160, 88, 140, 0xffff3d4f);
-    _rays(160, 88, 220, 20, 0x66ffb0a8, phase / 20, .5);
-    // Five contrails climbing away.
-    for (int i = 0; i < 5; i++) {
-      final x = 24 + i * 68.0;
-      final y = 30 + (i * 37) % 42 + 5 * sin(phase + i);
-      poly(0x66ffffff, [x - 60, y + 46, x, y, x - 56, y + 50]);
-      poly(0xffffffff, [x + 5, y - 4, x - 5, y - 2, x - 2, y + 2, x - 1, y + 7]);
-    }
+  /// The ace of spades on its beating wings, round (160, 90).
+  void _wingedSpade() {
     final beat = .06 * sin(phase * 2);
     _mirrored(160, 92, () {
       c.translate(18, 4);
@@ -1052,6 +1096,20 @@ extension _ComRankArt on _ComArt {
     }, at: const Rect.fromLTRB(-46, -54, 46, 48));
     glow(0, 3, 24 + 3 * sin(phase), 0x88ff8a8f);
     c.restore();
+  }
+
+  void _ace() {
+    sky(const [Color(0xff16050c), Color(0xff6b0f24), Color(0xffff5a4e)]);
+    glow(160, 88, 140, 0xffff3d4f);
+    _rays(160, 88, 220, 20, 0x66ffb0a8, phase / 20, .5);
+    // Five contrails climbing away.
+    for (int i = 0; i < 5; i++) {
+      final x = 24 + i * 68.0;
+      final y = 30 + (i * 37) % 42 + 5 * sin(phase + i);
+      poly(0x66ffffff, [x - 60, y + 46, x, y, x - 56, y + 50]);
+      poly(0xffffffff, [x + 5, y - 4, x - 5, y - 2, x - 2, y + 2, x - 1, y + 7]);
+    }
+    _wingedSpade();
     _pips(3, 0xffff4a5f, 0xffffffff);
     for (int i = 0; i < 4; i++) {
       final y = 158 + i * 9.0;
@@ -1069,30 +1127,8 @@ extension _ComRankArt on _ComArt {
     line(x + w * .22, y, x, y + h, 0x99ffffff, .6);
   }
 
-  void _elite() {
-    sky(const [Color(0xff0d0628), Color(0xff40209a), Color(0xffc886ff)]);
-    glow(160, 86, 138, 0xffa566ff);
-    stars(36, 0xccefe0ff);
-    still(0, () {
-      // Crystal walls rising on both sides.
-      _mirrored(160, 0, () {
-        for (int i = 0; i < 8; i++) {
-          final x = 88 + i * 12.0, h = 34.0 + i * 11 + (i * 23) % 17, lean = 5 + i * 1.6;
-          poly(i.isEven ? 0xff4a2796 : 0xff37197a, [x - 9, 190, x - 7 + lean, 176 - h, x + lean, 166 - h, x + 8 + lean, 178 - h, x + 11, 190]);
-          poly(i.isEven ? 0xff8e5fe6 : 0xff7143cf, [x - 9, 190, x - 7 + lean, 176 - h, x + lean, 166 - h, x + 1, 190]);
-          line(x + lean, 166 - h, x + 1, 190, 0x99e9d6ff, .7);
-        }
-      });
-      box(0, 172, 320, 300, 0xff1b0f45);
-      // Rings of light around the crown.
-      for (int i = 0; i < 3; i++) {
-        c.save();
-        c.translate(160, 92);
-        c.rotate((i - 1) * .5);
-        c.drawOval(Rect.fromCenter(center: Offset.zero, width: 190 - i * 10, height: 44 + i * 9), pen(0x88dcbcff, .9));
-        c.restore();
-      }
-    });
+  /// The floating crown and the stones circling it, round (160, 92).
+  void _crown() {
     c.save();
     c.translate(160, 96 + 2 * sin(phase));
     const tips = [(-60.0, -20.0), (-27.0, -36.0), (0.0, -48.0), (27.0, -36.0), (60.0, -20.0)];
@@ -1153,23 +1189,38 @@ extension _ComRankArt on _ComArt {
       still(2, () => _gem(0, 0, 6.6, 12, 0xff5b1fb8, 0xffa566ff, 0xfff5e8ff), at: const Rect.fromLTRB(-8, -13, 8, 13));
       c.restore();
     }
+  }
+
+  void _elite() {
+    sky(const [Color(0xff0d0628), Color(0xff40209a), Color(0xffc886ff)]);
+    glow(160, 86, 138, 0xffa566ff);
+    stars(36, 0xccefe0ff);
+    still(0, () {
+      // Crystal walls rising on both sides.
+      _mirrored(160, 0, () {
+        for (int i = 0; i < 8; i++) {
+          final x = 88 + i * 12.0, h = 34.0 + i * 11 + (i * 23) % 17, lean = 5 + i * 1.6;
+          poly(i.isEven ? 0xff4a2796 : 0xff37197a, [x - 9, 190, x - 7 + lean, 176 - h, x + lean, 166 - h, x + 8 + lean, 178 - h, x + 11, 190]);
+          poly(i.isEven ? 0xff8e5fe6 : 0xff7143cf, [x - 9, 190, x - 7 + lean, 176 - h, x + lean, 166 - h, x + 1, 190]);
+          line(x + lean, 166 - h, x + 1, 190, 0x99e9d6ff, .7);
+        }
+      });
+      box(0, 172, 320, 300, 0xff1b0f45);
+      // Rings of light around the crown.
+      for (int i = 0; i < 3; i++) {
+        c.save();
+        c.translate(160, 92);
+        c.rotate((i - 1) * .5);
+        c.drawOval(Rect.fromCenter(center: Offset.zero, width: 190 - i * 10, height: 44 + i * 9), pen(0x88dcbcff, .9));
+        c.restore();
+      }
+    });
+    _crown();
     _pips(4, 0xff9b6bff, 0xfff5e8ff);
   }
 
-  void _legend() {
-    sky(const [Color(0xff060b22), Color(0xff1d3a86), Color(0xffd89a3c)]);
-    stars(60, 0xffffeebc);
-    glow(160, 84, 150, 0xffffb938);
-    _rays(160, 84, 240, 24, 0x77ffe39a, phase / 24, .44);
-    disc(160, 84, 62, 0xccffdf8a, 1.4);
-    disc(160, 84, 67, 0x88ffdf8a, .7);
-    // A twelfth of a turn a loop: from one long tick to the next, so the loop has no jump.
-    final ticks = <double>[];
-    for (int i = 0; i < 48; i++) {
-      final a = i * pi / 24 + phase / 12, r = i % 4 == 0 ? 75.0 : 71.0;
-      ticks.addAll([160 + 68 * cos(a), 84 + 68 * sin(a), 160 + r * cos(a), 84 + r * sin(a)]);
-    }
-    lines(ticks, 0xccffdf8a, .9);
+  /// The winged sword in its laurel, standing at (160, 118).
+  void _oath() {
     final beat = .04 * sin(phase);
     _mirrored(160, 104, () {
       c.translate(8, -6);
@@ -1212,6 +1263,23 @@ extension _ComRankArt on _ComArt {
     final glint = -4 - 86 * ((phase / pi) % 1);
     line(-4, glint, 4, glint - 6, 0xffffffff, 1.6);
     c.restore();
+  }
+
+  void _legend() {
+    sky(const [Color(0xff060b22), Color(0xff1d3a86), Color(0xffd89a3c)]);
+    stars(60, 0xffffeebc);
+    glow(160, 84, 150, 0xffffb938);
+    _rays(160, 84, 240, 24, 0x77ffe39a, phase / 24, .44);
+    disc(160, 84, 62, 0xccffdf8a, 1.4);
+    disc(160, 84, 67, 0x88ffdf8a, .7);
+    // A twelfth of a turn a loop: from one long tick to the next, so the loop has no jump.
+    final ticks = <double>[];
+    for (int i = 0; i < 48; i++) {
+      final a = i * pi / 24 + phase / 12, r = i % 4 == 0 ? 75.0 : 71.0;
+      ticks.addAll([160 + 68 * cos(a), 84 + 68 * sin(a), 160 + r * cos(a), 84 + r * sin(a)]);
+    }
+    lines(ticks, 0xccffdf8a, .9);
+    _oath();
     _pips(5, 0xffe0a02e, 0xfffff6cf);
     for (int i = 0; i < 4; i++) {
       _cloud(10 + i, -6 + i * 110.0 + 7 * sin(phase + i), 166 + (i % 2) * 8, 1.4, i.isEven ? 0xff1a2c66 : 0xff13214f);

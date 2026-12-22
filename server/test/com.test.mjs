@@ -1,13 +1,14 @@
 import { beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createApp } from '../app.mjs';
 import { openDatabase } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
 import { createCops } from '../cops.mjs';
+import { comBanners } from '../com-banners.mjs';
 import { dailyMissions, divisionOf } from '../com-missions.mjs';
 import { performanceElo, readResult, teamGone } from '../com-host.mjs';
 import { eloChanges, eloBoost, shortShare, winValue, withPerformance } from '../com-result.mjs';
@@ -2852,6 +2853,48 @@ test('COM can show a separate card without touching the profile card', async t =
   result = await api(a, url, { action:'equip', reward:'com-dune' });
   assert.deepEqual([result.profile.cardStyle, result.comCard], ['com-dune', null]);
   assert.deepEqual(await seen(), ['com-dune', undefined]);
+});
+
+test('a COM profile keeps the banner its owner picked', async t => {
+  const { db, api, com, signup, fill, path } = await fixture(t);
+  const [a,b] = await fill(2);
+  const put = (banner, status = 200) => api(a, path+'/com/banner', { banner }, status, 'PUT');
+  const seen = async (viewer = b) => (await api(viewer, 'users/'+a.user.id)).comBanner;
+  await com(a, { action:'invite', other:b.user.id });
+  await com(b, { action:'accept', other:a.user.id });
+  let version = (await com(b)).appearanceVersions[a.user.id];
+  const changed = async () => {
+    const next = (await com(b)).appearanceVersions[a.user.id];
+    assert.notEqual(next, version);
+    version = next;
+  };
+  assert.equal(await seen(), undefined);
+  for (const bad of ['ocean', 'COM-TIDE', '', 7, ['clutch'], undefined]) await put(bad, 400);
+  await put('com-tide', 403);
+  const outsider = await signup('stranger');
+  await api(outsider, path+'/com/banner', { banner:'clutch' }, 404, 'PUT');
+  assert.equal(await seen(), undefined);
+
+  for (const banner of comBanners) assert.deepEqual(await put(banner), { comBanner:banner });
+  assert.equal(await seen(), 'jelly-drift');
+  assert.equal(await seen(a), 'jelly-drift');
+  await changed();
+  // A card's own banner comes with the card, and goes with it.
+  db.prepare(`INSERT INTO shop_items(user_id,kind,item,source,created_at,ref)
+    VALUES (?,'style','com-tide','com-mission',1,'tide')`).run(a.user.id);
+  assert.deepEqual(await put('com-tide'), { comBanner:'com-tide' });
+  assert.equal(await seen(), 'com-tide');
+  await changed();
+  db.prepare("DELETE FROM shop_items WHERE item='com-tide'").run();
+  assert.equal(await seen(), undefined);
+  await put('clutch');
+  assert.deepEqual(await put(null), { comBanner:null });
+  assert.equal(await seen(), undefined);
+});
+
+test('the server and the app have the same COM banners', () => {
+  const app = readFileSync(new URL('../../app/lib/ui/com_banners.dart', import.meta.url), 'utf8');
+  assert.deepEqual([...app.matchAll(/^  ComBanner\('([^']+)'/gm)].map(m => m[1]), comBanners);
 });
 
 test('COM rank cards need the Elo from a rated game and stay earned after a drop', async t => {
