@@ -18,11 +18,16 @@ class GameCursorComposer final : public webrtc::DesktopAndCursorComposer {
       : DesktopAndCursorComposer(std::move(capturer), options), window_(window) {}
 
   void OnMouseCursorPosition(const webrtc::DesktopVector& position) override {
+    DesktopAndCursorComposer::OnMouseCursorPosition(
+        Hidden(window_) ? webrtc::DesktopVector(-1000000, -1000000) : position);
+  }
+
+  // Whether the game in [window] (any, if null) hides the pointer now.
+  static bool Hidden(HWND window) {
     using HideCursor = BOOL (*)(HWND);
     static const auto hide = reinterpret_cast<HideCursor>(
         GetProcAddress(GetModuleHandleW(nullptr), "destinova_hide_game_cursor_v1"));
-    DesktopAndCursorComposer::OnMouseCursorPosition(
-        hide && hide(window_) ? webrtc::DesktopVector(-1000000, -1000000) : position);
+    return hide && hide(window);
   }
 
  private:

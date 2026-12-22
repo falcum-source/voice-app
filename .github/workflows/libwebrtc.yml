@@ -53,6 +53,8 @@ jobs:
           /tmp/screen_sharpen_test
           g++ -std=c++17 -Wall -Wextra -Werror native/libwebrtc/tests/screen_fit_test.cc -o /tmp/screen_fit_test
           /tmp/screen_fit_test
+          g++ -std=c++17 -Wall -Wextra -Werror native/libwebrtc/tests/screen_pace_test.cc -o /tmp/screen_pace_test
+          /tmp/screen_pace_test
           g++ -std=c++17 -Wall -Wextra -Werror native/libwebrtc/tests/wmf_frame_headers_test.cc -o /tmp/wmf_headers
           /tmp/wmf_headers
 
@@ -81,7 +83,10 @@ jobs:
           rem The encoders' own way in and out of Windows, with a pretend encoder.
           xcopy /E /I /Q destinova\native\libwebrtc\src fake\src\win || exit /b 1
           cl /std:c++17 /EHsc /DNOMINMAX /I destinova\native\libwebrtc\tests\fake_webrtc /I fake destinova\native\libwebrtc\tests\wmf_encoder_feed_test.cpp mfplat.lib ole32.lib oleaut32.lib mfuuid.lib uuid.lib winmm.lib || exit /b 1
-          wmf_encoder_feed_test.exe
+          wmf_encoder_feed_test.exe || exit /b 1
+          rem When a shared screen's pictures are taken, with Windows' own timers and a pretend screen.
+          cl /std:c++17 /EHsc /DNOMINMAX /I fake destinova\native\libwebrtc\tests\screen_loop_test.cpp winmm.lib user32.lib || exit /b 1
+          screen_loop_test.exe
       - name: Add the hardware H.264 encoder
         run: python destinova/native/libwebrtc/apply.py libwebrtc
       - name: Build

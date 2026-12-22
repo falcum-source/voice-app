@@ -1,0 +1,397 @@
+diff --git a/modules/desktop_capture/win/dxgi_adapter_duplicator.cc b/modules/desktop_capture/win/dxgi_adapter_duplicator.cc
+index 8f624c6..68e01d0 100644
+--- a/modules/desktop_capture/win/dxgi_adapter_duplicator.cc
++++ b/modules/desktop_capture/win/dxgi_adapter_duplicator.cc
+@@ -158,6 +158,10 @@ bool DxgiAdapterDuplicator::DuplicateMonitor(Context* context,
+                                             DesktopVector(), target);
+ }
+ 
++bool DxgiAdapterDuplicator::WaitForFrame(int monitor_id, int timeout_ms) {
++  return duplicators_[monitor_id].WaitForFrame(timeout_ms);
++}
++
+ std::optional<float> DxgiAdapterDuplicator::GetDeviceScaleFactor(
+     int screen_id) const {
+   if (screen_id < 0 || static_cast<size_t>(screen_id) >= duplicators_.size()) {
+diff --git a/modules/desktop_capture/win/dxgi_adapter_duplicator.h b/modules/desktop_capture/win/dxgi_adapter_duplicator.h
+index 096e853..b2cc7a7 100644
+--- a/modules/desktop_capture/win/dxgi_adapter_duplicator.h
++++ b/modules/desktop_capture/win/dxgi_adapter_duplicator.h
+@@ -53,6 +53,9 @@ class DxgiAdapterDuplicator {
+                         int monitor_id,
+                         SharedDesktopFrame* target);
+ 
++  // Destinova: see DxgiOutputDuplicator::WaitForFrame().
++  bool WaitForFrame(int monitor_id, int timeout_ms);
++
+   // Returns desktop rect covered by this DxgiAdapterDuplicator.
+   DesktopRect desktop_rect() const { return desktop_rect_; }
+ 
+diff --git a/modules/desktop_capture/win/dxgi_duplicator_controller.cc b/modules/desktop_capture/win/dxgi_duplicator_controller.cc
+index a140029..f550794 100644
+--- a/modules/desktop_capture/win/dxgi_duplicator_controller.cc
++++ b/modules/desktop_capture/win/dxgi_duplicator_controller.cc
+@@ -21,6 +21,7 @@
+ #include <utility>
+ #include <vector>
+ 
++#include "libwebrtc/src/win/screen_news.h"
+ #include "api/scoped_refptr.h"
+ #include "modules/desktop_capture/desktop_frame.h"
+ #include "modules/desktop_capture/desktop_geometry.h"
+@@ -140,6 +141,17 @@ DxgiDuplicatorController::Result DxgiDuplicatorController::DuplicateMonitor(
+   return DoDuplicate(frame, monitor_id);
+ }
+ 
++bool DxgiDuplicatorController::WaitForFrame(int monitor_id, int timeout_ms) {
++  MutexLock lock(&mutex_);
++  for (DxgiAdapterDuplicator& duplicator : duplicators_) {
++    if (monitor_id < duplicator.screen_count()) {
++      return monitor_id >= 0 && duplicator.WaitForFrame(monitor_id, timeout_ms);
++    }
++    monitor_id -= duplicator.screen_count();
++  }
++  return false;
++}
++
+ DesktopVector DxgiDuplicatorController::system_dpi() {
+   MutexLock lock(&mutex_);
+   if (Initialize()) {
+@@ -377,6 +389,7 @@ bool DxgiDuplicatorController::DoDuplicateOne(Context* context,
+                                               int monitor_id,
+                                               SharedDesktopFrame* target) {
+   RTC_DCHECK(monitor_id >= 0);
++  CurrentScreenNews().monitor = monitor_id;
+   for (size_t i = 0; i < duplicators_.size() && i < context->contexts.size();
+        i++) {
+     if (monitor_id >= duplicators_[i].screen_count()) {
+diff --git a/modules/desktop_capture/win/dxgi_duplicator_controller.h b/modules/desktop_capture/win/dxgi_duplicator_controller.h
+index c1b8254..aa52814 100644
+--- a/modules/desktop_capture/win/dxgi_duplicator_controller.h
++++ b/modules/desktop_capture/win/dxgi_duplicator_controller.h
+@@ -113,6 +113,11 @@ class RTC_EXPORT DxgiDuplicatorController {
+   // |SharedDesktopFrame|.
+   Result DuplicateMonitor(DxgiFrame* frame, int monitor_id);
+ 
++  // Destinova: waits until there's a new picture on the monitor, which the next
++  // DuplicateMonitor() then takes. Returns false when there's none after
++  // `timeout_ms`.
++  bool WaitForFrame(int monitor_id, int timeout_ms);
++
+   // Returns dpi of current system. Returns an empty DesktopVector if system
+   // does not support DXGI based capturer.
+   DesktopVector system_dpi();
+diff --git a/modules/desktop_capture/win/dxgi_output_duplicator.cc b/modules/desktop_capture/win/dxgi_output_duplicator.cc
+index 946401a..2dbaf0e 100644
+--- a/modules/desktop_capture/win/dxgi_output_duplicator.cc
++++ b/modules/desktop_capture/win/dxgi_output_duplicator.cc
+@@ -20,6 +20,7 @@
+ #include <cstring>
+ #include <optional>
+ 
++#include "libwebrtc/src/win/screen_news.h"
+ #include "modules/desktop_capture/desktop_frame.h"
+ #include "modules/desktop_capture/desktop_frame_rotation.h"
+ #include "modules/desktop_capture/desktop_geometry.h"
+@@ -88,6 +89,7 @@ DxgiOutputDuplicator::DxgiOutputDuplicator(DxgiOutputDuplicator&& other) =
+     default;
+ 
+ DxgiOutputDuplicator::~DxgiOutputDuplicator() {
++  held_resource_.Reset();
+   if (duplication_) {
+     duplication_->ReleaseFrame();
+   }
+@@ -188,6 +190,35 @@ bool DxgiOutputDuplicator::ContainsMouseCursor(
+   return cursor_embedded_in_frame;
+ }
+ 
++bool DxgiOutputDuplicator::WaitForFrame(int timeout_ms) {
++  RTC_DCHECK(duplication_);
++  const int64_t until_us = ScreenNow() + int64_t{timeout_ms} * 1000;
++  while (!held_) {
++    held_resource_.Reset();
++    const int64_t left_us = until_us - ScreenNow();
++    const HRESULT hr = duplication_->AcquireNextFrame(
++        left_us > 0 ? static_cast<UINT>((left_us + 999) / 1000) : 0,
++        &held_info_, held_resource_.GetAddressOf());
++    if (hr == DXGI_ERROR_WAIT_TIMEOUT) {
++      return false;
++    }
++    if (FAILED(hr)) {
++      // Duplicate() meets the same and says what's wrong.
++      return true;
++    }
++    held_ = held_info_.AccumulatedFrames > 0 && held_resource_;
++    if (!held_) {
++      // Only the mouse pointer moved.
++      held_resource_.Reset();
++      duplication_->ReleaseFrame();
++      if (left_us <= 0) {
++        return false;
++      }
++    }
++  }
++  return true;
++}
++
+ bool DxgiOutputDuplicator::Duplicate(Context* context,
+                                      DesktopVector offset,
+                                      SharedDesktopFrame* target) {
+@@ -203,8 +234,16 @@ bool DxgiOutputDuplicator::Duplicate(Context* context,
+   DXGI_OUTDUPL_FRAME_INFO frame_info;
+   memset(&frame_info, 0, sizeof(frame_info));
+   ComPtr<IDXGIResource> resource;
+-  _com_error error = duplication_->AcquireNextFrame(
+-      kAcquireTimeoutMs, &frame_info, resource.GetAddressOf());
++  HRESULT acquired = S_OK;
++  if (held_) {
++    held_ = false;
++    frame_info = held_info_;
++    resource = std::move(held_resource_);
++  } else {
++    acquired = duplication_->AcquireNextFrame(kAcquireTimeoutMs, &frame_info,
++                                              resource.GetAddressOf());
++  }
++  _com_error error = acquired;
+   if (error.Error() != S_OK && error.Error() != DXGI_ERROR_WAIT_TIMEOUT) {
+     RTC_LOG(LS_ERROR) << "Failed to capture frame: "
+                       << desktop_capture::utils::ComErrorToString(error);
+@@ -212,6 +251,9 @@ bool DxgiOutputDuplicator::Duplicate(Context* context,
+   }
+ 
+   const bool cursor_embedded_in_frame = ContainsMouseCursor(frame_info);
++  CurrentScreenNews().Tell(
++      error.Error() == S_OK && frame_info.AccumulatedFrames > 0 && resource,
++      ScreenTicksToUs(frame_info.LastPresentTime.QuadPart));
+ 
+   // We need to merge updated region with the one from context, but only spread
+   // updated region from current frame. So keeps a copy of updated region from
+diff --git a/modules/desktop_capture/win/dxgi_output_duplicator.h b/modules/desktop_capture/win/dxgi_output_duplicator.h
+index c12e70e..7a3fe23 100644
+--- a/modules/desktop_capture/win/dxgi_output_duplicator.h
++++ b/modules/desktop_capture/win/dxgi_output_duplicator.h
+@@ -72,6 +72,10 @@ class DxgiOutputDuplicator {
+                  DesktopVector offset,
+                  SharedDesktopFrame* target);
+ 
++  // Destinova: waits for the next picture and keeps it for Duplicate(). Returns
++  // false when there's none after `timeout_ms`.
++  bool WaitForFrame(int timeout_ms);
++
+   // Returns the desktop rect covered by this DxgiOutputDuplicator.
+   DesktopRect desktop_rect() const { return desktop_rect_; }
+ 
+@@ -137,6 +141,10 @@ class DxgiOutputDuplicator {
+   Microsoft::WRL::ComPtr<IDXGIOutputDuplication> duplication_;
+   DXGI_OUTDUPL_DESC desc_;
+   std::vector<uint8_t> metadata_;
++  // Destinova: what WaitForFrame() got, if `held_`.
++  bool held_ = false;
++  DXGI_OUTDUPL_FRAME_INFO held_info_ = {};
++  Microsoft::WRL::ComPtr<IDXGIResource> held_resource_;
+   std::unique_ptr<DxgiTexture> texture_;
+   Rotation rotation_;
+   DesktopSize unrotated_size_;
+diff --git a/modules/desktop_capture/win/wgc_capture_session.cc b/modules/desktop_capture/win/wgc_capture_session.cc
+index 9a887d7..5a03d67 100644
+--- a/modules/desktop_capture/win/wgc_capture_session.cc
++++ b/modules/desktop_capture/win/wgc_capture_session.cc
+@@ -137,6 +137,30 @@ bool DoesWgcSkipStaticFrames() {
+   return (rtc_win::GetVersion() >= rtc_win::Version::VERSION_WIN11_24H2);
+ }
+ 
++// Destinova: tells the capture thread that a frame is there. Called on a thread
++// of Windows' own, possibly after the session is gone.
++class FrameThereHandler
++    : public Microsoft::WRL::RuntimeClass<
++          Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>,
++          ABI::Windows::Foundation::ITypedEventHandler<
++              ABI::Windows::Graphics::Capture::Direct3D11CaptureFramePool*,
++              IInspectable*>,
++          IAgileObject> {
++ public:
++  explicit FrameThereHandler(std::shared_ptr<ScreenArrival> arrival)
++      : arrival_(std::move(arrival)) {}
++
++  IFACEMETHODIMP Invoke(
++      ABI::Windows::Graphics::Capture::IDirect3D11CaptureFramePool* sender,
++      IInspectable* args) override {
++    arrival_->Set();
++    return S_OK;
++  }
++
++ private:
++  const std::shared_ptr<ScreenArrival> arrival_;
++};
++
+ }  // namespace
+ 
+ WgcCaptureSession::RefCountedEvent::RefCountedEvent(bool manual_reset,
+@@ -169,6 +193,13 @@ WgcCaptureSession::WgcCaptureSession(intptr_t source_id,
+ 
+ WgcCaptureSession::~WgcCaptureSession() {
+   RemoveEventHandlers();
++  ScreenNews& news = CurrentScreenNews();
++  if (news.owner == this) {
++    news.arrival = nullptr;
++    news.take = nullptr;
++    news.owner = nullptr;
++  }
++  newest_frame_.Reset();
+   if (frame_pool_) {
+     ComPtr<IClosable> closable;
+     HRESULT hr = frame_pool_.As(&closable);
+@@ -328,6 +359,30 @@ HRESULT WgcCaptureSession::StartCapture(const DesktopCaptureOptions& options) {
+         options.wgc_include_secondary_windows());
+   }
+ 
++  // Destinova: Windows 11 24H2 and newer space frames out to about 60 a second
++  // when not told otherwise. From a faster screen the capturer picks the newest
++  // one itself. This lets through all of them up to 200 Hz and half of them
++  // above. (With less than 1 ms Windows is said to give fewer.)
++  ComPtr<ABI::Windows::Graphics::Capture::IGraphicsCaptureSession5> session5;
++  if (SUCCEEDED(session_->QueryInterface(
++          ABI::Windows::Graphics::Capture::IID_IGraphicsCaptureSession5,
++          &session5))) {
++    session5->put_MinUpdateInterval({/*in 100 ns*/ 50000});
++  }
++
++  arrival_ = std::make_shared<ScreenArrival>();
++  arrival_token_ = std::make_unique<EventRegistrationToken>();
++  auto frame_there = Microsoft::WRL::Make<FrameThereHandler>(arrival_);
++  if (frame_there && SUCCEEDED(frame_pool_->add_FrameArrived(
++                         frame_there.Get(), arrival_token_.get()))) {
++    ScreenNews& news = CurrentScreenNews();
++    news.arrival = arrival_;
++    news.take = [this] { TakeNewest(); };
++    news.owner = this;
++  } else {
++    arrival_token_.reset();
++  }
++
+   hr = session_->StartCapture();
+   if (FAILED(hr)) {
+     RTC_LOG(LS_ERROR) << "Failed to start CaptureSession: " << hr;
+@@ -345,6 +400,7 @@ bool WgcCaptureSession::WaitForFirstFrame() {
+   RTC_CHECK(!has_first_frame_arrived_);
+ 
+   ComPtr<WGC::IDirect3D11CaptureFrame> capture_frame = nullptr;
++  newest_frame_.Reset();
+   // Flush the `frame_pool_` buffers so that we can receive the most recent
+   // frames.
+   for (int i = 0; i < num_buffers(); ++i) {
+@@ -444,6 +500,9 @@ bool WgcCaptureSession::GetFrame(std::unique_ptr<DesktopFrame>* output_frame,
+     return false;
+   }
+ 
++  // Destinova: ProcessFrame() says so when there's a new one.
++  CurrentScreenNews().Tell(/*picture_is_new=*/false, 0);
++
+   // Try to process the captured frame and wait some if needed. Avoid trying
+   // if we know that the source will not be capturable. This can happen e.g.
+   // when captured window is minimized and if EnsureFrame() was called in this
+@@ -507,13 +566,28 @@ HRESULT WgcCaptureSession::CreateMappedTexture(
+   return d3d11_device_->CreateTexture2D(&map_desc, nullptr, &mapped_texture_);
+ }
+ 
++HRESULT WgcCaptureSession::TakeNewest() {
++  RTC_DCHECK_RUN_ON(&sequence_checker_);
++  for (;;) {
++    ComPtr<WGC::IDirect3D11CaptureFrame> frame;
++    const HRESULT hr = frame_pool_->TryGetNextFrame(&frame);
++    if (FAILED(hr)) {
++      return hr;
++    }
++    if (!frame) {
++      return S_OK;
++    }
++    newest_frame_ = std::move(frame);
++  }
++}
++
+ HRESULT WgcCaptureSession::ProcessFrame() {
+   RTC_DCHECK_RUN_ON(&sequence_checker_);
+ 
+   RTC_DCHECK(is_capture_started_);
+ 
+-  ComPtr<WGC::IDirect3D11CaptureFrame> capture_frame;
+-  HRESULT hr = frame_pool_->TryGetNextFrame(&capture_frame);
++  HRESULT hr = TakeNewest();
++  ComPtr<WGC::IDirect3D11CaptureFrame> capture_frame = std::move(newest_frame_);
+   if (FAILED(hr)) {
+     RTC_LOG(LS_ERROR) << "TryGetNextFrame failed: " << hr;
+     RecordGetFrameResult(GetFrameResult::kTryGetNextFrameFailed);
+@@ -782,6 +856,13 @@ HRESULT WgcCaptureSession::ProcessFrame() {
+ 
+   size_ = new_size;
+   RecordGetFrameResult(GetFrameResult::kSuccess);
++
++  ABI::Windows::Foundation::TimeSpan drawn = {};
++  CurrentScreenNews().Tell(
++      /*picture_is_new=*/true,
++      SUCCEEDED(capture_frame->get_SystemRelativeTime(&drawn))
++          ? drawn.Duration / 10
++          : 0);
+   return hr;
+ }
+ 
+@@ -861,6 +942,10 @@ void WgcCaptureSession::RemoveEventHandlers() {
+   RemoveItemClosedEventHandler();
+   if (frame_pool_) {
+     RemoveFrameArrivedEventHandler();
++    if (arrival_token_) {
++      frame_pool_->remove_FrameArrived(*arrival_token_);
++      arrival_token_.reset();
++    }
+   }
+ }
+ 
+diff --git a/modules/desktop_capture/win/wgc_capture_session.h b/modules/desktop_capture/win/wgc_capture_session.h
+index 74ef4c0..ed1d050 100644
+--- a/modules/desktop_capture/win/wgc_capture_session.h
++++ b/modules/desktop_capture/win/wgc_capture_session.h
+@@ -27,6 +27,7 @@
+ #include "modules/desktop_capture/desktop_capture_options.h"
+ #include "modules/desktop_capture/desktop_frame.h"
+ #include "modules/desktop_capture/desktop_region.h"
++#include "libwebrtc/src/win/screen_news.h"
+ #include "modules/desktop_capture/screen_capture_frame_queue.h"
+ #include "modules/desktop_capture/shared_desktop_frame.h"
+ #include "rtc_base/event.h"
+@@ -72,7 +73,8 @@ class WgcCaptureSession final {
+   // Direct3D11CaptureFramePool.TryGetNextFrame returns NULL and we have to fall
+   // back to providing a copy from our external queue instead.
+   // We make this public for tests.
+-  static constexpr int kNumBuffers = 2;
++  // Destinova: one held as the newest, one being filled and one to spare.
++  static constexpr int kNumBuffers = 3;
+ 
+   // When using the texture path (allow_using_texture_), each in-flight frame
+   // holds a reference to the WGC capture frame (via prevent_release) to prevent
+@@ -144,6 +146,11 @@ class WgcCaptureSession final {
+   // ensuring that we always have one captured frame available.
+   void EnsureFrame();
+ 
++  // Destinova: takes what's in the frame pool and keeps only the newest frame,
++  // so there's always room for the next one. The frames came out in order, the
++  // oldest first: what was sent was up to two frames old, or skipped one.
++  HRESULT TakeNewest();
++
+   // Process the captured frame and copy it to the `queue_`.
+   HRESULT ProcessFrame();
+ 
+@@ -190,6 +197,14 @@ class WgcCaptureSession final {
+       ABI::Windows::Graphics::Capture::IDirect3D11CaptureFramePool>
+       frame_pool_;
+ 
++  // Destinova: the newest frame out of `frame_pool_` that wasn't processed yet,
++  // and who is told when one arrives (see screen_news.h).
++  Microsoft::WRL::ComPtr<
++      ABI::Windows::Graphics::Capture::IDirect3D11CaptureFrame>
++      newest_frame_;
++  std::shared_ptr<ScreenArrival> arrival_;
++  std::unique_ptr<EventRegistrationToken> arrival_token_;
++
+   // This texture holds the final image data. We made it a member so we can
+   // reuse it, instead of having to create a new texture every time we grab a
+   // frame.

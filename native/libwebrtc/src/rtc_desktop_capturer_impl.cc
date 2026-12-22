@@ -25,11 +25,14 @@
 // - Each frame in a buffer of its own, from a pool: written into the same one, the encoder could still be reading the
 //   frame before, which tore pictures.
 // - Sharpening and enlarging to 1440p, when the app asks for them (screen_sharpen.h, screen_fit.h).
+// - A picture goes out when it's drawn, with the time it was drawn at, instead of the screen being looked at on a clock of
+//   our own (screen_pace.h says why). When nothing changed, the picture made last time goes out again as it is.
 
 #include "rtc_desktop_capturer_impl.h"
 #include <windows.h>
 #include "src/win/game_cursor_composer.h"
 #include "src/win/screen_fit.h"
+#include "src/win/screen_loop.h"
 #include "src/win/screen_sharpen.h"
 
 #include <algorithm>
@@ -43,6 +46,7 @@
 #include "rtc_base/time_utils.h"
 #include "third_party/libyuv/include/libyuv.h"
 #ifdef WEBRTC_WIN
+#include "modules/desktop_capture/win/dxgi_duplicator_controller.h"
 #include "modules/desktop_capture/win/window_capture_utils.h"
 #if defined(RTC_ENABLE_WIN_WGC)
 #include <windows.foundation.metadata.h>
@@ -61,15 +65,27 @@
 
 namespace libwebrtc {
 
-static void ApplyScreenFilter(webrtc::scoped_refptr<webrtc::I420Buffer>& frame) {
-  wchar_t enabled[2] = {};
-  if (GetEnvironmentVariableW(L"DESTINOVA_SCREEN_SHARPEN", enabled, 2) == 1) {
-    if (enabled[0] == L'2')
-      SharpenScreen<true>(frame->MutableDataY(), frame->StrideY(), frame->width(), frame->height());
-    else if (enabled[0] == L'1')
-      SharpenScreen(frame->MutableDataY(), frame->StrideY(), frame->width(), frame->height());
+// What the app asks for now.
+struct ScreenFilter {
+  static ScreenFilter Now() {
+    ScreenFilter filter;
+    wchar_t value[2] = {};
+    if (GetEnvironmentVariableW(L"DESTINOVA_SCREEN_SHARPEN", value, 2) == 1) filter.sharpen = value[0];
+    if (GetEnvironmentVariableW(L"DESTINOVA_SCREEN_UPSCALE", value, 2) == 1) filter.upscale = value[0] == L'1';
+    return filter;
   }
-  if (GetEnvironmentVariableW(L"DESTINOVA_SCREEN_UPSCALE", enabled, 2) != 1 || enabled[0] != L'1') return;
+  bool operator==(const ScreenFilter&) const = default;
+
+  wchar_t sharpen = L'0';
+  bool upscale = false;
+};
+
+static void ApplyScreenFilter(const ScreenFilter& filter, webrtc::scoped_refptr<webrtc::I420Buffer>& frame) {
+  if (filter.sharpen == L'2')
+    SharpenScreen<true>(frame->MutableDataY(), frame->StrideY(), frame->width(), frame->height());
+  else if (filter.sharpen == L'1')
+    SharpenScreen(frame->MutableDataY(), frame->StrideY(), frame->width(), frame->height());
+  if (!filter.upscale) return;
   const auto fit = FitScreen1440(frame->width(), frame->height());
   if (fit.width == frame->width() && fit.height == frame->height()) return;
   // Separate pool so alternating source and destination sizes do not evict each other.
@@ -93,6 +109,36 @@ static void ApplyScreenFilter(webrtc::scoped_refptr<webrtc::I420Buffer>& frame) 
                         fit.content_width, fit.content_height, libyuv::kFilterBilinear) == 0)
     frame = std::move(dst);
 }
+
+// The mouse pointer as viewers see it: the same picture with another pointer isn't the same frame.
+struct ScreenPointer {
+  static ScreenPointer Now(HWND window) {
+    ScreenPointer pointer;
+    CURSORINFO info = {};
+    info.cbSize = sizeof(info);
+    if (!GetCursorInfo(&info) || !(info.flags & CURSOR_SHOWING) || GameCursorComposer::Hidden(window)) return pointer;
+    pointer.shape = info.hCursor;
+    pointer.x = info.ptScreenPos.x;
+    pointer.y = info.ptScreenPos.y;
+    return pointer;
+  }
+  bool operator==(const ScreenPointer&) const = default;
+
+  HCURSOR shape = nullptr;
+  LONG x = 0;
+  LONG y = 0;
+};
+
+struct RTCDesktopCapturerImpl::Loop : ScreenLoop {
+  explicit Loop(int64_t interval_us) : ScreenLoop(interval_us, [] { return webrtc::TimeMicros(); }) {}
+
+  ScreenPointer pointer;  // now
+  // What the last frame that went out was made with.
+  ScreenPointer sent_pointer;
+  ScreenFilter filter;
+  webrtc::DesktopSize size;
+  webrtc::DesktopVector top_left;
+};
 
 enum { kCaptureDelay = 33, kCaptureMessageId = 1000 };
 
@@ -210,6 +256,7 @@ RTCDesktopCapturerImpl::RTCDesktopCapturerImpl(
       signaling_thread_(signaling_thread),
       source_(source),
       focus_window_(options.focus_window) {
+  show_cursor_ = options.show_cursor;
   RTC_DCHECK(thread_);
   type_ = type;
   thread_->Start();
@@ -344,7 +391,16 @@ RTCDesktopCapturerImpl::CaptureState RTCDesktopCapturerImpl::Start(
     }
   }
 
-  thread_->BlockingCall([this] { capturer_->Start(this); });
+  thread_->BlockingCall([this] {
+    const int64_t fps = capture_delay_ <= 16
+                            ? 60
+                            : std::max<int64_t>(1, static_cast<int64_t>(1000.0 / capture_delay_ + 0.5));
+    loop_ = std::make_unique<Loop>(1000000 / fps);
+    SetOwnFrameRate(static_cast<int>(fps));
+    // A game that keeps every processor core busy would put off the few milliseconds each picture needs.
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+    capturer_->Start(this);
+  });
   capture_state_ = CS_RUNNING;
   thread_->PostTask([this] { CaptureFrame(); });
   if (observer_) {
@@ -423,6 +479,19 @@ void RTCDesktopCapturerImpl::OnCaptureResult(
     return;
   }
 
+  // Destinova: when nothing new was drawn, the picture from before goes out again, without the work of making it, unless it
+  // would look different now.
+  if (!loop_->Wanted()) return;
+  const ScreenFilter filter = ScreenFilter::Now();
+  if (!CurrentScreenNews().is_new && i420_buffer_ && loop_->pointer == loop_->sent_pointer && filter == loop_->filter &&
+      frame->size().equals(loop_->size) && frame->top_left().equals(loop_->top_left)) {
+    Send();
+    return;
+  }
+  loop_->filter = filter;
+  loop_->size = frame->size();
+  loop_->top_left = frame->top_left();
+
   if (use_wgc_) {
     OnWgcFrame(*frame);
     return;
@@ -442,7 +511,6 @@ void RTCDesktopCapturerImpl::OnCaptureResult(
   {
     width = w_ > 0 ? w_ : width;
     height = h_ > 0 ? h_ : height;
-    const int64_t captured_ms = webrtc::TimeMillis();
     i420_buffer_ = NewI420Buffer(width, height);
 
     libyuv::ConvertToI420(frame->data(), 0, i420_buffer_->MutableDataY(),
@@ -456,9 +524,8 @@ void RTCDesktopCapturerImpl::OnCaptureResult(
 #endif
                           width, height, libyuv::kRotate0, libyuv::FOURCC_ARGB);
 
-    ApplyScreenFilter(i420_buffer_);
-    OnFrame(webrtc::VideoFrame(i420_buffer_, 0, captured_ms,
-                               webrtc::kVideoRotation_0));
+    ApplyScreenFilter(loop_->filter, i420_buffer_);
+    Send();
   }
 #ifdef WEBRTC_WIN
   __except (filterException(GetExceptionCode(), GetExceptionInformation())) {
@@ -481,7 +548,6 @@ void RTCDesktopCapturerImpl::OnWgcFrame(const webrtc::DesktopFrame& frame) {
   if (width <= 0 || height <= 0) {
     return;
   }
-  const int64_t captured_ms = webrtc::TimeMillis();
   i420_buffer_ = NewI420Buffer(width, height);
   const uint8_t* src = frame.data() + y * frame.stride() +
                        x * webrtc::DesktopFrame::kBytesPerPixel;
@@ -489,32 +555,39 @@ void RTCDesktopCapturerImpl::OnWgcFrame(const webrtc::DesktopFrame& frame) {
                      i420_buffer_->StrideY(), i420_buffer_->MutableDataU(),
                      i420_buffer_->StrideU(), i420_buffer_->MutableDataV(),
                      i420_buffer_->StrideV(), width, height);
-  ApplyScreenFilter(i420_buffer_);
-  OnFrame(webrtc::VideoFrame(i420_buffer_, 0, captured_ms,
-                             webrtc::kVideoRotation_0));
+  ApplyScreenFilter(loop_->filter, i420_buffer_);
+  Send();
 }
 
+void RTCDesktopCapturerImpl::Send() {
+  loop_->sent_pointer = loop_->pointer;
+  const int64_t time_us = loop_->Sent();
+  OnFrame(webrtc::VideoFrame::Builder()
+              .set_video_frame_buffer(i420_buffer_)
+              .set_timestamp_us(time_us)
+              .set_rotation(webrtc::kVideoRotation_0)
+              .build(),
+          loop_->began_us());
+}
+
+// Waits until the next frame is due and there's a new picture (or it's time to send the last one again), and sends it.
 void RTCDesktopCapturerImpl::CaptureFrame() {
   RTC_DCHECK_RUN_ON(thread_.get());
-  if (capture_state_ == CS_RUNNING) {
-    // Destinova: on a steady clock (one capturer per thread, so one clock per thread).
-    static thread_local int64_t next_us = 0;
-    const int64_t fps = capture_delay_ <= 16
-                            ? 60
-                            : std::max<int64_t>(
-                                  1, static_cast<int64_t>(1000.0 / capture_delay_ + 0.5));
-    const int64_t interval_us = 1000000 / fps;
-    const int64_t now_us = webrtc::TimeMicros();
-    // Allow small timer jitter, but never bunch captures together after a stall.
-    if (next_us == 0 || now_us - next_us > interval_us / 2) next_us = now_us;
-    next_us += interval_us;
-    capturer_->CaptureFrame();
-    const int64_t wait_us =
-        std::max<int64_t>(0, next_us - webrtc::TimeMicros());
-    thread_->PostDelayedHighPrecisionTask(
-        [this]() { CaptureFrame(); },
-        webrtc::TimeDelta::Micros(wait_us));
+  if (capture_state_ != CS_RUNNING) {
+    loop_.reset();
+    return;
   }
+  const HWND window = type_ == kWindow ? reinterpret_cast<HWND>(source_id_) : nullptr;
+  loop_->Next(
+      [this, window] {
+        if (show_cursor_) loop_->pointer = ScreenPointer::Now(window);
+        return !(loop_->pointer == loop_->sent_pointer);
+      },
+      [](int monitor, int timeout_ms) {
+        return webrtc::DxgiDuplicatorController::Instance()->WaitForFrame(monitor, timeout_ms);
+      },
+      [this] { capturer_->CaptureFrame(); });
+  thread_->PostTask([this] { CaptureFrame(); });
 }
 
 }  // namespace libwebrtc

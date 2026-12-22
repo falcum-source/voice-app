@@ -14,7 +14,7 @@ here = os.path.dirname(os.path.abspath(__file__))
 # Our H.264 encoder, and our H.265 encoder and decoder in place of the library's (which showed shared screens black
 # or at about a frame a second; see wmf_h265_encoder.h and wmf_h265_decoder.h).
 for name in ('wmf_frame_headers.h', 'wmf_video_io.h', 'wmf_input.h', 'wmf_frame_queue.h', 'wmf_event_pump.h',
-             'wmf_encoder_feed.h', 'screen_fit.h', 'game_cursor_composer.h', 'wmf_screen_gop.h', 'screen_sharpen.h', 'wmf_rate_cap.h', 'wmf_h264_encoder.h', 'wmf_h264_encoder.cc', 'wmf_h264_factory.h', 'wmf_h264_factory.cc',
+             'wmf_encoder_feed.h', 'screen_fit.h', 'screen_loop.h', 'screen_news.h', 'screen_pace.h', 'screen_timer.h', 'game_cursor_composer.h', 'wmf_screen_gop.h', 'screen_sharpen.h', 'wmf_rate_cap.h', 'wmf_h264_encoder.h', 'wmf_h264_encoder.cc', 'wmf_h264_factory.h', 'wmf_h264_factory.cc',
              'wmf_av1_encoder.h', 'wmf_av1_encoder.cc', 'wmf_av1_factory.h', 'wmf_av1_factory.cc', 'wmf_av1_recovery.h',
              'wmf_h265_encoder.h', 'wmf_h265_encoder.cc', 'wmf_h265_decoder.h', 'wmf_h265_decoder.cc'):
     shutil.copy2(os.path.join(here, 'src', name), os.path.join(lib, 'src', 'win', name))
@@ -36,6 +36,10 @@ replace_once(os.path.join(lib, 'BUILD.gn'),
              '      "src/win/wmf_h264_encoder.cc",\n'
              '      "src/win/wmf_h264_encoder.h",\n'
              '      "src/win/screen_fit.h",\n'
+             '      "src/win/screen_loop.h",\n'
+             '      "src/win/screen_news.h",\n'
+             '      "src/win/screen_pace.h",\n'
+             '      "src/win/screen_timer.h",\n'
              '      "src/win/game_cursor_composer.h",\n'
              '      "src/win/wmf_screen_gop.h",\n'
              '      "src/win/screen_sharpen.h",\n'
@@ -149,6 +153,54 @@ replace_once(factory,
 # lighter on games, on a steady clock, with the sharpening and enlarging the app can ask for.
 for name in ('rtc_desktop_capturer_impl.h', 'rtc_desktop_capturer_impl.cc'):
     shutil.copy2(os.path.join(here, 'src', name), os.path.join(lib, 'src', name))
+
+# A captured frame carries the time its picture was drawn at. The limit on the frame rate (the stream's own, 60) went by
+# that time and left a frame out wherever two came a little closer together than usual. The screen capturer keeps to its
+# frame rate itself, so only a lower limit counts for it, and by the time the frame goes out.
+video_capturer = os.path.join(lib, 'src', 'internal', 'video_capturer')
+replace_once(video_capturer + '.h', '#include <stddef.h>\n', '#include <stddef.h>\n#include <atomic>\n#include <limits>\n')
+replace_once(video_capturer + '.h',
+             '  void OnFrame(const VideoFrame& frame);\n',
+             '  void OnFrame(const VideoFrame& frame);\n'
+             '  // Destinova: see apply.py.\n'
+             '  void OnFrame(const VideoFrame& frame, int64_t sent_us);\n'
+             '  void SetOwnFrameRate(int fps);\n')
+replace_once(video_capturer + '.h',
+             '  webrtc::VideoAdapter video_adapter_;\n',
+             '  webrtc::VideoAdapter video_adapter_;\n'
+             '  std::atomic<int> own_frame_rate_{std::numeric_limits<int>::max()};\n')
+replace_once(video_capturer + '.cc',
+             'void VideoCapturer::OnFrame(const VideoFrame& frame) {\n',
+             'void VideoCapturer::OnFrame(const VideoFrame& frame) {\n'
+             '  OnFrame(frame, frame.timestamp_us());\n'
+             '}\n'
+             '\n'
+             'void VideoCapturer::SetOwnFrameRate(int fps) {\n'
+             '  own_frame_rate_ = fps;\n'
+             '  UpdateVideoAdapter();\n'
+             '}\n'
+             '\n'
+             'void VideoCapturer::OnFrame(const VideoFrame& frame, int64_t sent_us) {\n')
+replace_once(video_capturer + '.cc',
+             'frame.width(), frame.height(), frame.timestamp_us() * 1000,\n',
+             'frame.width(), frame.height(), sent_us * 1000,\n')
+replace_once(video_capturer + '.cc',
+             '  webrtc::VideoSinkWants wants = broadcaster_.wants();\n',
+             '  webrtc::VideoSinkWants wants = broadcaster_.wants();\n'
+             '  if (wants.max_framerate_fps >= own_frame_rate_) {\n'
+             '    wants.max_framerate_fps = std::numeric_limits<int>::max();\n'
+             '  }\n')
+
+# Changes to WebRTC itself (patches/), which only gets checked out during the build: webrtc-build puts the library's own
+# patches on it then (LIBWEBRTC_PATCHES in its scripts/build.py), so ours go along at the end of the last one of those.
+last = os.path.join(lib, 'patches', 'allow_176k4_192k_shared_mode_formats.patch')
+with open(last, encoding='utf-8') as f:
+    text = f.read()
+for name in sorted(os.listdir(os.path.join(here, 'patches'))):
+    with open(os.path.join(here, 'patches', name), encoding='utf-8') as f:
+        text = text.rstrip('\n') + '\n' + f.read()
+with open(last, 'w', encoding='utf-8', newline='') as f:
+    f.write(text)
 
 # The microphone stays processed as one channel when a shared screen's sound (stereo) starts going out. WebRTC
 # processes the recorded sound with as many channels as the widest stream being sent, though the screen's sound comes

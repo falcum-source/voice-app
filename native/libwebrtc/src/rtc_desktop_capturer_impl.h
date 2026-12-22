@@ -79,6 +79,12 @@ class RTCDesktopCapturerImpl : public RTCDesktopCapturer,
   void CaptureFrame();
   // Converts a frame from the Windows.Graphics.Capture capturer.
   void OnWgcFrame(const webrtc::DesktopFrame& frame);
+  // Destinova: the picture is in i420_buffer_: sends it.
+  void Send();
+  // Destinova: when frames go out and what the last one showed. Made in Start(), used on thread_.
+  struct Loop;
+  std::unique_ptr<Loop> loop_;
+  bool show_cursor_ = true;
   webrtc::DesktopCaptureOptions options_;
   std::unique_ptr<webrtc::DesktopCapturer> capturer_;
   std::unique_ptr<webrtc::Thread> thread_;
