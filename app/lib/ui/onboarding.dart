@@ -58,11 +58,16 @@ class _OnboardingFlow extends StatefulWidget {
 class _OnboardingFlowState extends State<_OnboardingFlow> {
   int page = 0;
   bool busy = false;
-  // Going through it again: the rules were already accepted and the answers are the ones picked before.
+  // Going through it again: the rules were already accepted and the answers are the ones picked before (those that
+  // are still there to pick).
   late bool agreed = !widget.preview && !widget.group.onboardingPending;
   late final picks = <String, Set<String>>{
     if (!widget.preview)
-      for (final e in widget.group.onboardingAnswers.entries) e.key: {...e.value},
+      for (final q in o.questions)
+        q.id: {
+          for (final id in widget.group.onboardingAnswers[q.id] ?? const <String>[])
+            if (q.options.any((option) => option.id == id)) id,
+        },
   };
 
   Onboarding get o => widget.onboarding;
