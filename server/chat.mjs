@@ -304,6 +304,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         AND (m.platform IS NULL OR viewer_platform() IS NULL OR m.platform = viewer_platform() AND viewer_has_build(m.build)) AND (m.held = 0 OR viewer_sees_held(m.platform, m.held)))`),
     notePing: db.prepare('INSERT OR IGNORE INTO message_pings (message_id, user_id) VALUES (?, ?)'),
     pingsOf: db.prepare('SELECT message_id FROM message_pings WHERE user_id = ? AND message_id IN (SELECT value FROM json_each(?))'),
+    // A new ticket or clip takes the number of the newest one if that was deleted: nobody has seen it, whatever they'd read.
+    notRead: db.prepare('UPDATE channel_reads SET seq = ? - 1 WHERE channel_id = ? AND seq >= ?'),
     memberCount: db.prepare('SELECT COUNT(*) AS n FROM members WHERE group_id = ?'),
     isMember: db.prepare('SELECT 1 FROM members WHERE group_id = ? AND user_id = ?'),
     firstChannel: db.prepare('SELECT id FROM channels WHERE group_id = ? ORDER BY created_at LIMIT 1'),
@@ -2315,7 +2317,9 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       const id = randomUUID();
       const at = now();
       outbound.send(req, group, channel, title + '\n' + body, () => {
-        tq.insert.run(id, channel.id, req.user.id, tq.next.get(channel.id).n, kind, title, body,
+        const { n: number } = tq.next.get(channel.id);
+        q.notRead.run(number, channel.id, number);
+        tq.insert.run(id, channel.id, req.user.id, number, kind, title, body,
           settings.appInfo ? shortLabel(req.body?.appVersion, 40) : null, settings.appInfo ? shortLabel(req.body?.platform, 40) : null, at, at,
           pictures.length ? JSON.stringify(pictures) : null);
         keepPictures(pictures);
@@ -2676,7 +2680,9 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       const id = randomUUID();
       const at = now();
       const write = () => {
-        gq.insert.run(id, channel.id, req.user.id, gq.next.get(channel.id).n, video, rank, note, at,
+        const { n: number } = gq.next.get(channel.id);
+        q.notRead.run(number, channel.id, number);
+        gq.insert.run(id, channel.id, req.user.id, number, video, rank, note, at,
           player?.name ?? null, player?.id ?? null, player && !player.unchecked ? 1 : 0, media?.hidesKillFeed ? 'pending' : null, print, req.imported ? 1 : 0);
         q.attachPicture.run(video);
         if (!req.imported) q.markRead.run(channel.id, req.user.id, gq.newest.get(channel.id).n, at);

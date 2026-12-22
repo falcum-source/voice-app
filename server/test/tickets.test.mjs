@@ -145,6 +145,23 @@ test('a new ticket lights the channel up for the others until they look at the l
   assert.equal(await unread(ana), 0);
 });
 
+test('a ticket opened after the newest one was deleted is new to everyone too', async () => {
+  const [ana, ben] = [await person('dana'), await person('dben')];
+  const group = (await api('POST', '/api/groups', { token: ana.token, body: { name: 'Deleted tickets' } })).body.group;
+  await api('POST', '/api/groups/join', { token: ben.token, body: { code: group.inviteCode } });
+  const channel = (await api('POST', `/api/groups/${group.id}/channels`, { token: ana.token, body: { name: 'bugs', kind: 'tickets' } })).body.channel.id;
+  const open = async title => (await api('POST', `/api/channels/${channel}/tickets`, { token: ben.token, body: { kind: 'bug', title, body: 'Broken.' } })).body.ticket;
+  const list = async () => (await api('GET', `/api/channels/${channel}/tickets`, { token: ana.token })).body;
+  await open('First one');
+  const second = await open('Second one');
+  await list();
+  assert.equal((await api('DELETE', `/api/tickets/${second.id}`, { token: ben.token })).status, 200);
+  const third = await open('Third one');
+  const unread = (await api('GET', `/api/groups/${group.id}`, { token: ana.token })).body.group.channels.find(c => c.id === channel).unread;
+  assert.equal(unread, 1);
+  assert.ok(third.number > (await list()).seenUpTo);
+});
+
 const PNG = Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010806000000' + '1f15c4890000000d49444154789c6360000002000154a24f5d0000000049454e44ae426082', 'hex');
 async function upload(channel, token) {
   const response = await fetch(`${base}/api/channels/${channel}/pictures?width=40&height=30`, {
