@@ -23,11 +23,12 @@ export const shortShare = players => Math.min(75, Math.round(50 * players)) / 10
  * than theirs had to play above their own, so theirs counts instead of their team's average: more for a win, less off
  * for a defeat, never the other way. Whoever played on in a team that was players `short` (shortShare) gets that part of
  * it more for a win and loses that part less for a defeat, but always something. Never anyone in a party: one of them
- * could leave on purpose for the others (the owner, Dec 22, 2026). */
+ * could leave on purpose for the others (the owner, Dec 22, 2026). A `leaver`, who left a 5v5 by themselves for good,
+ * gets nothing for a win and loses double for a defeat, in a party or not. */
 export function eloChanges(people, { winner, value, left = false }) {
   return people.map(p => {
     const win = p.team === winner;
-    if (left && !win) return -2 * value;
+    if (p.leaver || (left && !win)) return win ? 0 : -2 * value;
     const change = win ? value : -value, extra = win ? p.boost ?? 0 : 0;
     if (!p.party && p.short) {
       const bonus = Math.round(value * p.short);
@@ -101,7 +102,7 @@ export function createComResults({ db, fail, ranks, gameId, person, log, settled
     const given = new Map(history.all(matchId).map(r => [r.user_id, { ...JSON.parse(r.summary), ended: r.ended }]));
     // Their Elo going into the game decides what it's worth, not what they have by now.
     const people = game.players.map(p => ({ ...person(p.id), team: p.team, had: given.get(p.id),
-      party: p.party, boost: p.boost, short: p.short, start: p.rating - (p.delta ?? 0), delta: p.delta ?? 0, ...(typed.get(p.id) ?? statsOf(p)) }));
+      party: p.party, boost: p.boost, short: p.short, leaver: p.leaver, start: p.rating - (p.delta ?? 0), delta: p.delta ?? 0, ...(typed.get(p.id) ?? statsOf(p)) }));
     const team = side => people.filter(p => p.team === side);
     const sum = side => side.reduce((n, p) => n + p.start, 0);
     const won = team(winner), lost = people.filter(p => p.team !== winner);
@@ -117,7 +118,7 @@ export function createComResults({ db, fail, ranks, gameId, person, log, settled
       // Whoever never showed up keeps that penalty.
       if (p.had?.outcome === 'missed') continue;
       const win = p.team === winner;
-      const elo = withPerformance(base[index], performance?.get(order.indexOf(p)));
+      const elo = p.leaver ? base[index] : withPerformance(base[index], performance?.get(order.indexOf(p)));
       p.delta = Math.max(0, p.start + elo) - p.start;
       if (!p.id) continue; // A deleted account.
       const rated = ['win', 'loss'].includes(p.had?.outcome);
@@ -150,15 +151,15 @@ export function createComResults({ db, fail, ranks, gameId, person, log, settled
       const [was, then] = had?.legend ?? [];
       const legend = had?.legend && [was, gave > 0 ? was || then : gave < 0 ? was && then : then];
       store.run(p.id, matchId, at, JSON.stringify({ size: game.size, ...about, outcome: win ? 'win' : 'loss',
-        rating: Math.max(0, start + p.delta), delta: p.delta, legend, team: p.team, ...(left && { left: true }), ...statsOf(p) }));
+        rating: Math.max(0, start + p.delta), delta: p.delta, legend, team: p.team, ...(left && { left: true }), ...(p.leaver && { leaver: true }), ...statsOf(p) }));
       if (gave) shift.run(p.id, matchId, game.size, gave);
       settled(p.id, matchId);
       // They didn't walk out after all: neither the timeout for it nor its strike stays.
-      if (had?.outcome === 'loss' && had.left && (win || !left)) forgive(p.id, matchId);
+      if (had?.outcome === 'loss' && had.left && !p.leaver && (win || !left)) forgive(p.id, matchId);
     }
     log('result', { match: matchId, size: game.size, actor, note: note?.trim() || undefined, ...about, winner,
       ...(left && { left: winner === 'A' ? 'B' : 'A' }),
-      players: people.map(p => ({ id: p.id ?? null, team: p.team, party: p.party, boost: p.boost, short: p.short, rating: p.rating, delta: p.delta, ...statsOf(p) })) });
+      players: people.map(p => ({ id: p.id ?? null, team: p.team, party: p.party, boost: p.boost, short: p.short, leaver: p.leaver, rating: p.rating, delta: p.delta, ...statsOf(p) })) });
     return { applied: true };
   }
   return { read, playedIn, correct };

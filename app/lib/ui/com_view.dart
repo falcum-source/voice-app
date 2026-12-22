@@ -1460,7 +1460,14 @@ class _ComViewState extends State<ComView> {
                   if (joinDeadline != null) _Countdown(joinDeadline!),
                 ],
               ),
-              Text(joinDeadline != null ? context.l10n.comJoinRule : context.l10n.comLeaveRule, style: _hint),
+              Text(
+                joinDeadline != null
+                    ? context.l10n.comJoinRule
+                    : m.size == 5
+                    ? context.l10n.comLeaverRule
+                    : context.l10n.comLeaveRule,
+                style: _hint,
+              ),
             ],
           ),
         ),
