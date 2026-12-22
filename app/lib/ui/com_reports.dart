@@ -213,7 +213,20 @@ class _ComTicketsState extends State<_ComTickets> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('#${row['id']} · ${row['username']}', style: const TextStyle(fontWeight: FontWeight.bold)),
+            InkWell(
+              borderRadius: BorderRadius.circular(6),
+              onTap: () => showComProfile(
+                context,
+                widget.state,
+                widget.group,
+                User(row['target'] as String, row['username'] as String),
+                mode: row['game']['size'] as int,
+              ),
+              child: Text(
+                '#${row['id']} · ${row['username']}',
+                style: TextStyle(color: accent, fontWeight: FontWeight.bold),
+              ),
+            ),
             if (widget.staff) Text(s.comTicketBy(row['reporter'] as String)),
             if (row['closed'] == true) Text(s.comReportClosed, style: const TextStyle(color: mutedText)),
             Text(_encounter(context, row['game'] as Map<String, dynamic>)),
@@ -299,6 +312,179 @@ class _ComTicketsState extends State<_ComTickets> {
           ),
         ),
       ],
+    );
+  }
+}
+
+/// Over a report's conversation: who it's about (a tap opens their COM profile) and how the game went for them (a tap
+/// opens its scoreboard).
+class ComReportBar extends StatefulWidget {
+  const ComReportBar(this.state, this.channelId, {required this.keyboard, super.key});
+  final AppState state;
+  final String channelId;
+
+  /// How tall the on-screen keyboard is: while someone types on a phone, only the player stays.
+  final ValueNotifier<double> keyboard;
+
+  @override
+  State<ComReportBar> createState() => _ComReportBarState();
+}
+
+class _ComReportBarState extends State<ComReportBar> {
+  late final String group = widget.state.group!.id;
+  ComReport? report;
+  bool loading = false, again = true;
+
+  /// The server as of the last load: it changes when a game ends.
+  Group? _known;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void didUpdateWidget(ComReportBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (again && !identical(_known, widget.state.group)) _load();
+  }
+
+  Future<void> _load() async {
+    if (loading) return;
+    loading = true;
+    _known = widget.state.group;
+    try {
+      final loaded = await widget.state.api.comReportAbout(group, widget.channelId);
+      again = loaded.live;
+      if (mounted) setState(() => report = loaded);
+    } on ApiException catch (e) {
+      // A closed report, or a server from before this: the conversation says it all.
+      again = e.status != 404;
+    } catch (_) {
+      // Offline: with the next change in the server.
+    } finally {
+      loading = false;
+    }
+  }
+
+  Widget _player(ComReport r) {
+    final s = context.l10n;
+    final mine = r.reporter.id == widget.state.user?.id;
+    return InkWell(
+      borderRadius: BorderRadius.circular(12),
+      onTap: () => showComProfile(context, widget.state, group, r.target, mode: r.game['size'] as int),
+      child: Padding(
+        padding: const EdgeInsets.all(6),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Avatar(r.target.username, size: 40),
+            const SizedBox(width: 11),
+            Flexible(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    [s.comReportedPlayer, if (!mine) s.comTicketBy(shownName(r.reporter.username))].join('  ·  '),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: _ComViewState._hint,
+                  ),
+                  Text(
+                    [shownName(r.target.username), ?r.gameName].join('  ·  '),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: accent, fontSize: 16, fontWeight: FontWeight.w700),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _game(ComReport r) {
+    final s = context.l10n;
+    final result = r.result;
+    final map = r.game['map'] as String?;
+    final hasStats = result != null && [result.kills, result.deaths, result.assists, result.damage].any((n) => n != null);
+    return InkWell(
+      borderRadius: BorderRadius.circular(12),
+      onTap: result == null ? null : () => _showGame(context, widget.state, result, member: r.target),
+      child: Padding(
+        padding: const EdgeInsets.all(6),
+        child: Row(
+          children: [
+            if (map != null) ...[_mapPreview(map, width: 76), const SizedBox(width: 11)],
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(_encounter(context, r.game), style: _ComViewState._hint),
+                  if (result != null)
+                    Text(
+                      [
+                        _outcome(s, result),
+                        ?_walkout(s, result),
+                        if (result.scores.isNotEmpty) result.ownScores.join(' – '),
+                      ].join('  ·  '),
+                      style: TextStyle(color: _outcomeTone(result), fontWeight: FontWeight.w700),
+                    ),
+                  Text(
+                    hasStats
+                        ? s.comGameStats(
+                            '${result.kills ?? '–'}',
+                            '${result.deaths ?? '–'}',
+                            '${result.assists ?? '–'}',
+                            '${result.damage ?? '–'}',
+                          )
+                        : r.live
+                        ? s.comReportLive
+                        : s.comStatsMissing,
+                    style: _ComViewState._hint,
+                  ),
+                ],
+              ),
+            ),
+            if (result != null) ...[
+              const SizedBox(width: 8),
+              Tooltip(message: s.comScoreboard, child: Icon(Icons.leaderboard_outlined, color: accent, size: 20)),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final r = report;
+    if (r == null) return const SizedBox.shrink();
+    return Material(
+      color: cardColor,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+        child: LayoutBuilder(
+          builder: (_, space) => space.maxWidth >= 720
+              ? Row(
+                  children: [
+                    Expanded(flex: 2, child: Align(alignment: AlignmentDirectional.centerStart, child: _player(r))),
+                    const SizedBox(width: 12),
+                    Expanded(flex: 3, child: _game(r)),
+                  ],
+                )
+              : ValueListenableBuilder(
+                  valueListenable: widget.keyboard,
+                  builder: (_, height, _) => Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [_player(r), if (height == 0) _game(r)],
+                  ),
+                ),
+        ),
+      ),
     );
   }
 }

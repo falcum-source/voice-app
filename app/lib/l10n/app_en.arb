@@ -1815,5 +1815,9 @@
   "comLogWalkout": "Ended: {side} left the game",
   "@comLogWalkout": {"x-pendingTranslation": true, "placeholders": {"side": {"type": "String"}}},
   "comLogLeftEarly": "{name} left a game early",
-  "@comLogLeftEarly": {"x-pendingTranslation": true, "placeholders": {"name": {"type": "String"}}}
+  "@comLogLeftEarly": {"x-pendingTranslation": true, "placeholders": {"name": {"type": "String"}}},
+  "comReportedPlayer": "Reported player",
+  "@comReportedPlayer": {"x-pendingTranslation": true},
+  "comReportLive": "Still being played. The stats show here once it ends.",
+  "@comReportLive": {"x-pendingTranslation": true}
 }

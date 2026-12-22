@@ -3645,6 +3645,10 @@ class Api {
     return (await _send('POST', '/api/groups/$groupId/com/reports', body))['chatId'] as String?;
   }
 
+  /// Who a report's channel is about, and their game.
+  Future<ComReport> comReportAbout(String groupId, String channelId) async =>
+      ComReport.fromJson(await _send('GET', '/api/groups/$groupId/com/reports/$channelId'));
+
   Future<List<ComOpponent>> comOpponents(String groupId) async => [
     for (final o in (await _send('GET', '/api/groups/$groupId/com/opponents'))['opponents'] as List)
       ComOpponent.fromJson(o as Map<String, dynamic>),

@@ -119,6 +119,23 @@ class _Api extends Api {
       },
   ];
 
+  /// What the open report's game was like: over, still played, or not known by this server (null).
+  Map<String, dynamic>? about = {
+    'target': {..._guest, 'gameName': 'EchoGame'},
+    'reporter': _me,
+    'game': {'size': 5, 'at': 1750000000000, 'id': 'game', 'map': 'Castello'},
+    'live': false,
+    'result': _finalBoard(5, won: false),
+  };
+  int aboutReads = 0;
+
+  @override
+  Future<ComReport> comReportAbout(String groupId, String channelId) async {
+    aboutReads++;
+    if (about == null) throw ApiException(404, 'Not found');
+    return ComReport.fromJson(about!);
+  }
+
   final staffCalls = <Map<String, dynamic>>[];
   final logReads = <(String, String, int?)>[];
   bool watching = false, staffGame = true;
@@ -3014,6 +3031,80 @@ void main() {
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
     }
+  });
+
+  testWidgets('A report shows who it is about, opens their COM profile and shows how the game went', (tester) async {
+    for (final size in [const Size(1400, 980), const Size(360, 740)]) {
+      final phone = size.width < 700;
+      final api = _Api();
+      await _open(tester, api, size, kind: 'com-report', phoneRoute: phone);
+      Future<void> tap(Finder f) async {
+        await tester.tap(f);
+        await tester.pumpAndSettle();
+      }
+
+      expect(find.text('Reported player'), findsOneWidget);
+      expect(find.textContaining('Castello'), findsOneWidget);
+      expect(find.text('Defeat  ·  8 – 13'), findsOneWidget); // Their own score first.
+      expect(find.text('21 kills · 12 deaths · 7 assists · 2300 damage'), findsOneWidget);
+
+      await tap(find.text('Echo  ·  EchoGame'));
+      expect(api.viewed, 'other');
+      expect(find.text('Profile'), findsOneWidget);
+      expect(find.text('75.0%'), findsOneWidget);
+      await tap(find.byTooltip('Close'));
+      expect(find.text('75.0%'), findsNothing);
+
+      await tap(find.text('21 kills · 12 deaths · 7 assists · 2300 damage'));
+      expect(find.text('Scoreboard'), findsOneWidget);
+      expect(find.text('Orion'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      // A name on that scoreboard opens their profile over it.
+      api.viewed = null;
+      final orion = find.text('Orion');
+      await tester.ensureVisible(orion);
+      await tester.pumpAndSettle();
+      await tap(orion);
+      expect(api.viewed, 'p6');
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    }
+  });
+
+  testWidgets('Staff see who reported the player, and the stats come once the game is over', (tester) async {
+    final api = _Api();
+    final over = api.about!;
+    api.about = {...over, 'reporter': {'id': 'nova', 'username': 'Nova#7729'}, 'live': true, 'result': null};
+    await _open(tester, api, const Size(1400, 980), kind: 'com-report', phoneRoute: false);
+    expect(find.text('Reported player  ·  Reported by Nova'), findsOneWidget);
+    expect(find.text('Still being played. The stats show here once it ends.'), findsOneWidget);
+    expect(find.byIcon(Icons.leaderboard_outlined), findsNothing);
+    final state = tester.widget<ComReportBar>(find.byType(ComReportBar)).state;
+    api.about = over;
+    final group = state.group!;
+    state.group = Group(
+      id: group.id,
+      name: group.name,
+      isOwner: true,
+      inviteCode: 'test',
+      rooms: [],
+      channels: group.channels,
+      members: group.members,
+    );
+    // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+    state.notifyListeners();
+    await tester.pumpAndSettle();
+    expect(find.text('21 kills · 12 deaths · 7 assists · 2300 damage'), findsOneWidget);
+    expect(api.aboutReads, 2);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('A report from a server that doesn’t say what it is about is just its conversation', (tester) async {
+    await _open(tester, _Api()..about = null, const Size(1400, 980), kind: 'com-report', phoneRoute: false);
+    expect(find.text('Reported player'), findsNothing);
+    expect(find.byType(TextField), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('Staff see and close open reports in the ticket channel', (tester) async {

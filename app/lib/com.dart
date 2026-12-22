@@ -311,6 +311,9 @@ class ComResult {
 
   /// The losing team walked out before the end.
   final bool left;
+
+  /// The score with this player's own team first, where it's known which one that was.
+  List<int> get ownScores => team != null && firstTeam != null && team != firstTeam ? scores.reversed.toList() : scores;
   bool get showRecap => matchId != null && outcome != 'failed';
   final List<int> scores;
   final int? kills, deaths, assists, damage, ended, delta, rating;
@@ -490,6 +493,26 @@ class ComOpponent {
       games = (json['games'] as List).cast<Map<String, dynamic>>();
   final User player;
   final List<Map<String, dynamic>> games;
+}
+
+/// What a report's channel is about: the reported player, and how the game went for them.
+class ComReport {
+  ComReport.fromJson(Map<String, dynamic> json)
+    : target = User(json['target']['id'] as String, json['target']['username'] as String),
+      gameName = json['target']['gameName'] as String?,
+      reporter = User(json['reporter']['id'] as String, json['reporter']['username'] as String),
+      game = json['game'] as Map<String, dynamic>,
+      live = json['live'] == true,
+      result = json['result'] == null ? null : ComResult.fromJson(json['result'] as Map<String, dynamic>);
+  final User target, reporter;
+
+  /// The reported player's name in Critical Ops.
+  final String? gameName;
+  final Map<String, dynamic> game;
+
+  /// The game is still being played, so [result] is still to come.
+  final bool live;
+  final ComResult? result;
 }
 
 class ComMemberStats {

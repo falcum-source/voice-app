@@ -2641,6 +2641,50 @@ test('COM reports verify opponents, keep evidence private and require staff revi
   assert.equal(mine.chatId,undefined);
 });
 
+test('A COM report tells its reporter and staff who it is about and how that game went', async t => {
+  const {people,owner,api,path,play,apply,db,com} = await moderation(t);
+  const [,a,b,c,d] = people;
+  const game = await play([a,b,c,d]);
+  const team = p => game.players.find(x=>x.id===p.user.id).team;
+  const target = [b,c,d].find(p=>team(p)!==team(a)), other = [b,c,d].find(p=>p!==target);
+  const { chatId } = await api(a,path+'/com/reports',{target:target.user.id,game:game.id,proof:'clip'});
+  const about = path+'/com/reports/'+chatId;
+  for (const who of [a,owner]) {
+    const report = await api(who,about);
+    assert.deepEqual([report.target.id,report.target.username],[target.user.id,target.user.username]);
+    assert.equal(report.reporter.id,a.user.id);
+    assert.equal(report.game.id,game.id);
+    assert.equal(report.live,false);
+    // The game as the reported player had it, with everyone in it.
+    assert.equal(report.result.outcome,team(target)==='A' ? 'win' : 'loss');
+    assert.equal(report.result.size,2);
+    assert.equal(report.result.map,report.game.map);
+    assert.equal(report.result.scoreboard.length,4);
+  }
+  await api(target,about,null,404);
+  await api(other,about,null,404);
+  await api(a,path+'/com/reports/nothing',null,404);
+
+  // Someone who blocks whoever looks into the report stays on its scoreboard; their profile is still closed to them.
+  await api(target,'blocks/'+owner.user.id,{});
+  assert.ok((await api(owner,about)).result.scoreboard.some(p=>p.id===target.user.id));
+  await api(owner,path+'/com/profiles/'+target.user.id,null,404);
+  await api(target,'blocks/'+owner.user.id,null,200,'DELETE');
+
+  // A staff member who's reported doesn't get to it either.
+  await apply(owner,target,{action:'grant'});
+  await api(target,about,null,404);
+
+  // A game reported while it's played has no stats until it's over.
+  for (const p of [a,b]) await com(p,{action:'join',size:1});
+  const live = await acceptAndVote(com,[a,b]);
+  const second = await api(a,path+'/com/reports',{target:b.user.id,game:live.id,proof:'clip'});
+  const playing = await api(a,path+'/com/reports/'+second.chatId);
+  assert.equal(playing.live,true);
+  assert.equal(playing.result,null);
+  assert.equal(playing.game.size,1);
+});
+
 test('COM gives reports from before channels their own one, and drops it with the reported account', async t => {
   const {people,owner,api,path,play,db,start} = await moderation(t);
   const [,a,b] = people;

@@ -255,14 +255,15 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
   // losers, so keep those groups distinct from actual Coalition/Breach sides.
   const teammates = db.prepare(`SELECT h.user_id id,u.username,h.summary FROM com_history h
     JOIN users u ON u.id=h.user_id WHERE h.match_id=? AND h.ended=? ORDER BY h.rowid`);
-  function recap(row, game, viewer, groupId) {
+  // Someone in the game who left the server or blocked the viewer isn't in it, unless it's [about] them.
+  function recap(row, game, viewer, groupId, about) {
     if (row.match_id === 'legacy' || !['win','loss','void','missed'].includes(game.outcome)) return {};
     const teamOf = g => g.team ?? (g.outcome === 'win' ? 'W' : g.outcome === 'loss' ? 'L' : null);
     const team = teamOf(game);
     if (!team) return {};
     const scoreboard = [];
     for (const { id, username, summary } of teammates.all(row.match_id, row.ended)) {
-      if (id !== viewer && (!q.member.get(groupId,id) || hidesFrom(id,viewer) || hidesFrom(viewer,id))) continue;
+      if (id !== viewer && id !== about && (!q.member.get(groupId,id) || hidesFrom(id,viewer) || hidesFrom(viewer,id))) continue;
       const player = JSON.parse(summary);
       const side = teamOf(player);
       if (!side || !Number.isInteger(player.delta)) continue;
@@ -271,6 +272,13 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     }
     if (scoreboard.length < 2) return {};
     return { team, mode:game.mode, firstTeam:game.firstTeam, scoreboard };
+  }
+  // Public COM results only. Never return private notices, moderation,
+  // room details, parties, queue state or the linked numeric player ID.
+  function publicGame(row, viewer, groupId, about) {
+    const game = JSON.parse(row.summary);
+    const { size, outcome, map, rating, delta, scores, rounds, left, kills, deaths, assists, damage } = game;
+    return { ...recap(row, game, viewer, groupId, about), size, outcome, map, rating, delta, scores, rounds, left, kills, deaths, assists, damage, ended:row.ended };
   }
 
   // Keep the most recent room failure across requeues. A late read from one
@@ -709,6 +717,9 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     VALUES (?,?,?,?,'com-report','',?,?)`);
   const ticketChannel = db.prepare("SELECT category_id,position FROM channels WHERE group_id=? AND kind='com-ticket'");
   const reportOf = db.prepare('SELECT reporter,target FROM com_reports WHERE chat_id=? AND closed_by IS NULL');
+  const reportChat = db.prepare(`SELECT r.reporter,r.target,r.game,r.context,t.username,u.username reportedBy FROM com_reports r
+    JOIN users t ON t.id=r.target JOIN users u ON u.id=r.reporter WHERE r.chat_id=?`);
+  const gameOf = db.prepare('SELECT match_id,ended,summary FROM com_history WHERE user_id=? AND match_id=?');
   function seesReport(chatId, id) {
     const r = reportOf.get(chatId);
     return Boolean(r) && (r.reporter === id || (r.target !== id && reviewer(q.group.get(config.group_id), id)));
@@ -870,6 +881,17 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       groupChanged(group.id);
       return { ok:true, chatId };
     }));
+    // What a report's channel is about: the reported player and how their game went. Only for who sees the channel.
+    app.get('/api/groups/:groupId/com/reports/:chatId', auth, limiter(60, 60e3, req => req.user.id), route(req => {
+      const group = check(req), viewer = req.user.id, { chatId } = req.params;
+      if (!seesReport(chatId, viewer)) fail(404, 'COM report unavailable.');
+      const r = reportChat.get(chatId), played = gameOf.get(r.target, r.game);
+      return { target: { id: r.target, username: r.username, gameName: hosts.account(r.target)?.name ?? null },
+        reporter: { id: r.reporter, username: r.reportedBy }, game: JSON.parse(r.context),
+        // Reported during the game: its stats come once it's over.
+        live: Boolean(match.get(r.game)),
+        result: played ? publicGame(played, viewer, group.id, r.target) : null };
+    }));
     app.get('/api/groups/:groupId/com/opponents', auth, limiter(45, 60e3, req => req.user.id), route(req => {
       check(req);
       return { opponents: opponentList(req.user.id) };
@@ -1011,16 +1033,10 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       const historyId = historyChannel.get(group.id)?.id;
       const rankId = rankChannel.get(group.id)?.id;
       const ranked = rankId && chat.canView(rankId, group.id, viewer);
-      // Public COM results only. Never return private notices, moderation,
-      // room details, parties, queue state or the linked numeric player ID.
       const recent = [];
       if (historyId && chat.canView(historyId, group.id, viewer)) {
         for (const row of history.all(id)) {
-          const game = JSON.parse(row.summary);
-          const { size, outcome, map, rating, delta, scores, rounds, left, kills, deaths, assists, damage } = game;
-          if (outcome === 'win' || outcome === 'loss') {
-            recent.push({ ...recap(row, game, viewer, group.id), size, outcome, map, rating, delta, scores, rounds, left, kills, deaths, assists, damage, ended:row.ended });
-          }
+          if (['win','loss'].includes(JSON.parse(row.summary).outcome)) recent.push(publicGame(row, viewer, group.id));
         }
       }
       const queues = ranks(id).map(r => ({ ...r, place: ranked && r.wins+r.losses > 0
