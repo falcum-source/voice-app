@@ -1068,6 +1068,23 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('the party invite scroll bar stays beside the invite icons', (tester) async {
+    await _open(tester, _Api(), const Size(940, 780));
+    final members = AppScope.of(tester.element(find.byType(ComView))).group!.members;
+    for (int i = 0; i < 20; i++) {
+      members.add(User('m$i', 'Member$i#0001'));
+    }
+    await tester.tap(find.text('Invite'));
+    await tester.pumpAndSettle();
+    final list = find.descendant(of: find.byType(AlertDialog), matching: find.byType(ListView));
+    final bar = find.descendant(of: list, matching: find.byType(Scrollbar));
+    final theme = buildTheme().scrollbarTheme;
+    final thumb = theme.thickness!.resolve({})! + theme.crossAxisMargin!;
+    final icon = find.descendant(of: list, matching: find.byIcon(Icons.person_add_alt)).first;
+    expect(tester.getRect(icon).right, lessThan(tester.getRect(bar).right - thumb));
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
   testWidgets('Play searches COM members and invites directly', (tester) async {
     final api = _Api();
     await _open(tester, api, const Size(330, 720));

@@ -32,11 +32,12 @@ class _DirectoryState extends State<_Directory> {
             child: Text(widget.people.isEmpty ? context.l10n.comFirst : context.l10n.comNone),
           )
         else
-          ConstrainedBox(
-            constraints: const BoxConstraints(maxHeight: 270),
+          Flexible(
             child: ListView.builder(
               primary: false,
               shrinkWrap: true,
+              // Keeps the scroll bar beside the invite icons, not over them.
+              padding: const EdgeInsets.only(right: 16),
               itemCount: found.length,
               itemBuilder: (_, i) {
                 final p = found[i];
