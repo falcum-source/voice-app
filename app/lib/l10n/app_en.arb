@@ -1428,6 +1428,8 @@
   },
   "comRangeHint": "The range widens as you wait. Keep this channel open. Search stops after 5 minutes.",
   "comSearchHint": "The range widens slowly as you wait. Keep this channel open. Search stops after 30 minutes.",
+  "comSearchAway": "The range widens slowly as you wait. You can leave this channel, and you’ll hear when a match is found. Search stops after 30 minutes.",
+  "@comSearchAway": {"x-pendingTranslation": true},
   "comLeaveQueue": "Leave queue",
   "comPending": "Pending",
   "comVoid": "No contest",

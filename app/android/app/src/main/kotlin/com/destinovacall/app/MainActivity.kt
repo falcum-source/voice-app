@@ -76,10 +76,10 @@ class MainActivity : FlutterActivity() {
     // The falling snow, drawn by Android over the app (SnowView.kt); null while it's off.
     private var snow: SnowView? = null
 
-    // Back on the app's first screen would close it, and closing it hangs up. While you're in voice it goes to the
-    // background instead, like Home, so the call keeps going.
+    // Back on the app's first screen would close it, and closing it hangs up. While you're in voice or searching for a
+    // match it goes to the background instead, like Home, so the call or the search keeps going.
     override fun popSystemNavigator(): Boolean {
-        if (!inVoice) return super.popSystemNavigator()
+        if (!inVoice && !SearchService.searching) return super.popSystemNavigator()
         if (!player.enter()) moveTaskToBack(true)
         return true
     }
@@ -135,6 +135,7 @@ class MainActivity : FlutterActivity() {
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         AndroidPush.detach(this)
+        SearchService.close(this, flutterEngine.dartExecutor.binaryMessenger)
         playerChannel?.setMethodCallHandler(null)
         playerChannel = null
         MicChainPlugin.stop()
@@ -225,6 +226,8 @@ class MainActivity : FlutterActivity() {
         MicChainPlugin.start(this, flutterEngine.dartExecutor.binaryMessenger)
         // Sharing your screen in a call (ScreenShareService.kt).
         ScreenShareService.register(this, flutterEngine.dartExecutor.binaryMessenger)
+        // Searching for a COM match while you're in another app (SearchService.kt).
+        SearchService.register(this, flutterEngine.dartExecutor.binaryMessenger)
         // Streaming your screen to Twitch or YouTube (StreamService.kt).
         StreamService.register(this, flutterEngine.dartExecutor.binaryMessenger)
         // Choosing the speaker, earpiece, headphones or Bluetooth, and the microphone (AudioRoutes.kt).

@@ -130,7 +130,9 @@ class _ComViewState extends State<ComView> {
     _refresh();
     windowShown.addListener(_syncVisibility);
     windowActive.addListener(_playResult);
-    timer = VisibleTimer(_watch, const Duration(seconds: 4), _refresh, refreshOnResume: true);
+    timer = VisibleTimer(_watch, const Duration(seconds: 4), () {
+      if (!state.comWatch.skipCheck()) _refresh();
+    }, refreshOnResume: true);
     offerTimer = VisibleTimer(
       _watch,
       const Duration(seconds: 1),
@@ -1237,7 +1239,7 @@ class _ComViewState extends State<ComView> {
         current.range == null ? context.l10n.comOpen : context.l10n.comRange('${current.range}'),
         style: const TextStyle(fontWeight: FontWeight.w700),
       ),
-      Text(context.l10n.comSearchHint, style: _hint),
+      Text(context.l10n.comSearchAway, style: _hint),
       const SizedBox(height: 14),
       OutlinedButton(onPressed: busy ? null : () => _act('leave'), child: Text(context.l10n.comLeaveQueue)),
     ], tone: accent);

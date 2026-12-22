@@ -2608,7 +2608,65 @@ void main() {
     await tester.pump(const Duration(seconds: 30));
     expect(api.calls.length, count);
     expect(state.comWatch.offer, isNull);
-  });
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+  testWidgets('Android keeps a search going behind its notification', (tester) async {
+    const channel = MethodChannel('destinova/search');
+    final notices = <Object?>[];
+    var allowed = true;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
+      notices.add(call.method == 'show' ? (call.arguments as Map)['title'] : call.method);
+      return call.method == 'show' ? allowed : null;
+    });
+    addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, null));
+    Future<void> press(String button) => tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+      channel.name,
+      channel.codec.encodeMethodCall(MethodCall(button)),
+      (_) {},
+    );
+
+    allowed = false; // Android said no: it's asked again with the next check
+    final api = _Api()..queued = 2;
+    final (state, _) = await leave(tester, api);
+    expect(notices.toSet(), {'Searching 2v2'});
+    allowed = true;
+    await tester.pump(const Duration(seconds: 4));
+    notices.clear();
+    await tester.pump(const Duration(seconds: 4));
+    expect(notices, isEmpty);
+
+    // In a game: three checks a minute keep the place in the queue.
+    windowShown.value = false;
+    api.calls.clear();
+    await tester.pump(const Duration(seconds: 60));
+    expect(api.calls.length, 3);
+    // The server wakes the app for a match, which is then followed closely.
+    api
+      ..queued = null
+      ..offer = _offer;
+    await state.comWatch.refresh();
+    await tester.pump();
+    expect(notices, ['Match found']);
+    api.calls.clear();
+    await tester.pump(const Duration(seconds: 5));
+    expect(api.calls.length, 5);
+
+    // Someone didn't accept: back to searching, and out of it with the notification's button.
+    api
+      ..queued = 2
+      ..offer = null;
+    await tester.pump(const Duration(seconds: 1));
+    expect(notices.last, 'Searching 2v2');
+    api
+      ..queued = null
+      ..calls.clear();
+    await press('leave');
+    await tester.pump();
+    expect(api.calls, [
+      {'action': 'leave'},
+    ]);
+    expect(notices.last, 'hide');
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   testWidgets('a match chat is only seen by someone who is there to see it', (tester) async {
     final api = _Api()

@@ -5,6 +5,7 @@
 //
 // A phone in the background can't check in (iOS freezes the app within seconds). There the server sends a push with
 // the same sound, and leaves you in the queue without check-ins for apps that say they get it (`reach`, com.mjs).
+// Android without that push keeps the app going while its notification of the search shows (search_notice.dart).
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
@@ -13,7 +14,9 @@ import 'alerts.dart';
 import 'api.dart';
 import 'audio_mode.dart' show onPhone;
 import 'com.dart';
+import 'l10n/language.dart' show currentStrings;
 import 'push.dart';
+import 'search_notice.dart';
 import 'sounds.dart';
 import 'ui/window_active.dart' show windowShown;
 
@@ -46,7 +49,8 @@ class ComWatch extends ChangeNotifier {
   Timer? _timer;
   Duration? _every;
   bool _polling = false, _disposed = false;
-  int _run = 0;
+  int _run = 0, _checks = 0;
+  late final _notice = SearchNotice(onLeave: _leave);
 
   /// The match waiting for your answer while COM isn't open.
   ComOffer? get offer {
@@ -64,6 +68,10 @@ class ComWatch extends ChangeNotifier {
     if (kIsWeb || !onPhone) return searching || state.party.isNotEmpty;
     return searching && !push.active; // the server's push tells you
   }
+
+  /// Whether a regular check can be left out. With a phone put away the server wakes the app for a match ([refresh]),
+  /// and every fifth check keeps your place in the queue (the server gives it a minute): each one wakes the radio.
+  bool skipCheck() => !kIsWeb && onPhone && !windowShown.value && _data?.offer == null && _checks++ % 5 != 0;
 
   Future<ComState> send(String group, [Map<String, dynamic>? action]) =>
       api.matchmaking(group, action == null || !push.active ? action : {...action, 'reach': true});
@@ -94,9 +102,16 @@ class ComWatch extends ChangeNotifier {
   /// found, and at least every 25 seconds), as browsers slow down the timers of a page in the background.
   Future<void> refresh() async {
     final group = _group, before = _data;
-    if (group == null || before == null || _polling || (before.queued == null && before.offer == null)) return;
+    if (group == null || before == null || (before.queued == null && before.offer == null)) return;
+    if (_polling) {
+      _checks = 0; // that one can be from before the match was found: the next isn't left out
+      return;
+    }
     if (!windowShown.value && !keepsGoing(before)) return;
-    if (_pages.isNotEmpty) return _pages.last();
+    if (_pages.isNotEmpty) {
+      _checks = 0;
+      return _pages.last();
+    }
     await _check(group, before, const {'action': 'pulse'});
   }
 
@@ -135,6 +150,15 @@ class ComWatch extends ChangeNotifier {
     await _check(group, before, {'action': accept ? 'acceptMatch' : 'declineMatch', 'matchId': offer.id});
   }
 
+  /// Leaves the queue, from Android's notification of the search.
+  Future<void> _leave() async {
+    final group = _group, before = _data;
+    if (group == null || before?.queued == null) return;
+    _run++;
+    await _check(group, before!, const {'action': 'leave'});
+    if (_pages.isNotEmpty) await _pages.last();
+  }
+
   void _visibility() {
     if (windowShown.value) {
       _clearNotice();
@@ -147,8 +171,31 @@ class ComWatch extends ChangeNotifier {
     if (_target case final target?) alerts.matchGone(target);
   }
 
+  void _showSearch() {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    final data = _data;
+    if (data == null || !keepsGoing(data)) return _notice.hide();
+    final strings = currentStrings, offer = data.offer;
+    if (offer == null) {
+      _notice.show(
+        strings.comSearching('${data.queued}v${data.queued}'),
+        until: DateTime.now().add(Duration(seconds: data.secondsLeft ?? 0)),
+        leave: strings.comLeaveQueue,
+      );
+    } else {
+      _notice.show(
+        offer.voting
+            ? strings.comPickMap
+            : offer.ready
+            ? strings.comReadyWait
+            : strings.comFound,
+      );
+    }
+  }
+
   void _sync() {
     if (_disposed) return;
+    _showSearch();
     final data = _data;
     final every = _pages.isNotEmpty || data == null || (!windowShown.value && !keepsGoing(data))
         ? null
@@ -169,7 +216,7 @@ class ComWatch extends ChangeNotifier {
 
   void _tick() {
     final group = _group, data = _data;
-    if (group == null || data == null || _polling) return;
+    if (group == null || data == null || _polling || skipCheck()) return;
     unawaited(_check(group, data, const {'action': 'pulse'}).catchError((Object _) {}));
   }
 
@@ -189,6 +236,7 @@ class ComWatch extends ChangeNotifier {
     _disposed = true;
     _run++;
     _timer?.cancel();
+    _notice.hide();
     windowShown.removeListener(_visibility);
     super.dispose();
   }
