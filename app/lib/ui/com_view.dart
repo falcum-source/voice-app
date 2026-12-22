@@ -36,6 +36,7 @@ import 'window_active.dart' show SlowClock, whileShown, windowActive, windowShow
 
 part 'com_admin.dart';
 part 'com_reports.dart';
+part 'com_result.dart';
 part 'com_channels.dart';
 part 'com_friends.dart';
 part 'com_missions.dart';
