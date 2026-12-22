@@ -287,6 +287,7 @@ class ComResult {
       firstTeam = json['firstTeam'] as String?,
       performance = json['performance'] as int?,
       boost = json['boost'] as int? ?? 0,
+      shortBonus = json['shortBonus'] as int? ?? 0,
       _rounds = json['rounds'] as int?,
       scoreboard = [for (final p in json['scoreboard'] as List? ?? const []) ComScoreRow.fromJson(p)],
       size = json['size'] as int,
@@ -310,6 +311,10 @@ class ComResult {
 
   /// What this win gave on top, in their first games with the boost. Only right after the game.
   final int boost;
+
+  /// What playing on with fewer players than the other team gave on top of a win, or back from a defeat. Only right
+  /// after the game.
+  final int shortBonus;
   // Older matches saved only the score. Never divide by zero or invent
   // a round count for a host that supplied neither.
   int get rounds => _rounds ?? (scores.length == 2 ? scores.first + scores.last : 0);

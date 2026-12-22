@@ -111,6 +111,12 @@ export function createHosts({ db, cops, now, fail, transaction, complete, canClo
       match_id TEXT PRIMARY KEY REFERENCES com_matches(id) ON DELETE CASCADE,
       stats TEXT NOT NULL, team TEXT, since INTEGER, last INTEGER
     );
+    -- How long a 5v5 has been played, how long each team was how many players short of the other (added up per
+    -- missing player), and how long each player was gone, all in milliseconds.
+    CREATE TABLE IF NOT EXISTS com_shorthanded (
+      match_id TEXT PRIMARY KEY REFERENCES com_matches(id) ON DELETE CASCADE,
+      last INTEGER NOT NULL, played INTEGER NOT NULL, a INTEGER NOT NULL, b INTEGER NOT NULL, away TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS com_results (
       user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, summary TEXT NOT NULL
     );
@@ -176,6 +182,29 @@ export function createHosts({ db, cops, now, fail, transaction, complete, canClo
     storeWalkout.run(id, JSON.stringify(stats), team, since, last);
     return here.size === 1 && time - since >= walkoutGrace;
   }
+  const shortRow = db.prepare('SELECT * FROM com_shorthanded WHERE match_id=?');
+  const storeShort = db.prepare('INSERT OR REPLACE INTO com_shorthanded VALUES (?,?,?,?,?,?)');
+  // Adds up who was missing since the last look at the room. A stretch without a good look counts for nobody.
+  function followShort(id, players, present) {
+    const time = now(), row = shortRow.get(id);
+    const step = row && time - row.last <= 30_000 ? time - row.last : 0;
+    const away = JSON.parse(row?.away ?? '{}'), gone = { A: 0, B: 0 };
+    for (const p of players) {
+      if (present.includes(p.game_id)) continue;
+      gone[p.team]++;
+      away[p.game_id] = (away[p.game_id] ?? 0) + step;
+    }
+    const short = gone.A - gone.B;
+    storeShort.run(id, time, (row?.played ?? 0) + step, (row?.a ?? 0) + Math.max(0, short) * step,
+      (row?.b ?? 0) + Math.max(0, -short) * step, JSON.stringify(away));
+  }
+  // How many players short of the other team this player's was, on average over the whole game. Nothing for whoever
+  // was gone themselves for longer than it takes to join again.
+  function shorthanded(id, { game_id, team }) {
+    const row = shortRow.get(id);
+    if (!row?.played || (JSON.parse(row.away)[game_id] ?? 0) > walkoutGrace) return 0;
+    return (team === 'A' ? row.a : row.b) / row.played;
+  }
   // The team that walked out of a match that's over, or null. The room closes when everyone
   // leaves: whoever stayed longest needn't sit out the grace, but one sighting alone could be
   // everyone losing the connection at once.
@@ -233,6 +262,7 @@ export function createHosts({ db, cops, now, fail, transaction, complete, canClo
     storeAttendance.run(id, deadline, JSON.stringify([...seen]), reliable ? JSON.stringify(present) : null,
       reliable ? time : row?.last_good ?? null, Number(unsafe), Number(full));
     if (full && !row?.full) onStart(id);
+    if (full && reliable && room.size === 5 && find.get(id).started) followShort(id, players, present);
     if (full && reliable && follow(id, players, roster)) return complete(id, null);
     // Count the latest roster before acting on votes. Once everyone has joined,
     // a later disconnect must never reopen voting.
@@ -392,7 +422,7 @@ export function createHosts({ db, cops, now, fail, transaction, complete, canClo
     timer.unref();
   }
   return {
-    identify, joining, tick, attendance, walkedOut, tally, score,
+    identify, joining, tick, attendance, walkedOut, tally, score, shorthanded,
     // The team that's gone right now, and how long it has to come back.
     walkout(id) {
       const row = walkoutRow.get(id);

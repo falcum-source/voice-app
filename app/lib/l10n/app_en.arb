@@ -1109,6 +1109,8 @@
   "@comBoostUntil": {"placeholders": {"time": {"type": "String"}}},
   "comBoostElo": "Elo boost {boost}",
   "@comBoostElo": {"placeholders": {"boost": {"type": "String"}}},
+  "comShortBonusElo": "Fewer players bonus {bonus}",
+  "@comShortBonusElo": {"x-pendingTranslation": true, "placeholders": {"bonus": {"type": "String"}}},
   "comRoundDamage": "Damage / round",
   "comRoundKills": "Kills / round",
   "comRoundStats": "{damage} damage / round · {kills} kills / round",

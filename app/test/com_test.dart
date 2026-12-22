@@ -1425,6 +1425,17 @@ void main() {
   }
 
   for (final width in [320.0, 1440.0]) {
+    testWidgets('a player sees what playing on with fewer players gave back at $width', (tester) async {
+      final api = _Api()..result = {..._finalBoard(5, won: false), 'rating': 1192, 'delta': -8, 'shortBonus': 8};
+      await _open(tester, api, Size(width, 800), inFront: true);
+      expect(find.text('Match -14  ·  Performance -2'), findsOneWidget);
+      expect(find.text('Fewer players bonus +8'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  for (final width in [320.0, 1440.0]) {
     testWidgets('5v5 recap restores both teams on a defeat with aligned stats at $width', (tester) async {
       final api = _Api()..result = _finalBoard(5, won: false);
       await _open(tester, api, Size(width, 800), inFront: true);

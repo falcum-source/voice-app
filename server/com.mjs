@@ -12,7 +12,7 @@ import { createMissions, divisionOf, legend } from './com-missions.mjs';
 import { createParties } from './com-party.mjs';
 import { createComBoost } from './com-boost.mjs';
 import { createComStaff } from './com-staff.mjs';
-import { createComResults, eloChanges, eloBoost, winValue, withPerformance } from './com-result.mjs';
+import { createComResults, eloChanges, eloBoost, shortShare, winValue, withPerformance } from './com-result.mjs';
 
 // First TEST build with the complete ready check, map previews and party cards.
 const minimumBuild = 2255;
@@ -587,7 +587,7 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
   // queue for a while; the winners get what the win is worth. How well anyone played doesn't count then.
   // `cheater`: who was banned for cheating, which closed it. The others are told that it was a cheater, never who.
   function finish(game, closed, { winner = 'void', result = null, failed = false, missing = null, left = null, cause = null, cheater = null } = {}) {
-    const people = roster.all(game.id).map(p => ({ ...p, ...terms(p) }));
+    const people = roster.all(game.id).map(p => ({ ...p, ...terms(p), short: (!p.party && shortShare(hosts.shorthanded(game.id, p))) || undefined }));
     const why = winner !== 'void' ? 'won' : cause === 'expired' && people.length !== game.size * 2 ? 'left' : cause ?? (failed ? 'failed' : missing?.size ? 'missed'
       : closeVote(game).passed ? 'vote' : 'unrated');
     const hosted = hosts.host(game.id);
@@ -600,6 +600,9 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     }
     const adjustments = left ? null : result && performanceElo(result.stats, delta);
     const changes = delta ? eloChanges(people, { winner, value: delta, left: Boolean(left) }) : people.map(() => 0);
+    // What being players short made of that, for the recap.
+    const even = delta ? eloChanges(people.map(p => ({ ...p, short: 0 })), { winner, value: delta, left: Boolean(left) }) : changes;
+    const shortBonus = changes.map((n, i) => n - even[i]);
     const ended = now();
     const { map, mode } = ready.status(game);
     const legendsBefore = legends(people, game.size);
@@ -636,12 +639,13 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
         hosts.record(p.id, { ...summary, matchId: game.id, ended, mode, team: p.team,
           ...(adjustments && { performance: rating - Math.max(0, p.rating + changes[index]) }),
           ...(outcome === 'win' && p.boost && { boost: p.boost }),
+          ...(shortBonus[index] && { shortBonus: shortBonus[index] }),
           ...(delta && { scoreboard, firstTeam: result?.firstTeam }) });
       }
     }
     staff.write('ended', { match: game.id, size: game.size, why, map, mode, since: game.created,
       ...(winner !== 'void' && { winner }), ...(left && { left }), ...(cheater && { cheater }), scores: result?.scores ?? [], firstTeam: result?.firstTeam, rounds: result?.rounds ?? undefined,
-      players: scoreboard.map(({ username, gameName, ...p }, index) => ({ ...p, party: people[index].party, boost: people[index].boost })) });
+      players: scoreboard.map(({ username, gameName, ...p }, index) => ({ ...p, party: people[index].party, boost: people[index].boost, short: people[index].short })) });
     dropMatch.run(game.id);
     dropChat.run(game.id);
     const rooms = game.size === 1 ? [] : [game.room_a, game.room_b];

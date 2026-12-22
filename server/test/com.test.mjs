@@ -10,7 +10,7 @@ import { liveKit } from '../livekit.mjs';
 import { createCops } from '../cops.mjs';
 import { dailyMissions, divisionOf } from '../com-missions.mjs';
 import { performanceElo, readResult, teamGone } from '../com-host.mjs';
-import { eloChanges, eloBoost, winValue, withPerformance } from '../com-result.mjs';
+import { eloChanges, eloBoost, shortShare, winValue, withPerformance } from '../com-result.mjs';
 
 // Scope each app’s background sweeps to its test and advance host polling without real delays.
 beforeEach(t => t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: Date.now() }));
@@ -1690,6 +1690,76 @@ test('COM 2v2 goes on when one player leaves, and only a whole team gone loses d
     assert.deepEqual([result.delta, cooldown], teamOf(p) === 'A' ? [46, 0] : [-32, 300]);
   }
 });
+
+test('being players short gives more for a win and takes less for a defeat, never for whoever walked out', () => {
+  assert.deepEqual([0, 0.5, 1, 1.5, 4].map(shortShare), [0, 0.25, 0.5, 0.75, 0.75]);
+  const people = [{ team: 'A', rating: 1000, short: 0.5, boost: 30 }, { team: 'A', rating: 1000 }, { team: 'B', rating: 1000 }];
+  assert.deepEqual(eloChanges(people, { winner: 'A', value: 16 }), [54, 46 - 30, -16]);
+  assert.deepEqual(eloChanges(people, { winner: 'B', value: 16 }), [-8, -16, 16]);
+  assert.deepEqual(eloChanges(people, { winner: 'B', value: 16, left: true }), [-32, -32, 16]);
+  // Nobody in a party gets it, whoever it was that left.
+  const party = people.map(p => p.team === 'A' ? { ...p, party: 'p' } : p);
+  for (const winner of ['A', 'B']) {
+    assert.deepEqual(eloChanges(party, { winner, value: 16 }), eloChanges(party.map(p => ({ ...p, short: 0 })), { winner, value: 16 }));
+  }
+  // A defeat always costs something.
+  assert.equal(eloChanges(people, { winner: 'B', value: 1 })[0], -1);
+});
+
+for (const wins of [true, false]) {
+  test(`COM 5v5 gives the team that played on short-handed Elo after a ${wins ? 'win' : 'defeat'}, but not whoever left`, async t => {
+    const all = Array.from({ length: 10 }, (_, i) => i + 1);
+    let teams;
+    const row = id => ({ user_id: id, team: teams ? Number(teams.B.includes(id)) : id % 2, kills: 5, deaths: 5, assists: 1, damage_dealt: 100 });
+    const host = { id: 61, status: 'open', players: [], match_started_at: 1, room: { code: 'FIVE', has_password: true } };
+    const cops = { routes() {}, lookUp: async name => ({ name, id: Number(name) }),
+      hosting: { createRoom: async () => host, poll: async () => [host], close: async () => {}, addOwner: async () => {} } };
+    const { api, com, fill, path, owner, start } = await fixture(t, true, cops);
+    const people = await fill(10);
+    for (const [i, p] of people.entries()) await api(p, path + '/com/player', { name: String(i + 1) });
+    // The first two are in a party, everyone else is on their own.
+    await com(people[0], { action: 'invite', other: people[1].user.id });
+    await com(people[1], { action: 'accept', other: people[0].user.id });
+    for (const p of people.toSpliced(1, 1)) await com(p, { action: 'join', size: 5 });
+    const match = await acceptAndVote(com, people);
+    const idsOf = team => people.flatMap((p, i) => match.players.find(x => x.id === p.user.id).team === team ? [i + 1] : []);
+    teams = { A: idsOf('A'), B: idsOf('B') };
+    // The party's team is the one that gets short, as [A].
+    if (teams.B.includes(1)) teams = { A: teams.B, B: teams.A };
+    const short = match.players.find(p => p.id === people[0].user.id).team;
+    const advance = async seconds => {
+      for (let n = 0; n < seconds; n += 5) {
+        t.mock.timers.tick(5000);
+        await new Promise(resolve => setImmediate(resolve));
+      }
+    };
+    const room = gone => { host.players = all.filter(id => !gone.includes(id)).map(row); };
+    const [leaver, brief] = teams.A.filter(id => id > 2);
+    room([]);
+    await advance(5);
+    await advance(290);
+    // One of each team gone: nobody is short of the other.
+    room([brief, teams.B[0]]);
+    await advance(10);
+    room([leaver]);
+    await advance(150);
+    await start(); // A server update in between doesn't forget it.
+    await advance(150);
+    host.results = [{ ended_at: 100, winning_team: wins ? 0 : 1, rounds_played: 6, scores: [4, 2],
+      players: all.map(id => ({ ...row(id), left_match: id === leaver, leave_reason: null })) }];
+    await advance(5);
+    // Half of the game a player short: a quarter of the 16 a win between equal teams is worth.
+    for (const [i, p] of people.entries()) {
+      const { result } = await com(p), inA = teams.A.includes(i + 1), helped = inA && i > 1 && i + 1 !== leaver;
+      const won = inA === wins;
+      assert.deepEqual([result.outcome, result.delta, result.shortBonus],
+        [won ? 'win' : 'loss', (won ? 46 : -16) + (helped ? 4 : 0), helped ? 4 : undefined]);
+    }
+    // Correcting it to the same result changes nothing, so the bonus is kept.
+    const same = { matchId: match.id, winner: wins ? short : short === 'A' ? 'B' : 'A', left: false, scores: [], players: [] };
+    for (const c of (await api(owner, path + '/com/staff/result', same)).changes) assert.equal(c.before, c.after);
+  });
+}
 
 test('only a whole team gone counts as a walkout, and never one that was removed', () => {
   const roster = [1, 2, 3, 4].map(game_id => ({ game_id, team: game_id <= 2 ? 'A' : 'B' }));
