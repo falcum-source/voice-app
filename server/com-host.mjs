@@ -6,6 +6,14 @@ import { copsName } from './cops.mjs';
 
 const validId = n => Number.isSafeInteger(n) && n > 0;
 const count = n => Number.isSafeInteger(n) && n >= 0 ? n : null;
+const tallyOf = row => ({ kills: count(row.kills), deaths: count(row.deaths),
+  assists: count(row.assists), damage: count(row.damage_dealt) });
+// The host can return zero- or one-based team numbers.
+const firstSide = sides => sides.get(sides.has(0) && sides.has(1) ? 0 : sides.has(1) && sides.has(2) ? 1 : null);
+
+// A whole team gone from the room this long has walked out. Until then a crash
+// or a lost connection can still be repaired by joining again.
+export const walkoutGrace = 120_000;
 
 // Game team numbers can be assigned either way. Map them by the actual game IDs,
 // never from a captain's claim, display name, score order or the starting faction.
@@ -18,16 +26,26 @@ export function readResult(result, players) {
     if (!row || !Number.isInteger(row.team) || stats.has(p.game_id)) return null;
     if (sides.has(row.team) && sides.get(row.team) !== p.team) return null;
     sides.set(row.team, p.team);
-    stats.set(p.game_id, { kills: count(row.kills), deaths: count(row.deaths),
-      assists: count(row.assists), damage: count(row.damage_dealt) });
+    stats.set(p.game_id, tallyOf(row));
   }
   const winner = sides.get(result.winning_team);
   if (!winner || sides.size !== 2 || new Set(sides.values()).size !== 2) return null;
   const scores = Array.isArray(result.scores) && result.scores.length === 2 ? result.scores.map(count) : [];
-  // The host can return zero- or one-based team numbers. Preserve its
-  // raw score order for history and identify the first side for the recap.
-  const first = sides.has(0) && sides.has(1) ? 0 : sides.has(1) && sides.has(2) ? 1 : null;
-  return { winner, stats, rounds: count(result.rounds_played), scores: scores.includes(null) ? [] : scores, firstTeam: sides.get(first) };
+  // Preserve its raw score order for history and identify the first side for the recap.
+  return { winner, stats, rounds: count(result.rounds_played), scores: scores.includes(null) ? [] : scores, firstTeam: firstSide(sides) };
+}
+
+// Going by a finished match, whose list keeps the players who left it: the team that was
+// gone at the end ('A' or 'B'), 'both', or null while each side still had someone. Being
+// removed by the game or a room owner isn't leaving.
+export function teamGone(result, players) {
+  const rows = new Map((Array.isArray(result?.players) ? result.players : []).map(r => [r?.user_id, r]));
+  const left = team => players.filter(p => p.team === team).every(p => rows.get(p.game_id)?.left_match === true);
+  const a = left('A'), b = left('B');
+  if (!a && !b) return null;
+  const removed = players.some(p => (p.team === 'A' ? a : b)
+    && ['Kicked', 'Banned', 'PingLimit'].includes(rows.get(p.game_id).leave_reason));
+  return removed ? null : a && b ? 'both' : a ? 'A' : 'B';
 }
 
 // Only verified host stats count. Compare within this match so the length
@@ -87,6 +105,12 @@ export function createHosts({ db, cops, now, fail, transaction, complete, canClo
       match_id TEXT NOT NULL REFERENCES com_matches(id) ON DELETE CASCADE,
       game_id INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(match_id, game_id)
     );
+    -- Who is still in a game everyone joined: the latest stats seen of each player, as the
+    -- host forgets whoever leaves, and the team that's gone while the other one stayed.
+    CREATE TABLE IF NOT EXISTS com_walkouts (
+      match_id TEXT PRIMARY KEY REFERENCES com_matches(id) ON DELETE CASCADE,
+      stats TEXT NOT NULL, team TEXT, since INTEGER, last INTEGER
+    );
     CREATE TABLE IF NOT EXISTS com_results (
       user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, summary TEXT NOT NULL
     );
@@ -105,7 +129,7 @@ export function createHosts({ db, cops, now, fail, transaction, complete, canClo
   const dismiss = db.prepare("DELETE FROM com_results WHERE user_id=? AND json_extract(summary,'$.matchId')=?");
 
   const game = db.prepare('SELECT size,lobby FROM com_matches WHERE id=?');
-  const expected = db.prepare(`SELECT a.game_id FROM com_players p JOIN com_accounts a ON a.user_id=p.user_id
+  const expected = db.prepare(`SELECT a.game_id, p.team FROM com_players p JOIN com_accounts a ON a.user_id=p.user_id
     WHERE p.match_id=?`);
   // Squad games: one owner per team, the captains, still to be made owners of their room.
   const wantOwners = db.prepare(`INSERT OR IGNORE INTO com_owners(match_id, game_id)
@@ -128,6 +152,50 @@ export function createHosts({ db, cops, now, fail, transaction, complete, canClo
       joined: gameId => present && fresh ? present.includes(gameId) : null,
     };
   }
+  const walkoutRow = db.prepare('SELECT * FROM com_walkouts WHERE match_id=?');
+  const storeWalkout = db.prepare('INSERT OR REPLACE INTO com_walkouts(match_id,stats,team,since,last) VALUES (?,?,?,?,?)');
+  // Returns true once a whole team has been gone for the full grace while someone of the other one stayed.
+  function follow(id, players, room) {
+    const time = now(), row = walkoutRow.get(id);
+    const stats = JSON.parse(row?.stats ?? '{}');
+    const here = new Set();
+    for (const p of room) {
+      const side = !p.left_match && players.find(x => x.game_id === p.user_id)?.team;
+      if (!side) continue;
+      here.add(side);
+      stats[p.user_id] = { side: p.team, ...tallyOf(p) };
+    }
+    let { team = null, since = null, last = null } = row ?? {};
+    if (here.size === 2) team = since = last = null;
+    else if (here.size === 1) {
+      const gone = here.has('A') ? 'B' : 'A';
+      // They may have been back while the host couldn't be reached.
+      if (team !== gone || time - last > 30_000) [team, since] = [gone, time];
+      last = time;
+    }
+    storeWalkout.run(id, JSON.stringify(stats), team, since, last);
+    return here.size === 1 && time - since >= walkoutGrace;
+  }
+  // The team that walked out of a match that's over, or null. The room closes when everyone
+  // leaves: whoever stayed longest needn't sit out the grace, but one sighting alone could be
+  // everyone losing the connection at once.
+  function walkedOut(id, final, players) {
+    const gone = final ? teamGone(final, players) : 'both';
+    if (gone !== 'both') return gone;
+    const row = walkoutRow.get(id);
+    return row?.team && row.last > row.since ? row.team : null;
+  }
+  // The game so far, from what was last seen of everyone, for a match that ended without a result.
+  function tally(id, players) {
+    const seen = JSON.parse(walkoutRow.get(id)?.stats ?? '{}');
+    const sides = new Map(), stats = new Map();
+    for (const p of players) {
+      const { side, ...row } = seen[p.game_id] ?? {};
+      sides.set(side, p.team);
+      stats.set(p.game_id, row);
+    }
+    return { stats, rounds: null, scores: JSON.parse(find.get(id)?.scores ?? '[]'), firstTeam: firstSide(sides) };
+  }
   // Start only once the host actually gives us a room. Persist sightings across
   // restarts. A player who joined and then disconnected is never a no-show.
   function observe(id, host) {
@@ -140,7 +208,7 @@ export function createHosts({ db, cops, now, fail, transaction, complete, canClo
     const reliable = Array.isArray(roster) && roster.every(p => validId(p?.user_id)) &&
       new Set(roster.map(p => p.user_id)).size === roster.length &&
       (host.player_count == null || host.player_count === roster.filter(p => !p.left_match).length);
-    const ids = expected.all(id).map(p => p.game_id);
+    const players = expected.all(id), ids = players.map(p => p.game_id);
     const present = [];
     if (reliable) {
       for (const p of roster) {
@@ -158,6 +226,7 @@ export function createHosts({ db, cops, now, fail, transaction, complete, canClo
     storeAttendance.run(id, deadline, JSON.stringify([...seen]), reliable ? JSON.stringify(present) : null,
       reliable ? time : row?.last_good ?? null, Number(unsafe), Number(full));
     if (full && !row?.full) onStart(id);
+    if (full && reliable && follow(id, players, roster)) return complete(id, null);
     // Count the latest roster before acting on votes. Once everyone has joined,
     // a later disconnect must never reopen voting.
     if (!full && reliable && canClose(id)) return complete(id, null);
@@ -300,7 +369,13 @@ export function createHosts({ db, cops, now, fail, transaction, complete, canClo
     timer.unref();
   }
   return {
-    identify, joining, tick, attendance,
+    identify, joining, tick, attendance, walkedOut, tally,
+    // The team that's gone right now, and how long it has to come back.
+    walkout(id) {
+      const row = walkoutRow.get(id);
+      return row?.team && row.last >= now() - 30_000
+        ? { team: row.team, seconds: Math.max(0, Math.ceil((row.since + walkoutGrace - now()) / 1000)) } : null;
+    },
     scheduleClose: hostId => schedule.run(hostId, now() + 10 * 60_000),
     record: (id, result) => save.run(id, JSON.stringify(result)),
     dismiss: (id, matchId) => dismiss.run(id, matchId),

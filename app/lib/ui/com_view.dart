@@ -119,7 +119,7 @@ class _ComViewState extends State<ComView> {
   // The game whose results still have to play their animation.
   String? freshResult;
   int revision = 0, mode = 5;
-  DateTime? deadline, joinDeadline, timeout;
+  DateTime? deadline, joinDeadline, walkoutDeadline, timeout;
   Future<List<ComResult>>? history;
   AppState get state => widget.state;
 
@@ -198,6 +198,9 @@ class _ComViewState extends State<ComView> {
     joinDeadline = next.match?.joinSeconds == null
         ? null
         : DateTime.now().add(Duration(seconds: next.match!.joinSeconds!));
+    walkoutDeadline = next.match?.walkoutSeconds == null
+        ? null
+        : DateTime.now().add(Duration(seconds: next.match!.walkoutSeconds!));
     timeout = next.cooldown == 0 ? null : DateTime.now().add(Duration(seconds: next.cooldown));
     deadline = next.secondsLeft == null ? null : DateTime.now().add(Duration(seconds: next.secondsLeft!));
     setState(() {
@@ -761,7 +764,7 @@ class _ComViewState extends State<ComView> {
                   style: _hint,
                 ),
               Text(
-                ['${r.size}v${r.size}', title, if (r.scores.isNotEmpty) r.scores.join(' – '), ?r.map].join('  ·  '),
+                ['${r.size}v${r.size}', title, ?_walkout(strings, r), if (r.scores.isNotEmpty) r.scores.join(' – '), ?r.map].join('  ·  '),
                 style: const TextStyle(fontWeight: FontWeight.w700),
               ),
               if (r.rating != null && r.delta != null)
@@ -1364,6 +1367,24 @@ class _ComViewState extends State<ComView> {
         ] else
           Text(context.l10n.comWait(shownName(host.username)), style: _hint),
       ]),
+      if (walkoutDeadline != null)
+        _panel([
+          Row(
+            children: [
+              Expanded(
+                child: Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    m.walkoutTeam == m.team ? context.l10n.comTeamGone : context.l10n.comOpponentsGone,
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 12),
+              _Countdown(walkoutDeadline!),
+            ],
+          ),
+        ], tone: m.walkoutTeam == m.team ? danger : accent),
       if (m.autoHost && m.lobby != null)
         Padding(
           padding: const EdgeInsets.only(top: 6, bottom: 14),
@@ -1386,7 +1407,7 @@ class _ComViewState extends State<ComView> {
                   if (joinDeadline != null) _Countdown(joinDeadline!),
                 ],
               ),
-              if (joinDeadline != null) Text(context.l10n.comJoinRule, style: _hint),
+              Text(joinDeadline != null ? context.l10n.comJoinRule : context.l10n.comLeaveRule, style: _hint),
             ],
           ),
         ),

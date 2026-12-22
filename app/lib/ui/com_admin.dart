@@ -7,6 +7,7 @@ String _reason(AppLocalizations s, String reason) => switch (reason) {
   'abuse' => s.comAbuse,
   'correction' => s.comCorrection,
   'accept' => s.comNotAccepted, // set by the server, never picked by staff
+  'left' => s.comLeftReason, // this one too
   _ => s.comOtherReason,
 };
 

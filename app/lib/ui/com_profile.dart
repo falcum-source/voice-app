@@ -478,7 +478,7 @@ class _ComProfileState extends State<_ComProfile> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  [label, if (r.scores.isNotEmpty) r.scores.join(' – '), ?r.map].join('  ·  '),
+                  [label, ?_walkout(s, r), if (r.scores.isNotEmpty) r.scores.join(' – '), ?r.map].join('  ·  '),
                   style: TextStyle(color: tone, fontWeight: FontWeight.w700),
                 ),
                 if (stats.any((n) => n != null))
@@ -514,6 +514,15 @@ class _ComProfileState extends State<_ComProfile> {
     );
   }
 }
+
+/// Why a game ended before its last round, if a team walked out of it.
+String? _walkout(AppLocalizations s, ComResult r) => !r.left
+    ? null
+    : r.outcome == 'win'
+    ? s.comOpponentsLeft
+    : r.outcome == 'loss'
+    ? s.comLeftEarly
+    : null;
 
 String _signed(int value) => '${value > 0 ? '+' : ''}$value';
 

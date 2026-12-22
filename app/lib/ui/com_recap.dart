@@ -347,6 +347,12 @@ class _ComRecapState extends State<_ComRecap> with SingleTickerProviderStateMixi
                     style: TextStyle(color: _tone, fontSize: wide ? 60 : 38, height: 1.1, fontWeight: FontWeight.w900),
                   ),
                 ),
+                if (_walkout(s, result) case final why?)
+                  Text(
+                    why,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w700),
+                  ),
                 if (scores.length == 2) ...[
                   const SizedBox(height: 10),
                   Row(
