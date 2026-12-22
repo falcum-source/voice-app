@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 const endpoint = 'https://oauth2.googleapis.com/token';
 const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
 
-export function fcmSender(file, request = fetch) {
+export function fcmSender(file, request = fetch, wait = ms => new Promise(done => setTimeout(done, ms).unref())) {
   if (!file) return null;
   const account = JSON.parse(readFileSync(file, 'utf8'));
   const key = createPrivateKey(account.private_key);
@@ -25,16 +25,31 @@ export function fcmSender(file, request = fetch) {
     expires = (iat + result.expires_in - 60) * 1000;
     cached = result.access_token;
   }
-  return async (token, data) => {
+  async function send(token, data) {
     if (!cached || Date.now() >= expires) await (pending ??= authorize().finally(() => { pending = null; }));
     const android = { priority: data.read ? 'NORMAL' : 'HIGH', ttl: data.call ? '25s' : data.kind === 'match' ? '20s' : '3600s' };
     const response = await request(url, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(8000),
       headers: { authorization: 'Bearer ' + cached, 'content-type': 'application/json' },
       body: JSON.stringify({ message: { token, data, android } }) });
     if (response.status === 401) cached = null;
-    const result = await response.json();
+    const result = await response.json().catch(() => ({}));
     if (result.error?.details?.some(d => d.errorCode === 'UNREGISTERED')) return 'gone';
-    if (!response.ok) throw new Error('FCM delivery failed (' + response.status + ')');
+    // Refused for good (a bad message or token) isn't sent again; a busy Google or an old access is.
+    if (!response.ok) {
+      throw Object.assign(new Error('FCM delivery failed (' + response.status + ')'),
+        { final: response.status < 500 && ![401, 408, 429].includes(response.status) });
+    }
     return 'sent';
+  }
+  return async (token, data) => {
+    // A call or a found match is over soon: one quick try more. The rest gets two.
+    const pauses = data.call || data.kind === 'match' ? [1000] : [1000, 5000];
+    for (;;) {
+      try { return await send(token, data); } catch (error) {
+        const pause = pauses.shift();
+        if (error.final || pause === undefined) throw error;
+        await wait(pause);
+      }
+    }
   };
 }

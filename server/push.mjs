@@ -119,7 +119,7 @@ export function createPush({ db, now, sessionCutoff, sender, fcm, fail }) {
   function deliver(device, data) {
     fcm(device.token, { ...data, binding: device.binding }).then(status => {
       if (status === 'gone') removeAndroid.run(device.session, device.token);
-    }).catch(() => note({ event: 'Android delivery failed' }));
+    }).catch(error => note({ event: 'Android delivery failed', reason: error.message }));
   }
   const q = {
     save: db.prepare(`INSERT INTO push_devices (token, user_id, session, sandbox, created_at) VALUES (?, ?, ?, ?, ?)
