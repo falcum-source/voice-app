@@ -19,6 +19,7 @@ import '../desktop.dart';
 import '../font_file.dart' show maxOwnFontBytes;
 import '../voice.dart' show MicProcessing, ScreenQuality, VoiceController;
 import '../avatars.dart';
+import 'com_emblem.dart' show ComBannerChoice;
 import 'dms_view.dart' show openDm;
 import '../crash_reports.dart';
 import '../banners.dart';

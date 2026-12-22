@@ -50,6 +50,7 @@ class _MissionFeed extends ChangeNotifier {
       if (reward != null) {
         if (result.profile case final profile?) {
           state.profileCards.myLook = ProfileLook.fromJson(profile);
+          state.profileCards.myComCard = result.comCard;
         }
         if (!reward.claimed) unawaited(state.loadShop());
       }
@@ -124,12 +125,19 @@ class _ComMissionsState extends State<_ComMissions> {
       ListenableBuilder(listenable: widget.feed, builder: (context, _) => _panel(context));
 
   Future<void> _coverBanner(bool cover) async {
-    final state = widget.feed.state, look = state.profileCards.myLook;
+    final state = widget.feed.state, look = state.profileCards.myComLook;
     if (look == null || busy) return;
     try {
-      final saved = await state.api.setCardStyle(look.cardStyle, keepBannerEffect: cover);
-      if (!widget.feed.current) return;
-      state.profileCards.myLook = saved;
+      // The card worn in COM: the separate one if there is one, else the profile's.
+      if (state.profileCards.myComCard != null) {
+        final saved = await state.api.setComCard(widget.feed.groupId, style: look.cardStyle, keepBannerEffect: cover);
+        if (!widget.feed.current) return;
+        state.profileCards.myComCard = saved;
+      } else {
+        final saved = await state.api.setCardStyle(look.cardStyle, keepBannerEffect: cover);
+        if (!widget.feed.current) return;
+        state.profileCards.myLook = saved;
+      }
       if (mounted) setState(() {});
     } catch (_) {
       if (mounted && widget.feed.current) showError(context, context.l10n.comMissionUpdateError);
@@ -304,11 +312,12 @@ class _ComMissionsState extends State<_ComMissions> {
                   child: CardOnMyProfile(
                     cardStyleOf(current.id),
                     subtitle: current.title ?? s.copsLevel(current.level.toString()),
+                    keepScene: widget.feed.state.profileCards.myComLook?.keepBannerEffect,
                     key: ValueKey(current.id),
                   ),
                 ),
               ),
-              if (widget.feed.state.profileCards.myLook case final look?)
+              if (widget.feed.state.profileCards.myComLook case final look?)
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 16),
                   child: ComBannerChoice(look, _coverBanner),

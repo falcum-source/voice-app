@@ -251,6 +251,13 @@ class _Api extends Api {
   bool hosted = false, fullParty = false;
   final profiles = <String>[];
   String? peerStyle;
+  ComCard? comCard, peerComCard;
+
+  @override
+  Future<ComCard?> setComCard(String groupId, {String? style, bool? keepBannerEffect, bool same = false}) async {
+    calls.add({'comStyle': style, 'cover': keepBannerEffect, 'same': same});
+    return comCard = same ? null : ComCard(style, keepBannerEffect ?? false);
+  }
 
   @override
   Future<Profile> profile(String userId, {String? serverId}) async {
@@ -264,10 +271,12 @@ class _Api extends Api {
       mutualServers: [],
       friend: null,
       blocked: false,
-      look: ProfileLook(cardStyle: style),
+      look: ProfileLook(cardStyle: style, banner: bannerVersion),
+      comCard: userId == 'me' ? comCard : userId == 'other' ? peerComCard : null,
     );
   }
 
+  String? bannerVersion;
   int historyReads = 0, officialReads = 0;
   bool rated = false, noHistory = false;
   @override
@@ -1083,6 +1092,54 @@ void main() {
     expect(tester.widgetList<StyledCard>(find.byType(StyledCard)).elementAt(1).style.id, 'com-ascent');
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  testWidgets('party seats wear the COM card, the profile card stays as it is', (tester) async {
+    tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    final api = _Api()
+      ..fullParty = true
+      ..comCard = const ComCard('com-neon', false)
+      ..peerComCard = const ComCard(null, false);
+    await _open(tester, api, const Size(940, 780));
+    final styles = tester.widgetList<StyledCard>(find.byType(StyledCard)).map((w) => w.style.id);
+    expect(styles, ['midnight', cardStyleOf(null).id, 'com-neon', 'forest', 'sunset']);
+    final cards = AppScope.of(tester.element(find.byType(StyledCard).first)).profileCards;
+    expect(cards.myLook!.cardStyle, 'sakura');
+    expect(cards.myComLook!.cardStyle, 'com-neon');
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final size in [const Size(320, 740), const Size(1540, 900)]) {
+    testWidgets('your COM profile sets and resets a separate card at ${size.width}', (tester) async {
+      tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
+      addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+      final api = _Api()
+        ..comCard = const ComCard('com-neon', true)
+        ..bannerVersion = 'v1';
+      await _open(tester, api, size, phoneRoute: size.width < 700);
+      await tester.tap(find.byTooltip('Profile'));
+      await tester.pumpAndSettle();
+      final id = find.byType(StyledCard);
+      expect(tester.widgetList<StyledCard>(id).last.style.id, 'com-neon');
+      final show = find.text('Show my banner');
+      await tester.ensureVisible(show);
+      await tester.pumpAndSettle();
+      await tester.tap(show);
+      await tester.pumpAndSettle();
+      expect(api.calls.last, {'comStyle': 'com-neon', 'cover': false, 'same': false});
+      final reset = find.text('Use my profile card');
+      await tester.ensureVisible(reset);
+      await tester.pumpAndSettle();
+      await tester.tap(reset);
+      await tester.pumpAndSettle();
+      expect(api.calls.last!['same'], true);
+      expect(reset, findsNothing);
+      expect(find.text('Show my banner'), findsNothing);
+      expect(tester.widgetList<StyledCard>(id).last.style.id, 'sakura');
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
 
   testWidgets('room details and result reference the current match', (tester) async {
     final api = _Api()..match = _match;

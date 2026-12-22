@@ -93,7 +93,7 @@ function track(values, prizes) {
   return { missions, xp, xpPerTier, level: prizes.filter(([, cost]) => xp >= cost).length };
 }
 
-export function createMissions({ db, q, fail, now, profileShape }) {
+export function createMissions({ db, q, fail, now, profileShape, comCard, setLook, lookOf }) {
   // Append-only in normal play. Rebuild only the affected players after a
   // reversal, backfill, replacement or deletion, even across a server restart.
   // SQLite rolls these invalidations back with the history change.
@@ -165,11 +165,14 @@ export function createMissions({ db, q, fail, now, profileShape }) {
         claims.add(key);
       } else if (body.action === 'equip') {
         if (!claims.has(key)) fail(403, 'Claim this style first.');
-        q.setCardStyle.run(key, null, id);
+        // With a separate COM card the profile's own card stays as it is.
+        if (lookOf.get(id)) setLook.run(id, key, null);
+        else q.setCardStyle.run(key, null, id);
         data.profile = profileShape(id);
+        data.comCard = comCard(id);
       } else fail(400, 'Unknown card action.');
     }
-    const current = style.get(id).card_style;
+    const current = (lookOf.get(id) ?? style.get(id)).card_style;
     const state = id => ({ id, claimed: claims.has(id), equipped: current === id });
     return { ...data, rewards: prizes.map(([id, xp], i) => ({ ...state(id), xp, level: i + 1 })),
       ...(full && { peak: values.elo,

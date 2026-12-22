@@ -28,7 +28,7 @@ function rank(row) {
 }
 
 export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, text, q, chat, dashboard, inviteCode,
-  groupChanged, closeRoom, maxRooms, mutedUntil, canBan, protectedMember, onComBan, profileShape, hidesFrom }) {
+  groupChanged, closeRoom, maxRooms, mutedUntil, canBan, protectedMember, onComBan, profileShape, cardChoice, shownCardStyle, hidesFrom }) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS com_setup (
       singleton INTEGER PRIMARY KEY CHECK(singleton = 1), group_id TEXT NOT NULL, channel_id TEXT NOT NULL
@@ -50,6 +50,11 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, size INTEGER NOT NULL,
       rating INTEGER NOT NULL, wins INTEGER NOT NULL, losses INTEGER NOT NULL,
       PRIMARY KEY (user_id, size)
+    );
+    -- A separate style for the player card in COM. No row: COM shows the profile's own card.
+    CREATE TABLE IF NOT EXISTS com_looks (
+      user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      card_style TEXT, keep_banner_effect INTEGER NOT NULL DEFAULT 0
     );
   `);
   if (!db.prepare('PRAGMA table_info(com_setup)').all().some(c => c.name === 'paused')) {
@@ -190,7 +195,18 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       WHERE NOT EXISTS (SELECT 1 FROM com_history h WHERE h.user_id=r.user_id)
         AND json_extract(summary, '$.outcome') IN ('win', 'loss');
   `);
-  const missions = createMissions({ db, q, fail, now, profileShape });
+  const lookOf = db.prepare('SELECT card_style, keep_banner_effect FROM com_looks WHERE user_id=?');
+  const setLook = db.prepare(`INSERT INTO com_looks VALUES (?1,?2,COALESCE(?3,0)) ON CONFLICT(user_id) DO UPDATE SET
+    card_style=excluded.card_style, keep_banner_effect=COALESCE(?3,keep_banner_effect)`);
+  const clearLook = db.prepare('DELETE FROM com_looks WHERE user_id=?');
+  /** Their separate COM card as [viewer] may see it, or null when COM shows the profile's own card. */
+  function comCard(id, viewer = null) {
+    const row = lookOf.get(id);
+    if (!row) return null;
+    const cardStyle = shownCardStyle(id, row.card_style, viewer);
+    return { ...(cardStyle && { cardStyle }), ...(row.keep_banner_effect && { keepBannerEffect: true }) };
+  }
+  const missions = createMissions({ db, q, fail, now, profileShape, comCard, setLook, lookOf });
   const penalty = db.prepare('SELECT * FROM com_penalties WHERE user_id=?');
   const cooldown = (id, restriction = admin.active(id)) =>
     Math.max(0, Math.ceil((Math.max(penalty.get(id)?.until ?? 0, restriction?.until ?? 0) - now()) / 1000));
@@ -305,10 +321,11 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     const rows = ratings.all(id);
     return sizes.map(size => ({ size, ...rank(rows.find(row => row.size === size)) }));
   }
-  function profile(id, viewer) {
+  function profile(id, viewer, person) {
     if (!config || !q.member.get(config.group_id, viewer) || !q.member.get(config.group_id, id)
         || !chat.canView(config.channel_id, config.group_id, viewer)) return {};
-    return { comRanks: ranks(id) };
+    const card = comCard(id, person);
+    return { comRanks: ranks(id), ...(card && { comCard: card }) };
   }
 
   // Use the random match id as its private channel id. No server role, including
@@ -468,8 +485,9 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
 
   // Only invalidate the affected profile in a mounted lineup. Keep the actual
   // style (including any hidden style) behind the normal profile permissions.
-  const appearance = db.prepare(`SELECT u.card_style, u.banner_color, u.keep_banner_effect, b.updated_at
-    FROM users u LEFT JOIN banners b ON b.user_id=u.id WHERE u.id=?`);
+  const appearance = db.prepare(`SELECT u.card_style, u.banner_color, u.keep_banner_effect, b.updated_at,
+      l.user_id AS own, l.card_style AS com_style, l.keep_banner_effect AS com_keep
+    FROM users u LEFT JOIN banners b ON b.user_id=u.id LEFT JOIN com_looks l ON l.user_id=u.id WHERE u.id=?`);
   const versionSalt = randomUUID();
   function appearanceVersions(id, status) {
     const ids = new Set([id, ...status.party.map(p => p.id), ...status.pending.map(p => p.id)]);
@@ -692,6 +710,13 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       route(req => missionResponse(req)));
     app.post('/api/groups/:groupId/com/missions', auth, limiter(30, 60e3, req => req.user.id),
       route(req => missionResponse(req, req.body ?? {})));
+    // Your player card's own style in COM: a style (null for the plain card), or { same: true } to follow your profile.
+    app.put('/api/groups/:groupId/com/card', auth, limiter(120, 3600e3, req => req.user.id), route(req => {
+      check(req);
+      if (req.body?.same === true) clearLook.run(req.user.id);
+      else setLook.run(req.user.id, ...cardChoice(req));
+      return { comCard: comCard(req.user.id) };
+    }));
     app.get('/api/groups/:groupId/com/profiles/:userId', auth, limiter(60, 60e3, req => req.user.id), route(req => {
       const group = check(req);
       const id = req.params.userId, viewer = req.user.id;

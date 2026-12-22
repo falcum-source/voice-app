@@ -496,7 +496,7 @@ class _PlayerCardState extends State<_PlayerCard> {
     builder: (context, snapshot) {
       final person = widget.user;
       final me = widget.state.user?.id == person.id;
-      final look = (me ? cards.myLook : null) ?? snapshot.data?.look;
+      final look = (me ? cards.myComLook : null) ?? snapshot.data?.look.inCom(snapshot.data?.comCard);
       final style = cardStyleOf(look?.cardStyle);
       final banner = ProfileBanner.colorOf(person.username, look);
       final top = style.top(banner);

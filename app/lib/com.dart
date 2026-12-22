@@ -303,6 +303,15 @@ class ComReward {
   final bool claimed, equipped;
 }
 
+/// A separate style for someone's player card in COM ([cardStyle] null: the plain card).
+class ComCard {
+  const ComCard(this.cardStyle, this.keepBannerEffect);
+  final String? cardStyle;
+  final bool keepBannerEffect;
+  static ComCard? maybe(Object? json) =>
+      json is Map ? ComCard(json['cardStyle'] as String?, json['keepBannerEffect'] == true) : null;
+}
+
 class ComMissions {
   ComMissions.fromJson(Map<String, dynamic> json)
     : level = json['level'] as int,
@@ -311,12 +320,14 @@ class ComMissions {
       peak = json['peak'] as int? ?? 0,
       ranks = [for (final r in json['divisions'] as List? ?? const []) ComReward.fromJson(r as Map<String, dynamic>)],
       profile = json['profile'] as Map<String, dynamic>?,
+      comCard = ComCard.maybe(json['comCard']),
       rewards = [for (final r in json['rewards'] as List) ComReward.fromJson(r as Map<String, dynamic>)],
       missions = [for (final m in json['missions'] as List) ComMission.fromJson(m as Map<String, dynamic>)];
 
   /// [peak]: the best Elo after a rated game, in any mode.
   final int level, xp, xpPerTier, peak;
   final Map<String, dynamic>? profile;
+  final ComCard? comCard;
   final List<ComReward> rewards, ranks;
   final List<ComMission> missions;
 

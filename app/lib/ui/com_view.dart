@@ -13,6 +13,7 @@ import '../state.dart';
 import '../sounds.dart';
 import '../visible_timer.dart';
 import 'chat_view.dart' show ChatView;
+import 'card_customiser.dart' show customiseCard;
 import 'card_styles.dart';
 import 'beta_cards_view.dart' show CardOnMyProfile;
 import 'com_emblem.dart';

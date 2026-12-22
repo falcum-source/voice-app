@@ -1459,6 +1459,59 @@ test('COM claims are earned once, survive restart and equip only the requested o
   assert.ok((await api(a,'shop')).cards.added.includes('com-neon'));
 });
 
+test('COM can show a separate card without touching the profile card', async t => {
+  const { db, api, com, signup, fill, path } = await fixture(t);
+  const [a,b] = await fill(2);
+  const put = (body, status = 200) => api(a, path+'/com/card', body, status, 'PUT');
+  const seen = async (viewer = b) => { const p = await api(viewer, 'users/'+a.user.id); return [p.user.cardStyle, p.comCard]; };
+  const own = (id, item) => db.prepare(`INSERT INTO shop_items(user_id,kind,item,source,created_at,ref)
+    VALUES (?,'style',?,'com-mission',1,?)`).run(id, item, id+item);
+  await api(a, 'me/card-style', { style:'ocean', keepBannerEffect:true }, 200, 'PUT');
+  assert.deepEqual(await seen(), ['ocean', undefined]);
+  await com(a, { action:'invite', other:b.user.id });
+  await com(b, { action:'accept', other:a.user.id });
+  let version = (await com(b)).appearanceVersions[a.user.id];
+  const changed = async () => {
+    const next = (await com(b)).appearanceVersions[a.user.id];
+    assert.notEqual(next, version);
+    version = next;
+  };
+  const outsider = await signup('stranger');
+  await api(outsider, path+'/com/card', { style:'ocean' }, 404, 'PUT');
+  // Unearned, unknown and malformed choices leave nothing behind.
+  await put({ style:'com-legend' }, 403);
+  await put({ style:'Not A Style' }, 400);
+  await put({ style:'forest', keepBannerEffect:'yes' }, 400);
+  assert.deepEqual(await seen(), ['ocean', undefined]);
+
+  assert.deepEqual(await put({ style:'forest', keepBannerEffect:true }), { comCard:{ cardStyle:'forest', keepBannerEffect:true } });
+  assert.deepEqual(await seen(), ['ocean', { cardStyle:'forest', keepBannerEffect:true }]);
+  await changed();
+  // Leaving the banner choice out keeps it; the plain card is a choice of its own.
+  assert.deepEqual(await put({ style:null }), { comCard:{ keepBannerEffect:true } });
+  assert.deepEqual(await seen(), ['ocean', { keepBannerEffect:true }]);
+  assert.deepEqual(await put({ style:'plain', keepBannerEffect:false }), { comCard:{} });
+
+  // Missions put a card on in COM when it has its own, else on the profile.
+  own(a.user.id, 'com-tide'); own(a.user.id, 'com-dune');
+  const url = path + '/com/missions?v=2';
+  let result = await api(a, url, { action:'equip', reward:'com-tide' });
+  assert.deepEqual([result.profile.cardStyle, result.comCard], ['ocean', { cardStyle:'com-tide' }]);
+  assert.deepEqual(result.rewards.filter(r => r.equipped).map(r => r.id), ['com-tide']);
+  assert.deepEqual(await seen(), ['ocean', { cardStyle:'com-tide' }]);
+  // Losing the right to a style shows the plain card, as on the profile.
+  db.prepare("DELETE FROM shop_items WHERE item='com-tide'").run();
+  assert.deepEqual(await seen(), ['ocean', {}]);
+
+  version = (await com(b)).appearanceVersions[a.user.id];
+  assert.deepEqual(await put({ same:true }), { comCard:null });
+  await changed();
+  assert.deepEqual(await seen(), ['ocean', undefined]);
+  result = await api(a, url, { action:'equip', reward:'com-dune' });
+  assert.deepEqual([result.profile.cardStyle, result.comCard], ['com-dune', null]);
+  assert.deepEqual(await seen(), ['com-dune', undefined]);
+});
+
 test('COM rank cards need the Elo from a rated game and stay earned after a drop', async t => {
   const { db, api, fill, path } = await fixture(t);
   const [a,b] = await fill(2);
