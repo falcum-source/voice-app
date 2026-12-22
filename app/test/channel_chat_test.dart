@@ -186,6 +186,32 @@ void main() {
     expect([now.myReactions.single, now.pinned, now.text, now.poll?.isOver], ['👍', true, 'changed', true]);
   });
 
+  test('only a message still waited for counts as not reached', () async {
+    open();
+    api.latest = _page([50, 51], more: true);
+    await live.refresh();
+    api.older = Completer();
+    final first = chat.focusOn('m1', 1), second = chat.focusOn('m2', 2);
+    api.older!.complete(_page([2, 3], more: true));
+    expect(await first, isTrue); // another was picked: no "too far back" for this one
+    expect(await second, isTrue);
+    expect(chat.focusId, 'm2');
+    // Offline, it says so.
+    api.offline = true;
+    expect(await chat.focusOn('m1', 1), isFalse);
+    expect(chat.olderFailed, isTrue);
+    // The channel left meanwhile.
+    api
+      ..offline = false
+      ..older = Completer();
+    final left = ChannelChat(api, 'other', channelName: 'other', myId: 'me', myName: 'Me', live: live);
+    await live.refresh();
+    final gone = left.focusOn('m1', 1);
+    left.dispose();
+    api.older!.complete(_page([2, 3], more: true));
+    expect(await gone, isTrue);
+  });
+
   // Only different where the clocks change: run with TZ=Europe/Brussels to check that.
   test('yesterday is the day before on the calendar, also when the clocks change', () {
     for (var day = DateTime(2026); day.year == 2026; day = DateTime(day.year, day.month, day.day + 1)) {

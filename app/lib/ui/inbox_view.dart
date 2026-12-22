@@ -7,7 +7,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
 import '../state.dart';
-import 'chat_view.dart' show ChatScreen;
+import 'chat_view.dart' show ChatScreen, showNotReached;
 import 'custom_emoji.dart' show ServerAvatar;
 import 'swipe_back.dart';
 import 'theme.dart';
@@ -108,7 +108,7 @@ class _InboxDialogState extends State<_InboxDialog> {
     if (target == null) return;
     if (!wide) unawaited(navigator.push(SwipeBackRoute<void>(builder: (_) => ChatScreen(state, target))));
     final reached = await target.focusOn(hit.message.id, hit.message.seq);
-    if (!reached && outer.mounted) showMessage(outer, 'That message is too far back to scroll to.');
+    if (!reached && outer.mounted) showNotReached(outer, target);
   }
 
   @override

@@ -24,7 +24,7 @@ import '../e2ee.dart';
 import '../message_matches.dart';
 import '../state.dart';
 import '../voice.dart' show ToggleKey;
-import 'chat_view.dart' show ChatScreen;
+import 'chat_view.dart' show ChatScreen, showNotReached;
 import 'custom_emoji.dart' show ServerAvatar;
 import 'dms_view.dart' show DmAvatar;
 import 'notification_settings.dart' show NotificationSettings;
@@ -834,7 +834,7 @@ class _SearchState extends State<_Search> {
     }
     if (target == null) return;
     final reached = await target.focusOn(hit.message.id, hit.message.seq);
-    if (!reached && widget.outer.mounted) showMessage(widget.outer, 'That message is too far back to scroll to.');
+    if (!reached && widget.outer.mounted) showNotReached(widget.outer, target);
   }
 
   // ---- Messages ----

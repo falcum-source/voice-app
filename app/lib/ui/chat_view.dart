@@ -499,6 +499,12 @@ class _ChatActions extends StatelessWidget {
   );
 }
 
+/// Says why [chat] couldn't scroll to a message ([ChannelChat.focusOn] gave false).
+void showNotReached(BuildContext context, ChannelChat chat) => showMessage(
+  context,
+  chat.olderFailed || !chat.loaded ? 'Couldn’t load that message. Try again.' : 'That message is too far back to scroll to.',
+);
+
 /// The channel's pinned messages, newest pin first, with Unpin for whoever may.
 Future<void> showPins(BuildContext context, AppState state, ChannelChat chat) => showAppDialog<void>(
   context: context,
@@ -558,9 +564,7 @@ class _PinsDialogState extends State<_PinsDialog> {
     final chat = widget.chat;
     Navigator.pop(context);
     final reached = await chat.focusOn(m.id, m.seq);
-    if (!reached && outer.mounted && AppScope.of(outer).chat == chat) {
-      showMessage(outer, chat.olderFailed ? 'Couldn’t load that message. Try again.' : 'That message is too far back to scroll to.');
-    }
+    if (!reached && outer.mounted) showNotReached(outer, chat);
   }
 
   @override
@@ -3019,7 +3023,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       return;
     }
     final reached = await chat.focusOn(id, null);
-    if (!reached && mounted) showMessage(context, 'That message is too far back to scroll to.');
+    if (!reached && mounted) showNotReached(context, chat);
   }
 
   /// The card of whoever a join, leave or mute line is about (their name in it was tapped).
@@ -6404,7 +6408,7 @@ class _ReplyQuote extends StatelessWidget {
 
   Future<void> _open(BuildContext context, ChannelChat chat, String id) async {
     final reached = await chat.focusOn(id, reply.seq);
-    if (!reached && context.mounted) showMessage(context, 'That message is too far back to scroll to.');
+    if (!reached && context.mounted) showNotReached(context, chat);
   }
 
   @override

@@ -617,7 +617,8 @@ class ChannelChat extends ChangeNotifier {
   int _focusRequest = 0;
 
   /// Loads older pages until message [id] (sent as [seq]) is in, then sets [focusId] to it. Gives up after 40 pages
-  /// (2000 messages back), so a very old result doesn't load the whole channel; false when it wasn't reached.
+  /// (2000 messages back), so a very old result doesn't load the whole channel; false when it wasn't reached (not when
+  /// the chat closed or another message was asked for meanwhile: nobody waits for this one then).
   /// Without [seq] (a reply from an older server) it just pages back until it finds it, within the same limit.
   Future<bool> focusOn(String id, int? seq) async {
     final request = ++_focusRequest;
@@ -650,7 +651,7 @@ class ChannelChat extends ChangeNotifier {
       pages++;
       if (messages.length == before && _olderFailed != null) return false;
     }
-    return false;
+    return true;
   }
 
   /// Shows the message at once as "sending", then swaps in the saved one.
