@@ -312,6 +312,34 @@ test('the picture check looks at a story’s video', { skip: !hasFfmpeg && 'no f
   assert.deepEqual([...readdirSync(dir), ...readdirSync(dir + '-stories')], []);
 });
 
+test('a reply in a DM names the story it answers, only the other person’s and only while it is up', async () => {
+  const a = await person('storyann'), b = await person('storybob'), c = await person('storycat');
+  await befriend(a, b);
+  await befriend(b, c);
+  const photo = Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64');
+  const post = async user => (await (await fetch(base + '/api/stories', {
+    method: 'POST', headers: { authorization: 'Bearer ' + user.token, 'content-type': 'image/gif' }, body: photo,
+  })).json()).id;
+  const [theirs, mine, other] = [await post(a), await post(b), await post(c)];
+  const { dm } = (await api('POST', '/api/dms', { token: b.token, body: { userIds: [a.id] } })).body;
+  const reply = async storyId => {
+    const sent = await api('POST', `/api/channels/${dm.channelId}/messages`, { token: b.token, body: { text: 'Story reply\nhi', storyId } });
+    assert.equal(sent.status, 200);
+    return sent.body.message;
+  };
+  const sent = await reply(theirs);
+  assert.equal(sent.storyId, theirs);
+  const read = async () => (await api('GET', `/api/channels/${dm.channelId}/messages`, a)).body.messages.find(m => m.id === sent.id);
+  assert.equal((await read()).storyId, theirs);
+  for (const wrong of [mine, other, 'nothing', { id: theirs }]) assert.equal((await reply(wrong)).storyId, undefined);
+  db.prepare('UPDATE stories SET expires = ? WHERE id = ?').run(Date.now() - 1, theirs);
+  assert.equal((await reply(theirs)).storyId, undefined);
+  // An app still shows that it answered a story once that's gone.
+  assert.equal((await read()).storyId, theirs);
+  assert.equal((await api('DELETE', `/api/messages/${sent.id}`, b)).status, 200);
+  assert.equal((await read())?.storyId, undefined);
+});
+
 test('a story’s video gets a copy that plays everywhere, also after a restart', { skip: !hasFfmpeg && 'no ffmpeg' }, async t => {
   const own = openDatabase(':memory:'), dir = join(root, 'smaller');
   const at = await start(t, { db: own, mediaDir: dir, compressVideos: true });

@@ -143,8 +143,11 @@ Future<void> openStoryLink(BuildContext context, String value) async {
 /// blurred, darkened copy of it (never flat black). The same in the editor and the viewer, so what you make is what
 /// your friends see.
 class StoryPicture extends StatelessWidget {
-  const StoryPicture(this.bytes, {super.key, this.onDisplayed});
+  const StoryPicture(this.bytes, {super.key, this.onDisplayed, this.cacheWidth});
   final Uint8List bytes;
+
+  /// How wide to decode it, for a small copy; its full size when null.
+  final int? cacheWidth;
   final VoidCallback? onDisplayed;
 
   @override
@@ -168,6 +171,7 @@ class StoryPicture extends StatelessWidget {
         Image.memory(
           bytes,
           fit: BoxFit.contain,
+          cacheWidth: cacheWidth,
           gaplessPlayback: true,
           errorBuilder: (_, _, _) => const Center(
             child: Text('Story unavailable', style: TextStyle(color: Colors.white)),

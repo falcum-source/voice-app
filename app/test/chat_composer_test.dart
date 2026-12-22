@@ -100,6 +100,7 @@ class _Api extends Api {
     List<String> morePictureIds = const [],
     bool forwarded = false,
     bool replyPing = true,
+    String? storyId,
     String? fallback,
     String? sendTag,
   }) async {
@@ -124,6 +125,15 @@ class _Api extends Api {
     await saving?.future;
   }
 
+  final storyRequests = <String>[];
+  @override
+  Future<Uint8List?> storyImage(String id, {void Function(String?)? readLayers}) async {
+    storyRequests.add(id);
+    return base64Decode('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==');
+  }
+
+  @override
+  Future<void> viewStory(String id) async {}
   @override
   Future<void> setTyping(String channelId, bool typing) async {}
   @override
@@ -301,6 +311,55 @@ void main() {
     expect(find.textContaining('Account under 2 years'), findsOneWidget);
     expect(find.text('Bronze (best Silver)'), findsOneWidget);
     expect(view.api.sent, isEmpty);
+  });
+
+  check('a story reply shows the story it answers, opens it, and says when it’s gone', (tester, view) async {
+    Story story(String id) => Story({
+      'id': id,
+      'author': 'ari',
+      'username': 'Ari#0001',
+      'expires': DateTime.now().add(const Duration(hours: 1)).millisecondsSinceEpoch,
+    });
+    ChatMessage reply(String text, {bool mine = true}) => ChatMessage.fromJson({
+      'id': 'reply-$text',
+      'seq': 2,
+      'userId': mine ? 'me' : 'ari',
+      'username': mine ? 'me#0001' : 'Ari#0001',
+      'mine': mine,
+      'text': 'Story reply\n$text',
+      'at': DateTime.now().millisecondsSinceEpoch,
+      'storyId': 'second',
+    });
+    view.state
+      ..stories = [story('first'), story('second')]
+      ..storiesLoaded = true;
+    view.state.chat!.messages = [reply('Nice!')];
+    view.state.notifyListeners();
+    view.state.chat!.notifyListeners();
+    await tester.pumpAndSettle();
+    expect(find.text('You replied to their story'), findsOneWidget);
+    expect(find.textContaining('Story reply', findRichText: true), findsNothing);
+    expect(find.textContaining('Nice!', findRichText: true), findsOneWidget);
+    expect(view.api.storyRequests, ['second']);
+    // It opens on the story that was answered, not on the first one.
+    await tester.tap(find.bySemanticsLabel('Open the story'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('Send message'), findsOneWidget);
+    expect(view.api.storyRequests, ['second', 'second']);
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+
+    view.state.stories = [story('first')];
+    view.state.chat!.messages = [reply('Hey', mine: false)];
+    view.state.notifyListeners();
+    view.state.chat!.notifyListeners();
+    await tester.pumpAndSettle();
+    expect(find.text('Replied to your story'), findsOneWidget);
+    expect(find.text('Story no longer available'), findsOneWidget);
+    expect(find.bySemanticsLabel('Open the story'), findsNothing);
   });
 
   check('emoji suggestions ignore a stationary mouse when filtering', (tester, view) async {

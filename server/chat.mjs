@@ -223,6 +223,10 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     // in the database (videos are files, see media.mjs).
     unsentOf: db.prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(video), 0) AS videos, COALESCE(SUM(LENGTH(image)), 0) AS bytes
       FROM pictures INDEXED BY pictures_unsent WHERE user_id = ? AND attached = 0 AND created_at > ?`),
+    // The story a DM answers: one of the other person's that's still up.
+    setStory: db.prepare(`UPDATE messages SET story_id = @story WHERE id = @id AND EXISTS (SELECT 1 FROM stories s
+      JOIN members gm ON gm.user_id = s.author AND gm.group_id = @group
+      WHERE s.id = @story AND s.author <> @me AND s.official = 0 AND s.expires > @at)`),
     setNoEmbeds: db.prepare('UPDATE messages SET no_embeds = ? WHERE id = ?'),
     editMessage: db.prepare('UPDATE messages SET text = ?, enc = ?, edited_at = ? WHERE id = ?'),
     eraseMessage: db.prepare("UPDATE messages SET text = '', enc = NULL, deleted = 1, edited_at = NULL WHERE id = ?"),
@@ -670,6 +674,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       reactions: row.deleted ? [] : reactions.get(row.id) ?? [],
       ...(row.kind && { kind: row.kind }),
       ...(row.forwarded && !row.deleted && { forwarded: true }),
+      ...(row.story_id && !row.deleted && { storyId: row.story_id }),
       ...(row.reply_to && row.no_reply_ping && !row.kind && { replyPing: false }),
       // Sent by someone whose role has "No link previews": apps show its links without cards.
       ...(row.no_embeds && !row.deleted && { noEmbeds: true }),
@@ -1408,6 +1413,10 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         q.insertMessage.run(id, channel.id, req.user.id, words, replyTo, now(), picture?.id ?? null, enc, req.body.forwarded === true ? 1 : 0,
           replyTo && noReplyPing ? 1 : 0, tag);
         if (noEmbeds) q.setNoEmbeds.run(1, id);
+        // A story that's just gone doesn't stop the reply: it goes out without it.
+        if (group.kind === 'dm' && typeof req.body.storyId === 'string') {
+          q.setStory.run({ story: req.body.storyId, id, group: group.id, me: req.user.id, at: now() });
+        }
         for (const uid of roleTagged) q.notePing.run(id, uid);
         if (picture) q.attachPicture.run(picture.id);
         if (more.length) {

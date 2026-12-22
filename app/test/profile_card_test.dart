@@ -62,10 +62,12 @@ class _Api extends Api {
 class _StoryState extends AppState {
   _StoryState(super.prefs, super.api);
   final messages = <(String, String)>[];
+  final storyIds = <String?>[];
 
   @override
-  Future<void> sendDm(String userId, String text) async {
+  Future<void> sendDm(String userId, String text, {String? storyId}) async {
     messages.add((userId, text));
+    storyIds.add(storyId);
   }
 }
 
@@ -601,6 +603,7 @@ void main() {
     await tester.tap(find.byTooltip('Send'));
     await tester.pumpAndSettle();
     expect(state.messages, [(friend.id, 'Story reply\nNice!')]);
+    expect(state.storyIds, ['story-friend']);
     await tester.pump(const Duration(seconds: 4));
     await tester.pumpAndSettle();
     await tester.pumpWidget(const SizedBox.shrink());
