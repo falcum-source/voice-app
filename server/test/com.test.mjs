@@ -2447,7 +2447,10 @@ test('COM bans can preserve ratings and revoke access even during a ready check'
   assert.equal((await apply(owner,other,ban)).games,0);
   const after = await com(mod);
   assert.equal(after.offer,undefined);
-  assert.deepEqual(after.queues[2],original);
+  // Only the banned player is out. Whoever they were matched with searches on.
+  assert.equal(after.queued,1);
+  await com(mod,{action:'leave'});
+  assert.deepEqual((await com(mod)).queues[2],original);
 });
 
 test('COM bulk reversal covers older games beyond the profile limit and preserves no-shows and independent changes', async t => {

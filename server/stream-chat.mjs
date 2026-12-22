@@ -26,7 +26,9 @@ export class ChatLines {
     else if (command === 'CLEARMSG') this.rows = this.rows.filter(r => r.source !== 'TW' || r.id !== fields['target-msg-id']);
     else {
       const sender = login.split('!')[0];
-      this.add('TW', fields.id || randomBytes(8).toString('hex'), sender, fields['display-name'] || sender, body, fields.color);
+      // Twitch sends "/me waves" as \x01ACTION waves\x01.
+      const words = body?.replace(/^\x01ACTION (.*?)\x01?$/, '$1');
+      this.add('TW', fields.id || randomBytes(8).toString('hex'), sender, fields['display-name'] || sender, words, fields.color);
     }
   }
 

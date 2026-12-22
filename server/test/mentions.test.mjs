@@ -79,3 +79,16 @@ test('a reply sent with its ping off does not count or show in the inbox', async
   await say(ben, { text: 'ok', replyTo: mine.id });
   assert.equal((await channel()).mentions, 2);
 });
+
+test('a mention you deleted for yourself no longer counts', async () => {
+  const [ana, ben] = [await person('ana3'), await person('ben3')];
+  const group = (await api('POST', '/api/groups', { token: ana.token, body: { name: 'Hidden' } })).body.group;
+  await api('POST', '/api/groups/join', { token: ben.token, body: { code: group.inviteCode } });
+  const channelId = group.channels[0].id;
+  const message = (await api('POST', `/api/channels/${channelId}/messages`, { token: ben.token, body: { text: 'hi @ana3' } })).body.message;
+  const channel = async () => (await api('GET', `/api/groups/${group.id}`, { token: ana.token })).body.group.channels[0];
+  const listed = async () => (await api('GET', '/api/groups', { token: ana.token })).body.groups[0];
+  assert.deepEqual([(await channel()).unread, (await channel()).mentions, (await listed()).mentions], [1, 1, 1]);
+  await api('DELETE', `/api/messages/${message.id}?for=me`, { token: ana.token });
+  assert.deepEqual([(await channel()).unread, (await channel()).mentions, (await listed()).mentions], [0, 0, 0]);
+});

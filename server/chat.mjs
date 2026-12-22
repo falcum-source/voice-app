@@ -281,6 +281,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         AND m.seq > COALESCE((SELECT seq FROM channel_reads cr WHERE cr.channel_id = c.id AND cr.user_id = ?), 0)
         AND ((r.user_id = ? AND m.no_reply_ping = 0) OR m.text LIKE '%@' || ? || '%' OR role_ping)
         AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = ? AND b.blocked_id = m.user_id)
+        AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.user_id = ? AND h.message_id = m.id)
       ORDER BY m.seq DESC LIMIT 500`),
     usernameOf: db.prepare('SELECT username FROM users WHERE id = ?'),
     pin: db.prepare('UPDATE messages SET pinned_at = ?, pinned_by = ? WHERE id = ?'),
@@ -303,7 +304,10 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         AND (m.platform IS NULL OR viewer_platform() IS NULL OR m.platform = viewer_platform() AND viewer_has_build(m.build)) AND (m.held = 0 OR viewer_sees_held(m.platform, m.held)))`),
     notePing: db.prepare('INSERT OR IGNORE INTO message_pings (message_id, user_id) VALUES (?, ?)'),
     pingsOf: db.prepare('SELECT message_id FROM message_pings WHERE user_id = ? AND message_id IN (SELECT value FROM json_each(?))'),
+    // A new ticket or clip takes the number of the newest one if that was deleted: nobody has seen it, whatever they'd read.
+    notRead: db.prepare('UPDATE channel_reads SET seq = ? - 1 WHERE channel_id = ? AND seq >= ?'),
     memberCount: db.prepare('SELECT COUNT(*) AS n FROM members WHERE group_id = ?'),
+    isMember: db.prepare('SELECT 1 FROM members WHERE group_id = ? AND user_id = ?'),
     firstChannel: db.prepare('SELECT id FROM channels WHERE group_id = ? ORDER BY created_at LIMIT 1'),
     // Seek the newest visible row per conversation using (channel_id, seq).
     // No window function over the entire history, even for long-lived DMs.
@@ -894,7 +898,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     for (const id of extra) tagged?.add(id);
     if (replyTo) {
       const original = q.message.get(replyTo);
-      if (original) ids.add(original.user_id);
+      // Not someone who has left (or was kicked) since: a public channel's words are for its members.
+      if (original && q.isMember.get(group.id, original.user_id)) ids.add(original.user_id);
     }
     const named = new Set([...String(words ?? '').matchAll(/(?<![\w@])@([A-Za-z0-9_.]+)/g)]
       .map(m => m[1].replace(/\.+$/, '').toLowerCase()));
@@ -918,7 +923,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     const counts = new Map();
     if (!username) return counts;
     const named = viewerInfo.named ??= namesYou(username);
-    for (const row of q.mentionsOf.all(userId, groupId, userId, userId, userId, username, userId)) {
+    for (const row of q.mentionsOf.all(userId, groupId, userId, userId, userId, username, userId, userId)) {
       if (!visible.has(row.channel_id)) continue;
       const tagged = named.test(row.text) || row.role_ping === 1;
       if (row.reply_user === userId || tagged) {
@@ -1327,9 +1332,10 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     // The newest page of messages (or the page before `before`), who has read how far, and who is typing.
     // With `mark`, waits until something has changed since then.
     app.get('/api/channels/:channelId/messages', auth, route(async (req, res) => {
-      const { channel, group } = channelFor(req);
-      await waitForChange(channel.id, String(req.query.mark ?? ''), req);
+      await waitForChange(channelFor(req).channel.id, String(req.query.mark ?? ''), req);
       if (res.destroyed) return;
+      // Read again after the wait: the change may be the channel's own (its name, slow mode), or that you can't see it now.
+      const { channel, group } = channelFor(req);
       const before = Number(req.query.before) || Number.MAX_SAFE_INTEGER;
       const rows = q.page.all(channel.id, before, req.user.id, req.user.id, PAGE + 1);
       const more = rows.length > PAGE;
@@ -2311,7 +2317,9 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       const id = randomUUID();
       const at = now();
       outbound.send(req, group, channel, title + '\n' + body, () => {
-        tq.insert.run(id, channel.id, req.user.id, tq.next.get(channel.id).n, kind, title, body,
+        const { n: number } = tq.next.get(channel.id);
+        q.notRead.run(number, channel.id, number);
+        tq.insert.run(id, channel.id, req.user.id, number, kind, title, body,
           settings.appInfo ? shortLabel(req.body?.appVersion, 40) : null, settings.appInfo ? shortLabel(req.body?.platform, 40) : null, at, at,
           pictures.length ? JSON.stringify(pictures) : null);
         keepPictures(pictures);
@@ -2672,7 +2680,9 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       const id = randomUUID();
       const at = now();
       const write = () => {
-        gq.insert.run(id, channel.id, req.user.id, gq.next.get(channel.id).n, video, rank, note, at,
+        const { n: number } = gq.next.get(channel.id);
+        q.notRead.run(number, channel.id, number);
+        gq.insert.run(id, channel.id, req.user.id, number, video, rank, note, at,
           player?.name ?? null, player?.id ?? null, player && !player.unchecked ? 1 : 0, media?.hidesKillFeed ? 'pending' : null, print, req.imported ? 1 : 0);
         q.attachPicture.run(video);
         if (!req.imported) q.markRead.run(channel.id, req.user.id, gq.newest.get(channel.id).n, at);

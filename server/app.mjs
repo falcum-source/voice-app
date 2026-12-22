@@ -3235,6 +3235,8 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
           const roomId = randomUUID();
           q.insertRoom.run(roomId, id, item.name, now(), id);
           if (categoryId) q.roomCategory.run(categoryId, roomId);
+          if (item.viewRoles) q.setRoomAccess.run(ids(item.viewRoles).join(','), roomId);
+          if (item.joinRoles) q.setRoomJoin.run(ids(item.joinRoles).join(','), roomId);
         } else {
           chat.importChannel(id, { ...item, categoryId, viewRoles: ids(item.viewRoles), sendRoles: ids(item.sendRoles) });
         }

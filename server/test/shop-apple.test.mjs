@@ -94,7 +94,7 @@ test('purchases from the iPhone, a renewal, a refund, and a purchase made for an
     expiresDate: month, ...over });
   shop = (await call('POST', '/api/shop/apple', t, { transactions: [jws(member())] })).body;
   assert.equal(shop.status, 'member');
-  const notice = data => call('POST', '/api/apple/notifications', null, { signedPayload: jws({ notificationType: 'X', signedDate: Date.now(),
+  const notice = (data, type = 'X') => call('POST', '/api/apple/notifications', null, { signedPayload: jws({ notificationType: type, signedDate: Date.now(),
     data: { bundleId: 'com.destinovacall.app', signedTransactionInfo: jws(data) } }) });
   assert.equal((await notice(member({ transactionId: '3002', expiresDate: month + 30 * 864e5 }))).status, 200);
   shop = (await call('GET', '/api/shop', t)).body;
@@ -123,6 +123,18 @@ test('purchases from the iPhone, a renewal, a refund, and a purchase made for an
   await notice(tx({ revocationDate: Date.now() }));
   shop = (await call('GET', '/api/shop', t)).body;
   assert.equal(shop.styles.find(s => s.id === 'holo').state, 'for-sale');
+  // Unless Apple takes that refund back: then it's theirs again, and counts as sold again.
+  const flush = tx({ productId: 'style_royal_flush', environment: 'Production', transactionId: '6001', originalTransactionId: '6001', appAccountToken: id, price: 990 });
+  const sold = async () => {
+    const { all } = (await call('GET', '/api/admin/earnings', t)).body;
+    return [(await call('GET', '/api/shop', t)).body.styles.find(s => s.id === 'royal-flush').state, all.sales, all.refunds];
+  };
+  await call('POST', '/api/shop/apple', t, { transactions: [jws(flush)] });
+  assert.deepEqual(await sold(), ['owned', 1, 0]);
+  await notice({ ...flush, revocationDate: Date.now() }, 'REFUND');
+  assert.deepEqual(await sold(), ['for-sale', 0, 1]);
+  await notice(flush, 'REFUND_REVERSED');
+  assert.deepEqual(await sold(), ['owned', 1, 0]);
   // A bundle the owner made in the app has its own product id, and a purchase of it counts.
   await call('POST', '/api/admin/cards/bundles', t, { name: 'Night pack', styles: ['neon', 'storm'] });
   shop = (await call('GET', '/api/shop', t)).body;

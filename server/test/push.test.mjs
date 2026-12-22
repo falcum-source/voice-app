@@ -409,6 +409,24 @@ test('one mention reaches both devices, excludes similar handles and current non
   assert.deepEqual(sent.map(s => s.token).sort(), [tokenFor(41), tokenFor(42)]);
 });
 
+test('replying to someone who left the server doesn\u2019t send them the reply', async () => {
+  const [owner, gone] = [await person('pushstay'), await person('pushgone')];
+  const group = (await api('POST', '/api/groups', { token: owner.token, body: { name: 'Push' } })).body.group;
+  await api('POST', '/api/groups/join', { token: gone.token, body: { code: group.inviteCode } });
+  await api('POST', '/api/me/push', { token: gone.token, body: { token: tokenFor(45) } });
+  const channelId = group.channels[0].id;
+  const old = (await say(gone, channelId, 'bye soon')).body.message;
+  sent.length = 0;
+  await say(owner, channelId, 'still here?', { replyTo: old.id });
+  await settle();
+  assert.deepEqual(sent.map(s => s.token), [tokenFor(45)]);
+  assert.equal((await api('POST', `/api/groups/${group.id}/leave`, { token: gone.token })).status, 200);
+  sent.length = 0;
+  await say(owner, channelId, 'only for members', { replyTo: old.id });
+  await settle();
+  assert.equal(sent.length, 0);
+});
+
 test('expired sign-ins stop receiving notifications before the next login cleanup', async () => {
   const [a, b] = [await person('notifyfrom'), await person('notifyexpired')];
   await befriend(a, b);
