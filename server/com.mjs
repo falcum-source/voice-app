@@ -11,7 +11,7 @@ import { createReady } from './com-ready.mjs';
 import { createMissions, divisionOf, legend } from './com-missions.mjs';
 import { createParties } from './com-party.mjs';
 import { createComStaff } from './com-staff.mjs';
-import { createComResults, eloChanges, winValue, withPerformance } from './com-result.mjs';
+import { createComResults, eloChanges, newPlayerBoost, winValue, withPerformance } from './com-result.mjs';
 
 // First TEST build with the complete ready check, map previews and party cards.
 const minimumBuild = 2255;
@@ -299,7 +299,7 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     LEFT JOIN com_ratings r ON r.user_id=p.user_id AND r.size=p.size
     WHERE p.match_id IS NULL AND p.size=? ORDER BY p.started, p.rowid`);
   const roster = db.prepare(`SELECT p.user_id id, p.team, p.captain, u.username, a.game_id, a.name game_name, coalesce(r.rating, 1000) rating,
-      CASE WHEN p.party_size>1 THEN p.leader END party
+      coalesce(r.wins + r.losses, 0) played, CASE WHEN p.party_size>1 THEN p.leader END party
     FROM com_players p JOIN users u ON u.id=p.user_id LEFT JOIN com_accounts a ON a.user_id=p.user_id
     LEFT JOIN com_ratings r ON r.user_id=p.user_id AND r.size=p.size
     WHERE p.match_id=? ORDER BY p.team, p.captain DESC, p.rowid`);
@@ -322,8 +322,10 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
   const assign = db.prepare('UPDATE com_players SET match_id=?,team=?,captain=? WHERE user_id=?');
   const counts = db.prepare('SELECT size, count(*) n FROM com_players WHERE match_id IS NULL GROUP BY size');
 
-  // `party`: who they searched with, by its leader. A corrected result needs it too.
-  const brief = p => ({ id: p.id, team: p.team, rating: p.rating, party: p.party ?? undefined });
+  // `party`: who they searched with, by its leader. `boost`: what a win in this game is worth on top to someone new,
+  // whether they won it or not. A corrected result needs both too.
+  const terms = p => ({ party: p.party ?? undefined, boost: newPlayerBoost(p.played) || undefined });
+  const brief = p => ({ id: p.id, team: p.team, rating: p.rating, ...terms(p) });
   // A game that never got a room: who turned it down, or who hadn't accepted.
   function logCancelled(id, why, by) {
     const game = match.get(id);
@@ -546,7 +548,7 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
   // queue for a while; the winners get what the win is worth. How well anyone played doesn't count then.
   // `cheater`: who was banned for cheating, which closed it. The others are told that it was a cheater, never who.
   function finish(game, closed, { winner = 'void', result = null, failed = false, missing = null, left = null, cause = null, cheater = null } = {}) {
-    const people = roster.all(game.id);
+    const people = roster.all(game.id).map(p => ({ ...p, ...terms(p) }));
     const why = winner !== 'void' ? 'won' : cause === 'expired' && people.length !== game.size * 2 ? 'left' : cause ?? (failed ? 'failed' : missing?.size ? 'missed'
       : closeVote(game).passed ? 'vote' : 'unrated');
     const hosted = hosts.host(game.id);
@@ -594,12 +596,13 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       if (delta || hosted || game.lobby) {
         hosts.record(p.id, { ...summary, matchId: game.id, ended, mode, team: p.team,
           ...(adjustments && { performance: rating - Math.max(0, p.rating + changes[index]) }),
+          ...(outcome === 'win' && p.boost && { boost: p.boost }),
           ...(delta && { scoreboard, firstTeam: result?.firstTeam }) });
       }
     }
     staff.write('ended', { match: game.id, size: game.size, why, map, mode, since: game.created,
       ...(winner !== 'void' && { winner }), ...(left && { left }), ...(cheater && { cheater }), scores: result?.scores ?? [], firstTeam: result?.firstTeam, rounds: result?.rounds ?? undefined,
-      players: scoreboard.map(({ username, gameName, ...p }, index) => ({ ...p, party: people[index].party ?? undefined })) });
+      players: scoreboard.map(({ username, gameName, ...p }, index) => ({ ...p, party: people[index].party, boost: people[index].boost })) });
     dropMatch.run(game.id);
     dropChat.run(game.id);
     const rooms = game.size === 1 ? [] : [game.room_a, game.room_b];
