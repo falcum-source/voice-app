@@ -2,7 +2,7 @@
 // ignore_for_file: implementation_imports, invalid_use_of_internal_member
 
 import 'package:destinova/screen_playback.dart';
-import 'package:destinova/screen_sound_room.dart' show syncPhoneTrackStats;
+import 'package:destinova/screen_sound_room.dart' show keepUnseenOff, syncPhoneTrackStats;
 import 'package:destinova/ui/screen_share.dart';
 import 'package:destinova/voice.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
@@ -135,6 +135,36 @@ void main() {
     sample(30, 200, 80);
     sample(32, null, null);
     sample(34, 400, 180);
+  });
+
+  test('a picture that is not on screen is refused again after the server switched it back on', () async {
+    final socket = _Socket();
+    final peer = _Participant(_Room(socket));
+    final signalClient = peer.room.engine.signalClient;
+    await signalClient.connect(
+      'wss://example.invalid',
+      'test',
+      connectOptions: const ConnectOptions(),
+      roomOptions: peer.room.roomOptions,
+    );
+    final publication = RemoteTrackPublication<RemoteVideoTrack>(
+      participant: peer,
+      info: model.TrackInfo(sid: 'screen', type: model.TrackType.VIDEO, source: model.TrackSource.SCREEN_SHARE),
+    );
+    keepUnseenOff(publication); // Not here yet: nothing to refuse.
+    expect(socket.updates, isEmpty);
+    await publication.updateTrack(_track('screen'));
+    final first = socket.updates.length;
+    keepUnseenOff(publication);
+    expect(socket.updates.length, first + 1);
+    expect(socket.updates.last.disabled, isTrue);
+    await publication.enable(); // Watched: never switched off.
+    final watched = socket.updates.length;
+    keepUnseenOff(publication);
+    expect(socket.updates.length, watched);
+    expect(socket.updates.last.disabled, isFalse);
+    await publication.dispose();
+    await signalClient.dispose();
   });
 
   test('a phone browser follows tab visibility without opening a native player', () async {

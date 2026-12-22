@@ -38,6 +38,17 @@ void syncPhoneTrackStats(Track? track, {bool? watchScreen}) {
   }
 }
 
+/// Asks the voice server again not to send a picture that isn't on screen (a stream you don't watch, a camera on
+/// another page).
+///
+/// LiveKit's app side says so once, as the picture's track arrives. The server finishes setting that track up a
+/// moment later and then switches it back on ("enabling subscriber track settings on bind"), and the app never
+/// repeats itself: everyone in the call downloaded and decoded every stream in full, watching or not.
+void keepUnseenOff(RemoteTrackPublication publication) {
+  if (publication.kind != TrackType.VIDEO || !publication.subscribed || publication.enabled) return;
+  publication.sendUpdateTrackSettings();
+}
+
 /// A room as `Room(roomOptions: options)` makes it, except that a shared screen's sound is published as stereo, and
 /// each track is given the stream it's kept in step with.
 ///

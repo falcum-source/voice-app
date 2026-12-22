@@ -4555,6 +4555,7 @@ class VoiceController extends ChangeNotifier {
             _applyListening();
             _checkWatchedPlays();
             _checkScreenCodec();
+            _checkUnseen(room);
             final local = room.localParticipant;
             if (local != null) _announce(local, again: true);
             unawaited(_applyScreenLimit());
@@ -4568,6 +4569,7 @@ class VoiceController extends ChangeNotifier {
         ..on<TrackSubscribedEvent>((e) {
           if (attempt != _joins) return;
           syncPhoneTrackStats(e.track);
+          if (e.track is RemoteVideoTrack) _checkUnseen(room);
           if (e.publication.source == TrackSource.microphone) timing.remoteMicrophone();
           final audio = e.publication;
           if (audio is RemoteTrackPublication<RemoteAudioTrack>) {
@@ -4634,6 +4636,8 @@ class VoiceController extends ChangeNotifier {
             _heldBack.add(e.publication.sid);
           } else {
             _heldBack.remove(e.publication.sid);
+            // The server started sending it: not wanted while it isn't on screen.
+            keepUnseenOff(e.publication);
           }
         })
         // Screens shared, or no longer.
@@ -4974,6 +4978,7 @@ class VoiceController extends ChangeNotifier {
     _forgetScreenLimit();
     _peerStates.clear();
     _heldBack.clear();
+    _stopUnseenChecks();
     _lastLoud.clear();
     _energy.clear();
     _events?.dispose();
@@ -5421,6 +5426,29 @@ class VoiceController extends ChangeNotifier {
     // A burst of subscriptions needs one delayed pass over the room.
     _volumeRetry?.cancel();
     _volumeRetry = Timer(const Duration(milliseconds: 600), _applyVolumes);
+  }
+
+  final _unseenChecks = <Timer>[];
+
+  /// Usually the server says when it starts sending a picture (see TrackStreamStateUpdatedEvent), which is when an
+  /// unseen one is refused again. These look once more, in case that message came before the picture was set up.
+  void _checkUnseen(Room room) {
+    _stopUnseenChecks();
+    for (final wait in const [Duration(seconds: 1), Duration(seconds: 4)]) {
+      _unseenChecks.add(Timer(wait, () {
+        if (_room != room || reconnecting) return;
+        for (final person in room.remoteParticipants.values) {
+          person.videoTrackPublications.forEach(keepUnseenOff);
+        }
+      }));
+    }
+  }
+
+  void _stopUnseenChecks() {
+    for (final t in _unseenChecks) {
+      t.cancel();
+    }
+    _unseenChecks.clear();
   }
 
   void _applyScreenPlayback() {
