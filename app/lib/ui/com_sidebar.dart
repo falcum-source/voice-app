@@ -778,6 +778,9 @@ class _Conversation extends StatefulWidget {
   State<_Conversation> createState() => _ConversationState();
 }
 
+// The chat often stays open beside Play for a whole game while its player is in Critical Ops, on their phone or in
+// another window. What arrives then isn't seen until they're back: they touched the mouse or keyboard lately (on a
+// phone the chat fills the screen, which turns itself off), and no other page or the in-game chat is in front.
 class _ConversationState extends State<_Conversation> {
   late final chat = ChannelChat(
     widget.state.api,
@@ -786,10 +789,58 @@ class _ConversationState extends State<_Conversation> {
     myId: widget.state.user!.id,
     myName: widget.state.user!.username,
     live: widget.state.live,
-  );
+  )..watched = () => _here && _onTop && GameChat.keysAreFor(context);
+  final _pc = defaultTargetPlatform != TargetPlatform.android && defaultTargetPlatform != TargetPlatform.iOS;
+  bool _here = true, _touched = true, _onTop = true;
+  Timer? _away;
+
+  @override
+  void initState() {
+    super.initState();
+    if (!_pc) return;
+    WidgetsBinding.instance.pointerRouter.addGlobalRoute(_pointer);
+    HardwareKeyboard.instance.addHandler(_key);
+    // Away after 20 to 40 seconds without either.
+    _away = Timer.periodic(const Duration(seconds: 20), (_) {
+      _here = _touched;
+      _touched = false;
+    });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _onTop = ModalRoute.isCurrentOf(context) ?? true;
+    chat.markRead();
+  }
+
+  // A click also counts when they were here already: it may have come from the in-game chat's window.
+  void _pointer(PointerEvent event) => _back(event is PointerDownEvent);
+  bool _key(KeyEvent _) {
+    _back();
+    return false;
+  }
+
+  void _back([bool click = false]) {
+    _touched = true;
+    if (_here && !click) return;
+    _here = true;
+    chat.markRead();
+  }
+
+  @override
+  void deactivate() {
+    chat.markRead();
+    super.deactivate();
+  }
+
   @override
   void dispose() {
-    chat.markRead();
+    if (_pc) {
+      _away?.cancel();
+      WidgetsBinding.instance.pointerRouter.removeGlobalRoute(_pointer);
+      HardwareKeyboard.instance.removeHandler(_key);
+    }
     chat.dispose();
     super.dispose();
   }

@@ -2278,6 +2278,9 @@ class OutgoingPicture {
 /// The most a video sent in a chat can be.
 const maxVideoBytes = 250 * 1024 * 1024;
 
+/// How long a story's video can be.
+const storyVideoLength = Duration(seconds: 30);
+
 /// What kind of video some bytes are (MP4, MOV or WebM), from their first bytes; null for anything else.
 String? videoTypeOf(Uint8List bytes) {
   if (bytes.length < 12) return null;
@@ -2540,9 +2543,13 @@ class Story {
         username = json['username'] as String,
         expires = DateTime.fromMillisecondsSinceEpoch(json['expires'] as int),
         seen = json['seen'] == 1,
-        mine = json['mine'] == 1;
+        mine = json['mine'] == 1,
+        video = json['video'] == 1;
 
   final bool mine;
+
+  /// A video, not a picture ([Api.storyImage] is then its first frame).
+  final bool video;
   bool get official => author == 'destinova';
   final String id, author, username;
   final DateTime expires;
@@ -2922,7 +2929,7 @@ class Api {
     bool cut,
     void Function() check,
   ) async {
-    final attachment = method == 'POST' && RegExp(r'/api/channels/[^/]+/(pictures|videos|files|voice)$').hasMatch(uri.path);
+    final attachment = method == 'POST' && RegExp(r'/api/(channels/[^/]+/(pictures|videos|files|voice)|(destinova/)?stories/videos)$').hasMatch(uri.path);
     if (body != null && headers.containsKey('authorization') &&
         ((cut && body.length > _piece) || (attachment && body.length >= 2 << 20))) {
       return _upInPieces(method, uri, headers, body, timeout, cut);
@@ -3086,10 +3093,17 @@ class Api {
   }
 
   Future<void> postStory(OutgoingPicture picture, {String? layers, bool official = false}) =>
-      _bytes('POST', official ? '/api/destinova/stories' : '/api/stories',
-          body: picture.bytes, type: picture.type, storyLayers: layers);
+      _bytes('POST', '/api/${official ? 'destinova/' : ''}stories${picture.video ? '/videos' : ''}',
+          body: picture.bytes, type: picture.type, storyLayers: layers,
+          timeout: picture.video ? const Duration(minutes: 30) : const Duration(seconds: 30));
   Future<Uint8List?> storyImage(String id, {void Function(String?)? readLayers}) =>
       _bytes('GET', '/api/stories/$id', readLayers: readLayers);
+  /// A link that plays a story's video as it loads (see [videoLink]).
+  Future<String?> storyVideoLink(String id) => _playLink('/api/stories/$id/stream');
+
+  /// A story's whole video, where it can't be streamed.
+  Future<Uint8List?> storyVideo(String id) =>
+      _bytes('GET', '/api/stories/$id/video', timeout: const Duration(minutes: 10));
   Future<List<String>> storyViewers(String id) async =>
       ((await _send('GET', '/api/stories/$id/viewers'))['viewers'] as List).cast<String>();
   Future<void> viewStory(String id) => _send('POST', '/api/stories/$id/view');
@@ -4766,11 +4780,13 @@ class Api {
 
   /// A link that plays video [id] as it loads (the server sends the part the player asks for), so it needn't be
   /// downloaded first; null where it can't be (an encrypted video, or a server from before).
-  Future<String?> videoLink(String id) async {
+  Future<String?> videoLink(String id) => _playLink('/api/pictures/$id/stream');
+
+  Future<String?> _playLink(String path) async {
     if (await _inPieces) return null; // the player's own requests would hang there: downloaded in pieces instead
     try {
       // On the pictures' kept connection: a new one (a full secure handshake) before the player can even start.
-      final json = await _send('GET', '/api/pictures/$id/stream', null, const Duration(seconds: 20), _pictureClient);
+      final json = await _send('GET', path, null, const Duration(seconds: 20), _pictureClient);
       final url = json['url'];
       return url is String ? baseUrl.replaceAll(RegExp(r'/$'), '') + url : null;
     } catch (_) {

@@ -26,6 +26,7 @@ import 'cops_view.dart' show CopsPlayerDetails;
 import 'custom_emoji.dart' show ServerAvatar;
 import 'dialogs.dart';
 import 'font_choices.dart';
+import 'game_overlay.dart' show GameChat;
 import 'home_screen.dart' show openChannel, showInvite;
 import 'profile_banner.dart';
 import 'profile_card.dart' show showProfile;
