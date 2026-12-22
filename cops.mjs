@@ -101,6 +101,9 @@ export function createCops({ apiKey = null, fetchImpl = fetch, now = Date.now, l
     close: id => hosted('autohost/control', { id, command: 'close' }),
     // Works before they join. Critical Ops lets a room's owners restart the match in the game.
     addOwner: (id, player) => hosted('autohost/control', { id, command: 'room_owner_add', user_id: player }),
+    // Which of these players (up to 20) Critical Ops has banned for hacking (reason 2), and not for anything else.
+    hackers: async ids => (await hosted('profile?ids=' + ids.join(',')))
+      .filter(p => p.ban?.reason === 2).map(p => p.basic_info?.user_id),
   } : null;
 
   async function lookUp(username) {

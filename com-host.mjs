@@ -257,13 +257,28 @@ export function createHosts({ db, cops, now, fail, transaction, complete, canClo
     forget.run(id);
   }
 
-  function update(id, host) {
+  // A room that closed without a winner: Critical Ops may have banned someone in it for hacking. A banned player
+  // can't join one, so whoever was seen there was banned since. Without an answer it ends as any other.
+  async function settle(id, final, failed) {
+    const players = expected.all(id), seen = JSON.parse(attendanceRow.get(id)?.seen ?? '[]');
+    let cheater = null;
+    if (api.hackers && seen.length && !readResult(final, players) && !walkedOut(id, final, players)) {
+      try {
+        const banned = await api.hackers(seen);
+        cheater = seen.find(n => banned.includes(n)) ?? null;
+      } catch (e) { console.warn('COM ban check failed', e.status ?? (e.busy ? 'rate limited' : 'unavailable')); }
+      if (db.isOpen === false) return;
+    }
+    complete(id, final, failed, null, cheater);
+  }
+
+  async function update(id, host) {
     const active = find.get(id);
     if (!host || !active || host.id !== active.host_id) return;
     const final = host.results?.find(r => r?.ended_at);
-    if (final) return complete(id, final);
+    if (final) return settle(id, final, false);
     const failed = host.rejection_reason || ['rejected','failed','expired','closed','ended'].includes(host.status);
-    if (failed) return complete(id, null, true);
+    if (failed) return settle(id, null, true);
     // Critical Ops can start its round clock while the lobby is still empty.
     const started = active.started || host.match_started_at || host.round > 0 || host.scores?.some?.(n => n > 0);
     if (host.status === 'pending') {
@@ -305,7 +320,7 @@ export function createHosts({ db, cops, now, fail, transaction, complete, canClo
       db.prepare('UPDATE com_matches SET password=? WHERE id=?').run(password, id);
       wantOwners.run(id);
     });
-    update(id, host);
+    await update(id, host);
   }
 
   // Critical Ops refuses this until the room is open, which can be just after its name
@@ -346,7 +361,8 @@ export function createHosts({ db, cops, now, fail, transaction, complete, canClo
         catch (e) { console.warn('COM auto-host poll failed', e.status ?? 'unavailable'); }
         if (db.isOpen === false) return;
         if (Array.isArray(hosts)) {
-          for (const row of rows) update(row.match_id, hosts.find(h => h.id === row.host_id));
+          await Promise.all(rows.map(row => update(row.match_id, hosts.find(h => h.id === row.host_id))));
+          if (db.isOpen === false) return;
         }
       }
       await Promise.all(owners.all().map(addOwner));
