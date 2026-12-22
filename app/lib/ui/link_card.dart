@@ -79,6 +79,14 @@ class LinkCards {
   }
 
   Future<LinkPreview?> card(Api api, String url) => _remember(_cards, url, _keepCards, () => api.linkPreview(url));
+
+  /// The card asked for again, as the picture of the one kept ([failed]) didn't load: its address may be an old one the
+  /// server no longer takes. Messages with the same link share the new card.
+  Future<LinkPreview?> cardAgain(Api api, String url, Future<LinkPreview?> failed) {
+    if (identical(_cards[url], failed)) _cards.remove(url);
+    return card(api, url);
+  }
+
   Future<Uint8List?> picture(Api api, String path) {
     final had = _pictures.remove(path);
     if (had != null) {
@@ -185,12 +193,21 @@ class _LinkCardState extends State<_LinkCard> {
   late Future<LinkPreview?> card = LinkCards.instance.card(widget.api, widget.url);
 
   bool _pictureFailed = false;
+  bool _again = false; // a GIF that didn't load is tried once more, with a new card
 
   // Image errors can arrive during build. Replace the whole GIF so the link
   // isn't clipped to the failed image's dimensions or wired to its viewer.
-  void _showLink() {
+  void _gifFailed({required bool again}) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && !_pictureFailed) setState(() => _pictureFailed = true);
+      if (!mounted || _pictureFailed || again != _again) return;
+      setState(() {
+        if (_again) {
+          _pictureFailed = true;
+        } else {
+          _again = true;
+          card = LinkCards.instance.cardAgain(widget.api, widget.url, card);
+        }
+      });
     });
   }
 
@@ -201,10 +218,12 @@ class _LinkCardState extends State<_LinkCard> {
 
   @override
   Widget build(BuildContext context) => FutureBuilder(
+    key: ValueKey(_again), // the second try starts empty, not with the first one's card
     future: card,
     initialData: settledValue(card),
     builder: (context, snapshot) {
       final c = snapshot.data;
+      final again = _again;
       if (c == null || _pictureFailed) {
         final orElse = widget.orElse;
         return orElse != null && snapshot.connectionState == ConnectionState.done ? orElse : const SizedBox.shrink();
@@ -225,7 +244,7 @@ class _LinkCardState extends State<_LinkCard> {
                       path: c.image!,
                       onTapPicture: _openBig,
                       radius: 8,
-                      onFailure: _showLink,
+                      onFailure: () => _gifFailed(again: again),
                     ),
                   )
                 : _Picture(api: widget.api, path: c.image!, onTapPicture: _openBig, radius: 8),
