@@ -455,6 +455,7 @@ class _Api extends Api {
 
   int? queued;
   int waiting = 0;
+  int partyUnread = 0;
   bool invite = false, guest = false;
   Map<String, dynamic>? match, result, roomNotice, offer;
   bool hosted = false, fullParty = false;
@@ -710,6 +711,7 @@ class _Api extends Api {
       'appearanceVersions': {'other': peerStyle ?? 'initial'},
       'pending': [if (pending) _guest],
       if (fullParty || guest) 'partyChatId': 'party1',
+      'partyUnread': partyUnread,
       if (partyVoice && (fullParty || guest)) 'partyVoiceId': 'com-party-party1',
       'party': [
         if (fullParty)
@@ -1985,6 +1987,34 @@ void main() {
         findsOneWidget,
       );
       expect(find.descendant(of: find.byType(PopupMenuItem<String>), matching: find.byType(Badge)), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  for (final size in [const Size(390, 844), const Size(1450, 980)]) {
+    testWidgets('the Chat tab counts every new party message until you read them at $size', (tester) async {
+      final badge = find.descendant(of: find.byTooltip('Chat'), matching: find.byType(Badge));
+      final api = _Api()
+        ..guest = true
+        ..partyUnread = 3;
+      await _open(tester, api, size, chats: {'eu': (unread: 7, mentions: 0)});
+      expect(find.descendant(of: badge, matching: find.text('3')), findsOneWidget);
+      await tester.tap(find.byTooltip('Chat'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Global'));
+      await tester.pumpAndSettle();
+      final party = find.widgetWithText(PopupMenuItem<String>, 'Party chat');
+      expect(find.descendant(of: party, matching: find.text('3')), findsOneWidget);
+      await tester.tap(party);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Close'));
+      await tester.pumpAndSettle();
+      // Read, also before the next check says so.
+      expect(tester.widget<Badge>(badge).isLabelVisible, isFalse);
+      api.partyUnread = 1;
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+      expect(find.descendant(of: badge, matching: find.text('1')), findsOneWidget);
       await tester.pumpWidget(const SizedBox.shrink());
     });
   }

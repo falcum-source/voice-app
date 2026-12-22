@@ -80,3 +80,29 @@ test('room permissions reuse a snapshot only until the next listing', t => {
   assert.equal(chat.joinsRoom(room, group, 'u'), false);
   assert.equal(checks, 2);
 });
+
+test('of COM\'s chats only the party\'s lights the server up, while mentions count in all of them', t => {
+  const db = openDatabase(':memory:');
+  t.after(() => db.close());
+  db.exec(`
+    INSERT INTO users(id,username,email,password,created_at) VALUES ('u','reader','u','',0),('a','sender','a','',0);
+    INSERT INTO groups(id,name,owner_id,invite_code,created_at) VALUES ('g','test','a','code',0);
+    INSERT INTO channels(id,group_id,name,created_at,kind) VALUES
+      ('eu','g','eu',0,'com-chat-eu'), ('match','g','match',1,'com-chat-match'), ('party','g','party',2,'com-chat-party');
+  `);
+  const chat = createChat({ db, now: Date.now, can: () => false, canJoinTeam: () => true });
+  const write = (id, channel, text) =>
+    db.prepare("INSERT INTO messages(id,channel_id,user_id,text,created_at) VALUES (?,?,'a',?,1)").run(id, channel, text);
+  const dot = () => {
+    const { unread, mentions } = chat.serverBadges(['g'], 'u').get('g');
+    return [unread, mentions];
+  };
+  write('1', 'eu', 'hello');
+  write('2', 'match', 'hello');
+  assert.deepEqual(dot(), [false, 0]);
+  write('3', 'eu', '@reader');
+  assert.deepEqual(dot(), [false, 1]);
+  write('4', 'party', 'hello');
+  assert.deepEqual(dot(), [true, 1]);
+  assert.equal(chat.unreadIn('party', 'u'), 1);
+});
