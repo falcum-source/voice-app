@@ -104,7 +104,7 @@ function progress(saved, rows, store) {
 // The best rank after a rated game counts, so a later loss keeps its card within reach.
 const attained = (values, division) => division.top ? values.legend === true : values.elo >= division.elo;
 
-export function createMissions({ db, q, fail, now, profileShape, comCard, setLook, lookOf }) {
+export function createMissions({ db, q, fail, now, profileShape, comCard, setLook, lookOf, xpBoost = () => 1 }) {
   // Append-only in normal play. Rebuild only the affected players after a
   // reversal, backfill, replacement or deletion, even across a server restart.
   // SQLite rolls these invalidations back with the history change.
@@ -133,6 +133,11 @@ export function createMissions({ db, q, fail, now, profileShape, comCard, setLoo
       user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       day INTEGER NOT NULL, mission TEXT NOT NULL, goal INTEGER NOT NULL, xp INTEGER NOT NULL,
       recheck INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (user_id, day, mission)
+    ) WITHOUT ROWID;
+    -- What a milestone claimed during a boost (com-boost.mjs) paid on top of its usual XP.
+    CREATE TABLE IF NOT EXISTS com_mission_bonus (
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      mission TEXT NOT NULL, tier INTEGER NOT NULL, xp INTEGER NOT NULL, PRIMARY KEY (user_id, mission, tier)
     ) WITHOUT ROWID;
     -- A reverted game takes back what that day only had because of it.
     CREATE TRIGGER IF NOT EXISTS com_daily_update AFTER UPDATE ON com_history BEGIN
@@ -177,9 +182,17 @@ export function createMissions({ db, q, fail, now, profileShape, comCard, setLoo
   const claimedTiers = db.prepare('SELECT mission,tiers FROM com_mission_claims WHERE user_id=?');
   const claimTiers = db.prepare(`INSERT INTO com_mission_claims VALUES (?,?,?)
     ON CONFLICT(user_id,mission) DO UPDATE SET tiers=max(tiers,excluded.tiers)`);
+  const bonuses = db.prepare('SELECT mission,tier,xp FROM com_mission_bonus WHERE user_id=?');
+  const addBonus = db.prepare('INSERT OR IGNORE INTO com_mission_bonus VALUES (?,?,?,?)');
+  // Pays the milestones up to [reached], from [had] on: each at what it's worth right now, for good.
+  function pay(id, mission, had, reached) {
+    claimTiers.run(id, mission, reached);
+    const extra = xpPerTier * (xpBoost() - 1);
+    if (extra) for (let tier = had + 1; tier <= reached; tier++) addBonus.run(id, mission, tier, extra);
+  }
   const played = db.prepare(`SELECT summary FROM com_history WHERE user_id=? AND match_id!='legacy' AND ended>=? AND ended<?`);
   const claimDaily = db.prepare('INSERT OR IGNORE INTO com_daily_claims(user_id,day,mission,goal,xp) VALUES (?,?,?,?,?)');
-  const dailyDone = db.prepare('SELECT mission FROM com_daily_claims WHERE user_id=? AND day=?');
+  const dailyDone = db.prepare('SELECT mission,xp FROM com_daily_claims WHERE user_id=? AND day=?');
   const dailyXp = db.prepare('SELECT coalesce(sum(xp),0) xp FROM com_daily_claims WHERE user_id=?');
   const unsure = db.prepare('SELECT day,mission,goal FROM com_daily_claims WHERE user_id=? AND recheck=1');
   const settle = db.prepare('UPDATE com_daily_claims SET recheck=0 WHERE user_id=?');
@@ -211,9 +224,9 @@ export function createMissions({ db, q, fail, now, profileShape, comCard, setLoo
   // Today's missions, and what's finished but not claimed yet from the day before: a match can end just before midnight.
   function daily(id, today) {
     return [today, today - 1].flatMap(day => {
-      const totals = dayTotals(id, day), done = new Set(dailyDone.all(id, day).map(row => row.mission));
+      const totals = dayTotals(id, day), done = new Map(dailyDone.all(id, day).map(row => [row.mission, row.xp]));
       return dailyMissions(day).map(({ id: mission, goal, xp }) => ({ id: mission, day, value: totals[mission], targets: [goal],
-        completed: Number(totals[mission] >= goal), claimed: Number(done.has(mission)), xp }))
+        completed: Number(totals[mission] >= goal), claimed: Number(done.has(mission)), xp: done.get(mission) ?? xp * xpBoost() }))
         .filter(m => day === today || m.completed > m.claimed);
     });
   }
@@ -222,13 +235,13 @@ export function createMissions({ db, q, fail, now, profileShape, comCard, setLoo
       if (!Object.hasOwn(goals, body.mission)) fail(400, 'Unknown mission.');
       const reached = goals[body.mission].filter(n => n <= values[body.mission]).length;
       if (!reached) fail(409, 'Mission not finished yet.');
-      claimTiers.run(id, body.mission, reached);
+      pay(id, body.mission, claimedTiers.all(id).find(row => row.mission === body.mission)?.tiers ?? 0, reached);
       return;
     }
     const mission = [today, today - 1].includes(body.day) && dailyMissions(body.day).find(m => m.id === body.mission);
     if (!mission) fail(400, 'Unknown mission.');
     if (dayTotals(id, body.day)[mission.id] < mission.goal) fail(409, 'Mission not finished yet.');
-    claimDaily.run(id, body.day, mission.id, mission.goal, mission.xp);
+    claimDaily.run(id, body.day, mission.id, mission.goal, mission.xp * xpBoost());
   }
 
   // [version]: 2 knows the second set of cards and the divisions, 3 claims its XP and has the daily missions.
@@ -244,13 +257,15 @@ export function createMissions({ db, q, fail, now, profileShape, comCard, setLoo
     const missions = Object.entries(goals).map(([key, targets]) => {
       const value = values[key], completed = targets.filter(n => n <= value).length;
       if (version < 3 && completed > (tiers.get(key) ?? 0)) {
-        claimTiers.run(id, key, completed);
+        pay(id, key, tiers.get(key) ?? 0, completed);
         tiers.set(key, completed);
       }
       // A reverted game can leave more claimed than reached: that XP is gone until it's reached again.
-      return { id: key, value, targets, completed, claimed: Math.min(completed, tiers.get(key) ?? 0), xp: xpPerTier };
+      return { id: key, value, targets, completed, claimed: Math.min(completed, tiers.get(key) ?? 0), xp: xpPerTier * xpBoost() };
     });
-    const xp = missions.reduce((sum, m) => sum + m.claimed * xpPerTier, dailyXp.get(id).xp);
+    const claimed = new Map(missions.map(m => [m.id, m.claimed]));
+    const bonus = bonuses.all(id).reduce((sum, b) => sum + (b.tier <= claimed.get(b.mission) ? b.xp : 0), 0);
+    const xp = missions.reduce((sum, m) => sum + m.claimed * xpPerTier, dailyXp.get(id).xp + bonus);
     const data = { missions, xp, xpPerTier, level: prizes.filter(([, cost]) => xp >= cost).length,
       ...(version >= 3 && { daily: daily(id, today), nextDaily: Math.ceil(((today + 1) * dayLength - now()) / 1000) }) };
     const claims = new Set(owned.all(id).map(row => row.item));

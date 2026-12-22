@@ -4,7 +4,7 @@
 const keepFor = 90 * 86400_000;
 const topics = {
   game: ['found', 'opened', 'started', 'ended', 'cancelled', 'result'],
-  staff: ['watch', 'unwatch', 'close', 'result', 'pause', 'resume', 'timeout', 'lift', 'elo', 'ban', 'revert', 'grant', 'staff', 'revoke', 'reportClosed'],
+  staff: ['watch', 'unwatch', 'close', 'result', 'pause', 'resume', 'boost', 'endBoost', 'timeout', 'lift', 'elo', 'ban', 'revert', 'grant', 'staff', 'revoke', 'reportClosed'],
   player: ['report', 'account', 'missed'],
 };
 const list = kinds => kinds.map(kind => `'${kind}'`).join(',');
