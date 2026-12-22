@@ -826,6 +826,9 @@ VideoEncoder::EncoderInfo WmfH265Encoder::GetEncoderInfo() const {
   if (!dead_) notes += cap_note_;
   if (!notes.empty()) info.implementation_name += " (" + notes + ")";
   info.is_hardware_accelerated = true;
+  // cap_ keeps it to its bitrate by asking for smaller frames. Without this WebRTC also throws whole frames away after
+  // every big one (a key frame, a new scene), which viewers see as a skip.
+  info.has_trusted_rate_controller = true;
   info.supports_native_handle = false;
   info.supports_simulcast = false;
   info.requested_resolution_alignment = 2;  // NV12 requires even dimensions
