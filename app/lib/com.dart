@@ -308,7 +308,7 @@ class ComResult {
   final String? matchId, map, mode, team, firstTeam;
   final int? performance, _rounds;
 
-  /// What this win gave on top because they're new to the mode. Only right after the game.
+  /// What this win gave on top, in their first games with the boost. Only right after the game.
   final int boost;
   // Older matches saved only the score. Never divide by zero or invent
   // a round count for a host that supplied neither.

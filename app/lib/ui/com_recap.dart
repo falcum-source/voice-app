@@ -663,7 +663,7 @@ class _ComRecapState extends State<_ComRecap> with SingleTickerProviderStateMixi
                   style: _caption,
                 ),
               if (result.boost > 0)
-                Text(s.comNewPlayerElo(_signed(result.boost)), textAlign: TextAlign.center, style: _caption),
+                Text(s.comBoostElo(_signed(result.boost)), textAlign: TextAlign.center, style: _caption),
               Text('${rating - change}  →  $rating', style: _numbers.copyWith(color: mutedText, fontSize: 13)),
             ],
           ),

@@ -10,7 +10,7 @@ import { liveKit } from '../livekit.mjs';
 import { createCops } from '../cops.mjs';
 import { dailyMissions, divisionOf } from '../com-missions.mjs';
 import { performanceElo, readResult, teamGone } from '../com-host.mjs';
-import { eloChanges, newPlayerBoost, winValue, withPerformance } from '../com-result.mjs';
+import { eloChanges, eloBoost, winValue, withPerformance } from '../com-result.mjs';
 
 // Scope each app’s background sweeps to its test and advance host polling without real delays.
 beforeEach(t => t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: Date.now() }));
@@ -462,16 +462,16 @@ for (const size of [1, 2, 5]) test(`${size}v${size} has match chat, team-only vo
     assert.equal(recap.scoreboard.length, size * 2);
     assert.equal(recap.scoreboard.filter(p => p.team === team).length, size);
     assert.equal(recap.scoreboard.some(p => p.kills != null), false);
-    assert.equal(recap.delta, team === 'A' ? 36 : -16); // With the 20 a first win gives on top.
-    assert.equal(recap.boost, team === 'A' ? 20 : undefined);
+    assert.equal(recap.delta, team === 'A' ? 46 : -16); // With the 30 a first win gives on top.
+    assert.equal(recap.boost, team === 'A' ? 30 : undefined);
     assert.equal(r.wins + r.losses, 1);
-    assert.equal(r.rating, team === 'A' ? 1036 : 984);
+    assert.equal(r.rating, team === 'A' ? 1046 : 984);
     assert.ok(comRanks.filter(q => q.size !== size).every(r => r.title === 'Unranked'));
   }
   const ranks = path + '/com/ranks/' + size;
   const { leaders } = await api(outsider, ranks);
   assert.equal((await com(outsider)).liveMatches, 0);
-  assert.deepEqual(leaders.map(p => p.rating), Array(size).fill(1036).concat(Array(size).fill(984)));
+  assert.deepEqual(leaders.map(p => p.rating), Array(size).fill(1046).concat(Array(size).fill(984)));
   assert.deepEqual(leaders.map(p => p.place), Array.from({ length: 2 * size }, (_, i) => i + 1));
   assert.deepEqual((await api(outsider, path + '/com/ranks/' + (size === 1 ? 2 : 1))).leaders, []);
   await api(outsider, path + '/com/ranks/3', null, 400);
@@ -481,7 +481,7 @@ for (const size of [1, 2, 5]) test(`${size}v${size} has match chat, team-only vo
   const recent = (await api(a.u, path+'/com/history')).history;
   assert.equal(recent.length, 1);
   assert.equal(recent[0].outcome, 'win');
-  assert.equal(recent[0].delta, 36);
+  assert.equal(recent[0].delta, 46);
   assert.equal((await api(b.u, path+'/com/history')).history[0].delta, -16);
   assert.equal((await api(outsider, 'users/' + outsider.user.id + inCom)).comRanks, undefined);
   assert.equal(group.rooms.length, 0);
@@ -1088,12 +1088,12 @@ test('auto-host creates one private room, checks IDs, scores once without votes 
   assert.equal(team, active.team);
   assert.equal(firstTeam, team === 'A' ? 'B' : 'A');
   assert.equal(mode, 'Elimination');
-  assert.deepEqual([performance, boost], [1, 20]);
+  assert.deepEqual([performance, boost], [1, 30]);
   assert.deepEqual(summary, { outcome: 'win', size: 1, kills: 13, deaths: 7, assists: 0, damage: 1200, rounds: 20, scores: [7, 13],
-    rating: 1037, delta: 37, map: 'Warehouse', ended: summary.ended });
+    rating: 1047, delta: 47, map: 'Warehouse', ended: summary.ended });
   assert.equal(scoreboard.length, 2);
   assert.deepEqual(scoreboard.find(p => p.id === a.user.id), { id: a.user.id, username: 'Host#5678', gameName: 'First',
-    team, rating: 1037, delta: 37, kills: 13, deaths: 7, assists: 0, damage: 1200 });
+    team, rating: 1047, delta: 47, kills: 13, deaths: 7, assists: 0, damage: 1200 });
   assert.deepEqual(scoreboard.find(p => p.id === b.user.id), { id: b.user.id, username: b.user.username, gameName: 'Second',
     team: firstTeam, rating: 983, delta: -17, kills: 7, deaths: 13, assists: 0, damage: 600 });
   const publicGame = (await api(spectator, path + '/com/profiles/' + a.user.id)).history[0];
@@ -1108,7 +1108,7 @@ test('auto-host creates one private room, checks IDs, scores once without votes 
   const track = await api(a, path + '/com/missions?v=2');
   assert.equal(track.missions.find(m => m.id === 'kills').value, 13);
   assert.equal(track.xp, 0);
-  assert.equal(result.queues[2].rating, 1037);
+  assert.equal(result.queues[2].rating, 1047);
   assert.equal((await com(b)).result.outcome, 'loss');
   assert.equal((await com(spectator)).result, null);
   assert.equal(calls.filter(p => p === 'autohost/create').length, 1);
@@ -1155,10 +1155,10 @@ test('whoever plays above their Elo in a COM party gets more for a win and loses
 });
 
 test('a new COM player’s wins give extra Elo that fades out over ten games, too little to skip a rank', () => {
-  const boosts = Array.from({ length: 12 }, (_, played) => newPlayerBoost(played));
-  assert.deepEqual(boosts, [20, 18, 16, 14, 12, 10, 8, 6, 4, 2, 0, 0]);
+  const boosts = Array.from({ length: 12 }, (_, played) => eloBoost(played));
+  assert.deepEqual(boosts, [30, 27, 24, 21, 18, 15, 12, 9, 6, 3, 0, 0]);
   const total = boosts.reduce((a, b) => a + b), climb = divisionOf(1225).elo - divisionOf(1000).elo;
-  assert.ok(total < climb / 2);
+  assert.ok(total < climb);
   // Ten wins out of ten against their equals is one rank up. Carried by a far stronger friend it's still not two.
   let even = 1000, carried = 1000;
   for (const boost of boosts.slice(0, 10)) {
@@ -1168,8 +1168,8 @@ test('a new COM player’s wins give extra Elo that fades out over ten games, to
   }
   assert.deepEqual([divisionOf(even).title, divisionOf(carried).title], ['Vanguard', 'Vanguard']);
   // Only the winner's own Elo gets it: a defeat costs what it always did, and so does walking out.
-  const people = [{ team: 'A', rating: 1000, boost: 20 }, { team: 'B', rating: 1000, boost: 14 }];
-  assert.deepEqual(eloChanges(people, { winner: 'A', value: 16 }), [36, -16]);
+  const people = [{ team: 'A', rating: 1000, boost: 30 }, { team: 'B', rating: 1000, boost: 14 }];
+  assert.deepEqual(eloChanges(people, { winner: 'A', value: 16 }), [46, -16]);
   assert.deepEqual(eloChanges(people, { winner: 'B', value: 16 }), [-16, 30]);
   assert.deepEqual(eloChanges(people, { winner: 'B', value: 16, left: true }), [-32, 30]);
 });
@@ -1183,27 +1183,46 @@ test('the COM new player boost goes by the games played in that mode, and a corr
   const queue = async (u, size) => (await com(u)).queues.find(q => q.size === size);
   const winnerOf = (game, players) => players.find(u => game.players.some(p => p.id === u.user.id && p.team === 'A'));
   const tenth = await play([a, b]), won = winnerOf(tenth, [a, b]), lost = won === a ? b : a;
-  assert.deepEqual([(await com(won)).result.boost, (await com(lost)).result.boost], [2, undefined]);
-  assert.deepEqual([(await queue(won, 1)).rating, (await queue(lost, 1)).rating], [1018, 984]);
+  assert.deepEqual([(await com(won)).result.boost, (await com(lost)).result.boost], [3, undefined]);
+  assert.deepEqual([(await queue(won, 1)).rating, (await queue(lost, 1)).rating], [1019, 984]);
   const later = await play([c, d]), settled = winnerOf(later, [c, d]);
   assert.equal((await com(settled)).result.boost, undefined);
   assert.equal((await queue(settled, 1)).rating, 1016);
   // All four are still new to 2v2.
   const pair = await play([a, b, c, d]);
   for (const u of [a, b, c, d]) {
-    assert.equal((await queue(u, 2)).rating, pair.players.find(p => p.id === u.user.id).team === 'A' ? 1036 : 984);
+    assert.equal((await queue(u, 2)).rating, pair.players.find(p => p.id === u.user.id).team === 'A' ? 1046 : 984);
   }
   // By now it was their tenth game, not their next one, that a correction is about.
   const same = { matchId: tenth.id, winner: 'A', left: false, scores: [], players: [] };
   for (const change of (await api(owner, endpoint, same)).changes) assert.equal(change.before, change.after);
   const apply = async body => api(owner, endpoint, { ...body, confirm: (await api(owner, endpoint, body)).version });
   await apply({ ...same, winner: 'B' });
-  assert.deepEqual([(await queue(won, 1)).rating, (await queue(lost, 1)).rating], [984, 1018]);
+  assert.deepEqual([(await queue(won, 1)).rating, (await queue(lost, 1)).rating], [984, 1019]);
   await apply(same);
-  assert.deepEqual([(await queue(won, 1)).rating, (await queue(lost, 1)).rating], [1018, 984]);
+  assert.deepEqual([(await queue(won, 1)).rating, (await queue(lost, 1)).rating], [1019, 984]);
   // A game from before the boost never gets one.
   db.prepare(`UPDATE com_log SET details=json_remove(details,'$.players[0].boost','$.players[1].boost') WHERE match_id=?`).run(tenth.id);
-  assert.deepEqual((await api(owner, endpoint, same)).changes.map(p => p.after - p.before).toSorted((x, y) => x - y), [-2, 0]);
+  assert.deepEqual((await api(owner, endpoint, same)).changes.map(p => p.after - p.before).toSorted((x, y) => x - y), [-3, 0]);
+});
+
+test('everyone who played before the COM Elo boost gets all ten games of it, once, and keeps their Elo', async t => {
+  const { com, db, people, play, start } = await moderation(t);
+  const [a, b] = people.slice(1), queue = async u => (await com(u)).queues.find(q => q.size === 1);
+  const rate = db.prepare('INSERT INTO com_ratings VALUES (?,1,1500,?,?)');
+  rate.run(a.user.id, 30, 20);
+  rate.run(b.user.id, 4, 3);
+  db.exec('DROP TABLE com_boost_start'); // A server from before it.
+  await start();
+  for (const u of [a, b]) assert.equal((await queue(u)).rating, 1500);
+  const boosts = [];
+  for (let i = 0; i < 3; i++) {
+    db.exec('UPDATE com_ratings SET rating=1500');
+    const game = await play([a, b]);
+    boosts.push((await com([a, b].find(u => game.players.some(p => p.id === u.user.id && p.team === 'A')))).result.boost);
+    await start(); // Restarting doesn't hand out another ten.
+  }
+  assert.deepEqual(boosts, [30, 27, 24]);
 });
 
 test('performance compares the entire lobby and preserves the Elo pool and result sign', () => {
@@ -1473,10 +1492,10 @@ test('COM scores a walkout after two minutes: double Elo and a timeout for whoev
   const won = await com(a), left = await com(b);
   assert.equal(won.result.outcome, 'win');
   assert.equal(won.result.left, true);
-  assert.equal(won.result.delta, 36);
+  assert.equal(won.result.delta, 46);
   assert.equal(won.result.performance, undefined);
   assert.equal(won.cooldown, 0);
-  assert.deepEqual([won.queues[2].rating, won.queues[2].wins, won.queues[2].losses], [1036, 1, 0]);
+  assert.deepEqual([won.queues[2].rating, won.queues[2].wins, won.queues[2].losses], [1046, 1, 0]);
   assert.equal(left.result.outcome, 'loss');
   assert.equal(left.result.left, true);
   assert.equal(left.result.delta, -32);
@@ -1512,7 +1531,7 @@ test('COM gives the win to whoever stayed longest when the room closes before th
   await advance(15);
   Object.assign(host, { status: 'ended', players: [], scores: [], match_started_at: null, room: { code: null, has_password: true } });
   await advance(5);
-  assert.equal((await com(a)).result.delta, 36);
+  assert.equal((await com(a)).result.delta, 46);
   assert.equal((await com(b)).result.delta, -32);
   assert.deepEqual((await com(b)).result.scores, [4, 2]);
   assert.equal((await com(b)).roomNotice, undefined);
@@ -1548,7 +1567,7 @@ test('COM goes by who left in a finished match, whatever team Critical Ops names
   host.results = [{ ended_at: 100, winning_team: 1, rounds_played: 6, scores: [4, 2],
     players: [one, { ...two, left_match: true, leave_reason: 'Left' }] }];
   await advance(5);
-  assert.equal((await com(a)).result.delta, 36);
+  assert.equal((await com(a)).result.delta, 46);
   assert.equal((await com(b)).result.delta, -32);
   assert.equal((await com(b)).result.rounds, 6);
   assert.equal((await com(b)).cooldown, 300);
@@ -1583,7 +1602,7 @@ test('COM 2v2 goes on when one player leaves, and only a whole team gone loses d
   await advance(125);
   for (const p of people) {
     const { result, cooldown } = await com(p);
-    assert.deepEqual([result.delta, cooldown], teamOf(p) === 'A' ? [36, 0] : [-32, 300]);
+    assert.deepEqual([result.delta, cooldown], teamOf(p) === 'A' ? [46, 0] : [-32, 300]);
   }
 });
 
@@ -3290,7 +3309,7 @@ test('COM staff log: games from found to finished, joining a chat openly, closin
   const [ended] = await log(mod, '?topic=game&match=' + rated.id);
   assert.equal(ended.winner, 'A');
   assert.equal(ended.players.length, 2);
-  assert.ok(ended.players.every(p => p.username && p.delta === (p.team === 'A' ? 36 : -16)));
+  assert.ok(ended.players.every(p => p.username && p.delta === (p.team === 'A' ? 46 : -16)));
   assert.ok((await log(mod, '?topic=staff')).every(e => ['grant', 'revoke', 'watch', 'unwatch', 'close'].includes(e.kind)));
   assert.equal((await log(mod, '?search=nobody%25')).length, 0);
   assert.ok((await log(mod, '?search=' + a.user.username.slice(0, 5))).length > 3);
@@ -3394,13 +3413,13 @@ test('COM admins set the result of a game that ended without one, and correct it
   assert.deepEqual(await rank(a), [1000, 0, 0]); // Only looking changes nothing.
   await apply(result);
   await api(admin, endpoint, { ...result, confirm: preview.version }, 409);
-  assert.deepEqual([await rank(a), await rank(b)], [[1036, 1, 0], [968, 0, 1]]);
+  assert.deepEqual([await rank(a), await rank(b)], [[1046, 1, 0], [968, 0, 1]]);
   for (const u of [a, b]) {
     const state = await com(u);
     assert.deepEqual([state.result, state.roomNotice], [null, undefined]);
   }
   const [mine] = (await api(a, path + '/com/history')).history, [theirs] = (await api(b, path + '/com/history')).history;
-  assert.deepEqual([mine.outcome, mine.delta, mine.rating, mine.kills, mine.damage, mine.left, mine.team], ['win', 36, 1036, 15, null, true, stayed]);
+  assert.deepEqual([mine.outcome, mine.delta, mine.rating, mine.kills, mine.damage, mine.left, mine.team], ['win', 46, 1046, 15, null, true, stayed]);
   assert.deepEqual([theirs.outcome, theirs.delta, theirs.deaths, theirs.scoreboard.length], ['loss', -32, 14, 2]);
   assert.equal((await api(a, path + '/com/missions')).missions.find(m => m.id === 'wins').value, 1);
   const about = async query => (await api(admin, path + '/com/staff/log?match=' + matchId + query)).events;
@@ -3416,7 +3435,7 @@ test('COM admins set the result of a game that ended without one, and correct it
   await advance(5);
   host.results = [{ ended_at: 100, winning_team: 0, rounds_played: 6, scores: [4, 2], players: [one, two] }];
   await advance(5);
-  const [later] = await rank(a), won = later - 1036;
+  const [later] = await rank(a), won = later - 1046;
   assert.ok(won > 0);
   // Not left after all: a normal loss, and as in any game how well they played counts.
   const now = await api(admin, endpoint, { matchId });
@@ -3424,7 +3443,7 @@ test('COM admins set the result of a game that ended without one, and correct it
   assert.equal(now.players.find(p => p.id === a.user.id).kills, 15);
   await apply({ ...result, left: false });
   const again = (await api(a, path + '/com/history')).history.find(g => g.kills === 15);
-  assert.ok(again.delta > 36);
+  assert.ok(again.delta > 46);
   assert.deepEqual(await rank(a), [1000 + again.delta + won, 2, 0]);
   // The other team won. Without stats only the result counts.
   const bare = { matchId, winner: gone, left: false, scores: [], players: [a, b].map(u => stats(u, null, null, null)) };
@@ -3452,10 +3471,10 @@ test('COM admins set the result of a game that ended without one, and correct it
   // An account that's gone since doesn't keep the others from getting theirs.
   db.prepare('DELETE FROM users WHERE id=?').run(b.user.id);
   await apply({ ...result, players: [stats(a, 15, 4, 3)] });
-  assert.deepEqual(await rank(a), [1036 + won, 2, 0]);
+  assert.deepEqual(await rank(a), [1046 + won, 2, 0]);
   assert.equal((await about(''))[0].players.filter(p => p.id === null).length, 1);
   await apply({ ...result, players: [] });
-  assert.deepEqual(await rank(a), [1036 + won, 2, 0]);
+  assert.deepEqual(await rank(a), [1046 + won, 2, 0]);
 });
 
 test('a COM party with a lower player plays at its highest Elo, and correcting the game keeps what that player got', async t => {
@@ -3533,12 +3552,12 @@ test('a COM match cancelled for not being accepted can still get the result of t
   const body = { matchId, winner: teamOf(a), left: true, scores: teamOf(a) === 'A' ? [13, 1] : [1, 13],
     players: [{ id: a.user.id, kills: 15, deaths: 4, assists: 3, damage: null }] };
   const { version, changes } = await api(owner, endpoint, body);
-  assert.deepEqual(changes.map(c => c.after - c.before).toSorted((x, y) => x - y), [-32, 36]);
+  assert.deepEqual(changes.map(c => c.after - c.before).toSorted((x, y) => x - y), [-32, 46]);
   await api(owner, endpoint, { ...body, confirm: version });
-  assert.deepEqual((({ rating, wins, losses }) => [rating, wins, losses])((await com(a)).queues[2]), [1036, 1, 0]);
+  assert.deepEqual((({ rating, wins, losses }) => [rating, wins, losses])((await com(a)).queues[2]), [1046, 1, 0]);
   assert.deepEqual((({ rating, wins, losses }) => [rating, wins, losses])((await com(b)).queues[2]), [968, 0, 1]);
   const [mine] = (await api(a, path + '/com/history')).history;
-  assert.deepEqual([mine.outcome, mine.rating, mine.kills, mine.scoreboard.length, mine.ended], ['win', 1036, 15, 2, event.at]);
+  assert.deepEqual([mine.outcome, mine.rating, mine.kills, mine.scoreboard.length, mine.ended], ['win', 1046, 15, 2, event.at]);
 });
 
 test('a COM walkout corrected to a normal loss takes back its timeout and strike', async t => {
