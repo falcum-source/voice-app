@@ -770,13 +770,17 @@ class _GuessCardState extends State<_GuessCard> {
       Row(
         children: [
           if (widget.onSkip != null) TextButton(onPressed: widget.onSkip, child: const Text('Skip for now')),
-          const Spacer(),
-          FilledButton.icon(
-            onPressed: picked == null || sending ? null : _lockIn,
-            icon: sending
-                ? const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2))
-                : const Icon(Icons.lock_outline, size: 18),
-            label: Text(picked == null ? 'Pick a rank' : 'Lock in ${widget.ranks[picked!]}'),
+          Expanded(
+            child: Align(
+              alignment: Alignment.centerRight,
+              child: FilledButton.icon(
+                onPressed: picked == null || sending ? null : _lockIn,
+                icon: sending
+                    ? const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Icon(Icons.lock_outline, size: 18),
+                label: Text(picked == null ? 'Pick a rank' : 'Lock in ${widget.ranks[picked!]}'),
+              ),
+            ),
           ),
         ],
       ),
