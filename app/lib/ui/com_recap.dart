@@ -47,13 +47,116 @@ Widget _pastGame(AppState state, ComResult result, Widget content, {User? member
 
 /// The final room is gone by this point. Use the match snapshot for scores,
 /// player stats and Elo, even if a later rating adjustment arrives on a poll.
-class _ComRecap extends StatelessWidget {
-  const _ComRecap(this.state, this.result, this.exit, {this.historical = false, this.member, super.key});
+class _ComRecap extends StatefulWidget {
+  const _ComRecap(
+    this.state,
+    this.result,
+    this.exit, {
+    this.historical = false,
+    this.member,
+    this.ranks,
+    this.animate = false,
+    this.waiting = false,
+    this.shown,
+    super.key,
+  });
   final bool historical;
   final User? member;
   final AppState state;
   final ComResult result;
   final VoidCallback? exit;
+
+  /// Your ranks before and after it, where they're known better than from the Elo.
+  final (String?, String?)? ranks;
+
+  /// Play the end of the game, once: [shown] is called as it starts.
+  final bool animate;
+
+  /// Hold it at the start until you're back in the app.
+  final bool waiting;
+  final VoidCallback? shown;
+
+  @override
+  State<_ComRecap> createState() => _ComRecapState();
+}
+
+class _ComRecapState extends State<_ComRecap> with SingleTickerProviderStateMixin {
+  bool get historical => widget.historical;
+  User? get member => widget.member;
+  AppState get state => widget.state;
+  ComResult get result => widget.result;
+  VoidCallback? get exit => widget.exit;
+
+  late final RecapScene scene;
+
+  /// Seconds into [scene].
+  late final AnimationController clock;
+  late bool pending = widget.animate;
+
+  @override
+  void initState() {
+    super.initState();
+    final (before, after) = widget.ranks ?? result.ranks;
+    final rating = result.rating ?? 0;
+    scene = RecapScene(
+      from: rating - (result.delta ?? 0),
+      to: rating,
+      outcome: result.outcome,
+      before: before,
+      after: after,
+    );
+    clock = AnimationController(vsync: this, upperBound: scene.end, value: pending ? 0 : scene.end);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!pending && MediaQuery.disableAnimationsOf(context)) clock.value = scene.end;
+    _play();
+  }
+
+  @override
+  void didUpdateWidget(_ComRecap old) {
+    super.didUpdateWidget(old);
+    _play();
+  }
+
+  void _play() {
+    if (!pending || widget.waiting) return;
+    pending = false;
+    widget.shown?.call();
+    if (MediaQuery.disableAnimationsOf(context)) {
+      clock.value = scene.end;
+    } else {
+      clock.animateTo(scene.end, duration: Duration(milliseconds: (scene.end * 1000).round()));
+    }
+  }
+
+  @override
+  void dispose() {
+    clock.dispose();
+    super.dispose();
+  }
+
+  /// How far [clock] is through a part of the animation, 0 to 1.
+  double _part(double start, double length, [Curve curve = Curves.easeOutCubic]) =>
+      curve.transform(((clock.value - start) / length).clamp(0, 1));
+
+  /// Fades in and rises into place from [start].
+  Widget _enter(double start, double rise, Widget child) => AnimatedBuilder(
+    animation: clock,
+    child: child,
+    builder: (_, child) {
+      final p = _part(start, .45);
+      return IgnorePointer(
+        ignoring: p == 0,
+        child: Opacity(
+          opacity: p,
+          child: Transform.translate(offset: Offset(0, rise * (1 - p)), child: child),
+        ),
+      );
+    },
+  );
 
   static const _numbers = TextStyle(fontWeight: FontWeight.w700, fontFeatures: [FontFeature.tabularFigures()]);
   static const _caption = TextStyle(color: mutedText, fontSize: 13, fontWeight: FontWeight.w600);
@@ -70,13 +173,6 @@ class _ComRecap extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s = context.l10n;
-    final mine = result.team ?? 'A';
-    final other = switch (mine) {
-      'W' => 'L',
-      'L' => 'W',
-      'A' => 'B',
-      _ => 'A',
-    };
     return LayoutBuilder(
       builder: (context, space) {
         final wide = space.maxWidth >= 1000;
@@ -98,27 +194,9 @@ class _ComRecap extends StatelessWidget {
                           children: [
                             _header(s, wide),
                             SizedBox(height: gap),
-                            _performance(s, wide),
-                            if (result.scoreboard.isNotEmpty) ...[
-                              SizedBox(height: gap),
-                              Text(s.comScoreboard, style: _ComViewState._heading),
-                              if (!_hasStats) Text(s.comStatsMissing, style: _caption),
-                              const SizedBox(height: 10),
-                              if (wide)
-                                Row(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Expanded(child: _team(context, mine)),
-                                    SizedBox(width: gap),
-                                    Expanded(child: _team(context, other)),
-                                  ],
-                                )
-                              else ...[
-                                _team(context, mine),
-                                SizedBox(height: gap),
-                                _team(context, other),
-                              ],
-                            ],
+                            _enter(1.1, 40, _performance(s, wide)),
+                            if (result.scoreboard.isNotEmpty)
+                              _enter(scene.done + .25, 12, _scoreboard(context, wide, gap)),
                           ],
                         ),
                       ),
@@ -148,6 +226,47 @@ class _ComRecap extends StatelessWidget {
     );
   }
 
+  Widget _scoreboard(BuildContext context, bool wide, double gap) {
+    final s = context.l10n;
+    final mine = result.team ?? 'A';
+    final other = switch (mine) {
+      'W' => 'L',
+      'L' => 'W',
+      'A' => 'B',
+      _ => 'A',
+    };
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SizedBox(height: gap),
+        Text(s.comScoreboard, style: _ComViewState._heading),
+        if (!_hasStats) Text(s.comStatsMissing, style: _caption),
+        const SizedBox(height: 10),
+        if (wide)
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(child: _team(context, mine)),
+              SizedBox(width: gap),
+              Expanded(child: _team(context, other)),
+            ],
+          )
+        else ...[
+          _team(context, mine),
+          SizedBox(height: gap),
+          _team(context, other),
+        ],
+      ],
+    );
+  }
+
+  static const _faded = ColorFilter.matrix([
+    .51, .42, .07, 0, 0, //
+    .21, .72, .07, 0, 0,
+    .21, .42, .37, 0, 0,
+    0, 0, 0, 1, 0,
+  ]);
+
   Widget _header(AppLocalizations s, bool wide) {
     final title = switch (result.outcome) {
       'win' => s.comVictory,
@@ -157,6 +276,7 @@ class _ComRecap extends StatelessWidget {
       _ => result.staff ? s.comStaffClosed : s.comVoid,
     };
     final scores = result.firstTeam == 'B' ? result.scores.reversed : result.scores;
+    final lost = const ['loss', 'missed'].contains(result.outcome);
     return ClipRRect(
       borderRadius: BorderRadius.circular(18),
       child: Stack(
@@ -164,11 +284,18 @@ class _ComRecap extends StatelessWidget {
         children: [
           if (result.map case final name?)
             Positioned.fill(
-              child: Image.asset(
-                'assets/com_maps/${name.toLowerCase()}.webp',
-                fit: BoxFit.cover,
-                excludeFromSemantics: true,
-                errorBuilder: (_, _, _) => ColoredBox(color: panelColor),
+              child: AnimatedBuilder(
+                animation: clock,
+                builder: (_, child) => Transform.scale(scale: 1.18 - .18 * _part(0, 2.2), child: child),
+                child: ColorFiltered(
+                  colorFilter: lost ? _faded : const ColorFilter.mode(Colors.transparent, BlendMode.dst),
+                  child: Image.asset(
+                    'assets/com_maps/${name.toLowerCase()}.webp',
+                    fit: BoxFit.cover,
+                    excludeFromSemantics: true,
+                    errorBuilder: (_, _, _) => ColoredBox(color: panelColor),
+                  ),
+                ),
               ),
             ),
           Positioned.fill(
@@ -182,6 +309,9 @@ class _ComRecap extends StatelessWidget {
                 ),
               ),
             ),
+          ),
+          Positioned.fill(
+            child: IgnorePointer(child: CustomPaint(painter: RecapSparks(scene, clock))),
           ),
           Padding(
             padding: EdgeInsets.symmetric(vertical: wide ? 32 : 20, horizontal: 12),
@@ -198,10 +328,24 @@ class _ComRecap extends StatelessWidget {
                   style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700),
                 ),
                 const SizedBox(height: 8),
-                Text(
-                  title,
-                  textAlign: TextAlign.center,
-                  style: TextStyle(color: _tone, fontSize: wide ? 48 : 30, height: 1.1, fontWeight: FontWeight.w900),
+                AnimatedBuilder(
+                  animation: clock,
+                  builder: (_, child) {
+                    final p = _part(scene.land - .16, .16, Curves.linear), after = clock.value - scene.land;
+                    final shake = after > 0 && after < .4 ? math.sin(after * 60) * 7 * (1 - after / .4) : 0.0;
+                    return Opacity(
+                      opacity: p,
+                      child: Transform.translate(
+                        offset: Offset(scene.won ? shake : shake * .6, scene.won ? 0 : -34 * (1 - p)),
+                        child: Transform.scale(scale: scene.won ? 2.1 - 1.1 * p : 1, child: child),
+                      ),
+                    );
+                  },
+                  child: Text(
+                    title,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: _tone, fontSize: wide ? 60 : 38, height: 1.1, fontWeight: FontWeight.w900),
+                  ),
                 ),
                 if (scores.length == 2) ...[
                   const SizedBox(height: 10),
@@ -221,9 +365,16 @@ class _ComRecap extends StatelessWidget {
                         ),
                       Padding(
                         padding: EdgeInsets.symmetric(horizontal: wide ? 32 : 14),
-                        child: Text(
-                          scores.join(' – '),
-                          style: _numbers.copyWith(fontSize: wide ? 38 : 26, color: Colors.white),
+                        child: AnimatedBuilder(
+                          animation: clock,
+                          builder: (_, _) {
+                            final p = _part(scene.land + .12, .5);
+                            return Text(
+                              scores.map((n) => (n * p).round()).join(' – '),
+                              semanticsLabel: scores.join(' – '),
+                              style: _numbers.copyWith(fontSize: wide ? 38 : 26, color: Colors.white),
+                            );
+                          },
                         ),
                       ),
                       if (result.firstTeam != null)
@@ -257,76 +408,230 @@ class _ComRecap extends StatelessWidget {
     borderRadius: BorderRadius.circular(15),
   );
 
-  Widget _performance(AppLocalizations s, bool wide) {
-    final change = result.delta;
-    final rating = result.rating;
-    final elo = Column(
+  Widget _stat(String label, int? value, bool wide) => Expanded(
+    child: Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Text(s.comChange, style: _caption),
-        if (change != null && rating != null) ...[
-          Text(
-            s.comEloValue(_signed(change)),
-            style: _numbers.copyWith(color: _tone, fontSize: wide ? 30 : 24),
-          ),
-          if (result.performance case final adjustment?)
-            Text(
-              s.comPerformanceElo(_signed(change - adjustment), _signed(adjustment)),
-              textAlign: TextAlign.center,
-              style: _caption,
-            ),
-          Text('${rating - change}  →  $rating', style: _numbers.copyWith(color: mutedText, fontSize: 13)),
-        ] else
-          Text(s.comNoRating, textAlign: TextAlign.center),
-      ],
-    );
-    final stats = Column(
-      children: [
-        Row(
-          children: [
-            for (final (label, value) in [
-              (s.comScoreKills, result.kills),
-              (s.comScoreDeaths, result.deaths),
-              (s.copsAssists, result.assists),
-              (s.comScoreDamage, result.damage),
-            ])
-              Expanded(
-                child: Column(
-                  children: [
-                    FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Text(label, style: _caption),
-                    ),
-                    const SizedBox(height: 4),
-                    FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Text('${value ?? '–'}', style: _numbers.copyWith(fontSize: wide ? 28 : 20)),
-                    ),
-                  ],
-                ),
-              ),
-          ],
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(label, style: _caption),
         ),
-        if (_roundStats(s, result) case final line?) ...[
+        const SizedBox(height: 4),
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text('${value ?? '–'}', style: _numbers.copyWith(fontSize: wide ? 28 : 20)),
+        ),
+      ],
+    ),
+  );
+
+  Widget _performance(AppLocalizations s, bool wide) {
+    final elo = result.delta != null && result.rating != null
+        ? _elo(s, wide)
+        : Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(s.comChange, style: _caption),
+              Text(s.comNoRating, textAlign: TextAlign.center),
+            ],
+          );
+    final kills = _stat(s.comScoreKills, result.kills, wide), deaths = _stat(s.comScoreDeaths, result.deaths, wide);
+    final assists = _stat(s.copsAssists, result.assists, wide), damage = _stat(s.comScoreDamage, result.damage, wide);
+    final rounds = _roundStats(s, result);
+    final content = Column(
+      children: [
+        if (_hasStats && wide)
+          Row(
+            children: [
+              kills,
+              deaths,
+              SizedBox(width: 460, child: elo),
+              assists,
+              damage,
+            ],
+          )
+        else
+          elo,
+        if (_hasStats && !wide) ...[
+          const Divider(height: 22),
+          Row(children: [kills, deaths, assists, damage]),
+        ],
+        if (_hasStats && rounds != null) ...[
           const SizedBox(height: 8),
-          Text(line, style: _caption, textAlign: TextAlign.center),
+          Text(rounds, style: _caption, textAlign: TextAlign.center),
         ],
       ],
     );
-    return Container(
-      padding: EdgeInsets.all(wide ? 20 : 12),
-      decoration: _surface,
-      child: !_hasStats
-          ? elo
-          : wide
-          ? Row(
+    return AnimatedBuilder(
+      animation: clock,
+      child: content,
+      builder: (_, child) {
+        // The new badge lights up the card.
+        final after = clock.value - scene.hit;
+        final glow = scene.rises && after >= 0 ? (1 - after / 1.8).clamp(0.0, 1.0) : 0.0;
+        final color = ComEmblem.colorOf(scene.after);
+        return Container(
+          padding: EdgeInsets.all(wide ? 20 : 12),
+          decoration: glow == 0
+              ? _surface
+              : _surface.copyWith(
+                  border: Border.all(color: Color.lerp(lineColor, color, glow)!),
+                  boxShadow: [
+                    BoxShadow(
+                      color: color.withValues(alpha: .45 * glow),
+                      blurRadius: 40 * glow,
+                    ),
+                  ],
+                ),
+          child: child,
+        );
+      },
+    );
+  }
+
+  /// Your badge, Elo and the way to the next rank.
+  Widget _elo(AppLocalizations s, bool wide) {
+    final change = result.delta!, rating = result.rating!;
+    final ranked = scene.after != null;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        RepaintBoundary(
+          child: CustomPaint(size: Size.square(wide ? 156 : 124), painter: RecapBadge(scene, clock)),
+        ),
+        const SizedBox(height: 8),
+        AnimatedBuilder(
+          animation: clock,
+          builder: (_, _) {
+            final t = clock.value;
+            final title = scene.title(t);
+            final color = ComEmblem.colorOf(title);
+            final pop = _part(scene.hit + .1, .3, Curves.easeOutBack);
+            final delta = _part(RecapScene.counting - .1, .25, Curves.easeOutBack);
+            final bar = scene.bar(t);
+            return Column(
+              mainAxisSize: MainAxisSize.min,
               children: [
-                Expanded(child: elo),
-                Container(color: lineColor, width: 1, height: 56),
-                Expanded(flex: 3, child: stats),
+                Wrap(
+                  alignment: WrapAlignment.center,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 10,
+                  children: [
+                    Text(
+                      title ?? s.comUnranked,
+                      style: TextStyle(color: color, fontSize: wide ? 24 : 21, fontWeight: FontWeight.w800),
+                    ),
+                    if (scene.changed && !historical && t >= scene.hit)
+                      Transform.scale(
+                        scale: .5 + .5 * pop,
+                        child: Opacity(
+                          opacity: pop.clamp(0, 1),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: scene.rises ? color : danger,
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text(
+                              scene.first
+                                  ? s.comFirstRank
+                                  : scene.rises
+                                  ? s.comRankUp
+                                  : s.comRankDown,
+                              style: const TextStyle(
+                                color: Color(0xFF111215),
+                                fontSize: 14,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                Wrap(
+                  alignment: WrapAlignment.center,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 14,
+                  children: [
+                    Text(
+                      '${scene.rating(t).round()}',
+                      semanticsLabel: '$rating',
+                      style: _numbers.copyWith(fontSize: wide ? 54 : 44, height: 1.15, fontWeight: FontWeight.w900),
+                    ),
+                    Transform.scale(
+                      scale: .6 + .4 * delta,
+                      child: Opacity(
+                        opacity: delta.clamp(0, 1),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: _tone.withValues(alpha: .13),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            s.comEloValue(_signed(change)),
+                            style: _numbers.copyWith(
+                              color: _tone,
+                              fontSize: wide ? 23 : 20,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                if (ranked) ...[
+                  const SizedBox(height: 10),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(7),
+                    child: SizedBox(
+                      height: 12,
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          const ColoredBox(color: Color(0x1CFFFFFF)),
+                          for (final (width, tone) in [(bar.change, _tone), (bar.solid, color)])
+                            FractionallySizedBox(
+                              alignment: AlignmentDirectional.centerStart,
+                              widthFactor: width,
+                              child: ColoredBox(color: tone),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 5),
+                  Row(
+                    children: [
+                      Text('${bar.low}', style: _caption),
+                      const Spacer(),
+                      if (bar.low < comRanks.last.elo) Text('${comRankAt(bar.high).rank} ${bar.high}', style: _caption),
+                    ],
+                  ),
+                ],
               ],
-            )
-          : Column(children: [elo, const Divider(height: 22), stats]),
+            );
+          },
+        ),
+        _enter(
+          scene.done,
+          0,
+          Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (result.performance case final adjustment?)
+                Text(
+                  s.comPerformanceElo(_signed(change - adjustment), _signed(adjustment)),
+                  textAlign: TextAlign.center,
+                  style: _caption,
+                ),
+              Text('${rating - change}  →  $rating', style: _numbers.copyWith(color: mutedText, fontSize: 13)),
+            ],
+          ),
+        ),
+      ],
     );
   }
 

@@ -21,6 +21,19 @@ class ComRank {
   ];
 }
 
+/// The ranks and the Elo each starts at, lowest first (`divisions` in server/com-missions.mjs).
+const comRanks = <({String rank, int elo})>[
+  (rank: 'Recruit', elo: 0),
+  (rank: 'Scout', elo: 800),
+  (rank: 'Striker', elo: 1000),
+  (rank: 'Vanguard', elo: 1200),
+  (rank: 'Ace', elo: 1400),
+  (rank: 'Elite', elo: 1600),
+  (rank: 'Legend', elo: 1800),
+];
+({String rank, int elo}) comRankAt(int rating) =>
+    comRanks.lastWhere((r) => rating >= r.elo, orElse: () => comRanks.first);
+
 class ComPlayer {
   ComPlayer.fromJson(Map<String, dynamic> json)
     : id = json['id'] as String,
@@ -147,12 +160,10 @@ class ComCues {
   }
 
   /// The rank changed with the game that just ended. A first placement is neither up nor down.
-  static ComCue? rank(ComState? previous, ComState next) {
-    final size = next.result?.size;
-    final before = previous?.queues.where((q) => q.size == size).firstOrNull;
-    final after = next.queues.where((q) => q.size == size).firstOrNull;
-    if (before == null || after == null || !before.placed || !after.placed || before.title == after.title) return null;
-    return after.rating > before.rating ? ComCue.rankUp : ComCue.rankDown;
+  static ComCue? rank(ComState next) {
+    final (before, after) = next.resultRanks;
+    if (before == null || after == null || before == after) return null;
+    return next.result!.delta! > 0 ? ComCue.rankUp : ComCue.rankDown;
   }
 }
 
@@ -293,6 +304,12 @@ class ComResult {
   bool get showRecap => matchId != null && outcome != 'failed';
   final List<int> scores;
   final int? kills, deaths, assists, damage, ended, delta, rating;
+
+  /// The titles of your rank before and after the game, going by its Elo.
+  (String?, String?) get ranks => switch ((rating, delta)) {
+    (final rating?, final delta?) => (comRankAt(rating - delta).rank, comRankAt(rating).rank),
+    _ => (null, null),
+  };
 }
 
 class ComRoomNotice {
@@ -335,6 +352,16 @@ class ComState {
       pending = _people(json['pending']),
       offer = json['offer'] == null ? null : ComOffer.fromJson(json['offer']),
       match = json['match'] == null ? null : ComMatch.fromJson(json['match']);
+
+  /// Your ranks before and after [result]. Null while you have none: before your first rated game.
+  (String?, String?) get resultRanks {
+    final (before, after) = result?.ranks ?? (null, null);
+    final queue = queues.where((q) => q.size == result?.size).firstOrNull;
+    if (queue == null || !queue.placed) return (null, null);
+    final first = queue.wins + queue.losses == 1 && const ['win', 'loss'].contains(result!.outcome);
+    return (first ? null : before, after);
+  }
+
   final List<ComRank> queues;
   final int? queued, secondsLeft, range;
   final int liveMatches;

@@ -9,6 +9,7 @@ import 'package:destinova/main.dart';
 import 'package:destinova/state.dart';
 import 'package:destinova/ui/card_styles.dart';
 import 'package:destinova/ui/com_emblem.dart';
+import 'package:destinova/ui/com_recap_motion.dart';
 import 'package:destinova/ui/com_view.dart';
 import 'package:destinova/ui/chat_view.dart';
 import 'package:destinova/ui/profile_banner.dart';
@@ -90,6 +91,7 @@ Map<String, dynamic> _finalBoard(int size, {bool won = true}) {
 }
 
 class _Api extends Api {
+  int? games; // won in every mode
   _Api() : super('http://test', token: 'test');
   final calls = <Map<String, dynamic>?>[];
   bool admin = false, readyCheck = true, seenInvite = false, shownInvite = false;
@@ -557,7 +559,7 @@ class _Api extends Api {
             'waiting': size == queued ? waiting : 0,
             'rating': rated && size == 2 ? 1016 : 1000,
             'title': rated && size == 2 ? 'Striker' : 'Unranked',
-            'wins': rated && size == 2 ? 3 : 0,
+            'wins': games ?? (rated && size == 2 ? 3 : 0),
             'losses': rated && size == 2 ? 1 : 0,
           },
       ],
@@ -620,12 +622,13 @@ Future<void> _open(
   String kind = 'com',
   bool owner = true,
   bool? phoneRoute,
+  bool inFront = false,
 }) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
   // Hold the endless search gradient still, so pumpAndSettle can settle.
-  windowActive.value = false;
+  windowActive.value = inFront;
   addTearDown(() => windowActive.value = true);
   SharedPreferences.setMockInitialValues({});
   for (final name in ['FlutterWebRTC.Method', 'FlutterWebRTC.Event', 'destinova/audioRoutes', 'destinova/desktop']) {
@@ -1099,6 +1102,7 @@ void main() {
     expect(find.text('The Breach'), findsOneWidget);
     api.match = null;
     api.result = _finalBoard(1);
+    windowActive.value = true;
     await tester.pump(const Duration(seconds: 4));
     await tester.pumpAndSettle();
     expect(find.text('Victory'), findsOneWidget);
@@ -1122,7 +1126,7 @@ void main() {
   for (final width in [320.0, 1440.0]) {
     testWidgets('5v5 recap restores both teams on a defeat with aligned stats at $width', (tester) async {
       final api = _Api()..result = _finalBoard(5, won: false);
-      await _open(tester, api, Size(width, 800));
+      await _open(tester, api, Size(width, 800), inFront: true);
       expect(find.text('Defeat'), findsOneWidget);
       expect(find.text('8 – 13'), findsOneWidget);
       expect(find.text('-16 Elo'), findsOneWidget);
@@ -1157,6 +1161,88 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     });
   }
+
+  test('the app knows the ranks as the server has them', () {
+    final server = File('../server/com-missions.mjs').readAsStringSync();
+    final rows = RegExp(r"\{ title: '(\w+)', elo: (\d+)").allMatches(server);
+    expect([for (final r in rows) (r[1], int.parse(r[2]!))], [for (final r in comRanks) (r.rank, r.elo)]);
+    expect(ComEmblem.titles, [for (final r in comRanks) r.rank]);
+  });
+
+  test('the Elo stops at the new rank until its badge is there', () {
+    final up = RecapScene(from: 1193, to: 1211, outcome: 'win', before: 'Striker', after: 'Vanguard');
+    expect([up.rating(0), up.rating(up.hit), up.rating(up.end)], [1193, 1200, 1211]);
+    expect([up.title(up.hit - .01), up.title(up.hit)], ['Striker', 'Vanguard']);
+    expect(up.bar(up.hit - .01).high, 1200);
+    expect(up.bar(up.end), (low: 1200, high: 1400, solid: 0.0, change: 11 / 200));
+    final down = RecapScene(from: 1406, to: 1390, outcome: 'loss', before: 'Ace', after: 'Vanguard');
+    expect([down.rating(0), down.rating(down.hit), down.rating(down.end)], [1406, 1400, 1390]);
+    expect(down.bar(down.end), (low: 1200, high: 1400, solid: 190 / 200, change: 1.0));
+    final first = RecapScene(from: 1000, to: 984, outcome: 'loss', after: 'Scout');
+    expect([first.rises, first.title(0), first.title(first.end)], [true, null, 'Scout']);
+    final top = RecapScene(from: 2100, to: 2116, outcome: 'win', before: 'Legend', after: 'Legend');
+    expect(top.bar(top.end).change, 1);
+  });
+
+  testWidgets('a game that just ended plays its results once', (tester) async {
+    final api = _Api()..games = 3;
+    await _open(tester, api, const Size(390, 844));
+    api.result = {..._finalBoard(5), 'rating': 1210, 'delta': 16};
+    await tester.pump(const Duration(seconds: 4));
+    // Not while you're still in the game.
+    await tester.pump(const Duration(seconds: 8));
+    double seen(String text) =>
+        tester.widget<Opacity>(find.ancestor(of: find.text(text), matching: find.byType(Opacity)).first).opacity;
+    expect(seen('Victory'), 0);
+    expect(find.text('1194'), findsOneWidget);
+    windowActive.value = true;
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 1200));
+    expect(seen('Victory'), 1);
+    expect(find.text('1194'), findsOneWidget);
+    expect(find.text('Striker'), findsOneWidget);
+    // You can leave without waiting for it.
+    expect(find.text('Exit to Play').hitTestable(), findsOneWidget);
+    await tester.pumpAndSettle();
+    expect(find.text('Striker'), findsNothing);
+    expect(find.text('Vanguard'), findsOneWidget);
+    expect(find.text('Rank up'), findsOneWidget);
+    expect(find.text('1210'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    // Coming back to it shows where it ended.
+    final state = tester.widget<AppScope>(find.byType(AppScope)).state;
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpWidget(
+      AppScope(
+        state: state,
+        child: MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          home: Scaffold(body: ComView(state, 'com')),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('1210'), findsOneWidget);
+    expect(find.text('Vanguard'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('with animations off the results are there at once', (tester) async {
+    tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    final api = _Api()..games = 3;
+    await _open(tester, api, const Size(390, 844));
+    api.result = {..._finalBoard(5, won: false), 'rating': 1390, 'delta': -16};
+    windowActive.value = true;
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('1390'), findsOneWidget);
+    expect(find.text('Rank down'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 3)); // the sound of the rank
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets('all phone party circles share a center line, including empty seats', (tester) async {
     final api = _Api();
@@ -1515,6 +1601,7 @@ void main() {
     api.match = null;
     api.cooldown = 300;
     api.result = {'size': 1, 'outcome': 'missed', 'matchId': 'game', 'delta': -100, 'rating': 900};
+    windowActive.value = true;
     await tester.pump(const Duration(seconds: 4));
     await tester.pumpAndSettle();
     expect(find.text('-100 Elo'), findsOneWidget);
@@ -1911,11 +1998,19 @@ void main() {
       expect(cues.change(ended, ended), isNull);
       expect(cues.change(null, ended), isNull);
     }
-    final won = {'matchId': 'a', 'size': 5, 'outcome': 'win'};
-    expect(ComCues.rank(idle, at(result: won, rating: 1210, title: 'Vanguard')), ComCue.rankUp);
-    expect(ComCues.rank(idle, at(result: won, rating: 990, title: 'Scout')), ComCue.rankDown);
-    expect(ComCues.rank(idle, at(result: won, rating: 1010)), isNull);
-    expect(ComCues.rank(at(wins: 0, title: 'Unranked'), at(result: won, rating: 1010)), isNull);
+    ComCue? rank(int rating, int delta, {int wins = 3, String outcome = 'win'}) => ComCues.rank(
+      at(
+        wins: wins,
+        result: {'matchId': 'a', 'size': 5, 'outcome': outcome, 'rating': rating, 'delta': delta},
+      ),
+    );
+    expect(rank(1210, 18), ComCue.rankUp);
+    expect(rank(1200, 1), ComCue.rankUp);
+    expect(rank(990, -16, outcome: 'loss'), ComCue.rankDown);
+    expect(rank(1000, -16, outcome: 'loss'), isNull);
+    expect(rank(1010, 8), isNull);
+    expect(rank(984, -16, wins: 1, outcome: 'loss'), isNull); // your first rank
+    expect(rank(900, -100, wins: 0, outcome: 'missed'), isNull);
     final cues = ComCues();
     expect(cues.change(idle, at(party: 2)), ComCue.partyJoin);
     expect(cues.change(at(party: 2), idle), ComCue.partyLeave);

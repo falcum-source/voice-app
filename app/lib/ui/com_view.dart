@@ -21,6 +21,7 @@ import 'card_styles.dart';
 import 'beta_cards_view.dart' show CardOnMyProfile;
 import 'com_emblem.dart';
 import 'com_lineup.dart';
+import 'com_recap_motion.dart';
 import 'cops_view.dart' show CopsPlayerDetails;
 import 'custom_emoji.dart' show ServerAvatar;
 import 'dialogs.dart';
@@ -29,7 +30,7 @@ import 'home_screen.dart' show openChannel, showInvite;
 import 'profile_banner.dart';
 import 'profile_card.dart' show showProfile;
 import 'theme.dart';
-import 'window_active.dart' show SlowClock, whileShown, windowShown;
+import 'window_active.dart' show SlowClock, whileShown, windowActive, windowShown;
 
 part 'com_admin.dart';
 part 'com_reports.dart';
@@ -108,6 +109,10 @@ class _ComViewState extends State<ComView> {
   bool joining = false;
   ComCue? queueMotion;
   Timer? rankCue;
+  // The sound of a game that ended while you were still in it. It and the results wait until you're back in the app.
+  ComCue? resultCue;
+  // The game whose results still have to play their animation.
+  String? freshResult;
   int revision = 0, mode = 5;
   DateTime? deadline, joinDeadline, timeout;
   Future<List<ComResult>>? history;
@@ -118,6 +123,7 @@ class _ComViewState extends State<ComView> {
     super.initState();
     _refresh();
     windowShown.addListener(_syncVisibility);
+    windowActive.addListener(_playResult);
     timer = VisibleTimer(_watch, const Duration(seconds: 4), _refresh, refreshOnResume: true);
     offerTimer = VisibleTimer(
       _watch,
@@ -134,6 +140,7 @@ class _ComViewState extends State<ComView> {
     timer.dispose();
     offerTimer.dispose();
     windowShown.removeListener(_syncVisibility);
+    windowActive.removeListener(_playResult);
     _watch.dispose();
     super.dispose();
   }
@@ -158,14 +165,13 @@ class _ComViewState extends State<ComView> {
     final old = data;
     final cue = (_cues[state] ??= ComCues()).change(old, next, action: action);
     queueMotion = cue;
-    if (cue != null) Sounds.instance.matchmaking(cue);
-    if (next.result?.matchId != old?.result?.matchId) {
+    final ended = next.result?.matchId != old?.result?.matchId;
+    if (ended) {
       rankCue?.cancel();
-      // After the sound of the result itself.
-      if (ComCues.rank(old, next) case final rank? when next.result != null) {
-        final wait = Duration(milliseconds: cue == ComCue.missed ? 1500 : 2700);
-        rankCue = Timer(wait, () => Sounds.instance.matchmaking(rank));
-      }
+      resultCue = cue;
+      freshResult = const [ComCue.win, ComCue.loss, ComCue.missed].contains(cue) ? next.result?.matchId : null;
+    } else if (cue != null) {
+      Sounds.instance.matchmaking(cue);
     }
     if (cue == ComCue.cancelled && !next.paused) showMessage(context, context.l10n.comReadyCancelled);
     timer.shown = next.offer == null;
@@ -193,7 +199,23 @@ class _ComViewState extends State<ComView> {
       data = next;
       error = null;
     });
+    _playResult();
     _syncVisibility();
+  }
+
+  void _playResult() {
+    final cue = resultCue, current = data;
+    if (cue == null || current == null || !windowActive.value) return;
+    setState(() => resultCue = null);
+    Sounds.instance.matchmaking(cue);
+    if (freshResult == null) return;
+    // With the badge on the results, after the sound of the result itself.
+    if (ComCues.rank(current) case final rank?) {
+      rankCue = Timer(
+        Duration(milliseconds: (RecapScene.rankAt * 1000).round()),
+        () => Sounds.instance.matchmaking(rank),
+      );
+    }
   }
 
   // Match known API messages without altering protocol values or custom text.
@@ -439,6 +461,10 @@ class _ComViewState extends State<ComView> {
         state,
         recap,
         busy ? null : () => _act('dismissResult', matchId: recap.matchId),
+        ranks: current!.resultRanks,
+        animate: freshResult == recap.matchId,
+        waiting: resultCue != null,
+        shown: () => freshResult = null,
         key: ValueKey(recap.matchId),
       );
     }
