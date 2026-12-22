@@ -112,10 +112,11 @@ function viewerHasBuild(build) {
 }
 // Whether the person asking may see an update post that is still held (see releases.mjs): the owners, admins and
 // people listed for its platform (`insider`, set once they're signed in, see app.mjs). Outside a request (no one
-// asking, e.g. a notification's count) or signed out: no.
-function viewerSeesHeld(platform) {
+// asking, e.g. a notification's count) or signed out: no. A post those people have newer, still held notes for (`held`
+// 2, see replaceOlderPosts) is the other way round: only everyone else still sees it.
+function viewerSeesHeld(platform, held) {
   const insider = viewer.getStore()?.insider;
-  return insider && insider(platform) ? 1 : 0;
+  return Boolean(insider && insider(platform)) === (held !== 2) ? 1 : 0;
 }
 export function viewerPlatform(req) {
   const said = String(req.get('x-platform') ?? '').toLowerCase();
@@ -133,7 +134,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   // Shared by channel badges and the inbox. Both must apply the same visibility rules and limit.
   const unreadMessages = `(SELECT COUNT(*) FROM (SELECT 1 FROM messages m WHERE m.channel_id = c.id AND (m.user_id != @me OR m.kind = 'update')
         AND m.deleted = 0 AND m.seq > COALESCE((SELECT seq FROM channel_reads r WHERE r.channel_id = c.id AND r.user_id = @me), 0)
-        AND (m.platform IS NULL OR viewer_platform() IS NULL OR m.platform = viewer_platform() AND viewer_has_build(m.build)) AND (m.held = 0 OR viewer_sees_held(m.platform))
+        AND (m.platform IS NULL OR viewer_platform() IS NULL OR m.platform = viewer_platform() AND viewer_has_build(m.build)) AND (m.held = 0 OR viewer_sees_held(m.platform, m.held))
         AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = @me AND b.blocked_id = m.user_id)
         AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.user_id = @me AND h.message_id = m.id) LIMIT @cap))`;
   const unreadColumns = `c.id, ${unreadMessages}
@@ -175,7 +176,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     deleteChannel: db.prepare('DELETE FROM channels WHERE id = ?'),
     // Messages from people you blocked, ones you deleted for yourself and ones deleted for everyone are left out.
     page: db.prepare(`SELECT m.*, u.username FROM messages m JOIN users u ON u.id = m.user_id
-      WHERE m.channel_id = ? AND m.seq < ? AND m.deleted = 0 AND (m.platform IS NULL OR viewer_platform() IS NULL OR m.platform = viewer_platform() AND viewer_has_build(m.build)) AND (m.held = 0 OR viewer_sees_held(m.platform))
+      WHERE m.channel_id = ? AND m.seq < ? AND m.deleted = 0 AND (m.platform IS NULL OR viewer_platform() IS NULL OR m.platform = viewer_platform() AND viewer_has_build(m.build)) AND (m.held = 0 OR viewer_sees_held(m.platform, m.held))
         AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = ? AND b.blocked_id = m.user_id)
         AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.user_id = ? AND h.message_id = m.id)
       ORDER BY m.seq DESC LIMIT ?`),
@@ -282,7 +283,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     pinCount: db.prepare('SELECT COUNT(*) AS n FROM messages WHERE channel_id = ? AND pinned_at IS NOT NULL AND deleted = 0'),
     // A channel's pinned messages, newest pin first (not from people you blocked, nor ones you deleted for yourself).
     pins: db.prepare(`SELECT m.*, u.username FROM messages m JOIN users u ON u.id = m.user_id
-      WHERE m.channel_id = ? AND m.pinned_at IS NOT NULL AND m.deleted = 0 AND (m.platform IS NULL OR viewer_platform() IS NULL OR m.platform = viewer_platform() AND viewer_has_build(m.build)) AND (m.held = 0 OR viewer_sees_held(m.platform))
+      WHERE m.channel_id = ? AND m.pinned_at IS NOT NULL AND m.deleted = 0 AND (m.platform IS NULL OR viewer_platform() IS NULL OR m.platform = viewer_platform() AND viewer_has_build(m.build)) AND (m.held = 0 OR viewer_sees_held(m.platform, m.held))
         AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = ? AND b.blocked_id = m.user_id)
         AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.user_id = ? AND h.message_id = m.id)
       ORDER BY m.pinned_at DESC LIMIT ?`),
@@ -295,7 +296,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     newUpdates: db.prepare(`SELECT c.id FROM channels c JOIN channel_follows f ON f.channel_id = c.id AND f.user_id = ? AND f.follow = 1
       WHERE c.group_id = ? AND c.kind = 'updates' AND EXISTS (SELECT 1 FROM messages m WHERE m.channel_id = c.id AND m.kind = 'update'
         AND m.deleted = 0 AND (m.user_id != ? OR m.kind = 'update') AND m.seq > COALESCE((SELECT seq FROM channel_reads r WHERE r.channel_id = c.id AND r.user_id = ?), 0)
-        AND (m.platform IS NULL OR viewer_platform() IS NULL OR m.platform = viewer_platform() AND viewer_has_build(m.build)) AND (m.held = 0 OR viewer_sees_held(m.platform)))`),
+        AND (m.platform IS NULL OR viewer_platform() IS NULL OR m.platform = viewer_platform() AND viewer_has_build(m.build)) AND (m.held = 0 OR viewer_sees_held(m.platform, m.held)))`),
     notePing: db.prepare('INSERT OR IGNORE INTO message_pings (message_id, user_id) VALUES (?, ?)'),
     pingsOf: db.prepare('SELECT message_id FROM message_pings WHERE user_id = ? AND message_id IN (SELECT value FROM json_each(?))'),
     memberCount: db.prepare('SELECT COUNT(*) AS n FROM members WHERE group_id = ?'),
@@ -310,7 +311,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         SELECT m.seq FROM messages m WHERE m.channel_id = c.id AND m.deleted = 0
           AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = @me AND b.blocked_id = m.user_id)
           AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.user_id = @me AND h.message_id = m.id)
-          AND (m.platform IS NULL OR viewer_platform() IS NULL OR m.platform = viewer_platform() AND viewer_has_build(m.build)) AND (m.held = 0 OR viewer_sees_held(m.platform))
+          AND (m.platform IS NULL OR viewer_platform() IS NULL OR m.platform = viewer_platform() AND viewer_has_build(m.build)) AND (m.held = 0 OR viewer_sees_held(m.platform, m.held))
         ORDER BY m.seq DESC LIMIT 1)
       LEFT JOIN users u ON u.id = last.user_id`),
     otherMembers: db.prepare('SELECT user_id FROM members WHERE group_id = ? AND user_id != ?'),
@@ -940,7 +941,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     WHERE (instr(m.text, '@') > 0 OR m.reply_to IS NOT NULL OR m.edited_at IS NOT NULL)
       AND m.channel_id IN (SELECT value FROM json_each(@channels)) AND m.seq < @before AND m.user_id != @me
       AND m.deleted = 0 AND m.enc IS NULL AND m.kind IS NULL
-      AND (m.platform IS NULL OR viewer_platform() IS NULL OR m.platform = viewer_platform() AND viewer_has_build(m.build)) AND (m.held = 0 OR viewer_sees_held(m.platform))
+      AND (m.platform IS NULL OR viewer_platform() IS NULL OR m.platform = viewer_platform() AND viewer_has_build(m.build)) AND (m.held = 0 OR viewer_sees_held(m.platform, m.held))
       AND ((r.user_id = @me AND m.no_reply_ping = 0) OR m.text LIKE '%@' || @name || '%' OR role_ping)
       -- Only since you joined that server: tags from before (or from an earlier time you were in it) aren't for you now.
       AND m.created_at >= (SELECT mb.joined_at FROM members mb JOIN channels ch ON ch.group_id = mb.group_id
@@ -1186,7 +1187,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     const find = db.prepare(`SELECT m.*, u.username FROM messages m INDEXED BY ${from ? 'messages_by_sender' : 'messages_by_channel'}
       JOIN users u ON u.id = m.user_id WHERE m.channel_id IN (SELECT value FROM json_each(?))
         AND m.seq >= ? AND m.seq < ? AND m.deleted = 0 AND m.enc IS NULL${terms}
-        AND (m.kind IS NULL OR m.kind IN ('audit', 'update')) AND (m.platform IS NULL OR viewer_platform() IS NULL OR m.platform = viewer_platform() AND viewer_has_build(m.build)) AND (m.held = 0 OR viewer_sees_held(m.platform))
+        AND (m.kind IS NULL OR m.kind IN ('audit', 'update')) AND (m.platform IS NULL OR viewer_platform() IS NULL OR m.platform = viewer_platform() AND viewer_has_build(m.build)) AND (m.held = 0 OR viewer_sees_held(m.platform, m.held))
         AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = ? AND b.blocked_id = m.user_id)
         AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.user_id = ? AND h.message_id = m.id)${where}
       ORDER BY m.seq DESC LIMIT ?`);
@@ -2756,10 +2757,30 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     channels: db.prepare(`SELECT c.id, g.id AS group_id, g.owner_id FROM channels c JOIN groups g ON g.id = c.group_id
       WHERE c.kind = 'updates' AND NOT EXISTS (SELECT 1 FROM update_posts p WHERE p.channel_id = c.id AND p.notes_id IN (?, ?))`),
     posted: db.prepare('INSERT OR IGNORE INTO update_posts (channel_id, notes_id, posted_at) VALUES (?, ?, ?)'),
-    // Still-held posts for the same platform and version (same first line), which newer notes replace.
-    heldSame: db.prepare(`SELECT id FROM messages WHERE channel_id = ? AND kind = 'update' AND held = 1 AND deleted = 0
-      AND platform = ? AND substr(text, 1, ?) = ?`),
+    everyChannel: db.prepare("SELECT id FROM channels WHERE kind = 'updates'"),
+    // The posts for one platform and version (same first line), newest first.
+    sameVersion: db.prepare(`SELECT id, held FROM messages WHERE channel_id = ? AND kind = 'update' AND deleted = 0
+      AND platform = ? AND substr(text, 1, ?) = ? ORDER BY seq DESC`),
+    setHeld: db.prepare('UPDATE messages SET held = ? WHERE id = ?'),
   };
+  // Edited notes for a version that already has a post (another build of the same release) replace it: only the newest
+  // post stays. While the newest is held, the one everyone already had stays for whoever can't see the held one yet
+  // (`held` 2), and goes at the greenlight.
+  function replaceOlderPosts(channelId, platform, words) {
+    const head = `${words.split('\n')[0]}\n`;
+    let out = false; // whether a newer post than this one is out for everyone
+    let changed = false;
+    for (const [i, post] of uq.sameVersion.all(channelId, platform, head.length, head).entries()) {
+      const held = post.held === 1;
+      const want = held ? 1 : i > 0 ? 2 : 0;
+      if (out || (held && i > 0)) q.eraseMessage.run(post.id);
+      else if (post.held !== want) uq.setHeld.run(want, post.id);
+      else { out ||= !held; continue; }
+      out ||= !held;
+      changed = true;
+    }
+    if (changed) bump(channelId);
+  }
   function shareUpdate() {
     const current = typeof updateNotes === 'function' ? updateNotes() : updateNotes;
     const list = (Array.isArray(current) ? current : [current]).filter(notes => notes?.id && notes.text);
@@ -2774,18 +2795,14 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         transaction(() => {
           // An app's post only reaches apps with that build (`build`, see viewerHasBuild); the website's reaches all.
           const build = notes.platform && notes.platform !== 'web' && Number.isSafeInteger(notes.build) ? notes.build : null;
-          // New notes for a version that's still held (more builds of the same release, the notes changed and added
-          // to): they replace its held post, so it goes out once, as it stands, at the greenlight.
-          if (held) {
-            const head = `${words.split('\n')[0]}\n`;
-            for (const old of uq.heldSame.all(id, notes.platform, head.length, head)) q.eraseMessage.run(old.id);
-          }
           postNotice(id, owner_id, 'update', words, { max: 8000, platform: notes.platform ?? null, build, held });
           uq.posted.run(id, key, now());
         });
         groupChanged(group_id); // followers' apps hear of it (a notification)
       }
       count += channels.length;
+      // Every time, not only for a new post: channels that got both before edited notes replaced a released post.
+      if (notes.platform) for (const { id } of uq.everyChannel.all()) transaction(() => replaceOlderPosts(id, notes.platform, words));
     }
     return count;
   }
@@ -2802,6 +2819,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       transaction(() => {
         q.eraseMessage.run(post.id);
         postNotice(post.channel_id, post.user_id, 'update', post.text, { max: 8000, platform, build: post.build });
+        replaceOlderPosts(post.channel_id, platform, post.text);
       });
       groups.add(post.group_id);
     }

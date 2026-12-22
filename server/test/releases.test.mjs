@@ -26,7 +26,7 @@ const DISK = {
 const build = (n, file) => ({ version: `0.1.${n}`, name: `0.1.${n - 89}`, build: n,
   url: `https://github.com/x/y/releases/download/v0.1.${n - 89}/${file}-${n}.${file === 'Destinova' ? 'apk' : 'exe'}`, sha256: sha('c') });
 
-let server, base, held, notes;
+let server, base, held, notes, db;
 let owner, admin, listed, plain, reviewer, group, channel;
 const call = (method, path, token, body, headers = {}) => fetch(base + path, {
   method, redirect: 'manual',
@@ -59,7 +59,8 @@ before(async () => {
   writeFileSync(join(webDir, 'downloads', 'DestinovaSetup.exe'), 'old installer');
   held = null;
   notes = [];
-  server = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), webDir, attemptsPerMinute: 1000, messagesPer10s: 1000,
+  db = openDatabase(':memory:');
+  server = createApp({ db, liveKit: liveKit({}), webDir, attemptsPerMinute: 1000, messagesPer10s: 1000,
     mail: { ready: false, trustTestOwners: true }, adminEmails: ['boss@example.com'],
     reviewAccount: { ...REVIEW_ACCOUNT, password: hashOf(REVIEW_PASSWORD) },
     heldApps: () => held, updateNotes: () => notes, updateNotesEveryMs: 20 }).listen(0);
@@ -202,4 +203,43 @@ test('held update posts are shown to insiders only until greenlit, then to every
   notes = [...notes, { id: 'n3', version: '0.1.33', text: 'Test', platform: 'android', build: 91 }];
   await wait();
   assert.deepEqual(await posts(plain, { 'x-platform': 'android', 'x-app-build': '91' }), ['Destinova 0.1.30 for Android', 'Destinova 0.1.33 for Android']);
+});
+
+test('edited notes for a version that is already out replace its post, for testers at once and for everyone at the greenlight', async () => {
+  const texts = async (user, headers) => (await json('GET', `/api/channels/${channel}/messages`, user, null, headers)).body.messages
+    .filter(m => m.kind === 'update' && m.text.startsWith('Destinova 0.1.40 ')).map(m => m.text.split('\n').at(-1));
+  const windows = (id, text, build, held) => ({ id, version: '0.1.40', text, platform: 'windows', build, held });
+  const greenlight = (build, notesId) => call('POST', '/api/admin/releases/windows/greenlight', owner, { build, notesId });
+  held = { windows: build(140, 'DestinovaSetup') };
+  notes = [windows('e1', 'First', 140, true)];
+  await wait();
+  assert.equal((await greenlight(140, 'e1')).status, 200);
+  assert.deepEqual(await texts(plain, WINDOWS(140)), ['First']);
+
+  // Another build of it, held: whoever has the edited notes no longer sees the first ones; everyone else still does.
+  held = { windows: build(141, 'DestinovaSetup') };
+  notes = [windows('e2', 'Edited', 141, true)];
+  await wait();
+  assert.deepEqual(await texts(owner, WINDOWS(141)), ['Edited']);
+  assert.deepEqual(await texts(listed, WINDOWS(141)), ['Edited']);
+  assert.deepEqual(await texts(plain, WINDOWS(140)), ['First']);
+  // Edited once more before the greenlight.
+  held = { windows: build(142, 'DestinovaSetup') };
+  notes = [windows('e3', 'Edited again', 142, true)];
+  await wait();
+  assert.deepEqual(await texts(owner, WINDOWS(142)), ['Edited again']);
+  assert.deepEqual(await texts(plain, WINDOWS(140)), ['First']);
+  assert.equal((await greenlight(142, 'e3')).status, 200);
+  for (const user of [owner, listed, plain, reviewer]) assert.deepEqual(await texts(user, WINDOWS(142)), ['Edited again']);
+
+  // Both posts from before edited notes replaced a released one: the older goes by itself, other versions stay.
+  const others = (await posts(owner, WINDOWS(142))).filter(line => !line.includes('0.1.40'));
+  db.prepare(`INSERT INTO messages (id, channel_id, user_id, text, created_at, kind, platform, build, held)
+    SELECT 'dup', channel_id, user_id, replace(text, 'Edited again', 'Newest'), created_at, kind, platform, build, 1
+    FROM messages WHERE text LIKE '%Edited again' AND deleted = 0`).run();
+  await wait();
+  assert.deepEqual(await texts(owner, WINDOWS(142)), ['Newest']);
+  assert.deepEqual(await texts(plain, WINDOWS(142)), ['Edited again']);
+  assert.ok(others.length > 0);
+  assert.deepEqual((await posts(owner, WINDOWS(142))).filter(line => !line.includes('0.1.40')), others);
 });
