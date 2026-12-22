@@ -762,6 +762,18 @@ class _EditorState extends State<_Editor> with UnsavedWork {
   Widget build(BuildContext context) => const Scaffold(body: Text('Story'));
 }
 
+const _cheaterBanned = {
+  'matchId': 'cheated',
+  'size': 5,
+  'outcome': 'void',
+  'cheater': true,
+  'map': 'Bureau',
+  'mode': 'Defuse',
+  'rating': 1235,
+  'delta': 0,
+  'scores': <int>[],
+};
+
 Future<void> _open(
   WidgetTester tester,
   _Api api,
@@ -1523,6 +1535,40 @@ void main() {
     expect(find.text('Vanguard'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  for (final size in [const Size(320, 700), const Size(1440, 900)]) {
+    testWidgets('a game that closed on a cheater’s ban plays that once you’re back, at ${size.width}', (tester) async {
+      final api = _Api()..games = 3;
+      await _open(tester, api, size);
+      api.result = _cheaterBanned;
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pump(const Duration(seconds: 8));
+      double seen(String text) =>
+          tester.widget<Opacity>(find.ancestor(of: find.text(text), matching: find.byType(Opacity)).first).opacity;
+      final ban = find.byWidgetPredicate((w) => w is CustomPaint && w.painter is RecapBan);
+      expect(ban, findsOneWidget);
+      expect(seen('Cheater banned'), 0);
+      windowActive.value = true;
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 1000));
+      expect(seen('Cheater banned'), 0);
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(seen('Cheater banned'), 1);
+      expect(find.text('Exit to Play').hitTestable(), findsOneWidget);
+      for (var i = 0; i < 40; i++) {
+        await tester.pump(const Duration(milliseconds: 80));
+        expect(tester.takeException(), isNull);
+      }
+      await tester.pumpAndSettle();
+      expect(seen('This match doesn’t count. Your Elo is safe.'), 1);
+      expect(find.text('0 Elo'), findsOneWidget);
+      expect(find.text('Rank up'), findsNothing);
+      await tester.tap(find.text('Exit to Play'));
+      await tester.pumpAndSettle();
+      expect(api.calls.whereType<Map>().last, {'action': 'dismissResult', 'matchId': 'cheated'});
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
 
   testWidgets('with animations off the results are there at once', (tester) async {
     tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
@@ -2521,6 +2567,11 @@ void main() {
       expect(cues.change(ended, ended), isNull);
       expect(cues.change(null, ended), isNull);
     }
+    // A cheater's ban waits for Play when another page hears of it first.
+    final cheated = at(result: {'matchId': 'c', 'size': 5, 'outcome': 'void', 'cheater': true}), later = ComCues();
+    expect(later.change(idle, cheated, play: false), isNull);
+    expect(later.change(null, cheated), ComCue.cheater);
+    expect(later.change(null, cheated), isNull);
     ComCue? rank(int rating, int delta, {int wins = 3, String outcome = 'win', List<bool>? legend}) => ComCues.rank(
       at(
         wins: wins,

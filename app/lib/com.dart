@@ -86,6 +86,7 @@ enum ComCue {
   accepted,
   cancelled,
   closed,
+  cheater,
   win,
   loss,
   missed,
@@ -117,14 +118,14 @@ class ComCues {
   String? _announced, _result;
   final _invites = <(String, int)>{};
 
-  /// [action] is what you just pressed, when [next] is the answer to it.
-  ComCue? change(ComState? previous, ComState next, {String? action}) {
+  /// [action] is what you just pressed, when [next] is the answer to it. [play]: on Play, the page with the results.
+  ComCue? change(ComState? previous, ComState next, {String? action, bool play = true}) {
     final before = previous?.offer;
     final current = next.offer;
     final left = action == 'leave';
     final invited = _invited(next);
     if (current == null) {
-      if (_finished(previous, next) case final cue?) return cue;
+      if (_finished(previous, next, play) case final cue?) return cue;
       // Only a confirmed transition into a queue. Reopening Play mid-search
       // is silent, and an immediate match takes priority over the search cue.
       if (previous != null && previous.queued == null && next.queued != null) return ComCue.searching;
@@ -152,17 +153,18 @@ class ComCues {
   }
 
   // Once per game, also when COM opens on results you haven't seen yet.
-  ComCue? _finished(ComState? previous, ComState next) {
+  ComCue? _finished(ComState? previous, ComState next, bool play) {
     final result = next.result;
     final id = result?.matchId;
     if (result == null || id == null || id == _result) return null;
+    if (result.cheater && !play) return null; // kept for when you're back on Play
     _result = id;
     if (!result.showRecap && previous?.match == null) return null;
     return switch (result.outcome) {
       'win' => ComCue.win,
       'loss' => ComCue.loss,
       'missed' => ComCue.missed,
-      _ => ComCue.closed,
+      _ => result.cheater ? ComCue.cheater : ComCue.closed,
     };
   }
 
@@ -289,6 +291,7 @@ class ComResult {
       size = json['size'] as int,
       outcome = json['outcome'] as String,
       staff = json['staff'] == true,
+      cheater = json['cheater'] == true,
       left = json['left'] == true,
       ended = json['ended'] as int?,
       delta = json['delta'] as int?,
@@ -322,6 +325,9 @@ class ComResult {
 
   /// COM's staff closed the game.
   final bool staff;
+
+  /// The room closed because someone else in it was banned for cheating.
+  final bool cheater;
 
   /// The losing team walked out before the end.
   final bool left;

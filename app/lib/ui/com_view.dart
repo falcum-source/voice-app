@@ -197,14 +197,16 @@ class _ComViewState extends State<ComView> {
 
   void _apply(ComState next, {String? action}) {
     final old = data;
-    final cue = state.comWatch.cues.change(old, next, action: action);
+    final cue = state.comWatch.cues.change(old, next, action: action, play: widget.kind == 'com');
     state.comWatch.follow(widget.groupId, next, target: _playTarget(), cue: cue);
     queueMotion = cue;
     final ended = next.result?.matchId != old?.result?.matchId;
     if (ended) {
       rankCue?.cancel();
       resultCue = cue;
-      freshResult = const [ComCue.win, ComCue.loss, ComCue.missed].contains(cue) ? next.result?.matchId : null;
+      freshResult = const [ComCue.win, ComCue.loss, ComCue.missed, ComCue.cheater].contains(cue)
+          ? next.result?.matchId
+          : null;
     } else if (cue != null) {
       Sounds.instance.matchmaking(cue);
     }
@@ -783,7 +785,7 @@ class _ComViewState extends State<ComView> {
       'loss' => strings.comDefeat,
       'failed' => strings.comAutoFail,
       'missed' => strings.comMissed,
-      'void' => r.staff ? strings.comStaffClosed : strings.comVoid,
+      'void' => _closed(strings, r),
       _ => strings.comNoRating,
     };
     final locale = MaterialLocalizations.of(context);

@@ -684,6 +684,9 @@ class _ComStaffState extends State<_ComStaff> {
           'vote' => s.comLogVoted,
           'staff' => s.comStaffClosed,
           'banned' => s.comLogBanned,
+          'hacking' => s.comLogHacking(
+            _name(_rows(e['players']).where((p) => p['id'] != null && p['id'] == e['cheater']).firstOrNull),
+          ),
           'expired' => s.comLogExpired,
           'left' => s.comLogLeft,
           _ => s.comLogUnrated,

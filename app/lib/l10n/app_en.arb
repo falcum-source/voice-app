@@ -1879,5 +1879,11 @@
   "comPlayerCantSearch": "{name} can’t search for a match",
   "@comPlayerCantSearch": {"x-pendingTranslation": true, "placeholders": {"name": {"type": "String"}}},
   "comTimeLeft": "{time} left",
-  "@comTimeLeft": {"x-pendingTranslation": true, "placeholders": {"time": {"type": "String"}}}
+  "@comTimeLeft": {"x-pendingTranslation": true, "placeholders": {"time": {"type": "String"}}},
+  "comCheaterBanned": "Cheater banned",
+  "@comCheaterBanned": {"x-pendingTranslation": true, "description": "The big title when a match closed because someone in it was banned for cheating"},
+  "comCheaterHint": "This match doesn’t count. Your Elo is safe.",
+  "@comCheaterHint": {"x-pendingTranslation": true},
+  "comLogHacking": "Ended: Critical Ops banned {name} for hacking",
+  "@comLogHacking": {"x-pendingTranslation": true, "placeholders": {"name": {"type": "String"}}}
 }

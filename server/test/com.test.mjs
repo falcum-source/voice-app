@@ -1275,7 +1275,7 @@ async function hostedGame(t) {
       await new Promise(resolve => setImmediate(resolve));
     }
   };
-  return { ...f, host, a, b, advance, join, closed };
+  return { ...f, host, cops, a, b, advance, join, closed };
 }
 
 test('COM shows live attendance, closes after five minutes and escalates only confirmed no-shows', async t => {
@@ -1486,6 +1486,78 @@ test('only a whole team gone counts as a walkout, and never one that was removed
   for (const reason of ['Kicked', 'Banned', 'PingLimit']) assert.equal(gone([3, 4], reason), null);
   assert.equal(teamGone({ players: [] }, roster), null);
   assert.equal(teamGone(null, roster), null);
+});
+
+test('a room that closed on a cheater’s ban says so to the others, and changes nobody’s Elo', async t => {
+  const { host, cops, a, b, one, two, advance, com, join, db, api, path } = await startedGame(t);
+  const asked = [];
+  let banned = [];
+  cops.hosting.hackers = async ids => {
+    asked.push(ids);
+    if (!banned) throw new Error('down');
+    return banned;
+  };
+  const again = async () => {
+    Object.assign(host, { status: 'open', players: [one, two], results: [] });
+    await join();
+    await advance(5);
+  };
+  const ended = () => JSON.parse(db.prepare("SELECT details FROM com_log WHERE kind='ended' ORDER BY id DESC").get().details);
+
+  // Banned by Critical Ops, which closes the room.
+  banned = [2];
+  Object.assign(host, { status: 'ended', players: [] });
+  await advance(5);
+  assert.deepEqual(asked[0], [1, 2]);
+  const honest = await com(a), cheater = await com(b);
+  assert.deepEqual([honest.result.outcome, honest.result.cheater, honest.result.delta], ['void', true, 0]);
+  assert.equal(honest.roomNotice, undefined);
+  assert.deepEqual([cheater.result.outcome, cheater.result.cheater], ['void', undefined]);
+  for (const { queues } of [honest, cheater]) assert.deepEqual([queues[2].rating, queues[2].wins, queues[2].losses], [1000, 0, 0]);
+  assert.deepEqual([ended().why, ended().cheater], ['hacking', b.user.id]);
+  // Nobody is told who it was.
+  assert.ok(!JSON.stringify(honest.result).includes(b.user.id));
+  assert.equal((await api(a, path + '/com/history')).history[0].cheater, true);
+
+  // The same when the game stops the match without a winner.
+  await again();
+  host.results = [{ ended_at: 100, winning_team: -1, rounds_played: 6, scores: [4, 2],
+    players: [one, { ...two, left_match: true, leave_reason: 'Banned' }] }];
+  await advance(5);
+  assert.equal((await com(a)).result.cheater, true);
+
+  // No ban for hacking, or no answer: a room that failed, as ever.
+  for (banned of [[], null]) {
+    await again();
+    Object.assign(host, { status: 'ended', players: [] });
+    await advance(5);
+    const { result, roomNotice } = await com(a);
+    assert.deepEqual([result.outcome, result.cheater], ['failed', undefined]);
+    assert.ok(roomNotice);
+  }
+
+  // A game with a winner counts, and isn't looked into.
+  await again();
+  const before = asked.length;
+  banned = [2];
+  host.results = [{ ended_at: 100, winning_team: 0, rounds_played: 6, scores: [4, 2], players: [one, two] }];
+  await advance(5);
+  assert.deepEqual([(await com(a)).result.outcome, (await com(a)).result.cheater], ['win', undefined]);
+  assert.equal(asked.length, before);
+});
+
+test('a COM admin’s ban for cheating closes the live game as a cheater’s, any other ban doesn’t', async t => {
+  for (const reason of ['cheating', 'griefing']) {
+    const { a, b, com, api, path, db } = await startedGame(t);
+    const ban = { action: 'ban', target: b.user.id, reason, reverse: false };
+    const { version } = await api(a, path + '/com/admin', ban);
+    await api(a, path + '/com/admin', { ...ban, confirm: version });
+    const { result } = await com(a);
+    assert.deepEqual([result.outcome, result.cheater], ['void', reason === 'cheating' ? true : undefined]);
+    assert.equal(JSON.parse(db.prepare("SELECT details FROM com_log WHERE kind='ended'").get().details).why, 'banned');
+    // Not to the banned player, should they ever be let back in.
+    assert.equal(JSON.parse(db.prepare('SELECT summary FROM com_results WHERE user_id=?').get(b.user.id).summary).cheater, undefined);
+  }
 });
 
 test('uncertain host attendance voids the game without penalising either player', async t => {

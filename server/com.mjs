@@ -361,14 +361,14 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     searchOn(id, why, by);
     dropMatch.run(id);
   } });
-  const admin = createComAdmin({ db, now, q, fail, transaction, ranks, protectedMember, forgive, interrupt(id, banned, closed) {
+  const admin = createComAdmin({ db, now, q, fail, transaction, ranks, protectedMember, forgive, interrupt(id, banned, closed, reason) {
     const me = player.get(id);
     if (!me) return;
     if (!me.match_id) leave.run(me.leader);
     else if (ready.pending(me.match_id)) {
       logCancelled(me.match_id, 'restricted', id);
       dropMatch.run(me.match_id);
-    } else if (banned) finish(match.get(me.match_id), closed, { cause: 'banned' });
+    } else if (banned) finish(match.get(me.match_id), closed, { cause: 'banned', cheater: reason === 'cheating' ? id : null });
   }, onAction: (...a) => staff.action(...a) });
   const staff = createComStaff({ db, now });
   // A result waiting to be looked at, or a notice that the room failed, no longer says how the game ended.
@@ -520,7 +520,8 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     return true;
   }
 
-  function complete(id, final, failed = false, missing = null) {
+  // `cheater`: the Critical Ops id of the player the game banned for hacking, when that's what closed it.
+  function complete(id, final, failed = false, missing = null, cheater = null) {
     const closed = [];
     transaction(() => {
       const game = match.get(id);
@@ -531,6 +532,8 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       const result = inTime ? readResult(final, people) : null;
       const left = inTime ? hosts.walkedOut(id, final, people) : null;
       if (left) return finish(game, closed, { winner: left === 'A' ? 'B' : 'A', left, result: result ?? hosts.tally(id, people) });
+      const banned = people.find(p => p.game_id === cheater)?.id;
+      if (banned && !result) return finish(game, closed, { cause: 'hacking', cheater: banned });
       finish(game, closed, { winner: result?.winner, result, failed, missing: full ? missing : null });
     });
     notify(closed);
@@ -539,7 +542,8 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
   // `cause`: why it ended without a winner, when the rest doesn't tell (staff closed it, a ban, out of time).
   // `left`: the team that walked out before the end. It loses double what the defeat would have cost, and can't
   // queue for a while; the winners get what the win is worth. How well anyone played doesn't count then.
-  function finish(game, closed, { winner = 'void', result = null, failed = false, missing = null, left = null, cause = null } = {}) {
+  // `cheater`: who was banned for cheating, which closed it. The others are told that it was a cheater, never who.
+  function finish(game, closed, { winner = 'void', result = null, failed = false, missing = null, left = null, cause = null, cheater = null } = {}) {
     const people = roster.all(game.id);
     const why = winner !== 'void' ? 'won' : cause === 'expired' && people.length !== game.size * 2 ? 'left' : cause ?? (failed ? 'failed' : missing?.size ? 'missed'
       : closeVote(game).passed ? 'vote' : 'unrated');
@@ -581,7 +585,7 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       const summary = { size: game.size, map, outcome, rating, delta: change,
         // Before and after it. The Elo doesn't tell, and the leaderboard moves on.
         ...((legendsBefore.has(p.id) || legendsAfter.has(p.id)) && { legend: [legendsBefore.has(p.id), legendsAfter.has(p.id)] }),
-        ...(why === 'staff' && { staff: true }), ...(left && { left: true }), scores: result?.scores ?? [], ...(result?.rounds && { rounds: result.rounds }), ...result?.stats.get(p.game_id) };
+        ...(why === 'staff' && { staff: true }), ...(cheater && cheater !== p.id && { cheater: true }), ...(left && { left: true }), scores: result?.scores ?? [], ...(result?.rounds && { rounds: result.rounds }), ...result?.stats.get(p.game_id) };
       if (!failed && (delta || game.lobby)) missions.record(p.id, game.id, ended,
         { ...summary, mode, team:p.team, firstTeam:result?.firstTeam });
       if (delta || hosted || game.lobby) {
@@ -591,7 +595,7 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       }
     }
     staff.write('ended', { match: game.id, size: game.size, why, map, mode, since: game.created,
-      ...(winner !== 'void' && { winner }), ...(left && { left }), scores: result?.scores ?? [], firstTeam: result?.firstTeam, rounds: result?.rounds ?? undefined,
+      ...(winner !== 'void' && { winner }), ...(left && { left }), ...(cheater && { cheater }), scores: result?.scores ?? [], firstTeam: result?.firstTeam, rounds: result?.rounds ?? undefined,
       players: scoreboard.map(({ username, gameName, ...p }) => p) });
     dropMatch.run(game.id);
     dropChat.run(game.id);
