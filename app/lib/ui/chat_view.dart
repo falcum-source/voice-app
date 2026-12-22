@@ -8048,7 +8048,7 @@ class _ForwardDialogState extends State<_ForwardDialog> {
     final newFriends = [
       for (final friend in widget.state.friends.friends)
         if (!widget.state.dms.any((d) => !d.isGroup && d.members.any((m) => m.id == friend.id)) &&
-            _matches(friend.username))
+            (_matches(friend.name) || _matches(friend.username)))
           friend,
     ];
     final places = <Widget>[

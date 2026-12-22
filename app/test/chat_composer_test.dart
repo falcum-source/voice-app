@@ -988,6 +988,17 @@ void main() {
     expect(view.api.sent.single, ('dm chat', 'Original'));
   });
 
+  check('a friend to forward to is found by the name shown', (tester, view) async {
+    view.state.friends = Friends([User('bea', 'purple_fox#1234', displayName: 'Bea')], [], []);
+    await view.action('Forward');
+    final search = find.descendant(of: find.byType(AlertDialog), matching: find.byType(TextField));
+    for (final typed in ['bea', 'purple']) {
+      await tester.enterText(search, typed);
+      await tester.pump();
+      expect(find.widgetWithText(ListTile, 'Bea'), findsOneWidget, reason: typed);
+    }
+  });
+
   check('answering a join line stops an edit first', (tester, view) async {
     await tester.enterText(view.field, 'Draft');
     view.state.chat!.messages = [
