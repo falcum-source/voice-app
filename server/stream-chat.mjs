@@ -62,8 +62,9 @@ export function liveContinuation(html) {
 }
 
 async function youtubePage(channel, continuation) {
+  // SOCS: as in live-channels.mjs, else YouTube answers from Europe with its cookie question.
   const headers = { 'user-agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
-    'accept-language': 'en-US,en;q=0.8' };
+    'accept-language': 'en-US,en;q=0.8', cookie: 'SOCS=CAI' };
   const path = continuation ? 'youtubei/v1/live_chat/get_live_chat?prettyPrint=false' : channel + '/live';
   const response = await fetch('https://www.youtube.com/' + path, {
     signal: AbortSignal.timeout(10000), headers: { ...headers, 'content-type': 'application/json' },
