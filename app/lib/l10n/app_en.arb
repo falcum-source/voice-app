@@ -1018,6 +1018,18 @@
   "comMissionElo": "Peak Elo in any queue",
   "comMissionMaps": "Different maps played",
   "comMissionModes": "Queue modes won",
+  "comCoverBanner": "Cover my banner",
+  "@comCoverBanner": {"x-pendingTranslation": true},
+  "comShowBanner": "Show my banner",
+  "@comShowBanner": {"x-pendingTranslation": true},
+  "comEloRanks": "Elo ranks",
+  "@comEloRanks": {"x-pendingTranslation": true},
+  "comEloFrom": "From {elo} Elo",
+  "@comEloFrom": {"x-pendingTranslation": true, "placeholders": {"elo": {"type": "int"}}},
+  "comBestElo": "Your best: {elo} Elo",
+  "@comBestElo": {"x-pendingTranslation": true, "placeholders": {"elo": {"type": "int"}}},
+  "comRankUnlock": "Reach {title} at {elo} Elo in a rated match",
+  "@comRankUnlock": {"x-pendingTranslation": true, "placeholders": {"elo": {"type": "int"}, "title": {}}},
   "comStyleView": "Preview {name}",
   "@comStyleView": {
     "placeholders": {

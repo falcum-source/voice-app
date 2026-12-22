@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show File;
 import 'dart:ui' as ui;
 
 import 'package:destinova/api.dart';
@@ -7,6 +8,7 @@ import 'package:destinova/l10n/language.dart';
 import 'package:destinova/main.dart';
 import 'package:destinova/state.dart';
 import 'package:destinova/ui/card_styles.dart';
+import 'package:destinova/ui/com_emblem.dart';
 import 'package:destinova/ui/com_view.dart';
 import 'package:destinova/ui/chat_view.dart';
 import 'package:destinova/ui/profile_banner.dart';
@@ -155,7 +157,7 @@ class _Api extends Api {
     };
     return ComMissions.fromJson({
       'xp': 1500,
-      'level': 3,
+      'level': 5,
       'xpPerTier': 100,
       if (equipped != null) 'profile': {'cardStyle': equipped},
       'missions': [
@@ -168,13 +170,26 @@ class _Api extends Api {
           },
       ],
       'rewards': [
-        for (final (i, name) in ['tide', 'ascent', 'neon', 'frost', 'eclipse'].indexed)
+        for (final (i, name) in [
+          'tide', 'dune', 'ascent', 'temple', 'neon', 'storm', 'frost', 'orbit', 'eclipse', 'glass',
+        ].indexed)
           {
             'id': 'com-$name',
-            'xp': [200, 600, 1200, 2000, 3000][i],
+            'xp': [200, 400, 600, 900, 1200, 1600, 2000, 2500, 3000, 3500][i],
             'level': i + 1,
             'claimed': claims.contains('com-$name'),
             'equipped': equipped == 'com-$name',
+          },
+      ],
+      'peak': 1088,
+      'divisions': [
+        for (final (i, title) in ComEmblem.titles.indexed)
+          {
+            'title': title,
+            'elo': i == 0 ? 0 : 600 + 200 * i,
+            if (i > 1) 'id': 'com-${title.toLowerCase()}',
+            'claimed': claims.contains('com-${title.toLowerCase()}'),
+            'equipped': equipped == 'com-${title.toLowerCase()}',
           },
       ],
     });
@@ -550,7 +565,7 @@ void main() {
     await tester.pump();
     final preview = find.byWidgetPredicate((w) => w is StyledCard && w.style.id == 'com-tide');
     final tiles = find.byWidgetPredicate((w) => w is CustomPaint && w.painter is ComCardThumbnail);
-    expect(tiles, findsNWidgets(5));
+    expect(tiles, findsNWidgets(15));
     expect(TickerMode.valuesOf(tester.element(preview)).enabled, isFalse);
     await step(tester);
     expect(TickerMode.valuesOf(tester.element(preview)).enabled, isTrue);
@@ -628,6 +643,51 @@ void main() {
     await step(tester);
     expect(find.text('Moonwake'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final size in [const Size(320, 740), const Size(1540, 1020)]) {
+    testWidgets('Missions lists every rank with its emblem and hands out the cards reached on $size', (tester) async {
+      final api = _Api();
+      await _open(tester, api, size);
+      await tester.tap(find.byTooltip('Missions'));
+      await step(tester);
+      final list = find.descendant(of: find.byType(CustomScrollView).last, matching: find.byType(Scrollable)).first;
+      for (final title in ComEmblem.titles) {
+        final emblem = find.byWidgetPredicate((w) => w is ComEmblem && w.title == title && w.size == 40);
+        await tester.scrollUntilVisible(emblem, 160, scrollable: list);
+        expect(emblem, findsOneWidget);
+      }
+      Future<void> preview(String name) async {
+        final tile = find.byTooltip('Preview $name');
+        await tester.ensureVisible(tile);
+        await tester.pump();
+        await tester.tap(tile);
+        await step(tester);
+      }
+
+      await preview('Shield Wall');
+      expect(find.text('Reach Vanguard at 1200 Elo in a rated match'), findsOneWidget);
+      expect(find.text('Claim'), findsNothing);
+      await preview('Crossed Steel');
+      await tester.ensureVisible(find.text('Claim'));
+      await tester.pump();
+      await tester.tap(find.text('Claim'));
+      await step(tester);
+      expect(api.claims, {'com-striker'});
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  test('every rank the server can give has a card and an emblem of its own', () {
+    final server = File('../server/com-missions.mjs').readAsStringSync();
+    final rows = RegExp(r"\{ title: '(\w+)', elo: \d+(?:, card: '([a-z-]+)')? \}").allMatches(server).toList();
+    expect([for (final m in rows) m[1]], ComEmblem.titles);
+    final ids = {for (final s in upcomingComCardStyles) s.id};
+    expect([for (final m in rows) ?m[2]], [for (final s in comRankCardStyles) s.id]);
+    for (final m in RegExp(r"\['(com-[a-z]+)', \d+\]").allMatches(server)) {
+      expect(ids, contains(m[1]));
+    }
+    expect(ids.length, 15);
   });
 
   testWidgets('Missions leaves queue heartbeats and new matches active', (tester) async {

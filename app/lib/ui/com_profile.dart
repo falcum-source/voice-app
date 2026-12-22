@@ -337,7 +337,13 @@ class _ComProfileState extends State<_ComProfile> {
                 const SizedBox(height: 12),
                 FittedBox(
                   fit: BoxFit.scaleDown,
-                  child: Text(q.placed ? q.title : s.comUnranked, style: _label),
+                  child: Row(
+                    children: [
+                      ComEmblem.of(q, size: roomy ? 24 : 18),
+                      const SizedBox(width: 6),
+                      Text(q.placed ? q.title : s.comUnranked, style: _label),
+                    ],
+                  ),
                 ),
                 const SizedBox(height: 2),
                 FittedBox(

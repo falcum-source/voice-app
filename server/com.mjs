@@ -8,7 +8,7 @@ import { createComPoll } from './com-poll.mjs';
 import { createHosts, performanceElo, readResult } from './com-host.mjs';
 import { createComAdmin } from './com-admin.mjs';
 import { createReady } from './com-ready.mjs';
-import { createMissions } from './com-missions.mjs';
+import { createMissions, divisionOf } from './com-missions.mjs';
 import { createParties } from './com-party.mjs';
 
 // First TEST build with the complete ready check, map previews and party cards.
@@ -18,15 +18,13 @@ const queueLease = 60_000;
 const gameLifetime = 90 * 60_000;
 const lobbyLifetime = 10 * 60_000;
 const initialRating = 1000;
-const tiers = ['Recruit', 'Scout', 'Striker', 'Vanguard', 'Ace', 'Elite', 'Legend'];
 
 export const comRoom = room => room?.id?.startsWith('com-') === true;
 
 function rank(row) {
   const wins = row?.wins ?? 0, losses = row?.losses ?? 0;
   const rating = row?.rating ?? initialRating;
-  const tier = Math.min(tiers.length - 1, Math.max(0, Math.floor((rating - 800) / 100)));
-  return { wins, losses, rating, title: wins + losses ? tiers[tier] : 'Unranked' };
+  return { wins, losses, rating, title: wins + losses ? divisionOf(rating).title : 'Unranked' };
 }
 
 export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, text, q, chat, dashboard, inviteCode,
@@ -590,7 +588,7 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       // progress and any claim together without an intervening await.
       for (;;) {
         check(req);
-        const result = transaction(() => missions.read(req.user.id, body));
+        const result = transaction(() => missions.read(req.user.id, body, req.query.v === '2'));
         if (result) return result;
         await yieldToLoop();
       }

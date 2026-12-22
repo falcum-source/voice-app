@@ -284,14 +284,19 @@ class ComMission {
   int get target => done ? targets.last : targets[completed];
 }
 
+/// A card to earn: at a level of the mission track, or ([elo]) by reaching a rank. The lowest ranks have no card.
 class ComReward {
   ComReward.fromJson(Map<String, dynamic> json)
-    : id = json['id'] as String,
-      xp = json['xp'] as int,
-      level = json['level'] as int,
+    : id = json['id'] as String? ?? '',
+      xp = json['xp'] as int? ?? 0,
+      level = json['level'] as int? ?? 0,
+      title = json['title'] as String?,
+      elo = json['elo'] as int?,
       claimed = json['claimed'] == true,
       equipped = json['equipped'] == true;
   final String id;
+  final String? title;
+  final int? elo;
   final int xp, level;
   final bool claimed, equipped;
 }
@@ -301,14 +306,23 @@ class ComMissions {
     : level = json['level'] as int,
       xp = json['xp'] as int,
       xpPerTier = json['xpPerTier'] as int,
+      peak = json['peak'] as int? ?? 0,
+      ranks = [for (final r in json['divisions'] as List? ?? const []) ComReward.fromJson(r as Map<String, dynamic>)],
       profile = json['profile'] as Map<String, dynamic>?,
       rewards = [for (final r in json['rewards'] as List) ComReward.fromJson(r as Map<String, dynamic>)],
       missions = [for (final m in json['missions'] as List) ComMission.fromJson(m as Map<String, dynamic>)];
-  final int level, xp, xpPerTier;
+
+  /// [peak]: the best Elo after a rated game, in any mode.
+  final int level, xp, xpPerTier, peak;
   final Map<String, dynamic>? profile;
-  final List<ComReward> rewards;
+  final List<ComReward> rewards, ranks;
   final List<ComMission> missions;
 
+  bool reached(ComReward r) => switch (r.elo) {
+    final elo? => peak >= elo,
+    _ => xp >= r.xp,
+  };
+  ComReward? card(String? id) => [...rewards, ...ranks].where((r) => r.id == id && id != '').firstOrNull;
   ComReward get featured => rewards.where((r) => !r.claimed).firstOrNull ?? rewards.last;
   ComReward? get next => rewards.where((r) => r.xp > xp).firstOrNull;
 }

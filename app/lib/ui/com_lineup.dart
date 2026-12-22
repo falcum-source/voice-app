@@ -7,6 +7,7 @@ import '../com.dart';
 import '../l10n/language.dart';
 import '../state.dart';
 import 'card_styles.dart';
+import 'com_emblem.dart';
 import 'font_choices.dart';
 import 'profile_banner.dart';
 import 'com_view.dart' show openComProfile;
@@ -337,9 +338,15 @@ class ComLineup extends StatelessWidget {
           const SizedBox(height: 4),
           FittedBox(
             fit: BoxFit.scaleDown,
-            child: Text(
-              context.l10n.comEloValue('${rank.rating}'),
-              style: TextStyle(fontSize: 11, color: leader ? accent : mutedText, fontWeight: FontWeight.w700),
+            child: Row(
+              children: [
+                ComEmblem.of(rank, size: 16),
+                const SizedBox(width: 4),
+                Text(
+                  context.l10n.comEloValue('${rank.rating}'),
+                  style: TextStyle(fontSize: 11, color: leader ? accent : mutedText, fontWeight: FontWeight.w700),
+                ),
+              ],
             ),
           ),
         ],
@@ -573,11 +580,22 @@ class _PlayerCardState extends State<_PlayerCard> {
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.center,
                               children: [
-                                Text(
-                                  rank.placed ? rank.title : context.l10n.comUnranked,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(color: tone, fontSize: large ? 14 : 11, fontWeight: FontWeight.w600),
+                                FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Row(
+                                    children: [
+                                      ComEmblem.of(rank, size: large ? 26 : 16),
+                                      SizedBox(width: large ? 7 : 4),
+                                      Text(
+                                        rank.placed ? rank.title : context.l10n.comUnranked,
+                                        style: TextStyle(
+                                          color: tone,
+                                          fontSize: large ? 14 : 11,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
                                 ),
                                 FittedBox(
                                   fit: BoxFit.scaleDown,
