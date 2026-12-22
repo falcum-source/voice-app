@@ -300,6 +300,10 @@ class Desktop {
   /// Keeps Windows from turning other apps' sound down while in a voice channel (call before joining).
   static Future<void> dontDuckOtherSounds() => _call('dontDuck');
 
+  /// In a call: runs the app at full speed also while a full-screen game covers its window ([on]), and leaves that to
+  /// Windows again after it. Windows 11 otherwise slows covered programs down, and their clock with them.
+  static Future<void> fullSpeed(bool on) => _call('fullSpeed', {'on': on});
+
   /// The id of Windows' default microphone ([input]) or sound output (as the voice engine lists its devices), null
   /// where there's none. The voice engine would otherwise use Windows' *communications* devices (see voice.dart).
   static Future<String?> defaultDeviceId({required bool input}) async {

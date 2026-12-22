@@ -411,6 +411,9 @@ bool FlutterWindow::OnCreate() {
           const std::wstring id = WideArgument(args, "id");
           SetEnvironmentVariableW(L"DESTINOVA_SCREEN_SOUND_DEVICE", id.empty() ? nullptr : id.c_str());
           result->Success();
+        } else if (method == "fullSpeed") {
+          desktop::FullSpeed(BoolArgument(args, "on"));
+          result->Success();
         } else if (method == "screenSoundStatus") {
           // Set by our screen-sound capture (native/flutter_webrtc), in this same process.
           wchar_t buffer[2048] = {};

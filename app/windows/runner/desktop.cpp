@@ -1150,6 +1150,21 @@ void CallsDontDuckOtherSounds() {
 }
 }  // namespace
 
+void FullSpeed(bool on) {
+#ifndef PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION  // a Windows 10 SDK
+#define PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION 0x4
+#endif
+  // Asked to decide both ourselves (the mask) and to do neither (the state). An empty mask leaves it to Windows again.
+  const ULONG both = PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION;
+  PROCESS_POWER_THROTTLING_STATE state = {};
+  state.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+  state.ControlMask = on ? both : 0;
+  if (SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &state, sizeof(state))) return;
+  // Windows 10 only knows the first (and doesn't change the clock of covered programs).
+  state.ControlMask = on ? PROCESS_POWER_THROTTLING_EXECUTION_SPEED : 0;
+  SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &state, sizeof(state));
+}
+
 void DontDuckOtherSoundsSoon() {
   // Opening each device's sessions can take seconds (Bluetooth headsets especially): on the window's thread that held
   // up the app's start, so it runs on a thread of its own.
