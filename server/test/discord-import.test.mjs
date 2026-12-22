@@ -33,9 +33,9 @@ const template = {
   },
 };
 
-let server, base;
+let server, base, answered;
 before(async () => {
-  const discordTemplate = async code => { if (code !== 'abc123') throw new Error('Discord doesn’t know that template link.'); return template; };
+  const discordTemplate = async code => { await answered?.(); if (code !== 'abc123') throw new Error('Discord doesn’t know that template link.'); return template; };
   // A 1×1 PNG for the Mod role's picture icon.
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
   const discordRoleIcon = async (roleId, hash) => (roleId === '2' && hash === 'a'.repeat(32) ? png : null);
@@ -126,4 +126,17 @@ test('what a Discord server only lets some roles see, write in or join stays tha
   assert.deepEqual(open.channels.map(c => [c.viewRoles, c.sendRoles]), [[null, null]]);
   assert.deepEqual(open.items.filter(i => i.room).map(r => [r.name, r.viewRoles, r.joinRoles]),
     [['Lobby', null, null], ['Staff', [colour], null], ['Stage', null, [member]]]);
+});
+
+test('imports started together stop at the number of servers someone can own', async () => {
+  const { body } = await api('POST', '/api/signup', { body: { email: 'many@example.com', username: 'many', password: 'password123' } });
+  for (let i = 0; i < 24; i++) assert.equal((await api('POST', '/api/groups', { token: body.token, body: { name: `S${i}` } })).status, 200);
+  // Discord answers both only once both have asked.
+  let asked = 0, go;
+  const both = new Promise(done => { go = done; });
+  answered = () => { if (++asked === 2) go(); return both; };
+  const link = { token: body.token, body: { link: 'https://discord.new/abc123' } };
+  const made = await Promise.all([api('POST', '/api/groups/import-discord', link), api('POST', '/api/groups/import-discord', link)]);
+  answered = null;
+  assert.deepEqual(made.map(r => r.status).sort(), [200, 400]);
 });
