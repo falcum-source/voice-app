@@ -519,7 +519,7 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     // 2255 already disables search when readyCheck is false. Later builds
     // can also explain why, without treating a pause as a player timeout.
     const paused = Boolean(setup.get().paused);
-    const common = { queues, roomNotice, isAdmin, canReview: reviewer(group, id), paused, readyCheck: !paused };
+    const common = { partyChatId: parties.chatId(id), queues, roomNotice, isAdmin, canReview: reviewer(group, id), paused, readyCheck: !paused };
     if (!me?.match_id) {
       const elapsed = me && now() - me.started;
       const status = parties.status(id);
@@ -956,7 +956,10 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     limited: (groupId, build) => groupId === config?.group_id && (build ?? 0) < minimumBuild,
     ready: () => Boolean(config && q.member.get(config.group_id, q.group.get(config.group_id)?.owner_id ?? '')),
     isStaff, staffIn,
-    canJoin: (room, id) => (room.kind === 'com-chat-match'
+    // Staff can open a game's rooms, never a party's private chat.
+    canJoin: (room, id) => room.kind === 'com-chat-party'
+      ? parties.chatId(id) === room.id
+      : (room.kind === 'com-chat-match'
       ? player.get(id)?.match_id === room.id && match.get(room.id)?.created > now() - gameLifetime
       : Boolean(assigned.get(id, room.id, now() - gameLifetime))) || staffIn(room, id) };
 }

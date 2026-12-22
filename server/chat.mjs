@@ -730,7 +730,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     if (channel.kind === 'com-update') return limited || group.owner_id === userId;
     if (limited) return false;
     if (channel.kind === 'com-log') return comStaff(userId);
-    if (channel.kind === 'com-chat-match') return canJoinTeam(channel, userId);
+    if (channel.kind === 'com-chat-match' || channel.kind === 'com-chat-party') return canJoinTeam(channel, userId);
     if (channel.kind !== 'audit' && channel.view_roles == null && !channel.category_id) return true;
     const viewRoles = roleList(channel.view_roles);
     const manager = snapshot.manager ??= can(group, userId, 'manage_channels');
@@ -796,7 +796,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   // Channels that hold something else than messages (tickets, guess-the-rank clips).
   // COM kinds can only be provisioned by the test server, never created or imported by clients.
   const comViews = ['com', 'com-ranks', 'com-history', 'com-log'];
-  const comKinds = [...comViews, 'com-chat-match', ...['global', 'eu', 'na', 'sa', 'tr', 'asia'].map(region => 'com-chat-' + region)];
+  const comKinds = [...comViews, 'com-chat-match', 'com-chat-party', ...['global', 'eu', 'na', 'sa', 'tr', 'asia'].map(region => 'com-chat-' + region)];
   const NO_MESSAGES = { ...Object.fromEntries(comViews.map(kind => [kind, 'is for matchmaking'])), tickets: 'takes tickets, not messages: open a ticket instead', guess: 'takes clips to guess, not messages: post a clip instead' };
   const kindOf = channel => (comKinds.includes(channel.kind) || CHANNEL_KINDS.includes(channel.kind) ? channel.kind : 'text');
 
@@ -1253,7 +1253,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       const { channel, group } = channelFor(req);
       allowedGroup(req, 'manage_channels', group.id);
       if (channel.kind === 'com-update') fail(403, 'COM manages the update channel.');
-      if (channel.kind === 'com-chat-match') fail(403, 'COM manages match chat.');
+      if (channel.kind === 'com-chat-match' || channel.kind === 'com-chat-party') fail(403, 'COM manages private chat.');
       if (req.body.name != null) {
         const name = channelName(req.body.name);
         q.renameChannel.run(name, channel.id);

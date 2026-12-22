@@ -1474,6 +1474,32 @@ test('COM member profiles expose only rated results and ranks, never private mat
   await api(a,url+b.user.id,null,404);
 });
 
+test('COM party chat follows accepted members and ends on disband', async t => {
+  const { com, api, fill, path } = await fixture(t);
+  const [a,b,c] = await fill(3);
+  const act = (who, action, other) => com(who, { action, other: other.user.id });
+  await act(a,'invite',b);
+  const { partyChatId } = await act(b,'accept',a);
+  assert.ok(partyChatId);
+  const messages = 'channels/' + partyChatId + '/messages';
+  await api(a, messages, { text: 'Ready?' });
+  assert.equal((await api(b, messages)).messages[0].text, 'Ready?');
+  await act(a,'invite',c);
+  await api(c, messages, null, 404);
+  await api(c, messages, { text: 'No' }, 404);
+  assert.ok(!(await api(c, path)).group.channels.some(ch => ch.id === partyChatId));
+  await act(c,'accept',a);
+  await act(a,'transfer',c);
+  assert.equal((await com(c)).partyChatId, partyChatId);
+  await act(c,'kick',b);
+  await api(b, messages, null, 404);
+  await api(c, messages, { text: 'Go' });
+  await com(a, { action: 'depart' });
+  await api(c, messages, null, 404);
+  await act(a,'invite',b);
+  assert.notEqual((await act(b,'accept',a)).partyChatId, partyChatId);
+});
+
 test('COM leaders can revoke, transfer and kick only within their idle party', async t => {
   const { com, fill, start } = await fixture(t);
   const [a,b,c,d] = await fill(4);
@@ -1722,6 +1748,17 @@ test('COM staff listen in on a team without taking its seat, and leave its voice
   for (const u of players) await api(u, 'rooms/' + (await com(u)).match.room.id + '/token', {});
   await api(owner, staff, { action: 'leave', matchId: game.id });
   await api(owner, 'rooms/' + live.rooms[0].id + '/token', {}, 404);
+});
+
+test('COM staff access never opens a private party chat', async t => {
+  const { com, api, path, people, owner } = await moderation(t);
+  const [, a, b] = people;
+  await com(a, { action: 'invite', other: b.user.id });
+  const { partyChatId } = await com(b, { action: 'accept', other: a.user.id });
+  const messages = 'channels/' + partyChatId + '/messages';
+  await api(a, messages, { text: 'Private' });
+  await api(owner, path + '/com/staff', { action: 'join', matchId: partyChatId }, 409);
+  await api(owner, messages, null, 404);
 });
 
 test('a reported staff member never sees the report about them in the log', async t => {

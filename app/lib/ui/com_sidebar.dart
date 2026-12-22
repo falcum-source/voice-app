@@ -149,6 +149,15 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
         (previousData != null && previousData.appearanceVersions[me] != current?.appearanceVersions[me])) {
       _missions.invalidate(visible: showingMissions);
     }
+    final previousParty = previousData?.partyChatId;
+    if (previousParty != null && previousParty != current?.partyChatId && selected == previousParty) {
+      selected = null;
+      if (panel == _Panel.chat) {
+        panel = null;
+        closing = false;
+        _slide.reset();
+      }
+    }
     if (current == null || current == oldWidget.data) return;
     if (panel == _Panel.notifications && !closing) _readInbox();
     final seen = _seen[widget.state] ??= {};
@@ -344,6 +353,7 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
     final channel = chats.where((c) => c.id == selected).firstOrNull ?? chats.firstOrNull;
     String label(TextChannel c) => switch (c.kind) {
       'com-tickets' => strings.comTicketsChannel,
+      'com-chat-party' => strings.comPartyChat,
       'com-chat-match' => strings.comMatchChat,
       'com-chat-eu' => strings.comEurope,
       'com-chat-na' => strings.comNorthAmerica,
@@ -406,10 +416,16 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
                 child: PopupMenuButton<String>(
                   tooltip: strings.comServerChat,
                   position: PopupMenuPosition.under,
-                  onSelected: (id) => setState(() => selected = id),
+                  onSelected: (id) {
+                    if (id == widget.data?.partyChatId || chats.any((c) => c.id == id && c.kind != 'com-chat-party')) {
+                      setState(() => selected = id);
+                    }
+                  },
                   itemBuilder: (_) => [
                     for (final c in chats) ...[
                       if (c.kind == 'com-chat-eu') ...[
+                        if (widget.data?.partyChatId == null)
+                          PopupMenuItem(enabled: false, child: Text(strings.comPartyChat)),
                         const PopupMenuDivider(),
                         PopupMenuItem(
                           enabled: false,
@@ -443,6 +459,8 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
                         Icon(
                           channel.kind == 'com-chat-global'
                               ? Icons.public_rounded
+                              : channel.kind == 'com-chat-party'
+                              ? Icons.groups_rounded
                               : channel.kind == 'com-chat-match'
                               ? Icons.sports_esports_outlined
                               : Icons.dns_outlined,
@@ -483,12 +501,16 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
   Widget build(BuildContext context) {
     final strings = context.l10n;
     final matchId = widget.data?.match?.chatId;
+    final partyId = widget.data?.partyChatId;
     final channels = widget.state.group?.channels ?? const <TextChannel>[];
     final chats = [
       if (matchId != null)
         channels.where((c) => c.id == matchId).firstOrNull ?? TextChannel(matchId, 'match', kind: 'com-chat-match'),
-      for (final c in channels)
-        if (c.isComChat && c.kind != 'com-chat-match') c,
+      for (final c in channels) ...[
+        if (c.isComChat && c.kind != 'com-chat-match' && c.kind != 'com-chat-party') c,
+        if (c.kind == 'com-chat-global' && partyId != null)
+          channels.where((c) => c.id == partyId).firstOrNull ?? TextChannel(partyId, 'party', kind: 'com-chat-party'),
+      ],
       if (widget.data?.canReview == true) TextChannel('#tickets', strings.comTicketsChannel, kind: 'com-tickets'),
     ];
     final admin = widget.data?.isAdmin == true

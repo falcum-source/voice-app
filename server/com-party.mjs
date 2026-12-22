@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 // Invitations stay inside COM's matchmaking channel. Only accepted players
 // can be queued by a leader. Leaving or losing a party member cancels the search.
 export const inviteLifetime = 120_000;
@@ -24,7 +26,31 @@ export function createParties({ db, now, fail, player, canInvite }) {
       FOREIGN KEY(sender,recipient) REFERENCES com_invites(sender,recipient) ON DELETE CASCADE
     );
   `);
-  const membership = db.prepare('SELECT leader FROM com_party WHERE user_id=?');
+  if (!db.prepare('PRAGMA table_info(com_party)').all().some(c => c.name === 'chat_id')) {
+    db.exec('ALTER TABLE com_party ADD COLUMN chat_id TEXT');
+  }
+  // The channel follows the party through leadership changes. Also clean it
+  // up on lease expiry and foreign-key cascades, not just explicit departures.
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS com_party_chat ON com_party(chat_id);
+    CREATE TRIGGER IF NOT EXISTS com_party_drop_chat AFTER DELETE ON com_party
+    WHEN NOT EXISTS (SELECT 1 FROM com_party WHERE chat_id=OLD.chat_id)
+    BEGIN
+      DELETE FROM channels WHERE id=OLD.chat_id AND kind='com-chat-party';
+    END;
+  `);
+  const createChat = db.prepare(`INSERT INTO channels(id,group_id,name,created_at,kind,view_roles)
+    VALUES (?,?,'party',?,'com-chat-party','')`);
+  function newChat(groupId) {
+    const id = randomUUID();
+    createChat.run(id, groupId, now());
+    return id;
+  }
+  const assignChat = db.prepare('UPDATE com_party SET chat_id=? WHERE leader=?');
+  for (const p of db.prepare('SELECT DISTINCT group_id,leader FROM com_party WHERE chat_id IS NULL').all()) {
+    assignChat.run(newChat(p.group_id), p.leader);
+  }
+  const membership = db.prepare('SELECT leader,chat_id FROM com_party WHERE user_id=?');
   const members = db.prepare(`SELECT u.id, u.username FROM com_party p JOIN users u ON u.id=p.user_id
     WHERE p.leader=? ORDER BY p.user_id=p.leader DESC, p.rowid`);
   const inbox = db.prepare(`SELECT u.id,u.username,i.sent,r.sent IS NOT NULL AS shown,coalesce(r.seen,0) AS seen
@@ -48,7 +74,7 @@ export function createParties({ db, now, fail, player, canInvite }) {
   const remove = db.prepare('DELETE FROM com_invites WHERE sender=? AND recipient=?');
   const disband = db.prepare('DELETE FROM com_party WHERE leader=?');
   const drop = db.prepare('DELETE FROM com_party WHERE user_id=?');
-  const add = db.prepare('INSERT INTO com_party VALUES (?, ?, ?, ?)');
+  const add = db.prepare('INSERT INTO com_party(group_id,leader,user_id,seen,chat_id) VALUES (?, ?, ?, ?, ?)');
   const pulse = db.prepare('UPDATE com_party SET seen=? WHERE user_id=?');
   const expired = db.prepare('DELETE FROM com_invites WHERE sent<=?');
   const stale = db.prepare(`DELETE FROM com_party WHERE leader IN (SELECT leader FROM com_party WHERE seen<=?
@@ -94,13 +120,15 @@ export function createParties({ db, now, fail, player, canInvite }) {
     }
     if (!remove.run(from, to).changes) fail(409, 'That invitation has expired.');
     clear.run(to, to);
+    const chatId = membership.get(from)?.chat_id ?? newChat(group.id);
     if (count === 1) {
       db.prepare('DELETE FROM com_invites WHERE recipient=?').run(from);
-      add.run(group.id, from, from, now());
+      add.run(group.id, from, from, now(), chatId);
     }
-    add.run(group.id, from, to, now());
+    add.run(group.id, from, to, now(), chatId);
   }
   return {
+    chatId: id => membership.get(id)?.chat_id,
     act, leader, acknowledge, members: id => members.all(id),
     status(id) {
       const lead = leader(id), at = now();
