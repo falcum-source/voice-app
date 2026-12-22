@@ -185,4 +185,17 @@ void main() {
     final now = chat.messages.first;
     expect([now.myReactions.single, now.pinned, now.text, now.poll?.isOver], ['👍', true, 'changed', true]);
   });
+
+  // Only different where the clocks change: run with TZ=Europe/Brussels to check that.
+  test('yesterday is the day before on the calendar, also when the clocks change', () {
+    for (var day = DateTime(2026); day.year == 2026; day = DateTime(day.year, day.month, day.day + 1)) {
+      final before = DateTime(day.year, day.month, day.day - 1);
+      for (final (hour, minute) in [(0, 30), (12, 0), (23, 30)]) {
+        final now = DateTime(day.year, day.month, day.day, hour, minute);
+        expect(ChannelChat.wasYesterday(DateTime(before.year, before.month, before.day, 13), now), isTrue, reason: '$now');
+        expect(ChannelChat.wasYesterday(DateTime(now.year, now.month, now.day, 0, 10), now), isFalse, reason: '$now');
+        expect(ChannelChat.wasYesterday(DateTime(now.year, now.month, now.day - 2, 13), now), isFalse, reason: '$now');
+      }
+    }
+  });
 }

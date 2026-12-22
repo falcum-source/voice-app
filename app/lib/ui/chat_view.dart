@@ -4510,7 +4510,7 @@ const _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 
 String _when(DateTime t) {
   final now = DateTime.now();
   if (sameChatDay(t, now)) return 'Today ${_clock(t)}';
-  if (sameChatDay(t, now.subtract(const Duration(days: 1)))) return 'Yesterday ${_clock(t)}';
+  if (ChannelChat.wasYesterday(t, now)) return 'Yesterday ${_clock(t)}';
   if (now.difference(t).inDays < 6) return '${_weekdays[t.weekday - 1]} ${_clock(t)}';
   return '${t.day} ${_months[t.month - 1]}${t.year == now.year ? '' : ' ${t.year}'}, ${_clock(t)}';
 }
@@ -4519,7 +4519,7 @@ String _when(DateTime t) {
 String _sentWhen(DateTime t) {
   final now = DateTime.now();
   if (sameChatDay(t, now)) return 'today at ${_clock(t)}';
-  if (sameChatDay(t, now.subtract(const Duration(days: 1)))) return 'yesterday at ${_clock(t)}';
+  if (ChannelChat.wasYesterday(t, now)) return 'yesterday at ${_clock(t)}';
   final day = '${t.day} ${_months[t.month - 1]}';
   if (t.year != now.year) return '$day ${t.year} at ${_clock(t)}';
   return '${_weekdays[t.weekday - 1]} $day at ${_clock(t)}';
@@ -4529,7 +4529,7 @@ String _sentWhen(DateTime t) {
 String _edited(DateTime t) {
   final now = DateTime.now();
   if (sameChatDay(t, now)) return 'edited at ${_clock(t)}';
-  if (sameChatDay(t, now.subtract(const Duration(days: 1)))) return 'edited yesterday at ${_clock(t)}';
+  if (ChannelChat.wasYesterday(t, now)) return 'edited yesterday at ${_clock(t)}';
   return 'edited ${_when(t)}';
 }
 

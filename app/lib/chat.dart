@@ -1111,6 +1111,13 @@ class ChannelChat extends ChangeNotifier {
     });
   }
 
+  /// Whether [at] was on the day before [now]'s. By the calendar, as a day is an hour longer or shorter when the clocks
+  /// change (24 hours back is then sometimes the same day, or two days before).
+  static bool wasYesterday(DateTime at, DateTime now) {
+    final day = DateTime(now.year, now.month, now.day - 1);
+    return at.year == day.year && at.month == day.month && at.day == day.day;
+  }
+
   /// "Read 22:15", "Read yesterday 22:15", "Read 3 Dec, 22:15" ("Read" without a time).
   static String readAtLabel(DateTime? at) {
     if (at == null) return 'Read';
@@ -1119,7 +1126,7 @@ class ChannelChat extends ChangeNotifier {
     final now = DateTime.now();
     bool sameDay(DateTime a, DateTime b) => a.year == b.year && a.month == b.month && a.day == b.day;
     if (sameDay(at, now)) return 'Read $clock';
-    if (sameDay(at, now.subtract(const Duration(days: 1)))) return 'Read yesterday $clock';
+    if (wasYesterday(at, now)) return 'Read yesterday $clock';
     const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
     return 'Read ${at.day} ${months[at.month - 1]}${at.year == now.year ? '' : ' ${at.year}'}, $clock';
   }
