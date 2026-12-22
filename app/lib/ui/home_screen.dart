@@ -47,6 +47,7 @@ import 'resize_edge.dart';
 import 'theme.dart';
 import 'tutorial.dart';
 import 'swipe_back.dart';
+import 'unsaved_work.dart';
 import 'voice_view.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -102,6 +103,12 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  /// COM found you a match, or its game starts: Play opens by itself. Over unsaved work there's only the card to
+  /// accept the match on (call_banner.dart).
+  void _openMatch(String target) {
+    if (!UnsavedWork.open) _openFromNotification(target);
+  }
+
   void _openIncoming(String address) {
     final link = incomingAppLink(address);
     if (link == null || !mounted) return;
@@ -117,6 +124,7 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void dispose() {
     if (_state?.showFromNotification == _openFromNotification) _state?.showFromNotification = null;
+    if (_state?.comWatch.onMatch == _openMatch) _state?.comWatch.onMatch = null;
     if (_state?.voice.onMicError == _micError) _state?.voice.onMicError = null;
     HardwareKeyboard.instance.removeHandler(_find);
     _swipe.stop();
@@ -158,6 +166,7 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget build(BuildContext context) {
     final state = _state = AppScope.of(context);
     state.showFromNotification = _openFromNotification;
+    state.comWatch.onMatch = _openMatch;
     state.voice.onMicError = _micError;
     PerfContextCollector.where = () => _place(state);
     return ListenableBuilder(
