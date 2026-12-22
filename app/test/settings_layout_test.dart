@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:destinova/alerts.dart';
@@ -76,7 +77,50 @@ class _Api extends Api {
   Future<MyChannels> myChannels() async => const MyChannels(twitch: 'stream', youtube: 'longchannelname');
 }
 
-Future<AppState> _state(WidgetTester tester) async {
+/// Saves that wait until the test answers them.
+class _SlowApi extends _Api {
+  final saves = <Completer<void>>[];
+  var saved = const ProfileLook(bio: 'This is my profile.');
+  var badges = (available: ['supporter', 'tester'], shown: ['supporter', 'tester']);
+
+  Future<void> _answer() {
+    final save = Completer<void>();
+    saves.add(save);
+    return save.future;
+  }
+
+  @override
+  Future<(ProfileLook, Map<String, dynamic>)> myProfileAndSettings() async => (saved, <String, dynamic>{});
+
+  @override
+  Future<ProfileLook> setProfile({required String bio, int? bannerColor}) async {
+    await _answer();
+    return saved = saved.withBioAndColor(bio.trim(), bannerColor);
+  }
+
+  @override
+  Future<User> setDisplayName(String displayName) async {
+    await _answer();
+    return User('me', 'longusername#0001', displayName: displayName.trim());
+  }
+
+  @override
+  Future<User> setName(String name, {String? tag}) async {
+    await _answer();
+    return User('me', '${name.trim()}#${tag ?? '0001'}');
+  }
+
+  @override
+  Future<({List<String> available, List<String> shown})> myBadges() async => badges;
+
+  @override
+  Future<({List<String> available, List<String> shown})> setBadges(List<String> shown) async {
+    await _answer();
+    return badges = (available: badges.available, shown: shown);
+  }
+}
+
+Future<AppState> _state(WidgetTester tester, [_Api? api]) async {
   for (final name in ['FlutterWebRTC.Method', 'FlutterWebRTC.Event', 'destinova/audioRoutes', 'destinova/desktop']) {
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
       MethodChannel(name),
@@ -84,7 +128,7 @@ Future<AppState> _state(WidgetTester tester) async {
     );
   }
   SharedPreferences.setMockInitialValues({'alerts.notifications': false});
-  final state = AppState(await SharedPreferences.getInstance(), _Api())
+  final state = AppState(await SharedPreferences.getInstance(), api ?? _Api())
     ..user = User(
       'me',
       'longusername#0001',
@@ -132,6 +176,55 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(seconds: 3));
   }, variant: versions);
+
+  testWidgets('what is typed while the profile saves is kept', (tester) async {
+    final api = _SlowApi();
+    final state = await _state(tester, api);
+    addTearDown(tester.view.reset);
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(900, 3000);
+    await tester.pumpWidget(
+      AppScope(
+        state: state,
+        child: MaterialApp(theme: buildTheme(), home: const AccountSettings()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    Future<void> saveAndType(Finder field, String text, String more, Finder button) async {
+      await tester.enterText(field, text);
+      await tester.pump();
+      await tester.tap(button);
+      await tester.pump();
+      expect(api.saves, hasLength(1));
+      await tester.enterText(field, more);
+      api.saves.removeAt(0).complete();
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.widgetWithText(TextField, more), findsOneWidget);
+    }
+
+    Finder field(String label) =>
+        find.byWidgetPredicate((w) => w is TextField && (w.decoration?.labelText ?? w.decoration?.hintText) == label);
+    final bio = field('A few words about you, for your profile card');
+    await saveAndType(bio, 'Hello', 'Hello there', find.text('Save bio'));
+    expect(api.saved.bio, 'Hello');
+    final save = find.widgetWithText(FilledButton, 'Save');
+    await saveAndType(field('Display name'), 'Robin', 'Robin K', save.first);
+    await saveAndType(field('Username'), 'robin', 'robin_k', save.at(1));
+
+    // Untouched since, the field shows the name as the server tidied it.
+    await tester.enterText(field('Display name'), ' Sam ');
+    await tester.pump();
+    await tester.tap(save.first);
+    await tester.pump();
+    api.saves.removeAt(0).complete();
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(TextField, 'Sam'), findsOneWidget);
+    state.settingsSync.stop();
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 8));
+  });
 
   testWidgets('set up, verify and disable optional 2FA in Privacy & Security', (tester) async {
     final state = await _state(tester);

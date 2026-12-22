@@ -2214,8 +2214,8 @@ class _ProfileState extends State<_Profile> {
         return saved;
       });
       if (!mounted) return;
-      // The server tidies it (spaces at the ends, empty lines).
-      if (bio.text != saved.bio) bio.text = saved.bio;
+      // The server tidies it (spaces at the ends, empty lines). What's typed since the save stays.
+      if (bio.text == text && text != saved.bio) bio.text = saved.bio;
       showMessage(context, 'Bio saved.');
     } catch (e) {
       if (mounted) showError(context, e);
@@ -2637,10 +2637,12 @@ class _NameEditorState extends State<_NameEditor> {
     if (savingShown || !_shownChanged) return;
     setState(() => savingShown = true);
     try {
-      await state.setDisplayName(shown.text);
+      final text = shown.text;
+      await state.setDisplayName(text);
       if (!mounted) return;
-      shown.text = state.user?.displayName ?? '';
-      showMessage(context, shown.text.isEmpty ? 'Display name removed.' : 'Display name saved.');
+      final saved = state.user?.displayName ?? '';
+      if (shown.text == text) shown.text = saved; // (what's typed since stays)
+      showMessage(context, saved.isEmpty ? 'Display name removed.' : 'Display name saved.');
     } catch (e) {
       if (mounted) showError(context, e);
     } finally {
@@ -2652,11 +2654,13 @@ class _NameEditorState extends State<_NameEditor> {
     if (savingName || !_nameChanged) return;
     setState(() => savingName = true);
     try {
-      final number = tag.text.trim();
-      await state.setName(name.text, tag: number.isEmpty || number == _tagOf(state.user?.username ?? '') ? null : number);
+      final text = name.text, typedTag = tag.text;
+      final number = typedTag.trim();
+      await state.setName(text, tag: number.isEmpty || number == _tagOf(state.user?.username ?? '') ? null : number);
       if (!mounted) return;
-      name.text = state.user?.handle ?? name.text;
-      tag.text = _tagOf(state.user?.username ?? '');
+      // (what's typed since stays)
+      if (name.text == text) name.text = state.user?.handle ?? text;
+      if (tag.text == typedTag) tag.text = _tagOf(state.user?.username ?? '');
       showMessage(context, 'Username saved: ${state.user?.username}');
     } catch (e) {
       if (mounted) showError(context, e);
