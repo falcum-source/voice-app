@@ -454,8 +454,8 @@ class _CardCatalogScreenState extends State<CardCatalogScreen> {
                 lastDate: DateTime(now.year + 5),
               );
               if (picked == null) return;
-              final day = DateTime(picked.year, picked.month, picked.day);
-              onChanged(end ? day.add(const Duration(days: 1)) : day);
+              // Up to midnight after it (by the calendar: a day the clocks change isn't 24 hours).
+              onChanged(DateTime(picked.year, picked.month, picked.day + (end ? 1 : 0)));
             },
           ),
         ),
