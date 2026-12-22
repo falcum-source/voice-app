@@ -18,6 +18,8 @@ class _Api extends Api {
   final orders = <List<String>>[];
   List<Role> roles = [for (final (i, name) in ['A', 'B', 'C', 'D'].indexed) Role(name, 'Role $name', 0x100000 * i)];
   List<String> words = [];
+  Onboarding onboarding = const Onboarding();
+  Map<String, List<String>> answers = const {};
 
   Group get server => Group(
     id: 'g',
@@ -30,6 +32,8 @@ class _Api extends Api {
     members: [User('me', 'me#0001')],
     roles: roles,
     settings: ServerSettings(blockedWords: words),
+    onboarding: onboarding,
+    onboardingAnswers: answers,
   );
 
   Future<void> _answer() {
@@ -43,6 +47,13 @@ class _Api extends Api {
     orders.add(roleIds);
     await _answer();
     roles = [for (final id in roleIds) roles.firstWhere((r) => r.id == id)];
+    return server;
+  }
+
+  @override
+  Future<Group> saveOnboarding(String groupId, Onboarding changed) async {
+    await _answer();
+    onboarding = changed;
     return server;
   }
 
@@ -137,6 +148,29 @@ void main() {
     api.saves.removeAt(0).complete();
     await tester.pumpAndSettle();
     expect(api.words, ['one', 'two']);
+    await tester.pump(const Duration(seconds: 8));
+  });
+
+  testWidgets('onboarding changed while it saves can be saved again', (tester) async {
+    final api = await _open(tester, 'Onboarding');
+    final button = find.ancestor(of: find.text('Save'), matching: find.byType(FilledButton));
+    bool canSave() => tester.widget<FilledButton>(button).onPressed != null;
+    final title = find.byWidgetPredicate((w) => w is TextField && w.decoration?.labelText == 'Title');
+    await tester.enterText(title, 'Hello');
+    await tester.pumpAndSettle();
+    await tester.tap(button);
+    await tester.pump();
+    await tester.enterText(title, 'Hello there');
+    api.saves.removeAt(0).complete();
+    await tester.pumpAndSettle();
+    expect(api.onboarding.title, 'Hello');
+    expect(canSave(), isTrue);
+    await tester.tap(button);
+    await tester.pump();
+    api.saves.removeAt(0).complete();
+    await tester.pumpAndSettle();
+    expect(api.onboarding.title, 'Hello there');
+    expect(canSave(), isFalse);
     await tester.pump(const Duration(seconds: 8));
   });
 }
