@@ -15,6 +15,7 @@
 //   pass on for a stream announced as H.265 (viewers saw black). Every hardware encoder Windows lists is tried, NVIDIA's
 //   first, then the first once more after a moment. If none starts, the encoder stays quiet and its name says why
 //   ("H265 encoder not running (...)"): the app reads that and shares in H.264 instead.
+// - What goes out has a hard limit, as in H.264 and AV1 (wmf_rate_cap.h).
 
 #ifndef LIB_WEBRTC_WIN_WMF_H265_ENCODER_H_
 #define LIB_WEBRTC_WIN_WMF_H265_ENCODER_H_
@@ -32,6 +33,7 @@
 #include <vector>
 
 #include "src/win/wmf_encoder_feed.h"
+#include "src/win/wmf_rate_cap.h"
 #include "src/win/wmf_video_io.h"
 #include "api/video/encoded_image.h"
 #include "api/video/video_frame.h"
@@ -76,10 +78,10 @@ class WmfH265Encoder : public VideoEncoder {
   HRESULT Collect();
   HRESULT ProcessOutput(Encoded* encoded);
   bool StartAgain(HRESULT hr);
-  void SetBitrate(uint32_t bps);
+  void UpdateEncoderRate();
 
   // Frames go in on WebRTC's encoder thread and come out on Windows' (feed_). This guards what both use: the encoder once
-  // it runs, the parameter sets, the key frames and the names. Not held while WebRTC gets a frame or while feed_ stops.
+  // it runs, the parameter sets, the bitrate limit and the names. Not held while WebRTC gets a frame or while feed_ stops.
   mutable std::mutex lock_;
 
   EncodedImageCallback* callback_ = nullptr;
@@ -87,7 +89,6 @@ class WmfH265Encoder : public VideoEncoder {
   int32_t width_ = 0;
   int32_t height_ = 0;
   uint32_t target_bitrate_bps_ = 0;
-  uint32_t max_bitrate_bps_ = 0;
   uint32_t frame_rate_ = 30;
   bool initialized_ = false;
   bool mf_started_ = false;
@@ -118,12 +119,15 @@ class WmfH265Encoder : public VideoEncoder {
   void Trouble(const char* step, HRESULT hr);
   UINT32 mft_index_ = 0;
   UINT32 mft_count_ = 0;
-  // Destinova: the key frames asked for, how often the encoder was busy (for its name), and whether it is worth starting
+  // Destinova: the hard limit on what goes out (wmf_rate_cap.h), the bitrate the encoder is asked for now, the key frames
+  // asked for, what the limit and a busy encoder did so far (for the encoder's name), and whether it is worth starting
   // again when it stops working.
+  WmfRateCap cap_;
+  WmfEncoderRate rate_;
   WmfKeyFrames key_frames_;
-  std::string busy_note_;
-  int busy_noted_ = 0;
-  int64_t busy_noted_ms_ = 0;
+  std::string cap_note_;
+  int cap_noted_ = 0;
+  int64_t cap_noted_ms_ = 0;
   Settings settings_{Capabilities(false), 1, 0};
   bool delivered_ = false;
   int started_again_ = 0;

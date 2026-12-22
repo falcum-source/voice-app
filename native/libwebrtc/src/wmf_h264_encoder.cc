@@ -293,17 +293,6 @@ HRESULT WmfH264Encoder::StartEncoder(bool settings_first) {
   return feed_.Start(encoder_.Get(), event_generator_.Get(), input_stream_id_, [this] { return Collect(); });
 }
 
-// What may go out at most while WebRTC wants [wanted_bps]: half as much again (the encoder's own swings fit), never
-// under a quarter of the stream's highest bitrate (a share starts low and its first key frame is big) and never over
-// that highest bitrate, which is the bitrate chosen in Go live.
-uint32_t WmfH264Encoder::CapLimit(uint32_t wanted_bps) const {
-  const uint64_t highest = static_cast<uint64_t>(codec_settings_.maxBitrate) * 1000;
-  uint64_t limit = static_cast<uint64_t>(wanted_bps) * 3 / 2;
-  limit = std::max<uint64_t>(limit, highest > 0 ? highest / 4 : 2000000);
-  if (highest > 0) limit = std::min(limit, highest);
-  return static_cast<uint32_t>(limit);
-}
-
 void WmfH264Encoder::UpdateEncoderRate() {
   const uint32_t bps = std::max<uint32_t>(cap_.EncoderRate(target_bitrate_bps_), 100000);
   const int64_t now_ms = webrtc::TimeMillis();
@@ -332,7 +321,7 @@ int WmfH264Encoder::InitEncode(const VideoCodec* codec_settings,
   height_ = codec_settings->height & ~1;
   target_bitrate_bps_ = codec_settings->startBitrate * 1000;
   cap_.Reset();
-  cap_.SetLimit(CapLimit(target_bitrate_bps_), target_bitrate_bps_);
+  cap_.SetLimit(WmfCapLimit(target_bitrate_bps_, codec_settings_.maxBitrate * 1000ull), target_bitrate_bps_);
   key_frames_ = {};
   started_again_ms_ = -1;
   cap_note_.clear();
@@ -585,7 +574,7 @@ void WmfH264Encoder::SetRates(const RateControlParameters& parameters) {
   // The limit follows what WebRTC wants to go out (before it corrects for an encoder that makes too much).
   const uint32_t wanted = parameters.target_bitrate.get_sum_bps();
   const uint32_t requested = wanted > 0 ? wanted : bps;
-  cap_.SetLimit(CapLimit(requested), requested);
+  cap_.SetLimit(WmfCapLimit(requested, codec_settings_.maxBitrate * 1000ull), requested);
   target_bitrate_bps_ = bps;
   UpdateEncoderRate();
 }

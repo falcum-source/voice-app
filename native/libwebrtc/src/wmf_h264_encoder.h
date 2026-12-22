@@ -54,7 +54,6 @@ class WmfH264Encoder : public VideoEncoder {
   HRESULT ConfigureOutputType();
   HRESULT ConfigureInputType();
   void ConfigureCodecApi();
-  uint32_t CapLimit(uint32_t wanted_bps) const;
   void UpdateEncoderRate();
   // An encoded frame on its way to WebRTC.
   struct Encoded {

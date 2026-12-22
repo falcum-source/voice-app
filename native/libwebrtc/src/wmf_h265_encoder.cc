@@ -316,7 +316,7 @@ HRESULT WmfH265Encoder::ConfigureOutputType() {
       level = 156;  // 5.2
     }
     // Main tier 4.1 and 5.0 stop at 20 and 25 Mbps respectively.
-    if (max_bitrate_bps_ > 20000000) level = std::max<UINT32>(level, 153);
+    if (codec_settings_.maxBitrate > 20000) level = std::max<UINT32>(level, 153);
     output_type_->SetUINT32(MF_MT_MPEG2_LEVEL, level);
   }
 
@@ -372,10 +372,13 @@ int WmfH265Encoder::InitEncode(const VideoCodec* codec_settings,
     return WEBRTC_VIDEO_CODEC_ERR_PARAMETER;
   }
   Release();
+  const uint32_t start_bps = codec_settings->startBitrate * 1000;
+  cap_.Reset();
+  cap_.SetLimit(WmfCapLimit(start_bps, codec_settings->maxBitrate * 1000ull), start_bps);
   key_frames_ = {};
-  busy_note_.clear();
-  busy_noted_ = 0;
-  busy_noted_ms_ = 0;
+  cap_note_.clear();
+  cap_noted_ = 0;
+  cap_noted_ms_ = 0;
   settings_ = settings;
   delivered_ = false;
   started_again_ = 0;
@@ -413,7 +416,6 @@ int WmfH265Encoder::InitEncodeOnce(const VideoCodec* codec_settings,
   width_ = codec_settings->width;
   height_ = codec_settings->height;
   target_bitrate_bps_ = codec_settings->startBitrate * 1000;
-  max_bitrate_bps_ = codec_settings->maxBitrate * 1000;
   frame_rate_ = codec_settings->maxFramerate;
   if (frame_rate_ == 0) frame_rate_ = 30;
 
@@ -480,6 +482,7 @@ int WmfH265Encoder::InitEncodeOnce(const VideoCodec* codec_settings,
     Trouble("start of stream", hr);
     return WEBRTC_VIDEO_CODEC_ERROR;
   }
+  rate_ = WmfEncoderRate(std::max<uint32_t>(target_bitrate_bps_, 100000));
   hr = feed_.Start(encoder_.Get(), event_generator_.Get(), input_stream_id_, [this] { return Collect(); });
   if (FAILED(hr)) {
     Trouble("its events", hr);
@@ -672,6 +675,7 @@ HRESULT WmfH265Encoder::ProcessOutput(Encoded* encoded) {
       encoded_image.qp_ = *qp;
     } 
     encoded->info.codecType = kVideoCodecH265;
+    cap_.Sent(encoded_image.size(), is_keyframe);
     if (is_keyframe) key_frames_.Sent();
     delivered_ = true;
     encoded->ready = true;
@@ -702,12 +706,18 @@ int WmfH265Encoder::Encode(const VideoFrame& input_image,
         if (frame_type == VideoFrameType::kVideoFrameKey) key_frames_.Ask();
       }
     }
-    key_frame = key_frames_.Due(now_ms);
-    if (feed_.Count() != busy_noted_ && now_ms - busy_noted_ms_ >= 30000) {
-      busy_noted_ = feed_.Count();
-      busy_noted_ms_ = now_ms;
-      busy_note_ = feed_.Note();
+    // Leaves this frame out when too much went out just before, and asks the encoder for less while it makes more than it
+    // may. A key frame asked for meanwhile comes with the next frame.
+    const bool room = cap_.Allow(now_ms);
+    UpdateEncoderRate();
+    const int noted = cap_.Count() + feed_.Count();
+    if (noted != cap_noted_ && now_ms - cap_noted_ms_ >= 30000) {
+      cap_noted_ = noted;
+      cap_noted_ms_ = now_ms;
+      cap_note_ = cap_.Note() + feed_.Note();
     }
+    if (!room) return WEBRTC_VIDEO_CODEC_OK;
+    key_frame = key_frames_.Due(now_ms);
   }
 
   const HRESULT hr = feed_.Encode(input_image, width_, height_, frame_rate_, 0, key_frame);
@@ -737,7 +747,8 @@ bool WmfH265Encoder::StartAgain(HRESULT hr) {
   const VideoCodec codec = codec_settings_;
   if (again && InitEncodeOnce(&codec, settings_) == WEBRTC_VIDEO_CODEC_OK) {
     std::lock_guard<std::mutex> hold(lock_);
-    SetBitrate(bps);
+    target_bitrate_bps_ = bps;
+    UpdateEncoderRate();
     delivered_ = false;
     key_frames_.Ask();
     return true;
@@ -760,25 +771,32 @@ void WmfH265Encoder::SetRates(const RateControlParameters& parameters) {
 
   if (parameters.framerate_fps >= 1)
     frame_rate_ = static_cast<uint32_t>(parameters.framerate_fps + 0.5);
+  const uint32_t bps = parameters.bitrate.get_sum_bps();
+  if (!bps) return;  // paused
   std::lock_guard<std::mutex> hold(lock_);
-  SetBitrate(parameters.bitrate.get_sum_bps());
+  // The limit follows what WebRTC wants to go out (before it corrects for an encoder that makes too much).
+  const uint32_t wanted = parameters.target_bitrate.get_sum_bps();
+  const uint32_t requested = wanted > 0 ? wanted : bps;
+  cap_.SetLimit(WmfCapLimit(requested, codec_settings_.maxBitrate * 1000ull), requested);
+  target_bitrate_bps_ = bps;
+  UpdateEncoderRate();
 }
 
 // Destinova: with lock_ held.
-void WmfH265Encoder::SetBitrate(uint32_t bps) {
-  if (!bps || bps == target_bitrate_bps_) return;
-
-  // Update bitrate via CODECAPI
+void WmfH265Encoder::UpdateEncoderRate() {
+  const uint32_t bps = std::max<uint32_t>(cap_.EncoderRate(target_bitrate_bps_), 100000);
+  const int64_t now_ms = webrtc::TimeMillis();
+  if (!encoder_ || !rate_.Due(now_ms, bps)) return;
   Microsoft::WRL::ComPtr<ICodecAPI> codec_api;
-  HRESULT hr = encoder_.As(&codec_api);
-  if (SUCCEEDED(hr)) {
+  bool accepted = false;
+  if (SUCCEEDED(encoder_.As(&codec_api))) {
     VARIANT var;
     VariantInit(&var);
     var.vt = VT_UI4;
     var.ulVal = bps;
-    if (SUCCEEDED(codec_api->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &var)))
-      target_bitrate_bps_ = bps;
+    accepted = SUCCEEDED(codec_api->SetValue(&CODECAPI_AVEncCommonMeanBitRate, &var));
   }
+  rate_.Record(now_ms, bps, accepted);
 }
 
 VideoEncoder::EncoderInfo WmfH265Encoder::GetEncoderInfo() const {
@@ -805,7 +823,7 @@ VideoEncoder::EncoderInfo WmfH265Encoder::GetEncoderInfo() const {
     if (!trouble_.empty()) note("started after: " + trouble_);
   }
   info.implementation_name = dead_ ? "H265 encoder not running" : "WMF_H265";
-  if (!dead_) notes += busy_note_;
+  if (!dead_) notes += cap_note_;
   if (!notes.empty()) info.implementation_name += " (" + notes + ")";
   info.is_hardware_accelerated = true;
   info.supports_native_handle = false;

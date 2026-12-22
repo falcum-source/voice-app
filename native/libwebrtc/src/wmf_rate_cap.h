@@ -42,6 +42,16 @@ class WmfEncoderRate {
   int64_t retry_ms_ = 0;
 };
 
+// What may go out at most while WebRTC wants [wanted_bps] of a stream that may have [highest_bps]: half as much again (the
+// encoder's own swings fit), never under a quarter of the highest (a share starts low and its first key frame is big) and
+// never over it: that is the bitrate chosen in Go live.
+inline uint32_t WmfCapLimit(uint32_t wanted_bps, uint64_t highest_bps) {
+  uint64_t limit = static_cast<uint64_t>(wanted_bps) * 3 / 2;
+  limit = std::max<uint64_t>(limit, highest_bps > 0 ? highest_bps / 4 : 2000000);
+  if (highest_bps > 0) limit = std::min(limit, highest_bps);
+  return static_cast<uint32_t>(limit);
+}
+
 class WmfRateCap {
  public:
   // What may go out, in bits a second (0: no limit yet).
