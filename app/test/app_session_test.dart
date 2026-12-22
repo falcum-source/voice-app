@@ -171,6 +171,14 @@ class _Api extends Api {
   @override
   Future<void> setStatus(String status) => (statuses..add(Completer())).last.future;
 
+  final layouts = <(List<String>, Completer<Group>)>[];
+  @override
+  Future<Group> saveLayout(
+    String groupId, {
+    required List<String> categories,
+    required List<({bool room, String id, String? categoryId})> items,
+  }) => (layouts..add(([for (final i in items) i.id], Completer()))).last.$2.future;
+
   @override
   Future<VoicePass> voicePass(String roomId) async => throw ApiException(409, 'Room full.');
 
@@ -740,6 +748,52 @@ void main() {
     api.statuses.last.completeError(ApiException(0, 'Your sign-in has changed. Please try again.'));
     await expectLater(saving, throwsA(isA<ApiException>()));
     expect(state.user!.id, 'other');
+    await state.signOut();
+  });
+
+  testWidgets('a channel moved while an earlier move is still being saved keeps its new place', (tester) async {
+    final (state, api) = await _open(tester);
+    Group ordered(List<String> ids) => Group(id: 'team', name: 'Team', isOwner: true, inviteCode: '', rooms: [],
+      members: [], channels: [for (final id in ids) TextChannel(id, id)]);
+    api.pending.complete(ordered(['a', 'b', 'c']));
+    await state.refreshGroups();
+    state.group = ordered(['a', 'b', 'c']);
+    addTearDown(tester.view.reset);
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1400, 900);
+    await tester.pumpWidget(
+      AppScope(
+        state: state,
+        child: MaterialApp(
+          theme: buildTheme(),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLanguage.names.keys,
+          home: const HomeScreen(),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 500));
+    void move(int from, int to) =>
+        tester.widget<ReorderableListView>(find.byType(ReorderableListView)).onReorderItem!(from, to);
+    move(0, 2);
+    await tester.pump();
+    move(0, 1);
+    await tester.pump();
+    api.layouts[0].$2.complete(ordered(['b', 'c', 'a']));
+    await tester.pump();
+    await tester.pump();
+    move(2, 0); // with the second move still on its way
+    expect([for (final (order, _) in api.layouts) order], [
+      ['b', 'c', 'a'],
+      ['c', 'b', 'a'],
+      ['a', 'c', 'b'],
+    ]);
+    api.layouts[1].$2.complete(ordered(['c', 'b', 'a']));
+    api.layouts[2].$2.complete(ordered(['a', 'c', 'b']));
+    await tester.pump();
+    await tester.pump();
+    expect([for (final c in state.group!.channels) c.id], ['a', 'c', 'b']);
+    await tester.pumpWidget(const SizedBox.shrink());
     await state.signOut();
   });
 

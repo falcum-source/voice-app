@@ -2029,11 +2029,12 @@ class _ChannelTreeState extends State<_ChannelTree> {
         categories: [for (final h in next.whereType<_Header>()) h.category.id],
         items: items,
       );
-      widget.state.setGroup(saved);
+      // Something else moved meanwhile: that order shows, and the next move starts from it, until it's saved too.
+      if (identical(moved, next)) widget.state.setGroup(saved);
     } catch (e) {
       if (mounted) showError(context, e);
     } finally {
-      if (mounted) setState(() => moved = null);
+      if (mounted && identical(moved, next)) setState(() => moved = null);
     }
   }
 
