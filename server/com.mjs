@@ -11,7 +11,7 @@ import { createReady } from './com-ready.mjs';
 import { createMissions, divisionOf, legend } from './com-missions.mjs';
 import { createParties } from './com-party.mjs';
 import { createComStaff } from './com-staff.mjs';
-import { createComResults, winValue } from './com-result.mjs';
+import { createComResults, eloChanges, winValue, withPerformance } from './com-result.mjs';
 
 // First TEST build with the complete ready check, map previews and party cards.
 const minimumBuild = 2255;
@@ -298,7 +298,8 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
   const waiting = db.prepare(`SELECT p.user_id, p.leader, p.started, coalesce(r.rating, 1000) rating FROM com_players p
     LEFT JOIN com_ratings r ON r.user_id=p.user_id AND r.size=p.size
     WHERE p.match_id IS NULL AND p.size=? ORDER BY p.started, p.rowid`);
-  const roster = db.prepare(`SELECT p.user_id id, p.team, p.captain, u.username, a.game_id, a.name game_name, coalesce(r.rating, 1000) rating
+  const roster = db.prepare(`SELECT p.user_id id, p.team, p.captain, u.username, a.game_id, a.name game_name, coalesce(r.rating, 1000) rating,
+      CASE WHEN p.party_size>1 THEN p.leader END party
     FROM com_players p JOIN users u ON u.id=p.user_id LEFT JOIN com_accounts a ON a.user_id=p.user_id
     LEFT JOIN com_ratings r ON r.user_id=p.user_id AND r.size=p.size
     WHERE p.match_id=? ORDER BY p.team, p.captain DESC, p.rowid`);
@@ -321,7 +322,8 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
   const assign = db.prepare('UPDATE com_players SET match_id=?,team=?,captain=? WHERE user_id=?');
   const counts = db.prepare('SELECT size, count(*) n FROM com_players WHERE match_id IS NULL GROUP BY size');
 
-  const brief = p => ({ id: p.id, team: p.team, rating: p.rating });
+  // `party`: who they searched with, by its leader. A corrected result needs it too.
+  const brief = p => ({ id: p.id, team: p.team, rating: p.rating, party: p.party ?? undefined });
   // A game that never got a room: who turned it down, or who hadn't accepted.
   function logCancelled(id, why, by) {
     const game = match.get(id);
@@ -556,18 +558,19 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       delta = winValue(difference);
     }
     const adjustments = left ? null : result && performanceElo(result.stats, delta);
+    const changes = delta ? eloChanges(people, { winner, value: delta, left: Boolean(left) }) : people.map(() => 0);
     const ended = now();
     const { map, mode } = ready.status(game);
     const legendsBefore = legends(people, game.size);
     // Materialize the final roster before deleting the live match. Only a
     // participant's pending result needs the full board. History, missions
     // and public profiles keep their original, per-player summary.
-    const scoreboard = people.map(p => {
+    const scoreboard = people.map((p, index) => {
       const win = p.team === winner;
       const missed = missing?.has(p.game_id) === true;
       const walked = p.team === left;
-      const base = missed ? -100 : win ? delta : walked ? -2 * delta : -delta;
-      const rating = Math.max(0, p.rating + base + (adjustments?.get(p.game_id) ?? 0));
+      if (missed) changes[index] = -100;
+      const rating = Math.max(0, p.rating + withPerformance(changes[index], adjustments?.get(p.game_id)));
       if (missed || walked) {
         const until = suspend(p.id, ended, walked);
         staff.write('missed', { match: game.id, size: game.size, target: p.id, until, ...(walked && { left: true }) });
@@ -590,13 +593,13 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
         { ...summary, mode, team:p.team, firstTeam:result?.firstTeam });
       if (delta || hosted || game.lobby) {
         hosts.record(p.id, { ...summary, matchId: game.id, ended, mode, team: p.team,
-          ...(adjustments && { performance: rating - Math.max(0, p.rating + (p.team === winner ? delta : -delta)) }),
+          ...(adjustments && { performance: rating - Math.max(0, p.rating + changes[index]) }),
           ...(delta && { scoreboard, firstTeam: result?.firstTeam }) });
       }
     }
     staff.write('ended', { match: game.id, size: game.size, why, map, mode, since: game.created,
       ...(winner !== 'void' && { winner }), ...(left && { left }), ...(cheater && { cheater }), scores: result?.scores ?? [], firstTeam: result?.firstTeam, rounds: result?.rounds ?? undefined,
-      players: scoreboard.map(({ username, gameName, ...p }) => p) });
+      players: scoreboard.map(({ username, gameName, ...p }, index) => ({ ...p, party: people[index].party ?? undefined })) });
     dropMatch.run(game.id);
     dropChat.run(game.id);
     const rooms = game.size === 1 ? [] : [game.room_a, game.room_b];

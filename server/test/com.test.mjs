@@ -10,6 +10,7 @@ import { liveKit } from '../livekit.mjs';
 import { createCops } from '../cops.mjs';
 import { dailyMissions, divisionOf } from '../com-missions.mjs';
 import { performanceElo, readResult, teamGone } from '../com-host.mjs';
+import { eloChanges, winValue, withPerformance } from '../com-result.mjs';
 
 // Scope each app’s background sweeps to its test and advance host polling without real delays.
 beforeEach(t => t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: Date.now() }));
@@ -880,6 +881,23 @@ test('5v5 fills around intact parties and balances total Elo, including after wi
   assert.equal(matchTeams([...rows.slice(0, 6), ...party('e', [1000, 1000, 1000, 1000])], 5, 960_000), null);
 });
 
+test('a COM party searches by the highest Elo in it', async () => {
+  const { matchTeams } = await import('../com-queue.mjs');
+  const party = (leader, ...values) => values.map(rating => ({ leader, rating, started: 0 }));
+  const carried = party('carried', 1000, 2000);
+  // Not the 1500 they are on average, nor the lower one's.
+  for (const elo of [1000, 1500]) assert.equal(matchTeams([...carried, ...party('x', elo), ...party('y', elo)], 2, 0), null);
+  const near = [...party('low', 1000), ...carried, ...party('mid', 1500), ...party('x', 1950), ...party('y', 2050), ...party('low2', 1000)];
+  const teams = matchTeams(near, 2, 0).map(team => team.map(p => p.leader).toSorted().join());
+  assert.deepEqual(teams.toSorted(), ['carried,carried', 'x,y']);
+  // Who leads or joined first makes no difference.
+  assert.ok(matchTeams([...carried.toReversed(), ...party('x', 2000), ...party('y', 2000)], 2, 0));
+  // The teams are still even by what everyone really has.
+  const five = [...carried, ...[2000, 2000, 2000, 1900, 1900, 1900, 1900, 1900].flatMap((elo, i) => party('s' + i, elo))];
+  const sums = matchTeams(five, 5, 0).map(team => team.reduce((n, p) => n + p.rating, 0));
+  assert.deepEqual(sums.toSorted(), [9000, 9500]);
+});
+
 test('COM matcher skips deep incompatible parties without changing queue, distance or captain tie breaks', async () => {
   const { matchTeams } = await import('../com-queue.mjs');
   const party = (leader, n, rating) => Array.from({length:n}, () => ({ leader, rating, started:0 }));
@@ -1110,6 +1128,29 @@ test('auto-host creates one private room, checks IDs, scores once without votes 
   assert.deepEqual(legacy.scoreboard.map(p => [p.team,p.kills]).sort(), [['L',7],['W',13]]);
   assert.ok(history[0].ended > 0);
   assert.deepEqual((await api(spectator, path + '/com/history')).history, []);
+});
+
+test('whoever plays above their Elo in a COM party gets more for a win and loses less, the others what they always did', () => {
+  const people = [['a',1000,'p'],['a',2000,'p'],['b',2000],['b',2000]].map(([team, rating, party]) => ({ team: team.toUpperCase(), rating, party }));
+  const change = (winner, left) => {
+    const side = team => people.filter(p => p.team === team).reduce((n, p) => n + p.rating, 0) / 2;
+    const value = winValue(side(winner) - side(winner === 'A' ? 'B' : 'A'));
+    return eloChanges(people, { winner, value, left });
+  };
+  assert.deepEqual(change('A'), [32, 30, 30, 30].map((n, i) => i < 2 ? n : -n));
+  assert.deepEqual(change('B'), [-1, -2, 2, 2]);
+  // Walking out costs everyone on the team the same.
+  assert.deepEqual(change('B', true), [-4, -4, 2, 2]);
+  // Without a party, or with nobody higher in it, it's the team's.
+  delete people[0].party;
+  assert.deepEqual(change('A'), [30, 30, -30, -30]);
+  // Never worse than without the party: the other team is far below them.
+  const strong = [{ team:'A', rating:1500, party:'p' }, { team:'A', rating:2000, party:'p' }, { team:'B', rating:1000 }, { team:'B', rating:1000 }];
+  const value = winValue(750), upset = winValue(-750);
+  assert.deepEqual(eloChanges(strong, { winner:'A', value }).slice(0, 2), [winValue(500), value]);
+  assert.deepEqual(eloChanges(strong, { winner:'B', value: upset }).slice(0, 2), [-winValue(-500), -upset]);
+  // Playing well can't turn a small loss into a gain.
+  assert.deepEqual([withPerformance(-1, 4), withPerformance(-16, 4), withPerformance(16, -4), withPerformance(0)], [-1, -12, 12, 0]);
 });
 
 test('performance compares the entire lobby and preserves the Elo pool and result sign', () => {
@@ -3337,6 +3378,37 @@ test('COM admins set the result of a game that ended without one, and correct it
   assert.equal((await about(''))[0].players.filter(p => p.id === null).length, 1);
   await apply({ ...result, players: [] });
   assert.deepEqual(await rank(a), [1016 + won, 2, 0]);
+});
+
+test('a COM party with a lower player plays at its highest Elo, and correcting the game keeps what that player got', async t => {
+  const { api, com, path, owner, db, people, play } = await moderation(t);
+  const [low, high, x, y] = people.slice(1), endpoint = path + '/com/staff/result';
+  const elo = db.prepare('INSERT INTO com_ratings VALUES (?,2,?,3,1)');
+  for (const [u, rating] of [[low, 1000], [high, 2000], [x, 2000], [y, 2000]]) elo.run(u.user.id, rating);
+  await com(low, { action: 'invite', other: high.user.id });
+  await com(high, { action: 'accept', other: low.user.id });
+  const rating = async u => (await com(u)).queues[1].rating;
+  // The leader searches for both, whoever it is.
+  await com(low, { action: 'join', size: 2 });
+  for (const u of [x, y]) await com(u, { action: 'join', size: 2 });
+  const game = await acceptAndVote(com, [low, high, x, y]);
+  const teamOf = u => game.players.find(p => p.id === u.user.id).team, side = teamOf(low);
+  assert.equal(teamOf(high), side);
+  for (const team of ['A', 'B']) {
+    const captain = [low, high, x, y].find(u => game.players.some(p => p.id === u.user.id && p.team === team && p.captain));
+    if (team === 'A') await com(captain, { action: 'lobby', matchId: game.id, lobby: 'Game' });
+    await com(captain, { action: 'vote', matchId: game.id, vote: side });
+  }
+  const now = () => Promise.all([low, high, x, y].map(rating));
+  assert.deepEqual(await now(), [1032, 2030, 1970, 1970]);
+  const other = side === 'A' ? 'B' : 'A';
+  const same = { matchId: game.id, winner: side, left: false, scores: [], players: [] };
+  for (const c of (await api(owner, endpoint, same)).changes) assert.equal(c.before, c.after);
+  const apply = async body => api(owner, endpoint, { ...body, confirm: (await api(owner, endpoint, body)).version });
+  await apply({ ...same, winner: other });
+  assert.deepEqual(await now(), [999, 1998, 2002, 2002]);
+  await apply(same); // Also from the corrected result.
+  assert.deepEqual(await now(), [1032, 2030, 1970, 1970]);
 });
 
 test('correcting a COM game goes by the teams’ Elo back then and leaves a no-show’s penalty alone', async t => {

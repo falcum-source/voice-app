@@ -1085,6 +1085,8 @@
   "comPerformanceElo": "Match {base}  ·  Performance {adjustment}",
   "@comPerformanceElo": {"placeholders": {"base": {"type": "String"}, "adjustment": {"type": "String"}}},
   "comRatedHint": "COM hosts a private room. Each mode has its own Elo. The result and team ratings set the base change. Damage, kills, assists and deaths can adjust it by up to 4 Elo.",
+  "comPartyEloHint": "A party searches by its highest Elo. Anyone lower in it gets more Elo for a win and loses less for a defeat.",
+  "@comPartyEloHint": {"x-pendingTranslation": true},
   "comRoundDamage": "Damage / round",
   "comRoundKills": "Kills / round",
   "comRoundStats": "{damage} damage / round · {kills} kills / round",

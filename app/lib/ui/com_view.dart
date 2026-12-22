@@ -1045,7 +1045,10 @@ class _ComViewState extends State<ComView> {
                 child: Align(alignment: Alignment.centerRight, child: _identity(current)),
               ),
             Tooltip(
-              message: current.autoHost ? '${strings.comRatedHint}\n${strings.comJoinRule}' : strings.comElo,
+              message: [
+                if (current.autoHost) ...[strings.comRatedHint, strings.comJoinRule] else strings.comElo,
+                strings.comPartyEloHint,
+              ].join('\n'),
               triggerMode: TooltipTriggerMode.tap,
               child: const Padding(
                 padding: EdgeInsets.all(8),
