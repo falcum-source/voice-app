@@ -2318,6 +2318,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
 
   // Accounts whose 7 days are over are deleted for good, a few at a time, every hour (and a minute after starting).
   async function deleteDueAccounts() {
+    if (db.isOpen === false) return clearInterval(deletionTimer);
     try {
       for (const { id } of q.dueForDeletion.all(now())) await deleteAccountNow(id);
     } catch (error) {
@@ -2325,7 +2326,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     }
   }
   setTimeout(deleteDueAccounts, Math.min(60e3, deletionCheckMs)).unref();
-  setInterval(deleteDueAccounts, deletionCheckMs).unref();
+  const deletionTimer = setInterval(deleteDueAccounts, deletionCheckMs).unref();
 
   async function deleteAccountNow(userId) {
     const req = { user: { id: userId } };
