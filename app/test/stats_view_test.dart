@@ -2,6 +2,7 @@ import 'package:destinova/api.dart';
 import 'package:destinova/main.dart';
 import 'package:destinova/state.dart';
 import 'package:destinova/ui/earnings_view.dart';
+import 'package:destinova/ui/growth_view.dart';
 import 'package:destinova/ui/stats_view.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -72,8 +73,12 @@ class _StatsApi extends Fake implements Api {
     };
   }
 
+  bool failing = false;
+
   @override
-  Future<Map<String, dynamic>> adminStatsHistory(String range) async => {
+  Future<Map<String, dynamic>> adminStatsHistory(String range) async => failing
+      ? throw ApiException(0, 'Couldn’t reach the server.')
+      : {
     'label': 'last 7 days',
     'summary': {
       'now': {'onlinePeak': 15},
@@ -222,5 +227,23 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('€5,99'), findsWidgets);
     expect(find.text('€2,00'), findsOneWidget);
+  });
+
+  testWidgets('Growth: a period that can’t be loaded says so above the one still shown', (tester) async {
+    final state = _State();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AppScope(
+          state: state,
+          child: const Scaffold(body: SingleChildScrollView(child: GrowthSection())),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    state.api.failing = true;
+    await tester.tap(find.byType(ChoiceChip).last);
+    await tester.pumpAndSettle();
+    expect(find.text('+50%'), findsOneWidget);
+    expect(find.text('Couldn’t reach the server.'), findsOneWidget);
   });
 }
