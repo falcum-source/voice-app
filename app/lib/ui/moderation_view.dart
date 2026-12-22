@@ -992,7 +992,10 @@ class _EvidenceState extends State<_Evidence> {
     future: bytes,
     builder: (context, snapshot) {
       final data = snapshot.data;
-      if (data == null) return Text(snapshot.hasError ? 'Couldn’t load the picture.' : 'Loading picture…');
+      if (data == null) {
+        // (done without one: it isn't on the server)
+        return Text(snapshot.connectionState == ConnectionState.done ? 'Couldn’t load the picture.' : 'Loading picture…');
+      }
       return GestureDetector(
         onTap: () => setState(() => shown = !shown),
         child: ClipRRect(

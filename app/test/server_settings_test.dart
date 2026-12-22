@@ -4,6 +4,7 @@ import 'dart:async';
 import 'package:destinova/api.dart';
 import 'package:destinova/main.dart';
 import 'package:destinova/state.dart';
+import 'package:destinova/ui/onboarding.dart';
 import 'package:destinova/ui/server_settings.dart';
 import 'package:destinova/ui/theme.dart';
 import 'package:flutter/services.dart';
@@ -172,5 +173,34 @@ void main() {
     expect(api.onboarding.title, 'Hello there');
     expect(canSave(), isFalse);
     await tester.pump(const Duration(seconds: 8));
+  });
+
+  testWidgets('an answer that’s gone from the onboarding doesn’t count as answering it', (tester) async {
+    final api = await _open(tester, 'Onboarding');
+    api
+      ..onboarding = const Onboarding(
+        enabled: true,
+        questions: [
+          OnboardingQuestion(
+            id: 'q',
+            title: 'What do you play?',
+            required: true,
+            options: [OnboardingOption(id: 'new', label: 'Critical Ops')],
+          ),
+        ],
+      )
+      ..answers = {
+        'q': ['gone'],
+      };
+    final context = tester.element(find.text('Save'));
+    unawaited(showOnboarding(context, AppScope.of(context), api.server));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Get started'));
+    await tester.pumpAndSettle();
+    final finish = find.widgetWithText(FilledButton, 'Finish');
+    expect(tester.widget<FilledButton>(finish).onPressed, isNull);
+    await tester.tap(find.text('Critical Ops'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilledButton>(finish).onPressed, isNotNull);
   });
 }
