@@ -217,6 +217,22 @@ void main() {
     expect(find.text('Replying to yourself'), findsOneWidget);
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
+  testWidgets('a day picked after leaving the app closed the search does nothing', (tester) async {
+    final (state, context) = await _app(tester);
+    unawaited(showMessageSearch(context, state, _Dm()));
+    await _frames(tester);
+    await tester.tap(find.text('Since…'));
+    await _frames(tester);
+    for (final to in [AppLifecycleState.inactive, AppLifecycleState.hidden, AppLifecycleState.inactive, AppLifecycleState.resumed]) {
+      tester.binding.handleAppLifecycleStateChanged(to);
+    }
+    await _frames(tester);
+    expect(find.text('Since…'), findsNothing);
+    await tester.tap(find.text('OK'));
+    await _frames(tester);
+    expect(find.text('OK'), findsNothing);
+  });
+
   testWidgets('DM filters work without words and narrow loaded encrypted messages', (tester) async {
     final (state, context) = await _app(tester);
     final chat = _Dm();

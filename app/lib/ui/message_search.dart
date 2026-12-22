@@ -938,7 +938,7 @@ class _SearchState extends State<_Search> {
         ],
       ),
     );
-    if (picked == null) return;
+    if (picked == null || !mounted) return; // the app was left meanwhile, which closes the search
     setState(() => from = picked);
     _searchSoon(immediate: true);
   }
@@ -951,7 +951,7 @@ class _SearchState extends State<_Search> {
       firstDate: DateTime(2024),
       lastDate: DateTime(now.year, now.month, now.day + 1),
     );
-    if (picked == null) return;
+    if (picked == null || !mounted) return;
     // The start of that day here: "since" counts it in, "before" stops just before it.
     final day = DateTime(picked.year, picked.month, picked.day);
     setState(() => isSince ? since = day : before = day);
