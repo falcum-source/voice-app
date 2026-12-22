@@ -3454,8 +3454,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   /// These channels have their own view and don't accept message shortcuts.
   bool get _isTickets =>
       chat.isServer &&
-      widget.state.group?.channels.any((c) => c.id == chat.channelId && (c.kind == 'tickets' || c.kind == 'guess' || c.isCom)) ==
-          true;
+      widget.state.group?.channels.any((c) => c.id == chat.channelId && _takesNoMessages(c)) == true;
 
   // Only animate live arrivals at the bottom. Loading history, scrolling back
   // to a row or replacing a pending send with its receipt must not replay it.
@@ -7992,6 +7991,10 @@ class _SmoothCirclePainter extends CustomPainter {
   bool shouldRepaint(_SmoothCirclePainter old) => old.fill != fill || old.ring != ring || old.ratio != ratio;
 }
 
+/// Channels with something else instead of messages (tickets, clips to guess, matchmaking): the server refuses messages
+/// there, whoever may post in them.
+bool _takesNoMessages(TextChannel c) => c.kind == 'tickets' || c.kind == 'guess' || c.isCom;
+
 /// Where to forward a message: your DMs and group chats, then the channels of each of your servers (those you can
 /// write in), with a search box to find one quickly.
 class _ForwardDialog extends StatefulWidget {
@@ -8081,7 +8084,7 @@ class _ForwardDialogState extends State<_ForwardDialog> {
         ...() {
           final channels = [
             for (final c in server.channels)
-              if (c.id != widget.from && c.canSend && (_matches(c.name) || _matches(server.name))) c,
+              if (c.id != widget.from && c.canSend && !_takesNoMessages(c) && (_matches(c.name) || _matches(server.name))) c,
           ];
           return [
             if (channels.isNotEmpty) _ForwardHeading(server.name),
