@@ -1012,7 +1012,10 @@ class AppearanceSettings extends StatelessWidget {
                       direction: box.maxWidth < glassStyles.length * MediaQuery.textScalerOf(context).scale(135)
                           ? Axis.vertical
                           : Axis.horizontal,
-                      segments: [for (final (id, name, _) in glassStyles) ButtonSegment(value: id, label: Text(name))],
+                      segments: [
+                        for (final (id, name, _) in glassStyles)
+                          ButtonSegment(value: id, label: Text(id == customBlurStyle ? context.l10n.customBlur : name)),
+                      ],
                       selected: {look.glassStyle},
                       showSelectedIcon: false,
                       onSelectionChanged: (chosen) => look.setGlassStyle(chosen.first),
@@ -1020,7 +1023,9 @@ class AppearanceSettings extends StatelessWidget {
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    glassStyles.firstWhere((s) => s.$1 == look.glassStyle, orElse: () => glassStyles.first).$3,
+                    look.glassStyle == customBlurStyle
+                        ? context.l10n.customBlurNote
+                        : glassStyles.firstWhere((s) => s.$1 == look.glassStyle, orElse: () => glassStyles.first).$3,
                     style: const TextStyle(fontSize: 13, color: mutedText),
                   ),
                   ValueListenableBuilder<String?>(
@@ -1047,6 +1052,32 @@ class AppearanceSettings extends StatelessWidget {
                     onPressed: () => reapplySeeThrough(reset: true),
                     icon: const Icon(Icons.refresh),
                     label: const Text('Refresh glass'),
+                  ),
+                ],
+              ),
+            ),
+          if (canSeeThrough && look.seeThrough && look.glassStyle == customBlurStyle)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.blur_on, size: 22),
+                      const SizedBox(width: 16),
+                      Expanded(child: Text(context.l10n.blurAmount, style: const TextStyle(fontSize: 16))),
+                      Text('${(look.glassBlur * 100).round()}%', style: const TextStyle(color: mutedText)),
+                    ],
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.only(left: 38),
+                    child: Slider(
+                      value: look.glassBlur,
+                      divisions: 20,
+                      semanticFormatterCallback: (value) => '${(value * 100).round()}%',
+                      onChanged: look.setGlassBlur,
+                    ),
                   ),
                 ],
               ),

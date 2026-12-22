@@ -1722,5 +1722,11 @@
   "comLogBy": "By {name}",
   "@comLogBy": {"x-pendingTranslation": true, "placeholders": {"name": {"type": "String"}}},
   "comLogDeleted": "Deleted account",
-  "@comLogDeleted": {"x-pendingTranslation": true}
+  "@comLogDeleted": {"x-pendingTranslation": true},
+  "customBlur": "Custom blur",
+  "@customBlur": {"x-pendingTranslation": true},
+  "customBlurNote": "The windows and desktop behind the app show through, as blurred as you choose below.",
+  "@customBlurNote": {"x-pendingTranslation": true},
+  "blurAmount": "Blur amount",
+  "@blurAmount": {"x-pendingTranslation": true}
 }

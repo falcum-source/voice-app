@@ -54,6 +54,13 @@ target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app)
 target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib" "wtsapi32.lib")
 # SetWindowSubclass (dropped files while running as administrator) and DragAcceptFiles.
 target_link_libraries(${BINARY_NAME} PRIVATE "comctl32.lib" "shell32.lib")
+# glass_pane.cpp: the see-through window's custom blur, with Windows' compositor. Its own library, as the C++/WinRT
+# headers it needs want C++20 and the rest of the app is C++17.
+add_library(glass_pane STATIC "glass_pane.cpp")
+apply_standard_settings(glass_pane)
+target_compile_features(glass_pane PRIVATE cxx_std_20)
+target_compile_definitions(glass_pane PRIVATE "NOMINMAX")
+target_link_libraries(${BINARY_NAME} PRIVATE glass_pane "runtimeobject.lib" "ole32.lib" "oleaut32.lib")
 # usage.cpp: Windows' performance counters (GPU use) and the graphics cards' names.
 target_link_libraries(${BINARY_NAME} PRIVATE "pdh.lib" "dxgi.lib")
 # perf_graph.cpp, overlay.cpp and banner.cpp: the performance graph, the in-game overlay and the notifications,

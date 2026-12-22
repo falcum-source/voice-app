@@ -391,7 +391,7 @@ final _pages = [
   _Page(
     'Appearance',
     Icons.palette_outlined,
-    'theme colours colors glass dark light background look',
+    'theme colours colors glass blur see-through dark light background look',
     () => const AppearanceSettings(),
   ),
   _Page(

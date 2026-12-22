@@ -49,6 +49,9 @@ int main() {
   assert(windows.calls == "accent0 backdrop1 retract accent4");
   assert(windows.Apply(Style::Plain) == Result::Applied);
   assert(windows.calls == "accent0 backdrop1 retract accent2");
+  // The custom blur is under the window: the window itself is as clear as with Plain.
+  assert(windows.Apply(Style::Custom) == Result::Applied);
+  assert(windows.calls == "accent0 backdrop1 retract accent2");
   assert(windows.Apply(Style::Wallpaper) == Result::Applied);
   assert(windows.calls == "accent0 backdrop1 extend backdrop2");
   assert(windows.Apply(Style::Off) == Result::Applied);
@@ -67,7 +70,7 @@ int main() {
   assert(windows.Apply(Style::Blur) == Result::Applied);  // Windows 10, no system backdrop API.
   assert(windows.calls == "accent0 backdrop1 extend accent3");
   windows.accent_ok = false;
-  for (auto style : {Style::Acrylic, Style::Clear, Style::Plain, Style::Blur}) {
+  for (auto style : {Style::Acrylic, Style::Clear, Style::Plain, Style::Custom, Style::Blur}) {
     assert(windows.Apply(style) == Result::Failed);
   }
 }
