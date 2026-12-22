@@ -148,6 +148,28 @@ void KeyFramesOnRequest() {
   CHECK(!keys.Due(48));
 }
 
+void KeyFrameFlood() {
+  // A viewer that asks for one every half second, for a minute.
+  WmfKeyFrames keys;
+  int made = 0;
+  int64_t last = 0, longest = 0;
+  for (int64_t now = 0; now < 60000; now += 16) {
+    if (now % 512 == 0) keys.Ask();
+    if (keys.Due(now)) {
+      ++made;
+      longest = std::max(longest, now - last);
+      last = now;
+    }
+  }
+  CHECK(made >= 30 && made <= 35);  // 118 were asked for
+  CHECK(longest <= 2032);           // nobody waits longer than this
+  // Quiet for a while: the next few are at once again.
+  for (int i = 0; i < 4; ++i) {
+    keys.Ask();
+    CHECK(keys.Due(80000 + i));
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -157,5 +179,6 @@ int main() {
   TurnedDown();
   Stuck();
   KeyFramesOnRequest();
+  KeyFrameFlood();
   std::printf("wmf_frame_queue: ok\n");
 }

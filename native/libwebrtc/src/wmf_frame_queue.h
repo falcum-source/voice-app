@@ -10,6 +10,7 @@
 #ifndef LIB_WEBRTC_WIN_WMF_FRAME_QUEUE_H_
 #define LIB_WEBRTC_WIN_WMF_FRAME_QUEUE_H_
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -108,22 +109,35 @@ class WmfFrameQueue {
   int left_out_ = 0;
 };
 
-// Key frames that were asked for: someone starts watching, or lost too much.
+// Key frames that were asked for (someone starts watching, or lost too much). They are many times the size of the frames
+// around them, so one viewer who keeps asking (a decoder that can't cope, a poor connection) made the stream blocky and
+// uneven for everyone: a performance report showed two a second for minutes. The first few are made at once; after that,
+// one every two seconds, which is all that such a viewer can use anyway.
 class WmfKeyFrames {
  public:
   void Ask() { owed_ = true; }
 
   // Whether the frame that goes in now has to be a key frame. Counts as made.
-  bool Due(int64_t) {
-    const bool due = owed_;
+  bool Due(int64_t now_ms) {
+    if (last_ms_ >= 0 && now_ms > last_ms_) {
+      allowance_ = std::min(kAtOnce, allowance_ + static_cast<double>(now_ms - last_ms_) / kEveryMs);
+    }
+    last_ms_ = now_ms;
+    if (!owed_ || allowance_ < 1.0) return false;
+    allowance_ -= 1.0;
     owed_ = false;
-    return due;
+    return true;
   }
 
   // A key frame went out, asked for or not: whoever was waiting for one has it.
   void Sent() { owed_ = false; }
 
  private:
+  static constexpr double kAtOnce = 4.0;
+  static constexpr double kEveryMs = 2000.0;
+
+  double allowance_ = kAtOnce;
+  int64_t last_ms_ = -1;
   bool owed_ = false;
 };
 
