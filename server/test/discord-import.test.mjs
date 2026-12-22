@@ -4,15 +4,15 @@ import assert from 'node:assert/strict';
 import { createApp } from '../app.mjs';
 import { openDatabase } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
-import { templateCode } from '../discord-import.mjs';
+import { planImport, templateCode } from '../discord-import.mjs';
 
-const ADMIN = 1n << 3n, VIEW = 1n << 10n, SEND = 1n << 11n, KICK = 1n << 1n, MANAGE_MESSAGES = 1n << 13n, MOVE = 1n << 24n;
+const ADMIN = 1n << 3n, VIEW = 1n << 10n, SEND = 1n << 11n, KICK = 1n << 1n, MANAGE_MESSAGES = 1n << 13n, MOVE = 1n << 24n, CONNECT = 1n << 20n;
 const template = {
   code: 'abc123', name: 'Gamers',
   serialized_source_guild: {
     name: 'Gamer Hub',
     roles: [
-      { id: 0, name: '@everyone', permissions: String(VIEW | SEND), color: 0 },
+      { id: 0, name: '@everyone', permissions: String(VIEW | SEND | CONNECT), color: 0 },
       { id: 1, name: 'Member', permissions: String(VIEW | SEND), color: 0x3498db, unicode_emoji: '🎮' },
       { id: 2, name: 'Mod', permissions: String(KICK | MANAGE_MESSAGES | MOVE), color: 0xe67e22, icon: 'a'.repeat(32) },
       { id: 3, name: 'Admin', permissions: String(ADMIN), color: 0xe74c3c },
@@ -26,6 +26,8 @@ const template = {
       { id: 22, type: 0, name: 'staff', position: 1, parent_id: 20,
         permission_overwrites: [{ id: 0, type: 0, allow: '0', deny: String(VIEW) }, { id: 2, type: 0, allow: String(VIEW), deny: '0' }] },
       { id: 23, type: 2, name: 'Gaming', position: 2, parent_id: 20, permission_overwrites: [] },
+      { id: 24, type: 2, name: 'Staff room', position: 3, parent_id: 20,
+        permission_overwrites: [{ id: 0, type: 0, allow: '0', deny: String(VIEW) }, { id: 2, type: 0, allow: String(VIEW), deny: '0' }] },
       { id: 1, type: 0, name: 'welcome', position: 0, parent_id: null, permission_overwrites: [] },
     ],
   },
@@ -74,17 +76,54 @@ test('a Discord template becomes a server: roles, channel types, limited channel
   ]);
   const mod = group.roles.find(r => r.name === 'Mod').id;
   assert.deepEqual(group.channels.find(c => c.name === 'staff').viewRoles, [mod]);
-  assert.deepEqual(group.rooms.map(r => r.name), ['Gaming']);
+  assert.deepEqual(group.rooms.map(r => [r.name, r.viewRoles]), [['Gaming', null], ['Staff room', [mod]]]);
   // Role icons come along: Member's emoji, Mod's picture.
   assert.equal(group.roles.find(r => r.name === 'Member').icon, '🎮');
   const modIcon = await fetch(base + `/api/roles/${group.roles.find(r => r.name === 'Mod').id}/icon`, { headers: { authorization: 'Bearer ' + ana.token } });
   assert.equal(modIcon.status, 200);
   assert.equal(modIcon.headers.get('content-type'), 'image/png');
-  assert.deepEqual(made.body.imported, { roles: 3, roleIcons: 2, roleIconsMissed: 0, channels: 5, rooms: 1, categories: 2,
+  assert.deepEqual(made.body.imported, { roles: 3, roleIcons: 2, roleIconsMissed: 0, channels: 5, rooms: 2, categories: 2,
     skipped: { channels: 0, rooms: 0, roles: 0, categories: 0 } });
   // Discord's categories come along, with their channels and rooms in them; #welcome has none.
   assert.deepEqual(group.categories.map(c => c.name), ['Info', 'Chat']);
   const [info, chat] = group.categories.map(c => c.id);
   assert.deepEqual(group.channels.map(c => c.categoryId ?? null), [null, info, info, chat, chat]);
   assert.equal(group.rooms[0].categoryId, chat);
+});
+
+test('what a Discord server only lets some roles see, write in or join stays that way', () => {
+  const limits = { channels: 50, rooms: 50, roles: 50, categories: 50 };
+  const only = (bit, ...roles) => [{ id: 0, type: 0, allow: '0', deny: String(bit) },
+    ...roles.map(id => ({ id, type: 0, allow: String(bit), deny: '0' }))];
+  const guild = (everyone, channels) => planImport({ serialized_source_guild: { name: 'Gated', roles: [
+    { id: 0, name: '@everyone', permissions: String(everyone) },
+    { id: 1, name: 'Member', permissions: String(VIEW | SEND | CONNECT) },
+    { id: 2, name: 'Reader', permissions: String(VIEW) },
+    { id: 3, name: 'Colour', permissions: '0' },
+  ], channels: channels.map((c, position) => ({ type: 0, position, parent_id: null, permission_overwrites: [], ...c })) } }, limits);
+  // Roles are highest first: Colour, Reader, Member.
+  const [colour, reader, member] = [0, 1, 2];
+
+  // A server people have to be let into: @everyone can't see its channels at all, unless a channel says so.
+  const gated = guild(0n, [
+    { id: 10, name: 'chat' },
+    { id: 11, name: 'welcome', permission_overwrites: [{ id: 0, type: 0, allow: String(VIEW), deny: String(SEND) }] },
+    { id: 12, name: 'members', permission_overwrites: [{ id: 2, type: 0, allow: '0', deny: String(VIEW) }, { id: 3, type: 0, allow: String(VIEW), deny: '0' }] },
+    { id: 13, type: 2, name: 'Voice' },
+  ]);
+  assert.deepEqual(gated.channels.map(c => [c.name, c.viewRoles, c.sendRoles]), [
+    ['chat', [reader, member], [member]], ['welcome', null, []], ['members', [colour, member], [member]],
+  ]);
+  assert.deepEqual(gated.items.filter(i => i.room).map(r => [r.name, r.viewRoles, r.joinRoles]), [['Voice', [reader, member], [member]]]);
+
+  // An open server with a hidden voice room, and one everyone sees but only some can join.
+  const open = guild(VIEW | SEND | CONNECT, [
+    { id: 20, name: 'chat' },
+    { id: 21, type: 2, name: 'Lobby' },
+    { id: 22, type: 2, name: 'Staff', permission_overwrites: only(VIEW, 3) },
+    { id: 23, type: 2, name: 'Stage', permission_overwrites: only(CONNECT, 1) },
+  ]);
+  assert.deepEqual(open.channels.map(c => [c.viewRoles, c.sendRoles]), [[null, null]]);
+  assert.deepEqual(open.items.filter(i => i.room).map(r => [r.name, r.viewRoles, r.joinRoles]),
+    [['Lobby', null, null], ['Staff', [colour], null], ['Stage', null, [member]]]);
 });
