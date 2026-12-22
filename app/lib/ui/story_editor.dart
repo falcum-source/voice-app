@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/rendering.dart' show RenderStack;
+import 'package:flutter/services.dart' show TextInputFormatter;
 import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:video_player/video_player.dart';
@@ -63,15 +64,27 @@ Uri? storyUrl(String value) {
   return uri;
 }
 
+/// How long a link's own wording can be, in UTF-16 units (the server's limit too, stories.mjs).
+const _wordingMax = 160;
+
+/// [value] as a link's wording: one line, without the invisible characters the server refuses. Empty if it's no wording.
+String _wording(Object? value) => value is! String || value.length > _wordingMax
+    ? ''
+    : value.replaceAll(RegExp(r'[\u0000-\u001f\u202a-\u202e\u2066-\u2069]+'), ' ').trim();
+
 class StoryLayer {
   StoryLayer(this.kind, this.text);
   final String kind;
   String text;
+
+  /// What a link says instead of its site's name (empty: the site's name). Apps from before this show the name.
+  String label = '';
   double x = .5, y = .5, scale = 1, angle = 0;
   int style = 0, color = 0;
   Map<String, dynamic> toJson() => {
     'kind': kind,
     'text': text,
+    if (label.isNotEmpty) 'label': label,
     'x': x,
     'y': y,
     'angle': angle,
@@ -93,8 +106,9 @@ class StoryLayer {
           ..angle = (e['angle'] as num).clamp(-7, 7).toDouble()
           ..style = (e['style'] as int).clamp(0, 5)
           ..color = (e['color'] as int).clamp(0, 7);
-        if (item.kind == 'link' && storyUrl(item.text) == null) {
-          throw const FormatException();
+        if (item.kind == 'link') {
+          if (storyUrl(item.text) == null) throw const FormatException();
+          item.label = _wording(e['label']);
         }
         return item;
       }).toList();
@@ -276,7 +290,7 @@ class StoryCanvas extends StatelessWidget {
   Widget _handle(StoryLayer item) {
     final sticker = item.kind == 'sticker', link = item.kind == 'link';
     final ink = _palette[item.color];
-    final label = link ? '↗  ${storyUrl(item.text)?.host ?? ''}' : item.text;
+    final label = link ? '↗  ${item.label.isEmpty ? storyUrl(item.text)?.host ?? '' : item.label}' : item.text;
     final child = Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       decoration: BoxDecoration(
@@ -453,6 +467,7 @@ class _StoryEditorState extends State<StoryEditor> with UnsavedWork {
       return;
     }
     final link = kind == 'link';
+    var wording = existing?.label ?? '';
     String? result;
     if (kind == 'sticker') {
       result = await showModalBottomSheet<String>(
@@ -478,36 +493,70 @@ class _StoryEditorState extends State<StoryEditor> with UnsavedWork {
     } else {
       var value = existing?.text ?? '';
       String? error;
+      void done(BuildContext ctx, StateSetter refresh) {
+        final v = value.trim();
+        if (v.isEmpty || link && storyUrl(v) == null) {
+          refresh(() => error = link ? 'Enter an http or https address' : 'Enter some text');
+          return;
+        }
+        Navigator.pop(ctx, v);
+      }
+
       result = await showDialog<String>(
         context: context,
         builder: (ctx) => StatefulBuilder(
           builder: (ctx, refresh) => AlertDialog(
             title: Text(link ? 'Link' : 'Text'),
             content: SingleChildScrollView(
-              child: TextFormField(
-                initialValue: value,
-                autofocus: true,
-                maxLines: link ? 1 : 5,
-                maxLength: link ? 512 : 160,
-                keyboardType: link ? TextInputType.url : TextInputType.multiline,
-                decoration: InputDecoration(
-                  hintText: link ? 'https://example.com' : 'Write something',
-                  errorText: error,
-                ),
-                onChanged: (v) => value = v,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextFormField(
+                    initialValue: value,
+                    autofocus: true,
+                    maxLines: link ? 1 : 5,
+                    maxLength: link ? 512 : 160,
+                    keyboardType: link ? TextInputType.url : TextInputType.multiline,
+                    textInputAction: link ? TextInputAction.next : null,
+                    decoration: InputDecoration(
+                      hintText: link ? 'https://example.com' : 'Write something',
+                      errorText: error,
+                      errorMaxLines: 2,
+                    ),
+                    // The wording's hint follows the address.
+                    onChanged: (v) => refresh(() {
+                      value = v;
+                      error = null;
+                    }),
+                  ),
+                  if (link) ...[
+                    const SizedBox(height: 14),
+                    TextFormField(
+                      initialValue: wording,
+                      maxLength: 40,
+                      // An emoji can be many units long: never more than the server takes.
+                      inputFormatters: [
+                        TextInputFormatter.withFunction((old, next) => next.text.length > _wordingMax ? old : next),
+                      ],
+                      textCapitalization: TextCapitalization.sentences,
+                      textInputAction: TextInputAction.done,
+                      decoration: InputDecoration(
+                        labelText: ctx.l10n.storyLinkWording,
+                        // What it says when this is left empty.
+                        hintText: storyUrl(value.trim())?.host ?? 'example.com',
+                        floatingLabelBehavior: FloatingLabelBehavior.always,
+                      ),
+                      onChanged: (v) => wording = v,
+                      onFieldSubmitted: (_) => done(ctx, refresh),
+                    ),
+                  ],
+                ],
               ),
             ),
             actions: [
               TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
               FilledButton(
-                onPressed: () {
-                  final v = value.trim();
-                  if (v.isEmpty || link && storyUrl(v) == null) {
-                    refresh(() => error = link ? 'Enter an http or https address' : 'Enter some text');
-                    return;
-                  }
-                  Navigator.pop(ctx, v);
-                },
+                onPressed: () => done(ctx, refresh),
                 child: const Text('Done'),
               ),
             ],
@@ -519,6 +568,7 @@ class _StoryEditorState extends State<StoryEditor> with UnsavedWork {
     final i = existing ?? StoryLayer(kind, result);
     setState(() {
       i.text = result!;
+      i.label = _wording(wording);
       if (existing == null) {
         i.y = .35 + (layers.length % 5) * .09;
         layers.add(i);

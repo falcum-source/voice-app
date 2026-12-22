@@ -2491,6 +2491,10 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
       next(error);
     }
   });
+  // Its author takes it down for everyone.
+  app.delete('/api/stories/:id', auth, route(req => {
+    if (!stories.remove(req.params.id, req.user.id)) fail(404, 'Story unavailable.');
+  }));
   app.get('/api/stories/:id/viewers', auth, route((req, res) => {
     const id = req.params.id;
     const owner = req.user.id;

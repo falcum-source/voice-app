@@ -27,6 +27,13 @@ void main() {
       expect(storyUrl(unsafe), isNull);
     }
     expect(storyUrl('https://example.org/a')?.host, 'example.org');
+    // A link's own wording; one that can't be shown falls back to the site's name.
+    final link = StoryLayer('link', 'https://example.org/a');
+    expect(link.toJson().containsKey('label'), isFalse);
+    StoryLayer read(String label) => StoryLayer.decode(StoryLayer.encode([link..label = label])).single;
+    expect(read('Get the app 🌙').label, 'Get the app 🌙');
+    expect(read('two\nlines\u202e').label, 'two lines');
+    expect(read('x' * 161).label, isEmpty);
   });
   testWidgets('compose, transform, preview, revise and share a Story', (
     tester,
@@ -62,7 +69,14 @@ void main() {
 
     Future<void> add(String kind, String value) async {
       await tap(find.byTooltip(kind));
-      await tester.enterText(find.byType(TextFormField), value);
+      await tester.enterText(find.byType(TextFormField).first, value);
+      await tap(find.text('Done'));
+    }
+
+    Future<void> word(String value) async {
+      await tap(find.byTooltip('Edit element'));
+      expect(find.text('https://example.org/story'), findsOneWidget);
+      await tester.enterText(find.widgetWithText(TextFormField, 'Wording (optional)'), value);
       await tap(find.text('Done'));
     }
 
@@ -75,6 +89,13 @@ void main() {
     await tester.drag(find.text('First'), const Offset(24, 22));
     await tester.pumpAndSettle();
     await add('Link', 'https://example.org/story');
+    expect(find.text('↗  example.org'), findsOneWidget);
+    await word('Get the app');
+    expect(find.text('↗  Get the app'), findsOneWidget);
+    // Emptied, it's the site's name again.
+    await word('');
+    expect(find.text('↗  example.org'), findsOneWidget);
+    await word('Get the app');
     await tap(find.byTooltip('Sticker'));
     await tap(find.text('🔥'));
     await tap(find.byTooltip('Show tool names'));
@@ -85,8 +106,10 @@ void main() {
     await tap(find.byTooltip('Back to editing'));
     await tap(find.byTooltip('Delete element'));
     await tap(find.byTooltip('Preview'));
-    await tap(find.text('↗  example.org'));
+    await tap(find.text('↗  Get the app'));
+    // Whatever it says, the real address is shown before it opens.
     expect(find.text('Open external link?'), findsOneWidget);
+    expect(find.text('https://example.org/story'), findsOneWidget);
     await tap(find.text('Cancel'));
     await tap(find.byTooltip('Share story'));
     expect(posted!.official, isFalse);
@@ -97,6 +120,7 @@ void main() {
     expect(layers.first.color, 2);
     expect(layers.first.x, greaterThan(.5));
     expect(layers.last.text, 'https://example.org/story');
+    expect(layers.last.label, 'Get the app');
   });
   testWidgets('the camera button swaps in a new picture and Share sends it', (tester) async {
     final first = base64Decode('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==');

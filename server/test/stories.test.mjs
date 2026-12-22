@@ -97,6 +97,30 @@ test('stories are friends-only, viewed independently, replayable until expiry', 
   assert.ok(existsSync(store.path((await feed(b))[0].id)));
 });
 
+test('only its author can delete a story, and everything of it goes at once', async () => {
+  const a = await person('deleter'), b = await person('delfriend');
+  await befriend(a, b);
+  const layers = Buffer.from(JSON.stringify([{ kind: 'text', text: 'Hi', x: .5, y: .5, scale: 1, angle: 0, style: 0, color: 0 }])).toString('base64url');
+  const post = async () => (await (await fetch(base + '/api/stories', {
+    method: 'POST', headers: { authorization: 'Bearer ' + a.token, 'content-type': 'image/gif', 'x-story-layers': layers },
+    body: Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64'),
+  })).json()).id;
+  const id = await post(), kept = await post();
+  const files = of => readdirSync(mediaDir + '-stories').filter(name => name.startsWith(of)).length;
+  const feed = async user => (await api('GET', '/api/dms', user)).body.stories.filter(s => s.author === a.id).map(s => s.id);
+  await api('POST', `/api/stories/${id}/view`, b);
+  assert.equal(files(id), 2);
+  assert.equal((await api('DELETE', '/api/stories/' + id, b)).status, 404);
+  assert.equal((await api('DELETE', '/api/stories/' + id)).status, 401);
+  assert.equal((await feed(b)).length, 2);
+  assert.equal((await api('DELETE', '/api/stories/' + id, a)).status, 200);
+  assert.deepEqual([await feed(a), await feed(b)], [[kept], [kept]]);
+  assert.equal((await api('GET', '/api/stories/' + id, b)).status, 404);
+  assert.deepEqual([files(id), files(kept)], [0, 2]);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM story_views WHERE story = ?').get(id).n, 0);
+  assert.equal((await api('DELETE', '/api/stories/' + id, a)).status, 404);
+});
+
 test('story uploads accept exactly 10 MB and reject one byte more', async () => {
   const author = await person('storysize');
   const limit = 10 * 1024 * 1024;
@@ -121,8 +145,10 @@ test('only friends see validated story layers and expiration removes the sidecar
   const encode = layers => Buffer.from(JSON.stringify(layers)).toString('base64url');
   const post = layers => fetch(base+'/api/stories',{method:'POST',headers:{authorization:'Bearer '+a.token,
     'content-type':'image/gif','x-story-layers':encode(layers)},body:Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==','base64')});
-  for (const bad of [{text:'javascript:alert(1)'},{text:'https://user@host/'},{scale:8},{kind:'other'},{x:-1}])
+  for (const bad of [{text:'javascript:alert(1)'},{text:'https://user@host/'},{scale:8},{kind:'other'},{x:-1},
+    {label:5},{label:'x'.repeat(161)},{label:'two\nlines'},{label:'\u202emoc'}])
     assert.equal((await post([{...layer,...bad}])).status,400);
+  layer.label = 'Get the app 🌙';
   const {id} = await (await post([layer])).json();
   const read = u => fetch(base+'/api/stories/'+id,{headers:{authorization:'Bearer '+u.token}});
   assert.equal((await read(c)).headers.get('x-story-layers'),null);
@@ -227,6 +253,13 @@ test('a video story plays for friends only, and older apps get its first frame',
     body: Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64') })).json();
   assert.equal((await get(b, `/api/stories/${photo.id}/stream`)).status, 404);
   assert.equal((await api('GET', '/api/dms', b)).body.stories.find(s => s.id === photo.id).video, 0);
+  // Deleting one takes its poster along, and stops links made before.
+  const gone = (await (await fetch(base + '/api/stories/videos', { method: 'POST',
+    headers: { authorization: 'Bearer ' + a.token, 'content-type': 'video/mp4' }, body: video })).json()).id;
+  const goneLink = (await api('GET', `/api/stories/${gone}/stream`, b)).body.url;
+  assert.equal((await api('DELETE', '/api/stories/' + gone, a)).status, 200);
+  assert.equal((await get(null, goneLink)).status, 404);
+  assert.deepEqual(readdirSync(mediaDir + '-stories').filter(name => name.startsWith(gone) && !name.endsWith('.part')), []);
   // A link made before stops working once you're no longer friends, and everything goes when the day is over.
   await api('DELETE', '/api/friends/' + b.id, a);
   assert.equal((await get(null, url)).status, 404);

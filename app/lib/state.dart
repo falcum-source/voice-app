@@ -770,6 +770,17 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Takes one of your own stories down for everyone, before its 24 hours are over.
+  Future<void> deleteStory(Story story) async {
+    final session = api.token;
+    await api.deleteStory(story.id);
+    if (_disposed || session != api.token) return;
+    _updateStories(stories.where((s) => s.id != story.id).toList());
+    notifyListeners();
+    // A list asked for just before can still come back with it: ask again.
+    unawaited(loadDms().catchError((Object _) {}));
+  }
+
   void _updateStories(List<Story> loaded) {
     _storyExpiry?.cancel();
     stories = loaded.where((s) => s.active).toList();

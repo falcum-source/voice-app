@@ -724,6 +724,63 @@ class _ViewerState extends State<_Viewer> with TickerProviderStateMixin {
     _resume();
   }
 
+  /// Asks, then takes your story down for everyone.
+  Future<void> _delete() async {
+    if (sheetOpen || closing) return;
+    sheetOpen = true;
+    _hold();
+    final story = current;
+    final sure = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(context.l10n.storyDeleteQuestion),
+        content: Text(context.l10n.storyDeleteWarning),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: Text(context.l10n.cancel)),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: danger, foregroundColor: Colors.white),
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(context.l10n.delete),
+          ),
+        ],
+      ),
+    );
+    Object? problem;
+    if (sure == true) {
+      try {
+        await widget.state.deleteStory(story);
+      } catch (error) {
+        problem = error;
+      }
+    }
+    if (!mounted) return;
+    sheetOpen = false;
+    if (sure == true && problem == null) {
+      showMessage(context, context.l10n.storyDeleted);
+      return _gone(story);
+    }
+    if (problem != null) {
+      showMessage(context, problem is ApiException ? problem.message : context.l10n.storyDeleteFailed);
+    }
+    _resume();
+  }
+
+  /// Takes a deleted story out of the ones being watched: on to the next one, else the one before it, else it closes.
+  void _gone(Story story) {
+    if (closing) return;
+    final list = widget.authors.firstWhere((list) => list.contains(story));
+    // You can have moved on while it was being deleted.
+    final here = identical(list, stories), watching = story == current;
+    if (here && list.length == 1) return _close();
+    setState(() {
+      final at = list.indexOf(story);
+      list.removeAt(at);
+      if (here && (at < index || index == list.length)) index--;
+      if (watching) _load();
+    });
+    if (!watching) _resume();
+  }
+
   void _move(int step, {bool skipAuthor = false}) {
     if (ModalRoute.of(context)?.isCurrent != true) return;
     // Swipes switch authors. Taps and playback walk through each author's frames.
@@ -901,11 +958,28 @@ class _ViewerState extends State<_Viewer> with TickerProviderStateMixin {
               ),
             ),
             if (!current.official || own)
-              TextButton.icon(
-                onPressed: _actions,
-                style: TextButton.styleFrom(foregroundColor: Colors.white),
-                icon: const Icon(Icons.keyboard_arrow_up),
-                label: Text(own ? 'Viewers' : 'Send message'),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Flexible(
+                    child: TextButton.icon(
+                      onPressed: _actions,
+                      style: TextButton.styleFrom(foregroundColor: Colors.white),
+                      icon: const Icon(Icons.keyboard_arrow_up),
+                      label: Text(own ? 'Viewers' : 'Send message'),
+                    ),
+                  ),
+                  if (own)
+                    Flexible(
+                      child: TextButton.icon(
+                        key: const ValueKey('story-delete'),
+                        onPressed: _delete,
+                        style: TextButton.styleFrom(foregroundColor: Colors.white),
+                        icon: const Icon(Icons.delete_outline),
+                        label: Text(context.l10n.delete),
+                      ),
+                    ),
+                ],
               ),
           ],
         ),

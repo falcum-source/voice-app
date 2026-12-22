@@ -3116,6 +3116,9 @@ class Api {
       ((await _send('GET', '/api/stories/$id/viewers'))['viewers'] as List).cast<String>();
   Future<void> viewStory(String id) => _send('POST', '/api/stories/$id/view');
 
+  /// Takes one of your own stories down.
+  Future<void> deleteStory(String id) => _send('DELETE', '/api/stories/$id');
+
   /// Sets your profile picture: a small square PNG (see squarePicture), or a GIF as it is.
   Future<void> setAvatar(Uint8List bytes, String type) => _bytes('PUT', '/api/me/avatar', body: bytes, type: type);
   Future<void> removeAvatar() => _bytes('DELETE', '/api/me/avatar');
