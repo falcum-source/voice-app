@@ -877,6 +877,25 @@ void main() {
     expect(view.api.uploads.map((pair) => pair.$2), files.take(10).map((file) => file.name));
   });
 
+  check('every action of a held message can be reached with the phone on its side', phone: true, (tester, view) async {
+    tester.view.physicalSize = const Size(568, 320);
+    await tester.pumpAndSettle();
+    await tester.longPress(find.text('Original', findRichText: true));
+    await tester.pumpAndSettle();
+    // The message is still the right way up, under the reactions and over its actions.
+    final lifted = find.text('Original', findRichText: true).last;
+    expect(tester.getBottomLeft(lifted).dy, greaterThan(tester.getTopLeft(lifted).dy));
+    expect(tester.getTopLeft(find.byTooltip('More emoji')).dy, greaterThanOrEqualTo(0));
+    expect(find.text('Reply').hitTestable(), findsOneWidget);
+    expect(tester.getTopLeft(find.text('Reply')).dy, greaterThan(tester.getBottomLeft(lifted).dy));
+    await tester.drag(find.text('Reply'), const Offset(0, -600));
+    await tester.pumpAndSettle();
+    expect(tester.getBottomLeft(find.text('Delete')).dy, lessThan(320));
+    await tester.tap(find.text('Edit'));
+    await tester.pumpAndSettle();
+    expect(view.input, 'Original');
+  });
+
   check('answering a join line stops an edit first', (tester, view) async {
     await tester.enterText(view.field, 'Draft');
     view.state.chat!.messages = [

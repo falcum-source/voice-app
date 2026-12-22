@@ -7054,10 +7054,12 @@ class _HoldLayer extends StatelessWidget {
     final padding = MediaQuery.paddingOf(context);
     final top0 = padding.top + 12, bottom0 = screen.height - padding.bottom - 12;
     final barH = reactions == null ? 0.0 : _barHeight + _gap;
-    final menuH = actions.isEmpty
+    final fullMenuH = actions.isEmpty
         ? 0.0
         : actions.length * _itemHeight + (sent == null ? 0 : _sentHeight) + (seen == null ? 0 : _seenHeight + 9) + 12 + _gap;
     final h = rect.height;
+    // A short screen (a phone on its side, half a split screen) hasn't room for every action: they scroll there.
+    final menuH = math.min(fullMenuH, math.max(bottom0 - top0 - barH - math.min(h, 40), _itemHeight * 2));
 
     // As on an iPhone: the message stays where it was, with the reactions above and the menu below; near the bottom
     // the menu goes above instead. Only when neither fits does it move (shrinking a very tall one).
@@ -7071,9 +7073,9 @@ class _HoldLayer extends StatelessWidget {
       barTop = rect.top - barH;
       menuTop = barTop - menuH;
     } else {
-      scale = math.min(1, (bottom0 - top0 - barH - menuH) / h);
+      scale = math.max(.1, math.min(1, (bottom0 - top0 - barH - menuH) / h));
       final total = barH + h * scale + menuH;
-      barTop = math.min(math.max(rect.top - barH, top0), bottom0 - total);
+      barTop = math.max(math.min(rect.top - barH, bottom0 - total), top0);
       bubbleTop = barTop + barH;
       menuTop = bubbleTop + h * scale + _gap;
     }
@@ -7182,6 +7184,7 @@ class _HoldLayer extends StatelessWidget {
               left: side(_menuWidth),
               top: menuTop,
               width: _menuWidth,
+              height: menuH < fullMenuH ? menuH - _gap : null,
               child: ScaleTransition(
                 scale: springy,
                 alignment: Alignment(mine ? 1 : -1, menuAbove ? 1 : -1),
@@ -7191,9 +7194,11 @@ class _HoldLayer extends StatelessWidget {
                     blur: !android,
                     radius: 16,
                     padding: const EdgeInsets.symmetric(vertical: 6),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                    child: ListView(
+                      primary: false,
+                      shrinkWrap: true,
+                      padding: EdgeInsets.zero,
+                      addRepaintBoundaries: false,
                       children: [
                         if (sent != null)
                           SizedBox(
