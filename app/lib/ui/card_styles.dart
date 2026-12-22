@@ -11,11 +11,12 @@
 // good: never reuse or rename one (cards are saved by them).
 import 'dart:async';
 import 'dart:math';
-import 'dart:ui' show ClipOp, ImageFilter, Picture, PictureRecorder;
+import 'dart:typed_data' show Float32List;
+import 'dart:ui' show ClipOp, Image, ImageFilter, Picture, PictureRecorder, PointMode, RSTransform;
 
-import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, visibleForTesting;
 import 'package:flutter/rendering.dart' show BoxConstraints, PaintingContext, PipelineOwner, RenderBox;
-import 'package:material_ui/material_ui.dart';
+import 'package:material_ui/material_ui.dart' hide Image;
 
 import '../card_access.dart';
 import 'gpt1_ink.dart';
@@ -23,6 +24,7 @@ import 'profile_banner.dart' show ProfileBanner;
 import 'theme.dart';
 import 'window_active.dart';
 
+part 'card_layers.dart';
 part 'card_motifs.dart';
 part 'card_upcoming_com.dart';
 part 'card_upcoming_com_ranks.dart';
@@ -1279,6 +1281,7 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
   @override
   void initState() {
     super.initState();
+    _Layers.hold();
     _open();
   }
 
@@ -1351,6 +1354,7 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
   void dispose() {
     _scroll?.removeListener(_queueCheck);
     _behind.dispose();
+    _Layers.release();
     _roll?.dispose();
     super.dispose();
   }
@@ -1529,6 +1533,17 @@ class _EffectArea {
     if (--_overlays == 0) dispose();
   }
 
+  /// The card's own copy of the effect. A COM scene that stays over the banner covers it completely: what's under
+  /// the banner is left out, or every scene would be drawn twice.
+  void drawBehind(Canvas canvas, Size size, _Effect decor, double radius, double time) {
+    final b = banner;
+    final covered = decor.$1.isCom && !bannerClear && _overlays > 0 && b != null && b.top <= 0 && b.left <= 0 && b.right >= size.width;
+    canvas.save();
+    if (covered) canvas.clipRect(Rect.fromLTRB(0, b.bottom.floorToDouble() - 1, size.width, size.height), doAntiAlias: false);
+    draw(canvas, size, decor, radius, time);
+    canvas.restore();
+  }
+
   void draw(Canvas canvas, Size size, _Effect decor, double radius, double time) {
     final next = (size, decor, radius, time, decor.$1._usesBanner ? banner : null, bannerClear);
     if (_last != next) {
@@ -1561,7 +1576,7 @@ class _BehindPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    area.draw(canvas, size, decor, radius, _StyledCardState._turn.value);
+    area.drawBehind(canvas, size, decor, radius, _StyledCardState._turn.value);
     // Keep dark text legible even as black flames cross a pale card.
     // The banner replays the original picture without this wash.
     if (light) {
@@ -3858,6 +3873,7 @@ class _Frame extends CustomPainter {
 
   // Blur only the stroke mask. The solid rim and the card contents stay sharp.
   static void _rimGlow(Canvas canvas, RRect edge, Color color, double width, {Shader? shader}) {
+    if (shader == null && _keptRimGlow(canvas, edge, color, width)) return;
     canvas.drawRRect(
       edge,
       Paint()
@@ -3867,6 +3883,45 @@ class _Frame extends CustomPainter {
         ..strokeWidth = width
         ..maskFilter = MaskFilter.blur(BlurStyle.normal, min(12.0, width * .75)),
     );
+  }
+
+  /// The glow from a kept picture of a small rim, stretched along the sides, so the blur isn't worked out again for
+  /// every frame. It's kept in white and coloured as it's drawn; a pulsing [width] goes in quarter steps.
+  static bool _keptRimGlow(Canvas canvas, RRect edge, Color color, double width) {
+    final wide = (width * 4).round() / 4;
+    final sigma = min(12.0, wide * .75);
+    final out = (wide / 2 + sigma * 3).ceilToDouble();
+    final radius = edge.tlRadiusX;
+    // From the outside of the glow to where it's straight and the same all along.
+    final corner = (out + max(radius, out)).ceilToDouble();
+    if (edge.width + out * 2 < corner * 2 + 2 || edge.height + out * 2 < corner * 2 + 2) return false;
+    final ratio = _Layers.pixelRatio;
+    final pixels = (corner * ratio).ceil() * 2 + 2;
+    final image = _Layers.of(('rim glow', radius, wide, ratio), pixels, pixels, (kept) {
+      kept.scale(ratio);
+      kept.drawRRect(
+        RRect.fromRectAndRadius((Offset.zero & Size.square(pixels / ratio)).deflate(out), Radius.circular(radius)),
+        Paint()
+          ..color = Colors.white
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = wide
+          ..maskFilter = MaskFilter.blur(BlurStyle.normal, sigma),
+      );
+    });
+    if (image == null) return false;
+    final area = edge.outerRect.inflate(out);
+    canvas.save();
+    canvas.scale(1 / ratio);
+    canvas.drawImageNine(
+      image,
+      Rect.fromLTWH(pixels / 2 - 1, pixels / 2 - 1, 2, 2),
+      Rect.fromLTRB(area.left * ratio, area.top * ratio, area.right * ratio, area.bottom * ratio),
+      Paint()
+        ..filterQuality = FilterQuality.low
+        ..colorFilter = ColorFilter.mode(color, BlendMode.srcIn),
+    );
+    canvas.restore();
+    return true;
   }
 
   /// The glow frame (goes with the Glow effects): a soft glow in the frame's colour that breathes, a fine bright line,
@@ -4164,14 +4219,17 @@ class _Frame extends CustomPainter {
         }
       }
     }
-    Paint stroke(Color c, double w, [double blur = 0]) => Paint()
+    Paint stroke(Color c, double w) => Paint()
       ..color = c
       ..style = PaintingStyle.stroke
       ..strokeWidth = w
       ..strokeJoin = StrokeJoin.round
-      ..strokeCap = StrokeCap.round
-      ..maskFilter = blur > 0 ? MaskFilter.blur(BlurStyle.normal, blur) : null;
-    canvas.drawPath(arcs, stroke(deep.withValues(alpha: .9), 4 * scale + 1.5, 3 * scale + 1));
+      ..strokeCap = StrokeCap.round;
+    // A glow of widening faint strokes. A real blur follows the arcs all round the card on every frame, and cost
+    // more than everything else on it.
+    for (final (w, alpha) in const [(13.0, .1), (9.5, .15), (6.5, .22), (4.0, .3)]) {
+      canvas.drawPath(arcs, stroke(deep.withValues(alpha: alpha), w * scale + 1.5));
+    }
     canvas.drawPath(arcs, stroke(pale, 1.6 * scale + .6));
     canvas.drawPath(arcs, stroke(white, .7 * scale + .3));
   }
@@ -4184,7 +4242,7 @@ class _Frame extends CustomPainter {
     final t = turn;
     final edge = RRect.fromRectAndRadius((Offset.zero & size).deflate(1.5), Radius.circular(radius));
     _rimGlow(canvas, edge, teal.withValues(alpha: .35), 12 * scale + 3);
-    final points = _edgePoints(size, 0, 2.5);
+    final points = _edgePoints(size, 0, 3);
     final n = points.length;
     final perimeter = 2 * (size.width + size.height);
     // A whole number of waves round the card, so the loop joins up.
