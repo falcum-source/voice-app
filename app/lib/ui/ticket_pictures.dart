@@ -189,12 +189,17 @@ class TicketPictureDraft extends ChangeNotifier {
   /// Uploads the new pictures and videos to the tickets channel; the ids of all of them, in order, to send with it:
   /// the pictures' and the videos' apart.
   Future<({List<String> pictures, List<String> videos})> upload(Api api, String channelId) async {
+    // One can be added or taken off while another uploads: what's there in the end is sent.
+    OutgoingPicture? next() => added.where((p) => !_uploaded.containsKey(p)).firstOrNull;
+    for (var p = next(); p != null; p = next()) {
+      _uploaded[p] = (await api.uploadPicture(channelId, p)).id;
+    }
     final pictures = <String>[], videos = <String>[];
     for (final p in kept) {
       (p.video ? videos : pictures).add(p.id);
     }
     for (final p in added) {
-      (p.video ? videos : pictures).add(_uploaded[p] ??= (await api.uploadPicture(channelId, p)).id);
+      (p.video ? videos : pictures).add(_uploaded[p]!);
     }
     return (pictures: pictures, videos: videos);
   }
