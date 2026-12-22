@@ -1565,20 +1565,28 @@ class _RoleList extends StatefulWidget {
 }
 
 class _RoleListState extends State<_RoleList> {
-  /// The order just dragged into, shown until the server answers.
+  /// The order just moved into, shown until the server answers the last move.
   List<Role>? moved;
+  int _moves = 0;
+
+  /// The moves are saved one after another, so the server ends with the last one.
+  Future<void> _saves = Future.value();
 
   Future<void> _move(int from, int to) async {
     if (from == to) return;
-    final roles = [...widget.group.roles];
+    final roles = [...moved ?? widget.group.roles];
     roles.insert(to, roles.removeAt(from));
+    final move = ++_moves;
     setState(() => moved = roles);
+    final state = widget.state, id = widget.group.id;
+    final save = _saves.then((_) => state.api.orderRoles(id, [for (final r in roles) r.id]));
+    _saves = save.then((_) {}, onError: (Object _) {});
     try {
-      widget.state.setGroup(await widget.state.api.orderRoles(widget.group.id, [for (final r in roles) r.id]));
+      state.setGroup(await save);
     } catch (e) {
       if (mounted) showError(context, e);
     } finally {
-      if (mounted) setState(() => moved = null);
+      if (mounted && move == _moves) setState(() => moved = null);
     }
   }
 
@@ -1605,8 +1613,8 @@ class _RoleListState extends State<_RoleList> {
                 widget.group,
                 role,
                 canEdit: widget.mine(i),
-                canMoveUp: widget.mine(i) && widget.mine(i - 1),
-                canMoveDown: widget.mine(i) && widget.mine(i + 1),
+                moveUp: widget.mine(i) && widget.mine(i - 1) ? () => _move(i, i - 1) : null,
+                moveDown: widget.mine(i) && widget.mine(i + 1) ? () => _move(i, i + 1) : null,
                 handle: widget.mine(i) && roles.length > 1
                     ? Tooltip(
                         message: 'Drag to move it up or down',
@@ -1640,16 +1648,18 @@ class _RoleRow extends StatelessWidget {
     this.group,
     this.role, {
     required this.canEdit,
-    required this.canMoveUp,
-    required this.canMoveDown,
+    this.moveUp,
+    this.moveDown,
     this.handle,
   });
   final AppState state;
   final Group group;
   final Role role;
   final bool canEdit;
-  final bool canMoveUp;
-  final bool canMoveDown;
+
+  /// Null where it can't move that way.
+  final VoidCallback? moveUp;
+  final VoidCallback? moveDown;
 
   /// What to drag it by, when it can be moved.
   final Widget? handle;
@@ -1692,8 +1702,8 @@ class _RoleRow extends StatelessWidget {
               tooltip: 'Role options',
               onSelected: (choice) => switch (choice) {
                 'edit' => _edit(context),
-                'up' => _move(context, -1),
-                'down' => _move(context, 1),
+                'up' => moveUp?.call(),
+                'down' => moveDown?.call(),
                 'members' => _pickMembers(context),
                 'everyone' => _giveEveryone(context),
                 _ => _delete(context),
@@ -1715,12 +1725,12 @@ class _RoleRow extends StatelessWidget {
                     child: ListTile(leading: Icon(Icons.groups_outlined), title: Text('Give to everyone')),
                   ),
                 ],
-                if (canMoveUp)
+                if (moveUp != null)
                   const PopupMenuItem(
                     value: 'up',
                     child: ListTile(leading: Icon(Icons.arrow_upward), title: Text('Move up')),
                   ),
-                if (canMoveDown)
+                if (moveDown != null)
                   const PopupMenuItem(
                     value: 'down',
                     child: ListTile(leading: Icon(Icons.arrow_downward), title: Text('Move down')),
@@ -1886,19 +1896,6 @@ class _RoleRow extends StatelessWidget {
     if (!sure) return;
     try {
       state.setGroup(await state.api.setRoleMembers(role.id, everyone: true));
-    } catch (e) {
-      if (context.mounted) showError(context, e);
-    }
-  }
-
-  Future<void> _move(BuildContext context, int by) async {
-    final ids = [for (final r in group.roles) r.id];
-    final from = ids.indexOf(role.id);
-    ids
-      ..removeAt(from)
-      ..insert(from + by, role.id);
-    try {
-      state.setGroup(await state.api.orderRoles(group.id, ids));
     } catch (e) {
       if (context.mounted) showError(context, e);
     }
