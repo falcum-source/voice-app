@@ -1427,6 +1427,87 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  for (final size in const [Size(320, 720), Size(1280, 900)]) {
+    testWidgets('streamer mode covers the room and password on $size', (tester) async {
+      final api = _Api()..hosted = true;
+      await _open(tester, api, size);
+      // Turned on from Play, before there's a match.
+      await tester.ensureVisible(find.text('Streamer mode'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Streamer mode'));
+      await tester.pumpAndSettle();
+      expect(find.text('Streamer mode is on'), findsOneWidget);
+      expect((await SharedPreferences.getInstance()).getBool('streamerMode'), true);
+      Future<void> show(String lobby, String password) async {
+        api.match = {..._match, 'autoHost': true, 'lobby': lobby, 'password': password};
+        await tester.pump(const Duration(seconds: 4));
+        await tester.pumpAndSettle();
+      }
+
+      await show('COM01', '654321');
+      final room = find.textContaining('COM01', findRichText: true);
+      final password = find.textContaining('654321', findRichText: true);
+      expect(room, findsNothing);
+      expect(password, findsNothing);
+      expect(find.text('Room  ·  ••••••••'), findsOneWidget);
+      expect(find.text('Password  ·  ••••••••'), findsOneWidget);
+
+      // Copying works without showing it.
+      String? copied;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') copied = (call.arguments as Map)['text'] as String;
+        return null;
+      });
+      addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
+      await tester.ensureVisible(find.byTooltip('Copy Password'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Copy Password'));
+      await tester.pump();
+      expect(copied, '654321');
+      expect(password, findsNothing);
+
+      // The eye shows only that one, for ten seconds.
+      await tester.tap(find.byTooltip('Show password'));
+      await tester.pump();
+      expect(password, findsOneWidget);
+      expect(room, findsNothing);
+      await tester.pump(const Duration(seconds: 11));
+      expect(password, findsNothing);
+
+      // A new room starts covered, even while the last one was showing.
+      await tester.tap(find.byTooltip('Show room'));
+      await tester.pump();
+      expect(room, findsOneWidget);
+      await show('COM02', '111222');
+      expect(find.textContaining('COM02', findRichText: true), findsNothing);
+      expect(find.textContaining('111222', findRichText: true), findsNothing);
+
+      // Off shows both. On again covers them, whatever was showing.
+      await tester.ensureVisible(find.text('Streamer mode is on'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Streamer mode is on'));
+      await tester.pumpAndSettle();
+      expect(find.text('Room  ·  COM02'), findsOneWidget);
+      expect(find.text('Password  ·  111222'), findsOneWidget);
+      expect(find.byTooltip('Show password'), findsNothing);
+      await tester.tap(find.text('Streamer mode'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('111222', findRichText: true), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets('streamer mode covers the room while you share it', (tester) async {
+    final api = _Api()..match = _match;
+    await _open(tester, api, const Size(360, 800));
+    await tester.tap(find.text('Streamer mode'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Share room details'));
+    await tester.pumpAndSettle();
+    expect(tester.widgetList<TextField>(find.byType(TextField)).map((f) => f.obscureText), [true, true]);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('invite timer runs once, then Notifications still accepts', (tester) async {
     final api = _Api();
     await _open(tester, api, const Size(1350, 900));
@@ -2225,11 +2306,13 @@ void main() {
       await _open(tester, api, Size(width, 750));
       expect(find.text('Match found'), findsOneWidget);
       expect(find.text('0 of 2 accepted'), findsOneWidget);
+      expect(find.text('If you don’t accept, you can’t queue for 2 minutes.'), findsOneWidget);
       await tester.tap(find.text('Accept match'));
       await tester.pumpAndSettle();
       expect(api.calls.where((c) => c?['action'] == 'acceptMatch').single?['matchId'], 'offer42');
       expect(find.text('1 of 2 accepted'), findsOneWidget);
       expect(find.text('Accept match'), findsNothing);
+      expect(find.textContaining('you can’t queue'), findsNothing);
       api.offer = {..._offer, 'accepted': 2, 'ready': true, 'seconds': 15, 'maps': _maps};
       await tester.pump(const Duration(seconds: 1));
       await tester.pumpAndSettle();
@@ -2862,6 +2945,13 @@ void main() {
       expect(find.text(s.comStaffDay('9', '7', '2')), findsOneWidget);
       await tap(find.text('5v5 · Castello'));
       expect(find.textContaining('3 – 5'), findsOneWidget);
+      // On a phone the room is further down the page.
+      if (size.width > 1000) {
+        expect(find.text(s.comStaffGameRoom('ABCD')), findsOneWidget);
+        tester.widget<ComView>(find.byType(ComView)).state.setStreamerMode(true);
+        await tester.pumpAndSettle();
+        expect(find.textContaining('ABCD', findRichText: true), findsNothing);
+      }
       expect(find.text(s.comStaffClose), findsOneWidget);
       await tap(find.text(s.comStaffClose));
       expect(find.text(s.comStaffCloseHint), findsOneWidget);

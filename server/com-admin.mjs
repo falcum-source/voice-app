@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 // reports and queue timeouts. Admins can also ban, change Elo and reverse games.
 // Only the owner gives or takes a role. A role ends on leaving the server. Queue restrictions survive a rejoin.
 const staffActions = ['inspect', 'timeout', 'lift'];
+const acceptTimeout = 2 * 60_000;
 
 export function createComAdmin({ db, now, q, fail, ranks, protectedMember, interrupt, onAction = () => {} }) {
   db.exec(`
@@ -30,6 +31,10 @@ export function createComAdmin({ db, now, q, fail, ranks, protectedMember, inter
   const staffRow = db.prepare('SELECT 1 FROM com_staff WHERE group_id=? AND user_id=?');
   const timeout = db.prepare('SELECT * FROM com_timeouts WHERE user_id=? AND until>?');
   const active = id => timeout.get(id, now());
+  const hold = db.prepare(`INSERT INTO com_timeouts VALUES (?,?,'accept') ON CONFLICT(user_id) DO UPDATE SET
+    until=excluded.until, reason=excluded.reason WHERE excluded.until>until`);
+  /// Out of the queue for not accepting a match. An ordinary timeout, so staff can see and lift it.
+  const notAccepted = id => hold.run(id, now() + acceptTimeout);
   /// Someone's COM role: 'admin' (the owner too), 'staff' or null.
   const role = (g, id) => g.owner_id === id || adminRow.get(g.id, id) ? 'admin' : staffRow.get(g.id, id) ? 'staff' : null;
   const rated = `FROM com_history WHERE user_id=? AND match_id!='legacy'
@@ -174,5 +179,5 @@ export function createComAdmin({ db, now, q, fail, ranks, protectedMember, inter
     onAction(action,actor,target,assigning ? null : reason,details);
     return { applied:true };
   }
-  return { role, active, act, reasons };
+  return { role, active, act, reasons, notAccepted };
 }

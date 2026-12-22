@@ -44,6 +44,7 @@ part 'com_ready.dart';
 part 'com_recap.dart';
 part 'com_sidebar.dart';
 part 'com_staff.dart';
+part 'com_streamer.dart';
 
 // COM's internal team IDs describe the assigned starting side, even when
 // the game swaps factions at halftime.
@@ -346,12 +347,14 @@ class _ComViewState extends State<ComView> {
                 controller: name,
                 autofocus: true,
                 maxLength: 40,
+                obscureText: state.streamerMode.value,
                 textInputAction: TextInputAction.next,
                 decoration: InputDecoration(labelText: context.l10n.comCode),
               ),
               TextField(
                 controller: pass,
                 maxLength: 32,
+                obscureText: state.streamerMode.value,
                 autocorrect: false,
                 decoration: InputDecoration(labelText: context.l10n.comPassword),
               ),
@@ -618,6 +621,7 @@ class _ComViewState extends State<ComView> {
                                   Icons.groups_outlined,
                                   strings.comTotal('${current.queues.fold(0, (n, q) => n + q.waiting)}'),
                                 ),
+                                _StreamerSwitch(state),
                               ],
                             ),
                           ],
@@ -1300,7 +1304,14 @@ class _ComViewState extends State<ComView> {
         ),
       const SizedBox(height: 14),
       _panel([
-        Text(context.l10n.comRoom, style: const TextStyle(fontWeight: FontWeight.w700)),
+        Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(context.l10n.comRoom, style: const TextStyle(fontWeight: FontWeight.w700)),
+            _StreamerSwitch(state),
+          ],
+        ),
         const SizedBox(height: 6),
         if (m.autoHost) ...[
           if (m.scores.length == 2) Text(m.scores.join(' – '), style: _heading),
@@ -1312,8 +1323,9 @@ class _ComViewState extends State<ComView> {
         ],
         if (m.lobby != null) ...[
           Text(context.l10n.comCustom, style: _hint),
-          _copy(m.lobby!),
-          if (m.password != null) _copy(m.password!, password: true),
+          _RoomDetail(state, m.lobby!, (v) => '${context.l10n.comRoomLabel}  ·  $v'),
+          if (m.password != null)
+            _RoomDetail(state, m.password!, (v) => '${context.l10n.password}  ·  $v', password: true),
         ] else if (m.autoHost)
           Text(context.l10n.comAutoRoom, style: _hint)
         else if (m.host) ...[
@@ -1460,20 +1472,6 @@ class _ComViewState extends State<ComView> {
         ),
       ),
   ], tone: team == m.team ? accent : null);
-
-  Widget _copy(String value, {bool password = false}) => Row(
-    children: [
-      Expanded(child: SelectableText('${password ? context.l10n.password : context.l10n.comRoomLabel}  ·  $value')),
-      IconButton(
-        tooltip: password ? context.l10n.comCopyPass : context.l10n.comCopyRoom,
-        icon: const Icon(Icons.copy_rounded, size: 18),
-        onPressed: () async {
-          await Clipboard.setData(ClipboardData(text: value));
-          if (mounted) showMessage(context, password ? context.l10n.comPassCopied : context.l10n.comRoomCopied);
-        },
-      ),
-    ],
-  );
 }
 
 class _Countdown extends StatefulWidget {
