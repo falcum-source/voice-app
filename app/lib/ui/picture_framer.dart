@@ -19,8 +19,19 @@ import 'window_active.dart';
 ///
 /// With [emoji], the frame is a square (no circle) on a checked background, so see-through parts show.
 Future<Rect?> framePicture(BuildContext context, Uint8List bytes, {double aspect = 1, bool emoji = false}) async {
-  // Throws when it isn't a picture the app can read.
-  final codec = await ui.instantiateImageCodec(bytes);
+  final ratio = MediaQuery.devicePixelRatioOf(context);
+  final view = _viewFor(context, aspect);
+  // Throws when it isn't a picture the app can read. A big photo is decoded sharp enough for twice the zoom it opens at
+  // and at most 8192 pixels long: in full, one from a 50 megapixel camera took 200 MB, and a picture longer than the
+  // graphics chip can hold comes out squashed.
+  final codec = await ui.instantiateImageCodecWithSize(
+    await ui.ImmutableBuffer.fromUint8List(bytes),
+    getTargetSize: (w, h) {
+      final scale = min(8192 / max(w, h), max(view.width / w, view.height / h) * ratio * 2);
+      if (scale >= 1) return ui.TargetImageSize(width: w, height: h);
+      return ui.TargetImageSize(width: max(1, (w * scale).round()), height: max(1, (h * scale).round()));
+    },
+  );
   late final ui.Image image;
   final animated = codec.frameCount > 1;
   try {
@@ -32,7 +43,6 @@ Future<Rect?> framePicture(BuildContext context, Uint8List bytes, {double aspect
     image.dispose();
     return null;
   }
-  final view = _viewFor(context, aspect);
   try {
     return await showAppDialog<Rect>(
       context: context,

@@ -105,4 +105,22 @@ void main() {
     expect(tester.getRect(find.byType(Slider)).bottom, lessThanOrEqualTo(tester.getRect(find.text('Use this')).top));
     _same(await use(), const Rect.fromLTWH(.25, 0, .5, 1));
   });
+
+  testWidgets('a big photo is not decoded in full to frame it', (tester) async {
+    await _open(tester, const Size(360, 800), (6000, 4000), ratio: 2);
+    final image = tester.widget<RawImage>(find.byType(RawImage)).image!;
+    expect(image.height, 880); // 220 wide, twice as sharp, twice the zoom
+    expect(image.width, 1320);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('a very long picture keeps its shape', (tester) async {
+    await _open(tester, const Size(360, 800), (300, 9000), ratio: 3);
+    final image = tester.widget<RawImage>(find.byType(RawImage)).image!;
+    expect(image.height, 8192);
+    expect(image.width / image.height, closeTo(1 / 30, .001));
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+  });
 }
