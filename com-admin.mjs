@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 
 // This role belongs only to COM. Giving it never grants permissions elsewhere.
 // Its membership ends on leaving the server. Queue restrictions survive a rejoin.
-export function createComAdmin({ db, now, q, fail, ranks, protectedMember, interrupt }) {
+export function createComAdmin({ db, now, q, fail, ranks, protectedMember, interrupt, onAction = () => {} }) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS com_admins (
       group_id TEXT NOT NULL, user_id TEXT PRIMARY KEY,
@@ -39,6 +39,7 @@ export function createComAdmin({ db, now, q, fail, ranks, protectedMember, inter
     rating=excluded.rating,wins=max(0,wins-?),losses=max(0,losses-?)`);
   const correction = db.prepare('INSERT INTO com_history VALUES (?,?,?,?)');
   const record = db.prepare('INSERT INTO com_actions VALUES (?,?,?,?,?,?,?)');
+  const reasons = ['cheating','toxicity','griefing','abuse','correction','other'];
   const stale = () => fail(409, 'Review the updated COM action.');
   const invalid = () => fail(400, 'Choose a valid COM action.');
   const forbidden = () => fail(403, 'You can’t manage this player.');
@@ -64,7 +65,7 @@ export function createComAdmin({ db, now, q, fail, ranks, protectedMember, inter
     const assigning = ['grant','revoke'].includes(action);
     if (actor === target && !['elo','revert'].includes(action)) forbidden();
     if (assigning && !owner) forbidden();
-    if (!assigning && !['cheating','toxicity','griefing','abuse','correction','other'].includes(reason)) invalid();
+    if (!assigning && !reasons.includes(reason)) invalid();
     const params = {};
     let rows = [];
     switch (action) {
@@ -150,7 +151,8 @@ export function createComAdmin({ db, now, q, fail, ranks, protectedMember, inter
       q.deleteMember.run(group.id,target);
     }
     record.run(id,actor,target,at,action,assigning ? null : reason,JSON.stringify(details));
+    onAction(action,actor,target,assigning ? null : reason,details);
     return { applied:true };
   }
-  return { admin, active, act };
+  return { admin, active, act, reasons };
 }
