@@ -26,10 +26,10 @@ const comRanks = <({String rank, int elo})>[
   (rank: 'Recruit', elo: 0),
   (rank: 'Scout', elo: 800),
   (rank: 'Striker', elo: 1000),
-  (rank: 'Vanguard', elo: 1200),
-  (rank: 'Ace', elo: 1400),
-  (rank: 'Elite', elo: 1600),
-  (rank: 'Legend', elo: 1800),
+  (rank: 'Vanguard', elo: 1300),
+  (rank: 'Ace', elo: 1650),
+  (rank: 'Elite', elo: 2050),
+  (rank: 'Legend', elo: 2500),
 ];
 ({String rank, int elo}) comRankAt(int rating) =>
     comRanks.lastWhere((r) => rating >= r.elo, orElse: () => comRanks.first);

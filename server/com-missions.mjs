@@ -21,14 +21,15 @@ const firstRewards = new Set(['com-tide', 'com-ascent', 'com-neon', 'com-frost',
 
 // The Elo divisions, lowest first: a rank's title, the Elo it starts at and
 // the card for reaching it. Everyone starts at 1000, so the two below have none.
+// Each rank above it is a longer climb than the last (the owner, Dec 22, 2026: Legend at 2500).
 export const divisions = [
   { title: 'Recruit', elo: 0 },
   { title: 'Scout', elo: 800 },
   { title: 'Striker', elo: 1000, card: 'com-striker' },
-  { title: 'Vanguard', elo: 1200, card: 'com-vanguard' },
-  { title: 'Ace', elo: 1400, card: 'com-ace' },
-  { title: 'Elite', elo: 1600, card: 'com-elite' },
-  { title: 'Legend', elo: 1800, card: 'com-legend' },
+  { title: 'Vanguard', elo: 1300, card: 'com-vanguard' },
+  { title: 'Ace', elo: 1650, card: 'com-ace' },
+  { title: 'Elite', elo: 2050, card: 'com-elite' },
+  { title: 'Legend', elo: 2500, card: 'com-legend' },
 ];
 export const divisionOf = rating => divisions.findLast(d => rating >= d.elo) ?? divisions[0];
 const divisionCards = divisions.filter(d => d.card);

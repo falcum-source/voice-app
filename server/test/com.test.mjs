@@ -1595,15 +1595,15 @@ test('COM rank cards need the Elo from a rated game and stay earned after a drop
   await api(a, url, claim('com-striker'), 409);
   game('1', 'adjusted', 5000);
   await api(a, url, claim('com-legend'), 409);
-  game('2', 'win', 1399);
+  game('2', 'win', 1649);
   await api(a, url, claim('com-ace'), 409);
-  game('3', 'win', 1400);
+  game('3', 'win', 1650);
   game('4', 'loss', 1180);
   const status = await api(a, url);
-  assert.equal(status.peak, 1400);
+  assert.equal(status.peak, 1650);
   assert.deepEqual(status.divisions.map(d => [d.title, d.elo, d.id]), [['Recruit',0,undefined], ['Scout',800,undefined],
-    ['Striker',1000,'com-striker'], ['Vanguard',1200,'com-vanguard'], ['Ace',1400,'com-ace'],
-    ['Elite',1600,'com-elite'], ['Legend',1800,'com-legend']]);
+    ['Striker',1000,'com-striker'], ['Vanguard',1300,'com-vanguard'], ['Ace',1650,'com-ace'],
+    ['Elite',2050,'com-elite'], ['Legend',2500,'com-legend']]);
   await api(a, url, claim('com-ace'));
   await api(a, url, claim('com-elite'), 409);
   await api(b, 'me/card-style', { style:'com-ace' }, 403, 'PUT');
@@ -1614,8 +1614,8 @@ test('COM rank cards need the Elo from a rated game and stay earned after a drop
   assert.equal(worn.divisions.find(d => d.id === 'com-ace').equipped, true);
 });
 
-test('COM names a rank every 200 Elo', () => {
-  assert.deepEqual([0,799,800,999,1000,1199,1200,1400,1600,1799,1800,3000].map(n => divisionOf(n).title),
+test('COM names each rank from its first Elo up to Legend at 2500', () => {
+  assert.deepEqual([0,799,800,999,1000,1299,1300,1650,2050,2499,2500,3000].map(n => divisionOf(n).title),
     ['Recruit','Recruit','Scout','Scout','Striker','Striker','Vanguard','Ace','Elite','Elite','Legend','Legend']);
 });
 

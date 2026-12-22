@@ -312,7 +312,7 @@ class _Api extends Api {
         for (final (i, title) in ComEmblem.titles.indexed)
           {
             'title': title,
-            'elo': i == 0 ? 0 : 600 + 200 * i,
+            'elo': comRanks[i].elo,
             if (i > 1) 'id': 'com-${title.toLowerCase()}',
             'claimed': claims.contains('com-${title.toLowerCase()}'),
             'equipped': equipped == 'com-${title.toLowerCase()}',
@@ -813,7 +813,7 @@ void main() {
       }
 
       await preview('Shield Wall');
-      expect(find.text('Reach Vanguard at 1200 Elo in a rated match'), findsOneWidget);
+      expect(find.text('Reach Vanguard at 1300 Elo in a rated match'), findsOneWidget);
       expect(find.text('Claim'), findsNothing);
       await preview('Crossed Steel');
       await tester.ensureVisible(find.text('Claim'));
@@ -1185,36 +1185,36 @@ void main() {
   });
 
   test('the Elo stops at the new rank until its badge is there', () {
-    final up = RecapScene(from: 1193, to: 1211, outcome: 'win', before: 'Striker', after: 'Vanguard');
-    expect([up.rating(0), up.rating(up.hit), up.rating(up.end)], [1193, 1200, 1211]);
+    final up = RecapScene(from: 1293, to: 1311, outcome: 'win', before: 'Striker', after: 'Vanguard');
+    expect([up.rating(0), up.rating(up.hit), up.rating(up.end)], [1293, 1300, 1311]);
     expect([up.title(up.hit - .01), up.title(up.hit)], ['Striker', 'Vanguard']);
-    expect(up.bar(up.hit - .01).high, 1200);
-    expect(up.bar(up.end), (low: 1200, high: 1400, solid: 0.0, change: 11 / 200));
-    final down = RecapScene(from: 1406, to: 1390, outcome: 'loss', before: 'Ace', after: 'Vanguard');
-    expect([down.rating(0), down.rating(down.hit), down.rating(down.end)], [1406, 1400, 1390]);
-    expect(down.bar(down.end), (low: 1200, high: 1400, solid: 190 / 200, change: 1.0));
+    expect(up.bar(up.hit - .01).high, 1300);
+    expect(up.bar(up.end), (low: 1300, high: 1650, solid: 0.0, change: 11 / 350));
+    final down = RecapScene(from: 1656, to: 1640, outcome: 'loss', before: 'Ace', after: 'Vanguard');
+    expect([down.rating(0), down.rating(down.hit), down.rating(down.end)], [1656, 1650, 1640]);
+    expect(down.bar(down.end), (low: 1300, high: 1650, solid: 340 / 350, change: 1.0));
     final first = RecapScene(from: 1000, to: 984, outcome: 'loss', after: 'Scout');
     expect([first.rises, first.title(0), first.title(first.end)], [true, null, 'Scout']);
-    final top = RecapScene(from: 2100, to: 2116, outcome: 'win', before: 'Legend', after: 'Legend');
+    final top = RecapScene(from: 2800, to: 2816, outcome: 'win', before: 'Legend', after: 'Legend');
     expect(top.bar(top.end).change, 1);
   });
 
   testWidgets('a game that just ended plays its results once', (tester) async {
     final api = _Api()..games = 3;
     await _open(tester, api, const Size(390, 844));
-    api.result = {..._finalBoard(5), 'rating': 1210, 'delta': 16};
+    api.result = {..._finalBoard(5), 'rating': 1310, 'delta': 16};
     await tester.pump(const Duration(seconds: 4));
     // Not while you're still in the game.
     await tester.pump(const Duration(seconds: 8));
     double seen(String text) =>
         tester.widget<Opacity>(find.ancestor(of: find.text(text), matching: find.byType(Opacity)).first).opacity;
     expect(seen('Victory'), 0);
-    expect(find.text('1194'), findsOneWidget);
+    expect(find.text('1294'), findsOneWidget);
     windowActive.value = true;
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 1200));
     expect(seen('Victory'), 1);
-    expect(find.text('1194'), findsOneWidget);
+    expect(find.text('1294'), findsOneWidget);
     expect(find.text('Striker'), findsOneWidget);
     // You can leave without waiting for it.
     expect(find.text('Exit to Play').hitTestable(), findsOneWidget);
@@ -1222,7 +1222,7 @@ void main() {
     expect(find.text('Striker'), findsNothing);
     expect(find.text('Vanguard'), findsOneWidget);
     expect(find.text('Rank up'), findsOneWidget);
-    expect(find.text('1210'), findsOneWidget);
+    expect(find.text('1310'), findsOneWidget);
     expect(tester.takeException(), isNull);
     // Coming back to it shows where it ended.
     final state = tester.widget<AppScope>(find.byType(AppScope)).state;
@@ -1238,7 +1238,7 @@ void main() {
     );
     await tester.pump();
     await tester.pump();
-    expect(find.text('1210'), findsOneWidget);
+    expect(find.text('1310'), findsOneWidget);
     expect(find.text('Vanguard'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
@@ -1248,12 +1248,12 @@ void main() {
     addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
     final api = _Api()..games = 3;
     await _open(tester, api, const Size(390, 844));
-    api.result = {..._finalBoard(5, won: false), 'rating': 1390, 'delta': -16};
+    api.result = {..._finalBoard(5, won: false), 'rating': 1640, 'delta': -16};
     windowActive.value = true;
     await tester.pump(const Duration(seconds: 4));
     await tester.pump();
     await tester.pump();
-    expect(find.text('1390'), findsOneWidget);
+    expect(find.text('1640'), findsOneWidget);
     expect(find.text('Rank down'), findsOneWidget);
     await tester.pump(const Duration(seconds: 3)); // the sound of the rank
     await tester.pumpWidget(const SizedBox.shrink());
@@ -2019,8 +2019,8 @@ void main() {
         result: {'matchId': 'a', 'size': 5, 'outcome': outcome, 'rating': rating, 'delta': delta},
       ),
     );
-    expect(rank(1210, 18), ComCue.rankUp);
-    expect(rank(1200, 1), ComCue.rankUp);
+    expect(rank(1310, 18), ComCue.rankUp);
+    expect(rank(1300, 1), ComCue.rankUp);
     expect(rank(990, -16, outcome: 'loss'), ComCue.rankDown);
     expect(rank(1000, -16, outcome: 'loss'), isNull);
     expect(rank(1010, 8), isNull);
