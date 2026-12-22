@@ -36,6 +36,7 @@ class _ReportOpponentState extends State<_ReportOpponent> {
     setState(() => busy = true);
     try {
       final channel = await widget.api.comReport(widget.group, person.player.id, game, proof);
+      Sounds.instance.matchmaking(ComCue.reportSent);
       if (mounted) Navigator.pop(context, channel ?? '');
     } catch (error) {
       if (!mounted) return;

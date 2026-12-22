@@ -21,6 +21,19 @@ class ComRank {
   ];
 }
 
+/// The ranks and the Elo each starts at, lowest first (`divisions` in server/com-missions.mjs).
+const comRanks = <({String rank, int elo})>[
+  (rank: 'Recruit', elo: 0),
+  (rank: 'Scout', elo: 800),
+  (rank: 'Striker', elo: 1000),
+  (rank: 'Vanguard', elo: 1200),
+  (rank: 'Ace', elo: 1400),
+  (rank: 'Elite', elo: 1600),
+  (rank: 'Legend', elo: 1800),
+];
+({String rank, int elo}) comRankAt(int rating) =>
+    comRanks.lastWhere((r) => rating >= r.elo, orElse: () => comRanks.first);
+
 class ComPlayer {
   ComPlayer.fromJson(Map<String, dynamic> json)
     : id = json['id'] as String,
@@ -56,28 +69,101 @@ class ComOffer {
   int get count => voting ? maps.fold(0, (n, m) => n + m.votes) : accepted;
 }
 
-enum ComCue { searching, leaving, found, accepted, cancelled }
+/// COM’s sounds: `assets/sounds/com_<name>.mp3`, made by tool/make_com_sounds.py.
+enum ComCue {
+  mode(quick: true),
+  searching,
+  leaving,
+  queueEnded,
+  found,
+  youAccept,
+  playerAccept(quick: true),
+  accepted,
+  cancelled,
+  closed,
+  win,
+  loss,
+  missed,
+  rankUp,
+  rankDown,
+  invite,
+  partyJoin,
+  partyLeave,
+  levelUp,
+  rewardClaimed,
+  reportSent;
+
+  const ComCue({this.quick = false});
+
+  /// A small tick that can follow another at once. It never cuts off a longer sound.
+  final bool quick;
+}
 
 /// Keep repeated polls and navigation between COM channels from replaying a cue.
 class ComCues {
-  String? _announced;
-  ComCue? change(ComState? previous, ComState next, {bool left = false}) {
+  String? _announced, _result;
+  final _invites = <(String, int)>{};
+
+  /// [action] is what you just pressed, when [next] is the answer to it.
+  ComCue? change(ComState? previous, ComState next, {String? action}) {
     final before = previous?.offer;
     final current = next.offer;
+    final left = action == 'leave';
+    final invited = _invited(next);
     if (current == null) {
+      if (_finished(previous, next) case final cue?) return cue;
       // Only a confirmed transition into a queue. Reopening Play mid-search
       // is silent, and an immediate match takes priority over the search cue.
       if (previous != null && previous.queued == null && next.queued != null) return ComCue.searching;
       if (left && previous?.queued != null && next.queued == null && next.match == null) return ComCue.leaving;
       if (before != null && !before.voting && next.match == null && next.result == null) return ComCue.cancelled;
-      return null;
+      if (action == null && previous?.queued != null && next.queued == null && next.match == null && !next.paused) {
+        return ComCue.queueEnded;
+      }
+      // The server leaves the party out while you have a game or a ready check.
+      if (previous != null && before == null && previous.match == null && next.match == null) {
+        final change = next.party.length.clamp(1, 5) - previous.party.length.clamp(1, 5);
+        if (change != 0) return change > 0 ? ComCue.partyJoin : ComCue.partyLeave;
+      }
+      return invited ? ComCue.invite : null;
     }
     if (!current.ready && _announced != current.id) {
       _announced = current.id;
       return ComCue.found;
     }
     if (before?.id == current.id && !before!.ready && current.ready) return ComCue.accepted;
+    if (before?.id == current.id && !current.ready && current.accepted > before!.accepted) {
+      return action == 'acceptMatch' ? ComCue.youAccept : ComCue.playerAccept;
+    }
     return null;
+  }
+
+  // Once per game, also when COM opens on results you haven't seen yet.
+  ComCue? _finished(ComState? previous, ComState next) {
+    final result = next.result;
+    final id = result?.matchId;
+    if (result == null || id == null || id == _result) return null;
+    _result = id;
+    if (!result.showRecap && previous?.match == null) return null;
+    return switch (result.outcome) {
+      'win' => ComCue.win,
+      'loss' => ComCue.loss,
+      'missed' => ComCue.missed,
+      _ => ComCue.closed,
+    };
+  }
+
+  bool _invited(ComState next) {
+    final fresh = next.invites.where((i) => !i.shown && !i.seen && !_invites.contains(i.key)).isNotEmpty;
+    _invites.addAll(next.invites.map((i) => i.key));
+    return fresh;
+  }
+
+  /// The rank changed with the game that just ended. A first placement is neither up nor down.
+  static ComCue? rank(ComState next) {
+    final (before, after) = next.resultRanks;
+    if (before == null || after == null || before == after) return null;
+    return next.result!.delta! > 0 ? ComCue.rankUp : ComCue.rankDown;
   }
 }
 
@@ -218,6 +304,12 @@ class ComResult {
   bool get showRecap => matchId != null && outcome != 'failed';
   final List<int> scores;
   final int? kills, deaths, assists, damage, ended, delta, rating;
+
+  /// The titles of your rank before and after the game, going by its Elo.
+  (String?, String?) get ranks => switch ((rating, delta)) {
+    (final rating?, final delta?) => (comRankAt(rating - delta).rank, comRankAt(rating).rank),
+    _ => (null, null),
+  };
 }
 
 class ComRoomNotice {
@@ -260,6 +352,16 @@ class ComState {
       pending = _people(json['pending']),
       offer = json['offer'] == null ? null : ComOffer.fromJson(json['offer']),
       match = json['match'] == null ? null : ComMatch.fromJson(json['match']);
+
+  /// Your ranks before and after [result]. Null while you have none: before your first rated game.
+  (String?, String?) get resultRanks {
+    final (before, after) = result?.ranks ?? (null, null);
+    final queue = queues.where((q) => q.size == result?.size).firstOrNull;
+    if (queue == null || !queue.placed) return (null, null);
+    final first = queue.wins + queue.losses == 1 && const ['win', 'loss'].contains(result!.outcome);
+    return (first ? null : before, after);
+  }
+
   final List<ComRank> queues;
   final int? queued, secondsLeft, range;
   final int liveMatches;

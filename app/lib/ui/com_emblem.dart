@@ -17,6 +17,44 @@ class ComEmblem extends StatelessWidget {
 
   static const titles = ['Recruit', 'Scout', 'Striker', 'Vanguard', 'Ace', 'Elite', 'Legend'];
 
+  static Color colorOf(String? title) => switch (title) {
+    'Recruit' => const Color(0xFF9AA5B3),
+    'Scout' => const Color(0xFF63C584),
+    'Striker' => const Color(0xFFFF9A5C),
+    'Vanguard' => const Color(0xFF2BB5C2),
+    'Ace' => const Color(0xFFFF4D68),
+    'Elite' => const Color(0xFFA67CFF),
+    'Legend' => const Color(0xFFFFD65C),
+    _ => mutedText,
+  };
+
+  /// Draws the emblem around the canvas' origin, for an animation. No [title] is the shield of a player without a rank.
+  static void draw(Canvas canvas, String? title, double size) {
+    canvas.save();
+    canvas.translate(-size / 2, -size / 2);
+    if (titles.contains(title)) {
+      _Emblem(title!).paint(canvas, Size.square(size));
+    } else {
+      canvas.scale(size / 48);
+      canvas.drawPath(
+        Path()
+          ..moveTo(24, 5)
+          ..lineTo(40, 11)
+          ..lineTo(40, 23)
+          ..quadraticBezierTo(39, 37, 24, 43)
+          ..quadraticBezierTo(9, 37, 8, 23)
+          ..lineTo(8, 11)
+          ..close(),
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeJoin = StrokeJoin.round
+          ..strokeWidth = 3.4
+          ..color = mutedText,
+      );
+    }
+    canvas.restore();
+  }
+
   @override
   Widget build(BuildContext context) => titles.contains(title)
       ? CustomPaint(size: Size.square(size), painter: _Emblem(title))
