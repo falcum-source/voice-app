@@ -1710,3 +1710,47 @@ test('COM gives reports from before channels their own one, and drops it with th
   db.prepare('DELETE FROM users WHERE id=?').run(b.user.id);
   assert.equal(db.prepare("SELECT count(*) n FROM channels WHERE kind='com-report'").get().n,0);
 });
+
+test('COM Friends lists only your friends with their queue, party or match, and nothing for someone who looks offline', async t => {
+  const { com, api, fill, path, db, signup } = await fixture(t);
+  const [me, solo, lead, mate, stranger] = await fill(5);
+  const outside = await signup('outside');
+  const befriend = db.prepare('INSERT INTO friends(user_id,friend_id,created_at) VALUES (?,?,0)');
+  for (const p of [solo, lead, mate, outside]) {
+    befriend.run(me.user.id, p.user.id);
+    befriend.run(p.user.id, me.user.id);
+  }
+  const list = async () => Object.fromEntries((await api(me, path + '/com/friends')).friends.map(({ id, ...f }) => [id, f]));
+  const doing = async p => {
+    const { activity, size, party } = (await list())[p.user.id];
+    return [activity, size, party].filter(v => v !== undefined);
+  };
+  let all = await list();
+  assert.deepEqual(Object.keys(all).sort(), [solo, lead, mate, outside].map(p => p.user.id).sort());
+  assert.equal(all[outside.user.id].member, false);
+  assert.equal(all[solo.user.id].member, true);
+  assert.deepEqual(await doing(solo), []);
+  await api(outside, path + '/com/friends', null, 404);
+
+  await com(lead, { action:'invite', other:mate.user.id });
+  await com(mate, { action:'accept', other:lead.user.id });
+  assert.deepEqual(await doing(mate), ['party', 2]);
+  await com(lead, { action:'join', size:2 });
+  assert.deepEqual(await doing(mate), ['queue', 2]);
+  await com(solo, { action:'join', size:1 });
+  assert.deepEqual(await doing(solo), ['queue', 1]);
+  await com(stranger, { action:'join', size:1 });
+  assert.ok((await com(solo)).offer);
+  assert.deepEqual(await doing(solo), ['queue', 1]); // not a game until the map is chosen
+  await acceptAndVote(com, [solo, stranger]);
+  assert.deepEqual(await doing(solo), ['match', 1]);
+  assert.equal((await list())[stranger.user.id], undefined);
+
+  db.prepare("UPDATE users SET status='offline' WHERE id=?").run(solo.user.id);
+  all = await list();
+  assert.equal(all[solo.user.id].status, 'offline');
+  assert.deepEqual(await doing(solo), []);
+  await api(lead, `restricts/${me.user.id}`, {});
+  assert.equal((await list())[lead.user.id].status, 'offline');
+  assert.deepEqual(await doing(lead), []);
+});

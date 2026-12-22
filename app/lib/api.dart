@@ -3625,6 +3625,12 @@ class Api {
       ComOpponent.fromJson(o as Map<String, dynamic>),
   ];
 
+  /// Your friends, with who is in a COM queue, party or match.
+  Future<List<ComFriend>> comFriends(String groupId) async => [
+    for (final f in (await _send('GET', '/api/groups/$groupId/com/friends'))['friends'] as List)
+      ComFriend.fromJson(f as Map<String, dynamic>),
+  ];
+
   Future<List<Map<String, dynamic>>> comTickets(String groupId, {int? close, int? before}) async {
     final result = await _send('POST', '/api/groups/$groupId/com/tickets', {'close': ?close, 'before': ?before});
     return (result['tickets'] as List).cast<Map<String, dynamic>>();

@@ -1245,6 +1245,62 @@
   "comMatchChat": "Match chat",
   "comInboxEmpty": "No pending invitations.",
   "comNoNotifications": "No notifications yet.",
+  "comFriendsActive": "In COM  ·  {count}",
+  "@comFriendsActive": {
+    "x-pendingTranslation": true,
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "comFriendsOnline": "Online  ·  {count}",
+  "@comFriendsOnline": {
+    "x-pendingTranslation": true,
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "comFriendsOffline": "Offline  ·  {count}",
+  "@comFriendsOffline": {
+    "x-pendingTranslation": true,
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "comFriendMatch": "In game  ·  {mode}",
+  "@comFriendMatch": {
+    "x-pendingTranslation": true,
+    "placeholders": {
+      "mode": {
+        "type": "String"
+      }
+    }
+  },
+  "comFriendQueue": "In queue  ·  {mode}",
+  "@comFriendQueue": {
+    "x-pendingTranslation": true,
+    "placeholders": {
+      "mode": {
+        "type": "String"
+      }
+    }
+  },
+  "comFriendParty": "In party  ·  {count}/5",
+  "@comFriendParty": {
+    "x-pendingTranslation": true,
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "comNoFriends": "No friends yet. Add people on the Friends page to see them here.",
+  "@comNoFriends": {"x-pendingTranslation": true},
   "comJoined": "In room",
   "comMissing": "Missing",
   "comUnknown": "Checking",

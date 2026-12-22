@@ -118,6 +118,23 @@ class _Api extends Api {
     return 'report7';
   }
 
+  int friendReads = 0;
+  bool failFriends = false;
+  List<Map<String, dynamic>> friendRows = [
+    {'id': 'zen', 'username': 'Zen#6731', 'status': 'offline', 'member': true},
+    {'id': 'ace', 'username': 'Ace#1477', 'status': 'idle', 'member': true},
+    {'id': 'nova', 'username': 'Nova#7729', 'status': 'online', 'member': true, 'activity': 'party', 'party': 3},
+    {'id': 'other', 'username': 'Echo#1234', 'status': 'online', 'member': true, 'activity': 'queue', 'size': 5},
+    {'id': 'orion', 'username': 'Orion#2222', 'status': 'dnd', 'member': true, 'activity': 'match', 'size': 2},
+  ];
+
+  @override
+  Future<List<ComFriend>> comFriends(String groupId) async {
+    friendReads++;
+    if (failFriends) throw ApiException.unreachable();
+    return [for (final f in friendRows) ComFriend.fromJson(f)];
+  }
+
   @override
   Future<List<ComOpponent>> comOpponents(String groupId) async => [
     ComOpponent(User('third', 'Nova#1111'), [
@@ -1699,6 +1716,50 @@ void main() {
     expect(find.text('Global'), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  for (final size in [const Size(320, 740), const Size(412, 850), const Size(1450, 980)]) {
+    testWidgets('Friends shows who is in a match, queue or party and keeps up while open at $size', (tester) async {
+      final api = _Api()..admin = true;
+      await _open(tester, api, size);
+      await tester.pump(const Duration(seconds: 6));
+      expect(api.friendReads, 0);
+      await tester.tap(find.byTooltip('Friends'));
+      await tester.pumpAndSettle();
+      final order = [
+        'In COM  ·  3',
+        'In game  ·  2v2',
+        'In queue  ·  5v5',
+        'In party  ·  3/5',
+        'Online  ·  1',
+        'Ace',
+        'Offline  ·  1',
+        'Zen',
+      ].map((text) => tester.getTopLeft(find.text(text)).dy).toList();
+      expect(order, [...order]..sort());
+      api.friendRows = [
+        {..._guest, 'status': 'online', 'member': true},
+      ];
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pump();
+      expect(find.text('In queue  ·  5v5'), findsNothing);
+      expect(find.text('Online  ·  1'), findsOneWidget);
+      api.failFriends = true;
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pump();
+      expect(find.text('Echo'), findsNothing);
+      api.failFriends = false;
+      await tester.tap(find.text('Retry'));
+      await tester.pump();
+      await tester.tap(find.text('Echo'));
+      await tester.pumpAndSettle();
+      expect(api.viewed, 'other');
+      final reads = api.friendReads;
+      await tester.pump(const Duration(seconds: 10));
+      expect(api.friendReads, reads);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
 
   testWidgets('a covered Windows queue still detects a match and stops polling after cancellation', (tester) async {
     final api = _Api()..queued = 5;

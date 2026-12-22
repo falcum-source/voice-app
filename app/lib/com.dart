@@ -315,6 +315,25 @@ class ComMissions {
   ComReward? get next => rewards.where((r) => r.xp > xp).firstOrNull;
 }
 
+enum ComActivity { match, queue, party }
+
+/// A friend, whether they're online, and what they're doing in COM (null: nothing, or they look offline).
+class ComFriend {
+  ComFriend.fromJson(Map<String, dynamic> json)
+    : user = User(json['id'] as String, json['username'] as String),
+      status = json['status'] as String,
+      member = json['member'] == true,
+      activity = ComActivity.values.asNameMap()[json['activity']],
+      size = json['size'] as int?,
+      party = json['party'] as int?;
+  final User user;
+  final String status;
+  final bool member;
+  final ComActivity? activity;
+  final int? size, party;
+  bool get online => status != 'offline';
+}
+
 /// Someone you can report: an opponent, with the matches you played against them.
 class ComOpponent {
   ComOpponent(this.player, this.games);

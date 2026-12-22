@@ -29,6 +29,7 @@ import 'window_active.dart' show windowShown;
 part 'com_admin.dart';
 part 'com_reports.dart';
 part 'com_channels.dart';
+part 'com_friends.dart';
 part 'com_missions.dart';
 part 'com_motion.dart';
 part 'com_profile.dart';
@@ -397,7 +398,7 @@ class _ComViewState extends State<ComView> {
       builder: (context, space) {
         final tall = wide && space.maxHeight >= 930;
         final split =
-            controls != null && space.maxWidth < (widget.showBack ? 440 : 366) + (current?.isAdmin == true ? 50 : 0);
+            controls != null && space.maxWidth < (widget.showBack ? 488 : 414) + (current?.isAdmin == true ? 50 : 0);
         final inset = wide ? (space.maxWidth * .046).clamp(24.0, 98.0) : 16.0;
         final maxWidth = past || ranks || tickets || match != null ? 1120.0 : (space.maxHeight * 1.4).clamp(900.0, 1660.0);
         final vertical = tall
@@ -448,7 +449,7 @@ class _ComViewState extends State<ComView> {
                                       fontStyle: FontStyle.italic,
                                     ),
                                   ),
-                                  if (controls == null || space.maxWidth > 410 || ranks || past || tickets)
+                                  if (controls == null || space.maxWidth > 458 || ranks || past || tickets)
                                     Text(
                                       past
                                           ? strings.comHistory

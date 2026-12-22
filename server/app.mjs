@@ -2967,7 +2967,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
 
   // Test and live both run COM. On live, who can use it is the COM feature switch (comLimited above).
   com = comOwnerEmailHash ? createCom({
-    db, cops, ownerEmailHash: comOwnerEmailHash, profileShape, hidesFrom, now, transaction, fail, text, q, chat, dashboard, inviteCode,
+    db, cops, ownerEmailHash: comOwnerEmailHash, profileShape, hidesFrom, withStatus, now, transaction, fail, text, q, chat, dashboard, inviteCode,
     groupChanged, mutedUntil, maxRooms: MAX_ROOMS,
     canBan: (group, id) => powers(group, id).perms.has('ban'),
     protectedMember: (group, id) => powers(group, id).perms.has('admin'),
