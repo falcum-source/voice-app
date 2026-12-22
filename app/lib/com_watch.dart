@@ -1,7 +1,8 @@
 // Keeps a COM search going while its Play page isn't open: in another server, in a DM, or with the app behind a game.
 // The page checks in with the server itself while it's open (ui/com_view.dart); without anyone checking in, the
-// server takes you out of the queue after a minute. A match found meanwhile plays its sound, shows a card with Accept
-// and Decline in the app (ui/call_banner.dart) and, with the app not in front, a notification.
+// server takes you out of the queue after a minute. A match found meanwhile plays its sound, opens Play ([onMatch]) and,
+// with the app not in front, shows a notification. Until Play is open, or when it can't open, a card in the app has
+// Accept and Decline (ui/call_banner.dart).
 //
 // A phone in the background can't check in (iOS freezes the app within seconds). There the server sends a push with
 // the same sound, and leaves you in the queue without check-ins for apps that say they get it (`reach`, com.mjs).
@@ -18,6 +19,7 @@ import 'l10n/language.dart' show currentStrings;
 import 'push.dart';
 import 'search_notice.dart';
 import 'sounds.dart';
+import 'ui/unsaved_work.dart';
 import 'ui/window_active.dart' show windowShown;
 
 class ComWatch extends ChangeNotifier {
@@ -52,10 +54,14 @@ class ComWatch extends ChangeNotifier {
   int _run = 0, _checks = 0;
   late final _notice = SearchNotice(onLeave: _leave);
 
-  /// The match waiting for your answer while COM isn't open.
+  /// Opens Play ([target]) from wherever you are in the app: a match was found, or its game starts.
+  void Function(String target)? onMatch;
+
+  /// The match waiting for your answer while COM isn't open, or is under a page that has to stay open.
   ComOffer? get offer {
     final offer = _data?.offer;
-    return _pages.isNotEmpty || offer == null || offer.ready || offer.voting || offer.id == _answered ? null : offer;
+    if (_pages.isNotEmpty && !UnsavedWork.open) return null;
+    return offer == null || offer.ready || offer.voting || offer.id == _answered ? null : offer;
   }
 
   /// Play, as a notification's target (AppState.openTarget).
@@ -89,13 +95,16 @@ class ComWatch extends ChangeNotifier {
 
   /// The latest from the server, and the sound that goes with it ([cue]). [target]: its Play channel.
   void follow(String group, ComState next, {String? target, ComCue? cue}) {
-    final before = _data?.offer;
+    final before = _data;
     _group = group;
     _target = target ?? _target;
     _data = next;
-    if (next.offer == null && before != null) _clearNotice();
+    if (next.offer == null && before?.offer != null) _clearNotice();
     if (cue == ComCue.found && _target != null) alerts.matchFound(next.offer!.label, _target!);
     _sync();
+    // An open page shows it itself.
+    final starts = before != null && before.match == null && next.match != null;
+    if ((cue == ComCue.found || starts) && _pages.isEmpty && _target != null) onMatch?.call(_target!);
   }
 
   /// Checks in now, if there's a search to check on: also each time the server wakes the app (it does when a match is

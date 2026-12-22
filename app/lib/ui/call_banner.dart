@@ -1,5 +1,6 @@
 // "… is calling": shown on top of every screen while someone calls you in a DM or group chat, with Answer and Decline.
-// Also "Match found", with Accept and Decline, when COM finds you a game while you're elsewhere in the app.
+// Also "Match found", with Accept and Decline, when COM finds you a game while you're elsewhere in the app: until Play
+// has opened, or as long as something unsaved keeps it from opening.
 import 'package:material_ui/material_ui.dart';
 
 import '../l10n/language.dart';

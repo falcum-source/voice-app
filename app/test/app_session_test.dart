@@ -2,7 +2,9 @@ import 'dart:async';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:destinova/api.dart';
+import 'package:destinova/com.dart' show ComState;
 import 'package:destinova/e2ee.dart';
+import 'package:destinova/l10n/language.dart';
 import 'package:destinova/main.dart' show AppScope;
 import 'package:destinova/pictures.dart';
 import 'package:destinova/ui/custom_emoji.dart' show iconPictures;
@@ -60,7 +62,14 @@ class _Networks extends Fake implements Connectivity {
   }
 }
 
+ComState _com(Map<String, dynamic> more) => ComState.fromJson({'readyCheck': true, ...more});
+
 class _Api extends Api {
+  @override
+  Future<ComState> matchmaking(String groupId, [Map<String, dynamic>? action]) async => _com({
+    'offer': {'id': 'offer42', 'size': 1, 'mode': 'Elimination', 'accepted': 0, 'seconds': 20, 'maps': <Object>[]},
+  });
+
   _Api() : super('https://example.com', token: 'first');
   final _keys = _Keys();
   @override
@@ -462,6 +471,64 @@ void main() {
       expect(settings.isActive, isFalse);
       expect(state.chat?.channelId, 'private');
       expect(navigator.canPop(), !wide);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await state.signOut();
+    });
+  }
+
+  for (final wide in [true, false]) {
+    testWidgets('a match found in a DM with Settings open shows Play on a ${wide ? "wide" : "narrow"} screen', (
+      tester,
+    ) async {
+      final (state, api) = await _open(tester);
+      await state.loadDms();
+      addTearDown(tester.view.reset);
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = Size(wide ? 1400 : 390, 900);
+      await tester.pumpWidget(
+        AppScope(
+          state: state,
+          child: MaterialApp(
+            theme: buildTheme(),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLanguage.names.keys,
+            home: const HomeScreen(),
+          ),
+        ),
+      );
+      state.alerts.onOpen!('dm:dm');
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      final navigator = tester.state<NavigatorState>(find.byType(Navigator).first);
+      unawaited(navigator.push(MaterialPageRoute<void>(builder: (_) => const SettingsScreen())));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.byType(SettingsScreen), findsOneWidget);
+      expect(state.chat?.channelId, 'private');
+
+      api.pending.complete(
+        Group(
+          id: 'com',
+          name: 'COM',
+          isOwner: false,
+          inviteCode: '',
+          rooms: [],
+          members: [User('me', 'me#0001')],
+          channels: [TextChannel('text', 'text'), TextChannel('play', 'play', kind: 'com')],
+        ),
+      );
+      state.comWatch.follow('com', _com({'queued': 1}), target: 'group:com:play');
+      await tester.pump(const Duration(seconds: 4));
+      for (var i = 0; i < 4; i++) {
+        await tester.pump(const Duration(milliseconds: 500));
+      }
+      expect(find.byType(SettingsScreen), findsNothing);
+      expect(state.group?.id, 'com');
+      expect(state.showFriends, isFalse);
+      expect(state.chat?.channelId, 'play');
+      expect(find.text('Accept match'), findsOneWidget);
+      expect(navigator.canPop(), !wide);
+      expect(state.comWatch.offer, isNull); // no card over it
       await tester.pumpWidget(const SizedBox.shrink());
       await state.signOut();
     });

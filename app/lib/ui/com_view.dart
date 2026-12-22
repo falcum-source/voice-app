@@ -31,6 +31,7 @@ import 'home_screen.dart' show openChannel, showInvite;
 import 'profile_banner.dart';
 import 'profile_card.dart' show showProfile;
 import 'theme.dart';
+import 'unsaved_work.dart';
 import 'window_active.dart' show SlowClock, whileShown, windowActive, windowShown;
 
 part 'com_admin.dart';
@@ -211,7 +212,16 @@ class _ComViewState extends State<ComView> {
     });
     _playResult();
     _syncVisibility();
-    if (old != null && old.match == null && next.match != null) _showPlay();
+    final starts = old != null && old.match == null && next.match != null;
+    if (cue == ComCue.found || starts) _uncover();
+    if (starts) _showPlay();
+  }
+
+  /// A match found, or its game starting, while Settings or another page covers this one: back to it.
+  void _uncover() {
+    final route = ModalRoute.of(context);
+    if (route == null || !route.isActive || route.isCurrent || UnsavedWork.open) return;
+    Navigator.of(context).popUntil((r) => r == route);
   }
 
   TextChannel? get _play {
@@ -227,7 +237,7 @@ class _ComViewState extends State<ComView> {
     if (widget.kind != 'com-ranks' && widget.kind != 'com-history') return;
     final play = _play;
     if (play == null) return;
-    // On a phone this is a page of its own: don't close another one you have open over it.
+    // On a phone this is a page of its own: don't close one that had to stay open over it.
     if (MediaQuery.sizeOf(context).width < 820 && ModalRoute.of(context)?.isCurrent != true) return;
     _openFromCom(context, state, play);
   }

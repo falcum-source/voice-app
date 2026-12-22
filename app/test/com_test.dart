@@ -17,6 +17,7 @@ import 'package:destinova/ui/game_overlay.dart' show GameChat;
 import 'package:destinova/ui/profile_banner.dart';
 import 'package:destinova/ui/home_screen.dart' show channelIcon, channelLabel;
 import 'package:destinova/ui/theme.dart';
+import 'package:destinova/ui/unsaved_work.dart';
 import 'package:destinova/ui/window_active.dart' show windowActive, windowShown;
 import 'package:flutter/services.dart';
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
@@ -649,6 +650,17 @@ class _LongLists extends _Api {
     for (int i = 1; i <= 50; i++)
       ComResult.fromJson({'size': 2, 'map': 'Arena $i', 'outcome': 'win', 'rating': 1500 - i, 'delta': 1}),
   ];
+}
+
+class _Editor extends StatefulWidget {
+  const _Editor();
+  @override
+  State<_Editor> createState() => _EditorState();
+}
+
+class _EditorState extends State<_Editor> with UnsavedWork {
+  @override
+  Widget build(BuildContext context) => const Scaffold(body: Text('Story'));
 }
 
 Future<void> _open(
@@ -2540,6 +2552,7 @@ void main() {
     final state = tester.widget<ComView>(find.byType(ComView)).state;
     final opened = <String>[];
     state.showFromNotification = opened.add;
+    state.comWatch.onMatch = (target) => opened.add('match:$target');
     addTearDown(() => windowShown.value = true);
     await tester.pumpWidget(
       MaterialApp(
@@ -2571,12 +2584,69 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Match found'), findsOneWidget);
     expect(find.text('1v1  ·  Elimination'), findsOneWidget);
+    expect(opened, ['match:group:com:play']);
+    await tester.pump(const Duration(seconds: 2));
+    expect(opened, hasLength(1)); // not again with every check
     await tester.tap(find.bySemanticsLabel('Accept match'));
     await tester.pumpAndSettle();
     expect(api.calls, contains(equals({'action': 'acceptMatch', 'matchId': 'offer42'})));
-    expect(opened, ['group:com:play']);
+    expect(opened, ['match:group:com:play', 'group:com:play']);
     expect(find.text('Match found'), findsNothing);
+    // Everyone accepted and the map is chosen: the game's room is on Play.
+    api
+      ..offer = null
+      ..match = {..._match};
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    expect(opened, ['match:group:com:play', 'group:com:play', 'match:group:com:play']);
+    await tester.pump(const Duration(seconds: 20));
+    expect(opened, hasLength(3));
     state.comWatch.stop();
+  });
+
+  for (final phone in [false, true]) {
+    testWidgets('a match found while another page covers Play closes that page on a ${phone ? 'phone' : 'PC'}', (
+      tester,
+    ) async {
+      final api = _Api()..queued = 1;
+      await _open(tester, api, phone ? const Size(402, 874) : const Size(1540, 1020), phoneRoute: phone);
+      final navigator = tester.state<NavigatorState>(find.byType(Navigator).first);
+      for (final text in ['Settings', 'Sound']) {
+        unawaited(navigator.push(MaterialPageRoute<void>(builder: (_) => Scaffold(body: Text(text)))));
+        await tester.pumpAndSettle();
+      }
+      api
+        ..queued = null
+        ..offer = _offer;
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+      expect(find.text('Sound'), findsNothing);
+      expect(find.text('Settings'), findsNothing);
+      expect(find.text('Accept match'), findsOneWidget);
+      expect(navigator.canPop(), isFalse);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets('a match found over unsaved work leaves it open, with the card to accept on', (tester) async {
+    final api = _Api()..queued = 1;
+    await _open(tester, api, const Size(1540, 1020), phoneRoute: false);
+    final state = tester.widget<ChatView>(find.byType(ChatView)).state;
+    final navigator = tester.state<NavigatorState>(find.byType(Navigator).first);
+    unawaited(navigator.push(MaterialPageRoute<void>(builder: (_) => const _Editor())));
+    await tester.pumpAndSettle();
+    api
+      ..queued = null
+      ..offer = _offer;
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+    expect(find.byType(_Editor), findsOneWidget);
+    expect(state.comWatch.offer?.id, 'offer42');
+    navigator.pop();
+    await tester.pumpAndSettle();
+    expect(state.comWatch.offer, isNull); // Play shows it itself
+    expect(find.text('Accept match'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('declining a match away from COM ends the checks', (tester) async {

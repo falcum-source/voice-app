@@ -14,6 +14,7 @@ import '../l10n/language.dart';
 import '../video_poster.dart';
 import '../video_source.dart';
 import 'theme.dart';
+import 'unsaved_work.dart';
 import 'video_view.dart' show VideoVolume;
 
 const _palette = [
@@ -383,7 +384,7 @@ class StoryEditor extends StatefulWidget {
   State<StoryEditor> createState() => _StoryEditorState();
 }
 
-class _StoryEditorState extends State<StoryEditor> {
+class _StoryEditorState extends State<StoryEditor> with UnsavedWork {
   final layers = <StoryLayer>[];
   StoryLayer? selected;
   bool preview = false;
