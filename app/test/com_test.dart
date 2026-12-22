@@ -430,6 +430,7 @@ class _Api extends Api {
       ],
       'appearanceVersions': {'other': peerStyle ?? 'initial'},
       'pending': [if (pending) _guest],
+      if (fullParty || guest) 'partyChatId': 'party1',
       'party': [
         if (fullParty)
           for (final (i, p) in _party.indexed)
@@ -1195,6 +1196,10 @@ void main() {
     expect(api.readChannels, contains('global'));
     await tester.tap(find.text('Global'));
     await tester.pumpAndSettle();
+    expect(
+      tester.widget<PopupMenuItem<String>>(find.widgetWithText(PopupMenuItem<String>, 'Party chat')).enabled,
+      isFalse,
+    );
     for (final region in ['Europe', 'North America', 'South America', 'Turkey', 'Asia']) {
       expect(find.text(region), findsOneWidget);
     }
@@ -1697,6 +1702,23 @@ void main() {
     expect(api.calls.length, count);
     await tester.pumpWidget(const SizedBox.shrink());
   }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+  testWidgets('COM party chat sends to the private channel', (tester) async {
+    final api = _Api()..fullParty = true;
+    await _open(tester, api, const Size(1400, 980));
+    for (final item in [find.byTooltip('Chat'), find.text('Global'), find.text('Party chat')]) {
+      await tester.tap(item);
+      await tester.pumpAndSettle();
+    }
+    expect(api.readChannels, contains('party1'));
+    await tester.enterText(find.byType(TextField).last, 'Ready?');
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.tap(find.text('Send'));
+    await tester.pump();
+    expect(api.sent, [('party1', 'Ready?')]);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets('Staff can review and close a private COM ticket in chat', (tester) async {
     final api = _Api()..admin = true;
