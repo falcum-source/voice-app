@@ -1,9 +1,11 @@
 import 'dart:io';
 import 'dart:typed_data';
+import 'dart:ui' as ui show ImageByteFormat;
 
 import 'package:destinova/api.dart' show learnNames;
 import 'package:destinova/ui/font_choices.dart';
 import 'package:destinova/ui/role_name.dart';
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -87,5 +89,46 @@ void main() {
     expect(familyOf('ben'), isNot('destinova-name-pacifico'));
     learnNames({'username': 'ana#4821'}); // (no font any more)
     expect(nameStyleOf('ana#4821', null), isNull);
+  });
+
+  testWidgets('a role’s gradient covers the whole letters in every name font, also what leans out of the text’s box', (tester) async {
+    await tester.runAsync(() async {
+      for (final font in nameFonts) {
+        await loadNameFont(font);
+      }
+    });
+    final area = GlobalKey();
+    for (final font in nameFonts) {
+      for (final animated in [false, true]) {
+        for (final name in ['MY NAME IS GOSTAVO', 'jolly fluff']) {
+          await tester.pumpWidget(MaterialApp(
+            home: Center(
+              child: RepaintBoundary(
+                key: area,
+                child: Padding(
+                  padding: const EdgeInsets.all(40),
+                  // No green in either colour: any that shows is a letter (or a bit of one) the gradient missed.
+                  child: RoleName(name, color: 0x7F00FF, color2: 0xE100FF, animated: animated, style: nameFontStyle(font.id, const TextStyle(fontSize: 32))),
+                ),
+              ),
+            ),
+          ));
+          final pixels = (await tester.runAsync(() async {
+            final image = await (area.currentContext!.findRenderObject()! as RenderRepaintBoundary).toImage();
+            final bytes = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+            image.dispose();
+            return bytes!;
+          }))!;
+          var coloured = 0, missed = 0;
+          for (var at = 0; at < pixels.lengthInBytes; at += 4) {
+            if (pixels.getUint8(at + 3) == 0) continue;
+            pixels.getUint8(at + 1) > 8 ? missed++ : coloured++;
+          }
+          expect(coloured, greaterThan(100), reason: '${font.id}: $name');
+          expect(missed, 0, reason: '${font.id}: $name');
+        }
+      }
+    }
+    await tester.pumpWidget(const SizedBox());
   });
 }

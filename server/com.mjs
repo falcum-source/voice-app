@@ -368,11 +368,13 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     const rows = ratings.all(id);
     return sizes.map(size => ({ size, ...rank(rows.find(row => row.size === size)) }));
   }
-  function profile(id, viewer, person) {
+  // Their ranks only go on a card opened in the COM server ([server]). Their COM card always goes along: the app keeps
+  // its own in step from any profile it loads.
+  function profile(id, viewer, person, server) {
     if (!config || !q.member.get(config.group_id, viewer) || !q.member.get(config.group_id, id)
         || !chat.canView(config.channel_id, config.group_id, viewer)) return {};
     const card = comCard(id, person);
-    return { comRanks: ranks(id), ...(card && { comCard: card }) };
+    return { ...(server === config.group_id && { comRanks: ranks(id) }), ...(card && { comCard: card }) };
   }
 
   // Use the random match id as its private channel id. No server role, including owner, confers access to
