@@ -13,6 +13,7 @@
 // on an app version with encryption); until then its messages are sent as before, and the chat says so.
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' show min;
 
 import 'package:cryptography/cryptography.dart';
 import 'package:cryptography/dart.dart' show DartPbkdf2;
@@ -20,6 +21,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'api.dart' show ApiException;
 import 'device_secrets.dart';
 import 'attachment_aes_stub.dart' if (dart.library.ffi) 'attachment_aes_io.dart';
 
@@ -62,6 +64,7 @@ class E2ee extends ChangeNotifier {
   int _epoch = 0;
 
   int _beginKeys() {
+    _again?.cancel();
     _making.clear();
     _checked.clear();
     _lookedUp.clear();
@@ -95,8 +98,37 @@ class E2ee extends ChangeNotifier {
   Future<void> start({String? password}) async {
     final epoch = _beginKeys();
     needsPassword = true;
+    _asked = false;
+    try {
+      await _start(password, epoch);
+    } catch (error) {
+      if (password == null && !_refused(error)) _startAgain(epoch);
+      rethrow;
+    }
+  }
+
+  Timer? _again;
+  bool _asked = true; // the server has said which key is yours since [start]
+
+  static bool _refused(Object error) => error is ApiException && !error.temporary;
+
+  /// The server couldn't be asked about your key as the app opened, though this device may well have it: asked again
+  /// until it answers, or your messages would stay locked (asking for your password) until the app is opened again.
+  void _startAgain(int epoch, [int seconds = 3]) {
+    if (epoch != _epoch) return;
+    _again = Timer(Duration(seconds: seconds), () async {
+      try {
+        await _start(null, epoch);
+      } catch (error) {
+        if (!_refused(error)) _startAgain(epoch, min(60, seconds * 2));
+      }
+    });
+  }
+
+  Future<void> _start(String? password, int epoch) async {
     final stored = (await send('GET', '/api/me/keys'))['key'] as Map<String, dynamic>?;
     if (epoch != _epoch) return;
+    _asked = true;
     if (stored == null) {
       _forgetKeyPair();
       if (password != null) await _makeKeyPair(password, epoch);
@@ -118,6 +150,15 @@ class E2ee extends ChangeNotifier {
   /// Opens your stored key pair with [password]. False when the password isn't right.
   Future<bool> unlockWith(String password) async {
     final epoch = _beginKeys();
+    try {
+      return await _unlockWith(password, epoch);
+    } finally {
+      // Offline still, or the wrong password: the key on this device is still to be tried.
+      if (!_asked && _keyPair == null) _startAgain(epoch);
+    }
+  }
+
+  Future<bool> _unlockWith(String password, int epoch) async {
     final stored = (await send('GET', '/api/me/keys'))['key'] as Map<String, dynamic>?;
     if (epoch != _epoch) return false;
     if (stored == null) {
@@ -227,6 +268,7 @@ class E2ee extends ChangeNotifier {
   void forget() {
     _beginKeys();
     _forgetKeyPair();
+    _asked = true;
     needsPassword = false;
     accountHasKey = false;
     security.clear();

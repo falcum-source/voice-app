@@ -69,6 +69,9 @@ class ApiException implements Exception {
   final int status;
   final String message;
 
+  /// The connection or a busy (or restarting) server, not a refusal: the same request can work in a moment.
+  bool get temporary => connectionFailed || status >= 500 || status == 408 || status == 429;
+
   /// A picture or video the check removed from a server: the id to appeal with ([Api.appeal]).
   final String? appeal;
 

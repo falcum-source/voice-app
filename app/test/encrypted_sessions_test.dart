@@ -177,6 +177,55 @@ void main() {
     keys.forget();
   });
 
+  // Timers fire a hundred times sooner, so the wait between two tries doesn't slow the tests.
+  Future<void> quickly(Future<void> Function() body) => runZoned(body,
+      zoneSpecification: ZoneSpecification(
+        createTimer: (self, parent, zone, wait, run) => parent.createTimer(zone, wait ~/ 100, run),
+      ));
+
+  test('a server that couldn’t be asked about the key as the app opened doesn’t leave this device locked', () => quickly(() async {
+    final prefs = await SharedPreferences.getInstance();
+    final stored = await _stored();
+    final before = E2ee(prefs)..send = (method, path, [body]) async => path == '/api/me/keys' ? {'key': stored} : {};
+    expect(await before.unlockWith(_password), isTrue);
+    final opened = E2ee(prefs);
+    final failures = [for (var i = 0; i < 3; i++) i.isEven ? ApiException.unreachable() : ApiException(502, 'Restarting')];
+    opened.send = (method, path, [body]) async {
+      if (path == '/api/me/keys' && failures.isNotEmpty) throw failures.removeAt(0);
+      return path == '/api/me/keys' ? {'key': stored} : {};
+    };
+    final unlocked = Completer<void>();
+    opened.addListener(() => unlocked.isCompleted ? null : unlocked.complete());
+    await expectLater(opened.start(), throwsA(isA<ApiException>()));
+    expect(opened.needsPassword, isTrue);
+    // Trying a password meanwhile doesn't end it.
+    await expectLater(opened.unlockWith(_password), throwsA(isA<ApiException>()));
+    await unlocked.future.timeout(const Duration(seconds: 100));
+    expect(failures, isEmpty);
+    expect(opened.unlocked, isTrue);
+    expect(opened.needsPassword, isFalse);
+    expect(opened.accountHasKey, isTrue);
+    opened.forget();
+  }));
+
+  test('signing out, unlocking with the password or a refusal ends the tries for the saved key', () => quickly(() async {
+    for (final (failure, stop) in <(ApiException, Future<void> Function(E2ee))>[
+      (ApiException.unreachable(), (keys) async => keys.forget()),
+      (ApiException.unreachable(), (keys) => keys.unlockWith(_password)),
+      (ApiException(404, 'An older server'), (_) async {}),
+    ]) {
+      final stored = await _stored();
+      final keys = E2ee(null);
+      var asked = 0;
+      keys.send = (method, path, [body]) async => ++asked == 1 ? throw failure : {'key': stored};
+      await expectLater(keys.start(), throwsA(failure));
+      await stop(keys);
+      final after = asked;
+      await Future<void>.delayed(const Duration(seconds: 8));
+      expect(asked, after);
+    }
+  }));
+
   test('old key requests cannot be shared with a new session or replace its state', () async {
     final keys = E2ee(null);
     final previous = Completer<Map<String, dynamic>>();
