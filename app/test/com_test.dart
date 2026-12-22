@@ -201,9 +201,13 @@ class _Api extends Api {
     };
   }
 
+  /// Holds the log's older entries back.
+  Completer<void>? logWait;
+
   @override
   Future<Map<String, dynamic>> comStaffLog(String groupId, {String topic = 'all', String search = '', int? before}) async {
     logReads.add((topic, search, before));
+    if (before != null) await logWait?.future;
     Map<String, dynamic> row(int id, String kind, [Map<String, dynamic> more = const {}]) => {
       'id': id, 'at': 1750000000000, 'kind': kind, ...more,
     };
@@ -3909,6 +3913,22 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('The details changed. Review the action again.'), findsOneWidget);
     expect(find.text('Review changes'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('older log entries still come when they take longer than the next check for new ones', (tester) async {
+    final api = _Api()..admin = true;
+    await _open(tester, api, const Size(1350, 900), kind: 'com-log');
+    await tester.tap(find.text('Log'));
+    await tester.pumpAndSettle();
+    api.logWait = Completer();
+    final list = find.descendant(of: find.byType(ListView).last, matching: find.byType(Scrollable)).first;
+    await tester.scrollUntilVisible(find.text('More'), 100, scrollable: list);
+    await tester.tap(find.text('More'));
+    await tester.pump(const Duration(seconds: 6));
+    api.logWait!.complete();
+    await tester.pumpAndSettle();
+    expect(find.textContaining('old'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
