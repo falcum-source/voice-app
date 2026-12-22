@@ -140,6 +140,7 @@ class PerfSample {
     required this.time,
     this.usage,
     this.captured,
+    this.captureStatus,
     this.sent = const [],
     this.watched = const [],
     this.textureRates = const [],
@@ -174,6 +175,9 @@ class PerfSample {
 
   /// Your shared screen as captured, before it's made into copies.
   final ({int? width, int? height, double? fps})? captured;
+
+  /// Windows app: how its pictures were taken just before (new and repeated ones, and how long each took).
+  final String? captureStatus;
   final List<SentCopy> sent;
   final List<WatchedStream> watched;
   final List<String> textureRates;
@@ -730,6 +734,7 @@ class PerformanceRecorder extends ChangeNotifier {
         time: DateTime.now(),
         usage: usage,
         captured: mine == null ? null : captured,
+        captureStatus: mine == null || !Desktop.available ? null : await Desktop.screenCaptureStatus(),
         sent: mine == null ? const [] : sent,
         watched: watched,
         textureRates: await _textureRates(watched.isNotEmpty),
@@ -1574,6 +1579,7 @@ class PerformanceRecorder extends ChangeNotifier {
       }
       if (s.captured != null) {
         b.write(' | captured ${_size(s.captured!.width, s.captured!.height)} ${_fps(s.captured!.fps)}');
+        if (s.captureStatus case final status?) b.write(' ($status)');
       }
       for (final c in s.sent) {
         b.write(' | ${copyLine(c, describe: describe)}');

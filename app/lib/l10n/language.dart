@@ -41,6 +41,12 @@ class AppLanguage extends ValueNotifier<Locale?> {
 
 final englishStrings = lookupAppLocalizations(const Locale('en'));
 
+/// The app's language where there's no context, such as a notification: resolved the way MaterialApp does.
+AppLocalizations get currentStrings => lookupAppLocalizations(
+  AppLanguage.instance.value ??
+      basicLocaleListResolution(WidgetsBinding.instance.platformDispatcher.locales, AppLanguage.names.keys),
+);
+
 extension LocalizedContext on BuildContext {
   // Standalone widget hosts without the app delegate use English.
   AppLocalizations get l10n => AppLocalizations.of(this) ?? englishStrings;

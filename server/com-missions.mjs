@@ -1,22 +1,43 @@
 // Each milestone pays once. Levels are independent of rank and server chat XP.
 const goals = {
-  games: [1, 10, 50],
-  wins: [1, 5, 25],
-  streak: [2, 3, 5],
-  best: [5, 10, 20],
-  kills: [10, 100, 500],
-  assists: [3, 20, 75],
-  damage: [1000, 10000, 50000],
+  games: [1, 10, 50, 150],
+  wins: [1, 5, 25, 75],
+  streak: [2, 3, 5, 8],
+  best: [5, 10, 20, 30],
+  kills: [10, 100, 500, 2000],
+  assists: [3, 20, 75, 300],
+  damage: [1000, 10000, 50000, 200000],
   elo: [1050, 1150, 1300],
   maps: [2, 5, 10],
   modes: [1, 2, 3],
 };
+// Never raise a price that is out: someone may have reached it and not claimed yet.
 const rewards = [
-  ['com-tide', 200], ['com-ascent', 600], ['com-neon', 1200], ['com-frost', 2000], ['com-eclipse', 3000],
+  ['com-tide', 200], ['com-dune', 400], ['com-ascent', 600], ['com-temple', 900], ['com-neon', 1200],
+  ['com-storm', 1600], ['com-frost', 2000], ['com-orbit', 2500], ['com-eclipse', 3000], ['com-glass', 3500],
 ];
+// Apps from before the divisions only have these. Any other id shows as a plain card there.
+const firstRewards = new Set(['com-tide', 'com-ascent', 'com-neon', 'com-frost', 'com-eclipse']);
+
+// The Elo divisions, lowest first: a rank's title, the Elo it starts at and
+// the card for reaching it. Everyone starts at 1000, so the two below have none.
+// Each rank above it is a longer climb than the last (the owner, Dec 22, 2026: Legend at 2500).
+export const divisions = [
+  { title: 'Recruit', elo: 0 },
+  { title: 'Scout', elo: 800 },
+  { title: 'Striker', elo: 1000, card: 'com-striker' },
+  { title: 'Vanguard', elo: 1300, card: 'com-vanguard' },
+  { title: 'Ace', elo: 1650, card: 'com-ace' },
+  { title: 'Elite', elo: 2050, card: 'com-elite' },
+  { title: 'Legend', elo: 2500, card: 'com-legend' },
+];
+export const divisionOf = rating => divisions.findLast(d => rating >= d.elo) ?? divisions[0];
+const divisionCards = divisions.filter(d => d.card);
 const xpPerTier = 100;
 const batchSize = 512;
-export const isComCard = id => rewards.some(([key]) => key === id);
+/** A card that stands for an Elo division: only ever earned in rated games. */
+export const isDivisionCard = id => divisionCards.some(d => d.card === id);
+export const isComCard = id => isDivisionCard(id) || rewards.some(([key]) => key === id);
 
 // Save the running streak as well as the record. A win in the next batch
 // can extend it, and winning modes and played maps are distinct sets.
@@ -62,7 +83,7 @@ function progress(saved, rows, store) {
   return more ? null : values;
 }
 
-function track(values) {
+function track(values, prizes) {
   // Keep the thresholds and XP out of the checkpoint. They are cheap to
   // recompute and changing a goal must not change previously earned styles.
   const missions = Object.entries(goals).map(([id, targets]) => {
@@ -70,10 +91,10 @@ function track(values) {
     return { id, value, targets, completed: targets.filter(n => n <= value).length };
   });
   const xp = missions.reduce((sum, m) => sum + m.completed * xpPerTier, 0);
-  return { missions, xp, xpPerTier, level: rewards.filter(([, cost]) => xp >= cost).length };
+  return { missions, xp, xpPerTier, level: prizes.filter(([, cost]) => xp >= cost).length };
 }
 
-export function createMissions({ db, q, fail, now, profileShape }) {
+export function createMissions({ db, q, fail, now, profileShape, comCard, setLook, lookOf }) {
   // Append-only in normal play. Rebuild only the affected players after a
   // reversal, backfill, replacement or deletion, even across a server restart.
   // SQLite rolls these invalidations back with the history change.
@@ -125,29 +146,38 @@ export function createMissions({ db, q, fail, now, profileShape }) {
   const owned = db.prepare("SELECT item FROM shop_items WHERE user_id=? AND kind='style' AND source='com-mission'");
   const claim = db.prepare(`INSERT OR IGNORE INTO shop_items(user_id,kind,item,source,created_at,ref)
     VALUES (?,'style',?,'com-mission',?,?)`);
-  function read(id, body) {
+  // [full]: the app knows the second set of cards and the divisions.
+  function read(id, body, full = true) {
     const values = advance(id);
     if (!values) return null;
-    const data = track(values);
+    const prizes = full ? rewards : rewards.filter(([key]) => firstRewards.has(key));
+    const data = track(values, prizes);
     const claims = new Set(owned.all(id).map(row => row.item));
     if (body !== undefined) {
-      const reward = rewards.find(([key]) => key === body?.reward);
-      if (!reward) fail(400, 'Unknown card style.');
-      const [key, cost] = reward;
+      const key = body?.reward;
+      const division = divisionCards.find(d => d.card === key);
+      const reward = rewards.find(([card]) => card === key);
+      if (!division && !reward) fail(400, 'Unknown card style.');
+      // The best Elo after a rated game counts, so a later loss keeps the card within reach.
+      const reached = division ? values.elo >= division.elo : data.xp >= reward[1];
       if (body.action === 'claim') {
-        if (data.xp < cost && !claims.has(key)) fail(409, 'Card style locked.');
+        if (!reached && !claims.has(key)) fail(409, 'Card style locked.');
         claim.run(id, key, now(), id + '/' + key);
         claims.add(key);
       } else if (body.action === 'equip') {
         if (!claims.has(key)) fail(403, 'Claim this style first.');
-        q.setCardStyle.run(key, null, id);
+        // With a separate COM card the profile's own card stays as it is.
+        if (lookOf.get(id)) setLook.run(id, key, null);
+        else q.setCardStyle.run(key, null, id);
         data.profile = profileShape(id);
+        data.comCard = comCard(id);
       } else fail(400, 'Unknown card action.');
     }
-    const current = style.get(id).card_style;
-    return { ...data, rewards: rewards.map(([id, xp], i) => ({
-      id, xp, level: i + 1, claimed: claims.has(id), equipped: current === id,
-    })) };
+    const current = (lookOf.get(id) ?? style.get(id)).card_style;
+    const state = id => ({ id, claimed: claims.has(id), equipped: current === id });
+    return { ...data, rewards: prizes.map(([id, xp], i) => ({ ...state(id), xp, level: i + 1 })),
+      ...(full && { peak: values.elo,
+        divisions: divisions.map(d => ({ ...(d.card && state(d.card)), title: d.title, elo: d.elo })) }) };
   }
   return { read, record };
 }

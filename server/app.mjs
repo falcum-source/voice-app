@@ -4,7 +4,8 @@ import { watchTogether } from './watch.mjs';
 // text channels, voice access tokens, blocking and reporting. (Servers, DMs and group chats are all rows of the
 // groups table, told apart by their kind.)
 // Every phone, PC and web client talks to this; the live audio itself goes to LiveKit.
-import { storyStore, validLayers } from './stories.mjs';
+import { storyStore, validLayers, STORY_SECONDS } from './stories.mjs';
+import { videoType } from './core.mjs';
 import express from 'express';
 import { reportCipher, reportKeyFor } from './ticket-secrets.mjs';
 import { createHash, createHmac, randomBytes, randomInt, randomUUID, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
@@ -19,7 +20,7 @@ import { authenticators } from './security.mjs';
 import { codeEmail } from './mail.mjs';
 import { createMedia } from './media.mjs';
 import { createPieces } from './pieces.mjs';
-import { createChat, isEmoji, isLoneGifLink, readsEncrypted, viewer, viewerBuild, viewerPlatform } from './chat.mjs';
+import { createChat, isEmoji, isLoneGifLink, MAX_VIDEO_BYTES, readsEncrypted, viewer, viewerBuild, viewerPlatform } from './chat.mjs';
 import { hasProfanity, muteMinutesFor, punishmentOf, tidyBlockedWords, tidyPunishment } from './word-filter.mjs';
 import { createLinks } from './links.mjs';
 import { createGifs } from './gifs.mjs';
@@ -349,7 +350,8 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     roomCategory: db.prepare('UPDATE rooms SET category_id = ? WHERE id = ?'),
     setRoomPosition: db.prepare('UPDATE rooms SET position = ? WHERE id = ? AND group_id = ?'),
     room: db.prepare('SELECT * FROM rooms WHERE id = ?'),
-    roomCount: db.prepare('SELECT COUNT(*) AS n FROM rooms WHERE group_id = ?'),
+    // COM's party rooms (com-party.mjs) come and go with the parties: they never use up a server's rooms.
+    roomCount: db.prepare("SELECT COUNT(*) AS n FROM rooms WHERE group_id = ? AND id NOT LIKE 'com-party-%'"),
     // A new room goes at the end (after the channels too: channels and rooms share one order in a category).
     insertRoom: db.prepare(`INSERT INTO rooms (id, group_id, name, created_at, position)
       VALUES (?1, ?2, ?3, ?4, (SELECT COALESCE(MAX(p), -1) + 1 FROM (SELECT position AS p FROM rooms WHERE group_id = ?5
@@ -1212,6 +1214,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   const chat = createChat({ comLimited, outbound, db, fail, text, now, transaction, messagesPer10s, memberGroup: (...a) => memberOfAny(...a),
     activeUser: id => { const user = q.userById.get(id); return Boolean(user) && !moderation.suspension(user); },
     canJoinTeam: (room, id) => com?.canJoin(room, id) ?? false,
+    comStaff: id => com?.isStaff(id) ?? false,
     copsPlayer: cops.lookUp ? name => cops.lookUp(name) : null,
     allowedGroup: (...a) => allowedGroup(...a), can: (group, userId, permission) => powers(group, userId).perms.has(permission),
     listGrants,
@@ -2373,7 +2376,8 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   // Keep the uploader for accountability, but expose a fixed system identity independent of user-chosen names.
   const activeStories = db.prepare(`SELECT s.id,
     CASE WHEN s.official THEN 'destinova' ELSE s.author END AS author,
-    CASE WHEN s.official THEN 'Destinova' ELSE u.username END AS username, s.author = @me AS mine, s.expires, v.story IS NOT NULL AS seen
+    CASE WHEN s.official THEN 'Destinova' ELSE u.username END AS username, s.author = @me AS mine, s.expires, v.story IS NOT NULL AS seen,
+    s.type LIKE 'video/%' AS video
     FROM stories s JOIN users u ON u.id = s.author
     LEFT JOIN story_views v ON v.story = s.id AND v.viewer = @me
     WHERE s.expires > @at AND (s.official = 1 OR s.author IN (SELECT friend_id FROM friends WHERE user_id = @me UNION SELECT @me))
@@ -2392,26 +2396,105 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   const readStory = (req, res, next) => storyBody(req, res, error =>
     next(error?.type === 'entity.too.large' ? new ApiError(413, 'Stories can be up to 10 MB.') : error));
   const storyLimit = limiter(30, 3600e3, req => req.user.id);
-  const postStory = official => route(async req => {
+  const checkStory = (req, official) => {
     if (official && !moderation.isOwner(req.user)) fail(403, 'Only the owner can post as Destinova.');
+    const layers = req.get('x-story-layers');
+    if (layers && !validLayers(layers)) fail(400, 'Invalid story elements.');
+    return layers;
+  };
+  const postStory = official => route(async req => {
+    const layers = checkStory(req, official);
     const type = Buffer.isBuffer(req.body) && imageType(req.body);
     if (!type) fail(400, 'Choose a PNG, JPEG, WebP or GIF picture.');
     await moderation.checkPicture(req.body, type, req.user, { where: 'a story' });
-    const layers = req.get('x-story-layers');
-    if (layers && !validLayers(layers)) fail(400, 'Invalid story elements.');
     return { id: stories.save(req.user.id, type, req.body, layers, official) };
   });
   app.post('/api/stories', auth, storyLimit, readStory, postStory(false));
   app.post('/api/destinova/stories', auth, storyLimit, readStory, postStory(true));
+  // A video (MP4, MOV or WebM), like one sent in a chat: written straight to a file and checked from a few of its
+  // frames. A copy that plays everywhere takes its place once it's made.
+  const shrinkStory = id => stories.shrink(id, media.shrinkStory)
+    .catch(error => console.error(`Story ${id} kept its first video:`, error.message));
+  const postStoryVideo = official => route(async req => {
+    const layers = checkStory(req, official);
+    const got = await media.receive(req, randomUUID(), MAX_VIDEO_BYTES, () => new ApiError(413, 'Videos can be up to 250 MB.'));
+    let id;
+    try {
+      const type = got.size ? videoType(got.head) : undefined;
+      if (!type) fail(400, 'Choose an MP4, MOV or WebM video.');
+      const seen = await media.look(got.name); // null without ffmpeg here: then the app's own check has to do
+      // A little over is fine: cameras stop a moment late.
+      if (seen?.length > STORY_SECONDS + 1) fail(400, `Story videos can be up to ${STORY_SECONDS} seconds.`);
+      if (seen && !seen.poster) fail(400, 'That video can’t be opened. Choose another one.');
+      await moderation.checkVideo(() => media.frames(got.name), req.user, { where: 'a story' });
+      id = stories.saveVideo(req.user.id, type, media.pathOf(got.name), seen?.poster, layers, official);
+    } catch (error) {
+      media.remove(got.name);
+      throw error;
+    }
+    void shrinkStory(id);
+    return { id };
+  });
+  app.post('/api/stories/videos', auth, storyLimit, postStoryVideo(false));
+  app.post('/api/destinova/stories/videos', auth, storyLimit, postStoryVideo(true));
+  if (mediaDir) for (const id of stories.unshrunk()) void shrinkStory(id);
   app.get('/api/stories/:id', auth, (req, res, next) => {
     const id = req.params.id;
     const story = visibleStory.get({ id, me: req.user.id, at: now() });
     if (!story) return next(new ApiError(404, 'Story unavailable.'));
     const layers = stories.layers(id);
     if (layers) res.set('x-story-layers', layers);
-    res.set({ 'cache-control': 'private, no-store', 'content-type': story.type })
-      .sendFile(stories.path(id), { cacheControl: false, lastModified: false });
+    // A video's first frame: apps from before video stories show it as a picture story, the others until it plays.
+    const video = story.type.startsWith('video/');
+    const file = video ? stories.poster(id) : stories.path(id);
+    if (!file) return next(new ApiError(404, 'Story unavailable.'));
+    res.set({ 'cache-control': 'private, no-store', 'content-type': video ? 'image/jpeg' : story.type })
+      .sendFile(file, { cacheControl: false, lastModified: false });
   });
+  const visibleVideo = (id, me) => {
+    const story = visibleStory.get({ id, me, at: now() });
+    if (!story?.type.startsWith('video/')) fail(404, 'Story unavailable.');
+    return story;
+  };
+  // `copy`: 'small' for the copy that plays everywhere, '' for the video as it was sent.
+  const sendStoryVideo = (res, next, id, type, copy) => {
+    res.set({ 'cache-control': 'private, no-store', 'content-type': copy ? 'video/mp4' : type });
+    res.sendFile(stories.path(id) + (copy && '.small'), { cacheControl: false, lastModified: false }, error => {
+      if (error && !res.headersSent) next(error.code === 'ENOENT' || error.status === 404 ? new ApiError(404, 'Story unavailable.') : error);
+    });
+  };
+  // A link that plays a story's video, for players that can't send the sign-in header (see media.mjs)…
+  app.get('/api/stories/:id/stream', auth, route(req => {
+    const id = req.params.id;
+    visibleVideo(id, req.user.id);
+    return { url: `/api/stories/${id}/play?${media.signed(`story:${id}`, req.user.id, stories.small(id) ? 'small' : '')}` };
+  }));
+  // …what it plays, in parts as the player asks for them…
+  app.get('/api/stories/:id/play', (req, res, next) => {
+    try {
+      const id = req.params.id, me = String(req.query.u);
+      const copy = media.opened(`story:${id}`, req.query, /^small$/);
+      // They may have been unfriended or suspended since the link was made.
+      const user = copy === undefined ? null : q.userById.get(me);
+      if (!user || moderation.suspension(user)) fail(403, 'That link has run out. Open the story again.');
+      sendStoryVideo(res, next, id, visibleVideo(id, me).type, copy);
+    } catch (error) {
+      next(error);
+    }
+  });
+  // …and the video itself, where streaming it doesn't work.
+  app.get('/api/stories/:id/video', auth, (req, res, next) => {
+    try {
+      const id = req.params.id;
+      sendStoryVideo(res, next, id, visibleVideo(id, req.user.id).type, stories.small(id) ? 'small' : '');
+    } catch (error) {
+      next(error);
+    }
+  });
+  // Its author takes it down for everyone.
+  app.delete('/api/stories/:id', auth, route(req => {
+    if (!stories.remove(req.params.id, req.user.id)) fail(404, 'Story unavailable.');
+  }));
   app.get('/api/stories/:id/viewers', auth, route((req, res) => {
     const id = req.params.id;
     const owner = req.user.id;
@@ -2783,13 +2866,14 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   // What a profile card shows besides the name: a short bio, a banner colour, and when the banner picture last
   // changed (base 36, for GET /api/banners/:userId; absent without one).
   // [viewer]: who looks (themselves by default); a style the owner keeps hidden shows as plain to others.
+  // A style they may no longer use after a trial or Supporter expires shows as the plain card.
+  const shownCardStyle = (row, style, viewer) => style && shop.cardStyleAllowed(row, style)
+    && (!viewer || viewer.id === row.id || shop.cardStyleVisibleTo(viewer, style, row.id)) ? style : null;
   function profileShape(userId, viewer = null) {
     const row = q.profileOf.get(userId) ?? {};
     const bannerAt = q.bannerAt.get(userId)?.updated_at;
     const badges = shownBadges(row);
-    // A style they may no longer use after a trial or Supporter expires shows as the plain card.
-    const cardStyle = row.card_style && shop.cardStyleAllowed(row, row.card_style)
-      && (!viewer || viewer.id === userId || shop.cardStyleVisibleTo(viewer, row.card_style, userId)) ? row.card_style : null;
+    const cardStyle = shownCardStyle(row, row.card_style, viewer);
     return { ...(row.bio && { bio: row.bio }), ...(row.banner_color != null && { bannerColor: row.banner_color }),
       ...(bannerAt && { banner: bannerAt.toString(36) }), ...(cardStyle && { cardStyle }),
       ...(row.keep_banner_effect && { keepBannerEffect: true }),
@@ -2822,13 +2906,16 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   }));
   // The style of your profile card: one of the app's styles by name, or one put together in its Customise menu
   // (mix_<colours>_<frame>_<effect>); apps show ones they don't know as the plain card. Null for the plain one.
-  app.put('/api/me/card-style', auth, limiter(120, 3600e3, req => req.user.id), route(req => {
+  function cardChoice(req) {
     const style = req.body?.style ?? null;
     if (style !== null && !(typeof style === 'string' && /^[a-z0-9_-]{1,64}$/.test(style))) fail(400, 'Unknown card style.');
     if (style !== null && !shop.cardStyleAllowed(req.user, style)) fail(403, 'Get this style in the shop first.');
     const keep = req.body?.keepBannerEffect;
     if (keep !== undefined && typeof keep !== 'boolean') fail(400, 'Bad request.');
-    q.setCardStyle.run(style === 'plain' ? null : style, keep === undefined ? null : Number(keep), req.user.id);
+    return [style === 'plain' ? null : style, keep === undefined ? null : Number(keep)];
+  }
+  app.put('/api/me/card-style', auth, limiter(120, 3600e3, req => req.user.id), route(req => {
+    q.setCardStyle.run(...cardChoice(req), req.user.id);
     return { profile: profileShape(req.user.id) };
   }));
   app.put('/api/me/profile', auth, limiter(60, 3600e3, req => req.user.id), route(req => {
@@ -2967,7 +3054,9 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
 
   // Test and live both run COM. On live, who can use it is the COM feature switch (comLimited above).
   com = comOwnerEmailHash ? createCom({
-    db, cops, ownerEmailHash: comOwnerEmailHash, profileShape, hidesFrom, now, transaction, fail, text, q, chat, dashboard, inviteCode,
+    db, cops, ownerEmailHash: comOwnerEmailHash, profileShape, cardChoice, hidesFrom, withStatus,
+    shownCardStyle: (id, style, viewer) => shownCardStyle(q.profileOf.get(id) ?? {}, style, viewer),
+    now, transaction, fail, text, q, chat, dashboard, inviteCode,
     groupChanged, mutedUntil, maxRooms: MAX_ROOMS,
     canBan: (group, id) => powers(group, id).perms.has('ban'),
     protectedMember: (group, id) => powers(group, id).perms.has('admin'),
@@ -2977,6 +3066,16 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
       audit(group, req, `banned ${seenName(user.username)} from COM (${reason})`);
       groupChanged(group.id);
       await Promise.allSettled(q.rooms.all(group.id).map(room => liveKit.removeParticipant(voiceRoom(room.id), target)));
+    },
+    wake: ids => ids.forEach(callsChanged),
+    canPush: id => push.reaches(id, 'match'),
+    pushMatch: (ids, found) => {
+      const group = com.groupId();
+      push.tell(ids.map(userId => ({ userId, kind: 'match', target: `group:${group}:${com.playId()}`, ...found })));
+    },
+    nameOf: username => seenName(username),
+    leaveRooms(rooms, id) {
+      void Promise.allSettled(rooms.map(room => liveKit.removeParticipant(voiceRoom(room), id)));
     },
     closeRoom: id => {
       roomSounds.clear(id);
@@ -3712,7 +3811,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
         // The Twitch and YouTube channels they linked and chose to show.
         ...(channels.length && { channels }) },
       ...gameHistory(other, me),
-      ...com?.profile(other.id, me),
+      ...com?.profile(other.id, me, req.user, server),
       mutualServers: other.id === me ? [] : q.mutualServers.all(me, other.id)
         .map(g => ({ id: g.id, name: g.name, ...(g.icon_at && { icon: g.icon_at.toString(36) }) })),
       mutualFriends: other.id === me ? [] : q.mutualFriends.all(other.id, me),
@@ -5049,7 +5148,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     if (room.user_limit > 0 && !passesLimit(group, room, req.user.id)) {
       const vr = voiceRoom(room.id);
       liveKit.forget(vr);
-      const others = ((await liveKit.occupants([vr])).get(vr) ?? []).filter(id => id !== req.user.id);
+      const others = ((await liveKit.occupants([vr])).get(vr) ?? []).filter(id => id !== req.user.id && !watchesRoom(room, id));
       if (others.length >= room.user_limit) fail(409, roomFullMessage(room));
     }
     // The match can end while checking the room limit.
@@ -5276,7 +5375,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     }
     if (room.user_limit > 0 && !passesLimit(group, room, req.user.id)) {
       liveKit.forget(vr);
-      const ids = (await liveKit.occupants([vr])).get(vr) ?? [];
+      const ids = ((await liveKit.occupants([vr])).get(vr) ?? []).filter(id => !watchesRoom(room, id));
       if (ids.includes(req.user.id) && ids.length > room.user_limit) {
         const described = liveKit.described?.(vr) ?? new Map();
         const joinedAt = id => {
@@ -5317,7 +5416,10 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   const roomFullMessage = room => `${room.name} is full (${room.user_limit}/${room.user_limit}). Try again when someone leaves.`;
   // Who may still go into a full room: whoever can move people between rooms (the owner, admins, Move members), and
   // someone a moderator just moved into it.
+  // COM's staff listening in on a match: they never take a player's seat.
+  const watchesRoom = (room, userId) => comRoom(room) && Boolean(com?.staffIn(room, userId));
   function passesLimit(group, room, userId) {
+    if (watchesRoom(room, userId)) return true;
     if (powers(group, userId).perms.has('move')) return true;
     const move = userLives.entry(userId).move;
     return Boolean(move && move.roomId === room.id && now() - move.at < 60e3);
@@ -5819,6 +5921,11 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     adminAs: [limiter(120, 60e3, req => req.ip), adminAs] });
 
   // ---------- Link cards under messages (see links.mjs) ----------
+  // The key that signs their pictures' addresses is kept, so the cards open apps already have still work after a
+  // restart (and while an update has the old and the new server running at once).
+  db.exec('CREATE TABLE IF NOT EXISTS server_keys (name TEXT PRIMARY KEY, value TEXT NOT NULL)');
+  db.prepare("INSERT OR IGNORE INTO server_keys (name, value) VALUES ('link_pictures', ?)").run(randomBytes(32).toString('base64url'));
+  links.setSecret?.(db.prepare("SELECT value FROM server_keys WHERE name = 'link_pictures'").get().value);
   links.routes(app, { auth, route, fail, limit: limiter(90, 60e3, req => req.user.id),
     imageLimit: limiter(600, 60e3, req => req.user.id) });
   // ---------- The GIF picker (see gifs.mjs) ----------
@@ -5833,7 +5940,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   // Up to 500 GIFs (their links: GIPHY's files as the picker sends them, or any GIF link sent in a chat), each in one
   // of up to 50 folders or in none. They follow your account to every device. Each change answers with all of them:
   // { folders, gifs } (newest first). A GIPHY preview is GIPHY's own link; any other is this server's picture proxy
-  // (made afresh each time, as its signature changes when the server restarts), so the apps load nothing from elsewhere.
+  // (made afresh each time, never stored signed), so the apps load nothing from elsewhere.
   const MAX_FAVOURITE_GIFS = 500;
   const MAX_GIF_FOLDERS = 50;
   const favq = {

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show File;
 import 'dart:ui' as ui;
 
 import 'package:destinova/api.dart';
@@ -6,13 +7,18 @@ import 'package:destinova/com.dart';
 import 'package:destinova/l10n/language.dart';
 import 'package:destinova/main.dart';
 import 'package:destinova/state.dart';
+import 'package:destinova/ui/call_banner.dart';
 import 'package:destinova/ui/card_styles.dart';
+import 'package:destinova/ui/com_emblem.dart';
+import 'package:destinova/ui/com_recap_motion.dart';
 import 'package:destinova/ui/com_view.dart';
 import 'package:destinova/ui/chat_view.dart';
+import 'package:destinova/ui/game_overlay.dart' show GameChat;
 import 'package:destinova/ui/profile_banner.dart';
 import 'package:destinova/ui/home_screen.dart' show channelIcon, channelLabel;
 import 'package:destinova/ui/theme.dart';
-import 'package:destinova/ui/window_active.dart' show windowShown;
+import 'package:destinova/ui/unsaved_work.dart';
+import 'package:destinova/ui/window_active.dart' show windowActive, windowShown;
 import 'package:flutter/services.dart';
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter_test/flutter_test.dart';
@@ -88,6 +94,7 @@ Map<String, dynamic> _finalBoard(int size, {bool won = true}) {
 }
 
 class _Api extends Api {
+  int? games; // won in every mode
   _Api() : super('http://test', token: 'test');
   final calls = <Map<String, dynamic>?>[];
   bool admin = false, readyCheck = true, seenInvite = false, shownInvite = false;
@@ -100,17 +107,179 @@ class _Api extends Api {
 
   @override
   Future<List<Map<String, dynamic>>> comTickets(String groupId, {int? close, int? before}) async => [
-    if (close != 7)
+    if (!admin)
+      {
+        'id': 3, 'target': 'other', 'username': 'Echo', 'reporter': 'Scout', 'proof': 'My old report', 'closed': true,
+        'game': {'size': 5, 'at': 1750000000000, 'id': 'game'},
+      }
+    else if (close != 7)
       {
         'id': 7, 'target': 'other', 'username': 'Echo', 'reporter': 'Scout', 'proof': 'Clip at 00:45',
         'game': {'size': 5, 'at': 1750000000000, 'id': 'game'},
       },
   ];
 
+  final staffCalls = <Map<String, dynamic>>[];
+  final logReads = <(String, String, int?)>[];
+  bool watching = false, staffGame = true;
+
   @override
-  Future<void> comReport(String groupId, String target, String game, String proof) async {
-    calls.add({'target': target, 'game': game, 'proof': proof});
+  Future<Map<String, dynamic>> comStaff(String groupId, [Map<String, dynamic>? action]) async {
+    if (action != null) staffCalls.add(action);
+    if (action?['action'] == 'join') watching = true;
+    if (action?['action'] == 'close') staffGame = false;
+    final team = [
+      for (final (i, p) in [..._party, ..._party].indexed)
+        {...p, 'id': 'p$i', 'team': i < 5 ? 'A' : 'B', 'rating': 1000 + i, 'gameName': 'A long game name', 'joined': i != 3},
+    ];
+    return {
+      'canClose': true,
+      'paused': false,
+      'day': {'found': 9, 'ended': 7, 'cancelled': 2},
+      'queue': [
+        {
+          'size': 2,
+          'started': 1750000000000,
+          'players': [
+            {..._guest, 'rating': 1234, 'gameName': 'Echo'},
+          ],
+        },
+      ],
+      'timeouts': [
+        {..._guest, 'until': 1750000000000, 'reason': 'toxicity'},
+      ],
+      'games': [
+        if (staffGame)
+          {
+            'id': 'aaaa1111-long',
+            'size': 5,
+            'created': 1750000000000,
+            'map': 'Castello',
+            'stage': 'playing',
+            'scores': [3, 5],
+            'maps': [],
+            'lobby': 'ABCD',
+            'votes': {'a': 1, 'b': 0, 'needed': 3},
+            'rooms': [
+              {'team': 'A', 'id': 'com-a', 'name': 'A'},
+              {'team': 'B', 'id': 'com-b', 'name': 'B'},
+            ],
+            'watchers': [if (watching) _me],
+            'watching': watching,
+            'playing': false,
+            'players': team,
+          },
+      ],
+    };
   }
+
+  @override
+  Future<Map<String, dynamic>> comStaffLog(String groupId, {String topic = 'all', String search = '', int? before}) async {
+    logReads.add((topic, search, before));
+    Map<String, dynamic> row(int id, String kind, [Map<String, dynamic> more = const {}]) => {
+      'id': id, 'at': 1750000000000, 'kind': kind, ...more,
+    };
+    return {
+      'more': before == null,
+      'canCorrect': canCorrect,
+      'events': before != null
+          ? [row(1, 'found', {'size': 1, 'matchId': 'old-game'})]
+          : [
+              if (corrected)
+                row(31, 'result', {
+                  'actor': _me, 'winner': 'B', 'left': 'A', 'size': 5, 'scores': [1, 13], 'matchId': 'bbbb2222-long',
+                  'players': [{..._guest, 'team': 'B', 'rating': 1016, 'delta': 16}],
+                }),
+              row(30, 'close', {'actor': _me, 'reason': 'toxicity', 'note': 'Fighting', 'matchId': 'aaaa1111-long', 'size': 5}),
+              row(29, 'ended', {
+                'why': 'won', 'winner': 'A', 'size': 1, 'matchId': 'bbbb2222-long', 'map': 'Warehouse', 'scores': [7, 2],
+                'players': [
+                  {..._me, 'team': 'A', 'rating': 1016, 'delta': 16, 'kills': 9, 'deaths': 2, 'assists': 0, 'damage': 900},
+                  {'id': null, 'username': null, 'team': 'B', 'rating': 984, 'delta': -16},
+                ],
+              }),
+              row(28, 'account', {'target': _guest, 'name': 'EchoGame'}),
+            ],
+    };
+  }
+
+  bool canCorrect = true, corrected = false;
+  int? resultError;
+  final resultCalls = <Map<String, dynamic>>[];
+
+  @override
+  Future<Map<String, dynamic>> comResult(String groupId, Map<String, dynamic> body) async {
+    resultCalls.add(body);
+    if (resultError case final status?) throw ApiException(status, '');
+    if (body['confirm'] != null) {
+      corrected = true;
+      return {'applied': true};
+    }
+    final players = [
+      for (var i = 0; i < 9; i++)
+        {
+          'id': 'p$i', 'username': 'Player with a long name#$i', 'gameName': 'A long game name', 'team': i < 5 ? 'A' : 'B',
+          'kills': i == 0 ? 3 : null, 'deaths': null, 'assists': null, 'damage': null,
+        },
+      {'id': null, 'username': null, 'team': 'B', 'kills': null, 'deaths': null, 'assists': null, 'damage': null},
+    ];
+    if (body['winner'] == null) {
+      return {'id': body['matchId'], 'size': 5, 'map': 'Bureau', 'winner': null, 'left': false, 'scores': [], 'players': players};
+    }
+    return {
+      'version': 'v1',
+      'changes': [
+        for (final p in players.take(9))
+          {...p, 'before': 1000, 'after': p['team'] == body['winner'] ? 1016 : 968},
+      ],
+    };
+  }
+
+  @override
+  Future<String?> comReport(String groupId, String target, String game, String proof) async {
+    calls.add({'target': target, 'game': game, 'proof': proof});
+    return 'report7';
+  }
+
+  @override
+  Future<DmChat> startDm(List<String> userIds, {String? name, bool group = false}) async => DmChat(
+    id: 'dm-${userIds.single}',
+    isGroup: false,
+    title: 'Echo',
+    name: null,
+    ownerId: 'me',
+    isOwner: false,
+    members: [User('me', 'Scout#4567'), User('other', 'Echo#1234')],
+    channelId: 'dm-channel',
+    unread: 0,
+  );
+
+  int friendReads = 0;
+  bool failFriends = false;
+  List<Map<String, dynamic>> friendRows = [
+    {'id': 'zen', 'username': 'Zen#6731', 'status': 'offline', 'member': true},
+    {'id': 'ace', 'username': 'Ace#1477', 'status': 'idle', 'member': true},
+    {'id': 'nova', 'username': 'Nova#7729', 'status': 'online', 'member': true, 'activity': 'party', 'party': 3},
+    {'id': 'other', 'username': 'Echo#1234', 'status': 'online', 'member': true, 'activity': 'queue', 'size': 5},
+    {'id': 'orion', 'username': 'Orion#2222', 'status': 'dnd', 'member': true, 'activity': 'match', 'size': 2},
+  ];
+
+  @override
+  Future<List<ComFriend>> comFriends(String groupId) async {
+    friendReads++;
+    if (failFriends) throw ApiException.unreachable();
+    return [for (final f in friendRows) ComFriend.fromJson(f)];
+  }
+
+  @override
+  Future<List<ComOpponent>> comOpponents(String groupId) async => [
+    ComOpponent(User('third', 'Nova#1111'), [
+      {'size': 2, 'at': 1750000000000, 'id': 'older'},
+    ]),
+    ComOpponent(User('other', 'Echo#1234'), [
+      {'size': 5, 'at': 1750000000000, 'id': 'game'},
+    ]),
+  ];
 
   @override
   Future<ComMemberStats> comProfile(String groupId, String id) async {
@@ -155,7 +324,7 @@ class _Api extends Api {
     };
     return ComMissions.fromJson({
       'xp': 1500,
-      'level': 3,
+      'level': 5,
       'xpPerTier': 100,
       if (equipped != null) 'profile': {'cardStyle': equipped},
       'missions': [
@@ -168,25 +337,41 @@ class _Api extends Api {
           },
       ],
       'rewards': [
-        for (final (i, name) in ['tide', 'ascent', 'neon', 'frost', 'eclipse'].indexed)
+        for (final (i, name) in [
+          'tide', 'dune', 'ascent', 'temple', 'neon', 'storm', 'frost', 'orbit', 'eclipse', 'glass',
+        ].indexed)
           {
             'id': 'com-$name',
-            'xp': [200, 600, 1200, 2000, 3000][i],
+            'xp': [200, 400, 600, 900, 1200, 1600, 2000, 2500, 3000, 3500][i],
             'level': i + 1,
             'claimed': claims.contains('com-$name'),
             'equipped': equipped == 'com-$name',
+          },
+      ],
+      'peak': 1088,
+      'divisions': [
+        for (final (i, title) in ComEmblem.titles.indexed)
+          {
+            'title': title,
+            'elo': comRanks[i].elo,
+            if (i > 1) 'id': 'com-${title.toLowerCase()}',
+            'claimed': claims.contains('com-${title.toLowerCase()}'),
+            'equipped': equipped == 'com-${title.toLowerCase()}',
           },
       ],
     });
   }
 
   final adminCalls = <Map<String, dynamic>>[];
+  String? targetRole;
+  bool staff = false;
   @override
   Future<Map<String, dynamic>> comAdmin(String groupId, Map<String, dynamic> action) async {
     adminCalls.add(action);
     if (action['action'] == 'inspect') {
       return {
-        'admin': false,
+        'admin': targetRole == 'admin',
+        'role': targetRole,
         'queues': [
           for (final size in [5, 2, 1]) {'size': size, 'title': 'Unranked', 'rating': 1000, 'wins': 0, 'losses': 0},
         ],
@@ -218,8 +403,17 @@ class _Api extends Api {
   bool invite = false, guest = false;
   Map<String, dynamic>? match, result, roomNotice, offer;
   bool hosted = false, fullParty = false;
+  // What the server answers to starting a search, if it refuses.
+  ApiException? refusal;
   final profiles = <String>[];
   String? peerStyle;
+  ComCard? comCard, peerComCard;
+
+  @override
+  Future<ComCard?> setComCard(String groupId, {String? style, bool? keepBannerEffect, bool same = false}) async {
+    calls.add({'comStyle': style, 'cover': keepBannerEffect, 'same': same});
+    return comCard = same ? null : ComCard(style, keepBannerEffect ?? false);
+  }
 
   @override
   Future<Profile> profile(String userId, {String? serverId}) async {
@@ -233,10 +427,12 @@ class _Api extends Api {
       mutualServers: [],
       friend: null,
       blocked: false,
-      look: ProfileLook(cardStyle: style),
+      look: ProfileLook(cardStyle: style, banner: bannerVersion),
+      comCard: userId == 'me' ? comCard : userId == 'other' ? peerComCard : null,
     );
   }
 
+  String? bannerVersion;
   int historyReads = 0, officialReads = 0;
   bool rated = false, noHistory = false;
   @override
@@ -254,9 +450,28 @@ class _Api extends Api {
   }
 
   String? gameName;
+  bool partyVoice = true;
   int cooldown = 0;
   final readChannels = <String>[];
   final sent = <(String, String)>[];
+  // What others wrote in the open chat, and how far the app said you've seen it.
+  final written = <ChatMessage>[];
+  final seen = <(String, int)>[];
+
+  void write(int seq) => written.add(
+    ChatMessage(
+      id: 'm$seq',
+      seq: seq,
+      userId: 'other',
+      username: 'Echo#1234',
+      mine: false,
+      text: 'Message $seq',
+      at: DateTime.now(),
+    ),
+  );
+
+  @override
+  Future<void> markRead(String channelId, int seq) async => seen.add((channelId, seq));
 
   @override
   Future<ChatMessage> sendMessage(
@@ -286,7 +501,7 @@ class _Api extends Api {
   @override
   Future<ChannelPage> messages(String channelId, {int? before, String? mark}) async {
     readChannels.add(channelId);
-    return ChannelPage(name: channelId, messages: [], more: false, mark: '', typing: [], reads: [], members: 2);
+    return ChannelPage(name: channelId, messages: [...written], more: false, mark: '', typing: [], reads: [], members: 2);
   }
 
   @override
@@ -300,6 +515,8 @@ class _Api extends Api {
         'ended': 1750000000000,
         'rating': 1016,
         'delta': 16,
+        'team': 'A',
+        'scoreboard': _finalBoard(2)['scoreboard'],
         'scores': [13, 8],
         'map': 'Raid',
         'kills': 12,
@@ -358,6 +575,7 @@ class _Api extends Api {
         paused = action!['enabled'] == false;
         if (paused) queued = null;
       case 'joinReady':
+        if (refusal != null) throw refusal!;
         result = null;
         queued = action!['size'];
         waiting = 1;
@@ -390,6 +608,8 @@ class _Api extends Api {
       case 'readNotifications':
         if (roomNotice?['id'] == action!['matchId']) roomNotice?['seen'] = 1;
         if (action['invites'] != null) seenInvite = true;
+      case 'invite':
+        pending = true;
       case 'revoke':
         pending = false;
       case 'inviteShown':
@@ -403,7 +623,8 @@ class _Api extends Api {
       'autoHost': hosted,
       'readyCheck': readyCheck,
       'isAdmin': admin,
-      'canReview': admin,
+      'isStaff': staff,
+      'canReview': admin || staff,
       'paused': paused,
       'result': result,
       'roomNotice': roomNotice,
@@ -416,7 +637,7 @@ class _Api extends Api {
             'waiting': size == queued ? waiting : 0,
             'rating': rated && size == 2 ? 1016 : 1000,
             'title': rated && size == 2 ? 'Striker' : 'Unranked',
-            'wins': rated && size == 2 ? 3 : 0,
+            'wins': games ?? (rated && size == 2 ? 3 : 0),
             'losses': rated && size == 2 ? 1 : 0,
           },
       ],
@@ -430,6 +651,8 @@ class _Api extends Api {
       ],
       'appearanceVersions': {'other': peerStyle ?? 'initial'},
       'pending': [if (pending) _guest],
+      if (fullParty || guest) 'partyChatId': 'party1',
+      if (partyVoice && (fullParty || guest)) 'partyVoiceId': 'com-party-party1',
       'party': [
         if (fullParty)
           for (final (i, p) in _party.indexed)
@@ -470,6 +693,17 @@ class _LongLists extends _Api {
   ];
 }
 
+class _Editor extends StatefulWidget {
+  const _Editor();
+  @override
+  State<_Editor> createState() => _EditorState();
+}
+
+class _EditorState extends State<_Editor> with UnsavedWork {
+  @override
+  Widget build(BuildContext context) => const Scaffold(body: Text('Story'));
+}
+
 Future<void> _open(
   WidgetTester tester,
   _Api api,
@@ -478,10 +712,15 @@ Future<void> _open(
   String kind = 'com',
   bool owner = true,
   bool? phoneRoute,
+  bool inFront = false,
+  Map<String, ({int unread, int mentions})> chats = const {},
 }) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
+  // Hold the endless search gradient still, so pumpAndSettle can settle.
+  windowActive.value = inFront;
+  addTearDown(() => windowActive.value = true);
   SharedPreferences.setMockInitialValues({});
   for (final name in ['FlutterWebRTC.Method', 'FlutterWebRTC.Event', 'destinova/audioRoutes', 'destinova/desktop']) {
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
@@ -499,12 +738,20 @@ Future<void> _open(
       rooms: [],
       channels: [
         if (phoneRoute != null) TextChannel('play-id', 'play', kind: 'com'),
-        for (final key in ['global', 'eu', 'na', 'sa', 'tr', 'asia']) TextChannel(key, key, kind: 'com-chat-$key'),
+        if (phoneRoute != null && kind != 'com') TextChannel('page-id', 'page', kind: kind),
+        for (final key in ['global', 'eu', 'na', 'sa', 'tr', 'asia'])
+          TextChannel(
+            key,
+            key,
+            kind: 'com-chat-$key',
+            unread: chats[key]?.unread ?? 0,
+            mentions: chats[key]?.mentions ?? 0,
+          ),
       ],
       members: [User('me', 'Scout#4567'), User('other', 'Echo#1234')],
     );
   addTearDown(state.dispose);
-  if (phoneRoute != null) state.openChannel(state.group!.channels.first);
+  if (phoneRoute != null) state.openChannel(state.group!.channels.firstWhere((c) => c.kind == kind));
   await tester.pumpWidget(
     AppScope(
       state: state,
@@ -517,7 +764,10 @@ Future<void> _open(
             ? Scaffold(body: ComView(state, 'com', kind: kind))
             : phoneRoute
             ? ChatScreen(state, state.chat!)
-            : Scaffold(body: ChatView(state, state.chat!)),
+            : ListenableBuilder(
+                listenable: state,
+                builder: (_, _) => Scaffold(body: ChatView(state, state.chat!, key: ObjectKey(state.chat))),
+              ),
       ),
     ),
   );
@@ -549,7 +799,7 @@ void main() {
     await tester.pump();
     final preview = find.byWidgetPredicate((w) => w is StyledCard && w.style.id == 'com-tide');
     final tiles = find.byWidgetPredicate((w) => w is CustomPaint && w.painter is ComCardThumbnail);
-    expect(tiles, findsNWidgets(5));
+    expect(tiles, findsNWidgets(15));
     expect(TickerMode.valuesOf(tester.element(preview)).enabled, isFalse);
     await step(tester);
     expect(TickerMode.valuesOf(tester.element(preview)).enabled, isTrue);
@@ -627,6 +877,51 @@ void main() {
     await step(tester);
     expect(find.text('Moonwake'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final size in [const Size(320, 740), const Size(1540, 1020)]) {
+    testWidgets('Missions lists every rank with its emblem and hands out the cards reached on $size', (tester) async {
+      final api = _Api();
+      await _open(tester, api, size);
+      await tester.tap(find.byTooltip('Missions'));
+      await step(tester);
+      final list = find.descendant(of: find.byType(CustomScrollView).last, matching: find.byType(Scrollable)).first;
+      for (final title in ComEmblem.titles) {
+        final emblem = find.byWidgetPredicate((w) => w is ComEmblem && w.title == title && w.size == 40);
+        await tester.scrollUntilVisible(emblem, 160, scrollable: list);
+        expect(emblem, findsOneWidget);
+      }
+      Future<void> preview(String name) async {
+        final tile = find.byTooltip('Preview $name');
+        await tester.ensureVisible(tile);
+        await tester.pump();
+        await tester.tap(tile);
+        await step(tester);
+      }
+
+      await preview('Shield Wall');
+      expect(find.text('Reach Vanguard at 1300 Elo in a rated match'), findsOneWidget);
+      expect(find.text('Claim'), findsNothing);
+      await preview('Crossed Steel');
+      await tester.ensureVisible(find.text('Claim'));
+      await tester.pump();
+      await tester.tap(find.text('Claim'));
+      await step(tester);
+      expect(api.claims, {'com-striker'});
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  test('every rank the server can give has a card and an emblem of its own', () {
+    final server = File('../server/com-missions.mjs').readAsStringSync();
+    final rows = RegExp(r"\{ title: '(\w+)', elo: \d+(?:, card: '([a-z-]+)')? \}").allMatches(server).toList();
+    expect([for (final m in rows) m[1]], ComEmblem.titles);
+    final ids = {for (final s in upcomingComCardStyles) s.id};
+    expect([for (final m in rows) ?m[2]], [for (final s in comRankCardStyles) s.id]);
+    for (final m in RegExp(r"\['(com-[a-z]+)', \d+\]").allMatches(server)) {
+      expect(ids, contains(m[1]));
+    }
+    expect(ids.length, 15);
   });
 
   testWidgets('Missions leaves queue heartbeats and new matches active', (tester) async {
@@ -766,6 +1061,31 @@ void main() {
     });
   }
 
+  testWidgets('a refused search says which party members it is about', (tester) async {
+    final api = _Api()..fullParty = true;
+    await _open(tester, api, const Size(1350, 900));
+    const away = 'A party member is unavailable.', timeout = 'Your party has a matchmaking timeout.';
+    for (final (message, players, shown) in [
+      (away, ['Echo#1234'], 'Echo is unavailable.'),
+      (away, ['Echo#1234', 'Nova#7729'], 'These players are unavailable: Echo, Nova'),
+      (timeout, ['Nova#7729'], 'Nova has a matchmaking timeout.'),
+      (timeout, ['Echo#1234', 'Nova#7729'], 'These players have a matchmaking timeout: Echo, Nova'),
+      ('That Critical Ops player is already playing.', ['Ace#1477'], 'Ace is already queued or playing.'),
+      // From a server that doesn't say who, or a search on your own.
+      (away, <String>[], away),
+      (timeout, <String>[], 'A party member has a matchmaking timeout.'),
+    ]) {
+      api.refusal = ApiException(409, message, players: players);
+      await tester.tap(find.text('Find a match'));
+      await tester.pumpAndSettle();
+      expect(find.text(shown), findsOneWidget);
+      await tester.pump(const Duration(seconds: 10));
+      await tester.pumpAndSettle();
+      expect(find.text(shown), findsNothing);
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('phone shows live search count, widening range, remaining time and leave', (tester) async {
     final api = _Api();
     await _open(tester, api, const Size(320, 720));
@@ -783,6 +1103,8 @@ void main() {
     expect(find.text('6 in queue'), findsOneWidget);
     expect(find.text('4 more needed for 10 players'), findsOneWidget);
     expect(api.calls.last?['action'], 'pulse');
+    await tester.ensureVisible(find.text('Leave queue'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Leave queue'));
     await tester.pumpAndSettle();
     expect(find.text('Find a match'), findsOneWidget);
@@ -850,6 +1172,23 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('the party invite scroll bar stays beside the invite icons', (tester) async {
+    await _open(tester, _Api(), const Size(940, 780));
+    final members = AppScope.of(tester.element(find.byType(ComView))).group!.members;
+    for (int i = 0; i < 20; i++) {
+      members.add(User('m$i', 'Member$i#0001'));
+    }
+    await tester.tap(find.text('Invite'));
+    await tester.pumpAndSettle();
+    final list = find.descendant(of: find.byType(AlertDialog), matching: find.byType(ListView));
+    final bar = find.descendant(of: list, matching: find.byType(Scrollbar));
+    final theme = buildTheme().scrollbarTheme;
+    final thumb = theme.thickness!.resolve({})! + theme.crossAxisMargin!;
+    final icon = find.descendant(of: list, matching: find.byIcon(Icons.person_add_alt)).first;
+    expect(tester.getRect(icon).right, lessThan(tester.getRect(bar).right - thumb));
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
   testWidgets('Play searches COM members and invites directly', (tester) async {
     final api = _Api();
     await _open(tester, api, const Size(330, 720));
@@ -907,6 +1246,7 @@ void main() {
     expect(find.text('The Breach'), findsOneWidget);
     api.match = null;
     api.result = _finalBoard(1);
+    windowActive.value = true;
     await tester.pump(const Duration(seconds: 4));
     await tester.pumpAndSettle();
     expect(find.text('Victory'), findsOneWidget);
@@ -930,7 +1270,7 @@ void main() {
   for (final width in [320.0, 1440.0]) {
     testWidgets('5v5 recap restores both teams on a defeat with aligned stats at $width', (tester) async {
       final api = _Api()..result = _finalBoard(5, won: false);
-      await _open(tester, api, Size(width, 800));
+      await _open(tester, api, Size(width, 800), inFront: true);
       expect(find.text('Defeat'), findsOneWidget);
       expect(find.text('8 – 13'), findsOneWidget);
       expect(find.text('-16 Elo'), findsOneWidget);
@@ -965,6 +1305,88 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     });
   }
+
+  test('the app knows the ranks as the server has them', () {
+    final server = File('../server/com-missions.mjs').readAsStringSync();
+    final rows = RegExp(r"\{ title: '(\w+)', elo: (\d+)").allMatches(server);
+    expect([for (final r in rows) (r[1], int.parse(r[2]!))], [for (final r in comRanks) (r.rank, r.elo)]);
+    expect(ComEmblem.titles, [for (final r in comRanks) r.rank]);
+  });
+
+  test('the Elo stops at the new rank until its badge is there', () {
+    final up = RecapScene(from: 1293, to: 1311, outcome: 'win', before: 'Striker', after: 'Vanguard');
+    expect([up.rating(0), up.rating(up.hit), up.rating(up.end)], [1293, 1300, 1311]);
+    expect([up.title(up.hit - .01), up.title(up.hit)], ['Striker', 'Vanguard']);
+    expect(up.bar(up.hit - .01).high, 1300);
+    expect(up.bar(up.end), (low: 1300, high: 1650, solid: 0.0, change: 11 / 350));
+    final down = RecapScene(from: 1656, to: 1640, outcome: 'loss', before: 'Ace', after: 'Vanguard');
+    expect([down.rating(0), down.rating(down.hit), down.rating(down.end)], [1656, 1650, 1640]);
+    expect(down.bar(down.end), (low: 1300, high: 1650, solid: 340 / 350, change: 1.0));
+    final first = RecapScene(from: 1000, to: 984, outcome: 'loss', after: 'Scout');
+    expect([first.rises, first.title(0), first.title(first.end)], [true, null, 'Scout']);
+    final top = RecapScene(from: 2800, to: 2816, outcome: 'win', before: 'Legend', after: 'Legend');
+    expect(top.bar(top.end).change, 1);
+  });
+
+  testWidgets('a game that just ended plays its results once', (tester) async {
+    final api = _Api()..games = 3;
+    await _open(tester, api, const Size(390, 844));
+    api.result = {..._finalBoard(5), 'rating': 1310, 'delta': 16};
+    await tester.pump(const Duration(seconds: 4));
+    // Not while you're still in the game.
+    await tester.pump(const Duration(seconds: 8));
+    double seen(String text) =>
+        tester.widget<Opacity>(find.ancestor(of: find.text(text), matching: find.byType(Opacity)).first).opacity;
+    expect(seen('Victory'), 0);
+    expect(find.text('1294'), findsOneWidget);
+    windowActive.value = true;
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 1200));
+    expect(seen('Victory'), 1);
+    expect(find.text('1294'), findsOneWidget);
+    expect(find.text('Striker'), findsOneWidget);
+    // You can leave without waiting for it.
+    expect(find.text('Exit to Play').hitTestable(), findsOneWidget);
+    await tester.pumpAndSettle();
+    expect(find.text('Striker'), findsNothing);
+    expect(find.text('Vanguard'), findsOneWidget);
+    expect(find.text('Rank up'), findsOneWidget);
+    expect(find.text('1310'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    // Coming back to it shows where it ended.
+    final state = tester.widget<AppScope>(find.byType(AppScope)).state;
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpWidget(
+      AppScope(
+        state: state,
+        child: MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          home: Scaffold(body: ComView(state, 'com')),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('1310'), findsOneWidget);
+    expect(find.text('Vanguard'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('with animations off the results are there at once', (tester) async {
+    tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    final api = _Api()..games = 3;
+    await _open(tester, api, const Size(390, 844));
+    api.result = {..._finalBoard(5, won: false), 'rating': 1640, 'delta': -16};
+    windowActive.value = true;
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('1640'), findsOneWidget);
+    expect(find.text('Rank down'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 3)); // the sound of the rank
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets('all phone party circles share a center line, including empty seats', (tester) async {
     final api = _Api();
@@ -1007,6 +1429,54 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('party seats wear the COM card, the profile card stays as it is', (tester) async {
+    tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    final api = _Api()
+      ..fullParty = true
+      ..comCard = const ComCard('com-neon', false)
+      ..peerComCard = const ComCard(null, false);
+    await _open(tester, api, const Size(940, 780));
+    final styles = tester.widgetList<StyledCard>(find.byType(StyledCard)).map((w) => w.style.id);
+    expect(styles, ['midnight', cardStyleOf(null).id, 'com-neon', 'forest', 'sunset']);
+    final cards = AppScope.of(tester.element(find.byType(StyledCard).first)).profileCards;
+    expect(cards.myLook!.cardStyle, 'sakura');
+    expect(cards.myComLook!.cardStyle, 'com-neon');
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final size in [const Size(320, 740), const Size(1540, 900)]) {
+    testWidgets('your COM profile sets and resets a separate card at ${size.width}', (tester) async {
+      tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
+      addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+      final api = _Api()
+        ..comCard = const ComCard('com-neon', true)
+        ..bannerVersion = 'v1';
+      await _open(tester, api, size, phoneRoute: size.width < 700);
+      await tester.tap(find.byTooltip('Profile'));
+      await tester.pumpAndSettle();
+      final id = find.byType(StyledCard);
+      expect(tester.widgetList<StyledCard>(id).last.style.id, 'com-neon');
+      final show = find.text('Show my banner');
+      await tester.ensureVisible(show);
+      await tester.pumpAndSettle();
+      await tester.tap(show);
+      await tester.pumpAndSettle();
+      expect(api.calls.last, {'comStyle': 'com-neon', 'cover': false, 'same': false});
+      final reset = find.text('Use my profile card');
+      await tester.ensureVisible(reset);
+      await tester.pumpAndSettle();
+      await tester.tap(reset);
+      await tester.pumpAndSettle();
+      expect(api.calls.last!['same'], true);
+      expect(reset, findsNothing);
+      expect(find.text('Show my banner'), findsNothing);
+      expect(tester.widgetList<StyledCard>(id).last.style.id, 'sakura');
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   testWidgets('room details and result reference the current match', (tester) async {
     final api = _Api()..match = _match;
     await _open(tester, api, const Size(360, 800));
@@ -1034,6 +1504,87 @@ void main() {
     await tester.pump(const Duration(seconds: 4));
     await tester.pumpAndSettle();
     expect(find.text('Vote to close map'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final size in const [Size(320, 720), Size(1280, 900)]) {
+    testWidgets('streamer mode covers the room and password on $size', (tester) async {
+      final api = _Api()..hosted = true;
+      await _open(tester, api, size);
+      // Turned on from Play, before there's a match.
+      await tester.ensureVisible(find.text('Streamer mode'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Streamer mode'));
+      await tester.pumpAndSettle();
+      expect(find.text('Streamer mode is on'), findsOneWidget);
+      expect((await SharedPreferences.getInstance()).getBool('streamerMode'), true);
+      Future<void> show(String lobby, String password) async {
+        api.match = {..._match, 'autoHost': true, 'lobby': lobby, 'password': password};
+        await tester.pump(const Duration(seconds: 4));
+        await tester.pumpAndSettle();
+      }
+
+      await show('COM01', '654321');
+      final room = find.textContaining('COM01', findRichText: true);
+      final password = find.textContaining('654321', findRichText: true);
+      expect(room, findsNothing);
+      expect(password, findsNothing);
+      expect(find.text('Room  ·  ••••••••'), findsOneWidget);
+      expect(find.text('Password  ·  ••••••••'), findsOneWidget);
+
+      // Copying works without showing it.
+      String? copied;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') copied = (call.arguments as Map)['text'] as String;
+        return null;
+      });
+      addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
+      await tester.ensureVisible(find.byTooltip('Copy Password'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Copy Password'));
+      await tester.pump();
+      expect(copied, '654321');
+      expect(password, findsNothing);
+
+      // The eye shows only that one, for ten seconds.
+      await tester.tap(find.byTooltip('Show password'));
+      await tester.pump();
+      expect(password, findsOneWidget);
+      expect(room, findsNothing);
+      await tester.pump(const Duration(seconds: 11));
+      expect(password, findsNothing);
+
+      // A new room starts covered, even while the last one was showing.
+      await tester.tap(find.byTooltip('Show room'));
+      await tester.pump();
+      expect(room, findsOneWidget);
+      await show('COM02', '111222');
+      expect(find.textContaining('COM02', findRichText: true), findsNothing);
+      expect(find.textContaining('111222', findRichText: true), findsNothing);
+
+      // Off shows both. On again covers them, whatever was showing.
+      await tester.ensureVisible(find.text('Streamer mode is on'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Streamer mode is on'));
+      await tester.pumpAndSettle();
+      expect(find.text('Room  ·  COM02'), findsOneWidget);
+      expect(find.text('Password  ·  111222'), findsOneWidget);
+      expect(find.byTooltip('Show password'), findsNothing);
+      await tester.tap(find.text('Streamer mode'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('111222', findRichText: true), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets('streamer mode covers the room while you share it', (tester) async {
+    final api = _Api()..match = _match;
+    await _open(tester, api, const Size(360, 800));
+    await tester.tap(find.text('Streamer mode'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Share room details'));
+    await tester.pumpAndSettle();
+    expect(tester.widgetList<TextField>(find.byType(TextField)).map((f) => f.obscureText), [true, true]);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -1195,6 +1746,10 @@ void main() {
     expect(api.readChannels, contains('global'));
     await tester.tap(find.text('Global'));
     await tester.pumpAndSettle();
+    expect(
+      tester.widget<PopupMenuItem<String>>(find.widgetWithText(PopupMenuItem<String>, 'Party chat')).enabled,
+      isFalse,
+    );
     for (final region in ['Europe', 'North America', 'South America', 'Turkey', 'Asia']) {
       expect(find.text(region), findsOneWidget);
     }
@@ -1212,6 +1767,30 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  for (final size in [const Size(320, 680), const Size(1450, 980)]) {
+    testWidgets('the Chat tab only counts messages that tag you at $size', (tester) async {
+      final badge = find.descendant(of: find.byTooltip('Chat'), matching: find.byType(Badge));
+      await _open(tester, _Api(), size, chats: {'global': (unread: 40, mentions: 0), 'eu': (unread: 7, mentions: 0)});
+      expect(tester.widget<Badge>(badge).isLabelVisible, isFalse);
+      await tester.pumpWidget(const SizedBox.shrink());
+
+      await _open(tester, _Api(), size, chats: {'global': (unread: 40, mentions: 0), 'tr': (unread: 9, mentions: 2)});
+      expect(tester.widget<Badge>(badge).isLabelVisible, isTrue);
+      expect(find.descendant(of: badge, matching: find.text('2')), findsOneWidget);
+      await tester.tap(find.byTooltip('Chat'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Global'));
+      await tester.pumpAndSettle();
+      // The list says which chat it's in, and nothing about the ones that are only busy.
+      expect(
+        find.descendant(of: find.widgetWithText(PopupMenuItem<String>, 'Turkey'), matching: find.text('2')),
+        findsOneWidget,
+      );
+      expect(find.descendant(of: find.byType(PopupMenuItem<String>), matching: find.byType(Badge)), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   testWidgets('History shows scores, Elo change and no-shows on a narrow phone', (tester) async {
     await _open(tester, _Api(), const Size(320, 640), kind: 'com-history');
     expect(find.textContaining('13 – 8'), findsOneWidget);
@@ -1220,6 +1799,60 @@ void main() {
     expect(find.textContaining('(+16)'), findsOneWidget);
     expect(find.textContaining('12 kills'), findsOneWidget);
     expect(find.textContaining('(-100)'), findsOneWidget);
+    await tester.ensureVisible(find.textContaining('13 – 8'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('13 – 8'));
+    await tester.pumpAndSettle();
+    expect(find.text('Scoreboard'), findsOneWidget);
+    expect(find.text('Echo'), findsOneWidget);
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+    expect(find.text('Scoreboard'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('a team that walks out sees what it costs, and the other one what it wins', (tester) async {
+    final api = _Api()
+      ..hosted = true
+      ..gameName = 'Scout'
+      ..match = {
+        ..._match,
+        'autoHost': true,
+        'lobby': 'JOIN',
+        'started': true,
+        'scores': [4, 2],
+        'room': null,
+      };
+    await _open(tester, api, const Size(320, 720));
+    expect(find.textContaining('If your whole team leaves before the end'), findsOneWidget);
+    expect(find.textContaining('The other team left'), findsNothing);
+    for (final (team, text) in [
+      ('B', 'The other team left. You win if they don’t come back in time.'),
+      ('A', 'Your team left the game. Rejoin in time, or you lose double Elo and can’t queue for a while.'),
+    ]) {
+      api.match = {
+        ...api.match!,
+        'walkout': {'team': team, 'seconds': 115},
+      };
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pump();
+      expect(find.text(text), findsOneWidget);
+      expect(find.text('1:55'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    }
+    api.match = null;
+    api.cooldown = 300;
+    api.result = {..._finalBoard(1, won: false), 'left': true, 'delta': -32, 'rating': 968, 'performance': null};
+    windowActive.value = true;
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+    expect(find.text('Defeat'), findsOneWidget);
+    expect(find.text('Left early, double Elo lost'), findsOneWidget);
+    expect(find.text('-32 Elo'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    api.result = {..._finalBoard(1), 'left': true, 'matchId': 'next'};
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -1262,6 +1895,7 @@ void main() {
     api.match = null;
     api.cooldown = 300;
     api.result = {'size': 1, 'outcome': 'missed', 'matchId': 'game', 'delta': -100, 'rating': 900};
+    windowActive.value = true;
     await tester.pump(const Duration(seconds: 4));
     await tester.pumpAndSettle();
     expect(find.text('-100 Elo'), findsOneWidget);
@@ -1425,6 +2059,15 @@ void main() {
       expect(find.textContaining('Elo change  +2'), findsOneWidget);
       expect(find.textContaining('12 kills'), findsOneWidget);
       expect(find.textContaining('6 kills · – deaths'), findsOneWidget);
+      await tester.ensureVisible(find.textContaining('13 – 8'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.textContaining('13 – 8'));
+      await tester.pumpAndSettle();
+      expect(find.text('Scoreboard'), findsOneWidget);
+      expect(find.text('Echo'), findsOneWidget);
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
+      expect(find.text('Scoreboard'), findsNothing);
       final graph = find.byKey(const ValueKey('com-elo-plot'));
       await tester.ensureVisible(graph);
       await tester.pumpAndSettle();
@@ -1441,6 +2084,81 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     });
   }
+
+  testWidgets('COM panels reach the edges of a phone with their contents clear of them', (tester) async {
+    const screen = Rect.fromLTWH(0, 0, 402, 874);
+    tester.view.padding = const FakeViewPadding(top: 59, bottom: 34);
+    tester.view.viewPadding = const FakeViewPadding(top: 59, bottom: 34);
+    await _open(tester, _Api()..admin = true, screen.size, phoneRoute: true);
+    expect(tester.getRect(find.byType(BackButton)).top, greaterThanOrEqualTo(59));
+    for (final (panel, title) in [
+      ('Chat', 'Chat'),
+      ('Notifications', 'Notifications'),
+      ('Friends', 'Friends'),
+      ('Profile', 'Profile'),
+      ('Missions', 'Missions'),
+      ('COM Admin', 'COM Admin'),
+    ]) {
+      await tester.tap(find.byTooltip(panel).first);
+      await step(tester);
+      final heading = find.text(title).last;
+      final surface = find.ancestor(of: heading, matching: find.byType(Material)).first;
+      expect(tester.getRect(surface), screen, reason: panel);
+      expect(tester.getRect(heading).top, greaterThanOrEqualTo(59), reason: panel);
+      expect(tester.getRect(find.byTooltip('Close').last).top, greaterThanOrEqualTo(59), reason: panel);
+      if (panel == 'Chat') {
+        final box = tester.getRect(find.byType(TextField).last);
+        expect(box.bottom, lessThan(screen.bottom));
+        expect(box.bottom, greaterThan(screen.bottom - 34 - 30));
+      }
+      await tester.tap(find.byTooltip('Close').last);
+      await step(tester);
+    }
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('In a call, the bar back to it fills the top of COM on a phone and the chat starts under it', (
+    tester,
+  ) async {
+    tester.view.padding = const FakeViewPadding(top: 59, bottom: 34);
+    tester.view.viewPadding = const FakeViewPadding(top: 59, bottom: 34);
+    await _open(tester, _Api(), const Size(402, 874), phoneRoute: true);
+    final state = tester.widget<ChatScreen>(find.byType(ChatScreen)).state;
+    state.voice.connecting = true;
+    // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+    state.notifyListeners();
+    await step(tester);
+    final call = tester.getRect(
+      find.ancestor(of: find.byIcon(Icons.volume_up_rounded), matching: find.byType(Material)).first,
+    );
+    expect(call.top, 0);
+    expect(tester.getRect(find.byIcon(Icons.volume_up_rounded)).top, greaterThanOrEqualTo(59));
+    // The space behind the status bar isn't kept twice.
+    expect(tester.getRect(find.byType(BackButton)).top, inInclusiveRange(call.bottom, call.bottom + 30));
+    await tester.tap(find.byTooltip('Chat'));
+    await step(tester);
+    final chat = find.ancestor(of: find.text('Chat').last, matching: find.byType(Material)).first;
+    expect(tester.getRect(chat), Rect.fromLTRB(0, call.bottom, 402, 874));
+    state.voice.connecting = false;
+    // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+    state.notifyListeners();
+    await step(tester);
+    expect(tester.getRect(chat), const Rect.fromLTWH(0, 0, 402, 874));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('COM on a tablet keeps its page, buttons and chat below the status bar', (tester) async {
+    tester.view.padding = const FakeViewPadding(top: 24, bottom: 20);
+    tester.view.viewPadding = const FakeViewPadding(top: 24, bottom: 20);
+    await _open(tester, _Api(), const Size(1194, 834), phoneRoute: false);
+    expect(tester.getRect(find.byTooltip('Profile')).top, greaterThanOrEqualTo(24));
+    await tester.tap(find.byTooltip('Chat'));
+    await tester.pumpAndSettle();
+    final chat = find.ancestor(of: find.text('Chat').last, matching: find.byType(Material)).first;
+    expect(tester.getRect(chat), const Rect.fromLTRB(1194 - 58 - 390 + 12, 24, 1194 - 58 - 12, 834 - 20));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets('profile handles inaccessible history, retries, and yields to a new match while searching', (
     tester,
@@ -1503,9 +2221,9 @@ void main() {
     expect(cues.change(idle, queued), ComCue.searching);
     expect(cues.change(null, queued), isNull);
     expect(cues.change(queued, queued), isNull);
-    expect(cues.change(queued, idle), isNull);
-    expect(cues.change(queued, idle, left: true), ComCue.leaving);
-    expect(cues.change(idle, idle, left: true), isNull);
+    expect(cues.change(queued, idle), ComCue.queueEnded);
+    expect(cues.change(queued, idle, action: 'leave'), ComCue.leaving);
+    expect(cues.change(idle, idle, action: 'leave'), isNull);
     expect(cues.change(idle, queued), ComCue.searching);
     api.queued = null;
     api.offer = _offer;
@@ -1513,7 +2231,7 @@ void main() {
   });
 
   for (final reduced in [false, true]) {
-    testWidgets('one entrance sweep with a responsive leave button, reduced motion $reduced', (tester) async {
+    testWidgets('the search button flows until the search ends, reduced motion $reduced', (tester) async {
       if (reduced) {
         final platform = tester.binding.platformDispatcher;
         platform.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
@@ -1521,36 +2239,80 @@ void main() {
       }
       final api = _Api();
       await _open(tester, api, const Size(1350, 1020));
-      final paint = find
-          .descendant(of: find.byKey(const ValueKey(('com-search', 5))), matching: find.byType(CustomPaint))
-          .first;
+      windowActive.value = true;
+      final flow = find.byWidgetPredicate((w) => w is CustomPaint && '${w.painter.runtimeType}' == '_SearchFlow');
+      expect(flow, findsNothing);
       await tester.tap(find.text('Find a match'));
       await tester.pump();
+      expect(flow, findsOneWidget);
       await tester.pump(const Duration(milliseconds: 330));
-      expect(tester.widget<CustomPaint>(paint).foregroundPainter, reduced ? isNull : isNotNull);
+      final button = tester.renderObject(flow);
+      var paints = 0;
+      final painter = tester.widget<CustomPaint>(flow).painter!;
+      void count() => paints++;
+      painter.addListener(count);
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(paints, reduced ? 0 : greaterThan(5));
+      painter.removeListener(count);
+      expect(tester.renderObject(flow), same(button));
       expect(find.text('Leave queue').hitTestable(), findsOneWidget);
-      await tester.pumpAndSettle();
-      expect(tester.widget<CustomPaint>(paint).foregroundPainter, isNull);
-      await tester.pump(const Duration(seconds: 4));
-      expect(tester.widget<CustomPaint>(paint).foregroundPainter, isNull);
       await tester.tap(find.text('Leave queue'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 330));
-      final leavePaint = find
-          .descendant(of: find.byKey(const ValueKey('com-leave')), matching: find.byType(CustomPaint))
-          .first;
-      expect(tester.widget<CustomPaint>(leavePaint).foregroundPainter, reduced ? isNull : isNotNull);
+      expect(flow, findsNothing);
       expect(find.text('Find a match').hitTestable(), findsOneWidget);
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Find a match'));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
-      await tester.tap(find.text('Leave queue'));
       await tester.pumpAndSettle();
       expect(api.queued, isNull);
       await tester.pumpWidget(const SizedBox.shrink());
     });
   }
+
+  testWidgets('the search button turns to glass with the look, and back', (tester) async {
+    final look = Appearance.instance;
+    addTearDown(() => look.setFrosted(false));
+    final api = _Api();
+    await _open(tester, api, const Size(1350, 1020));
+    await tester.tap(find.text('Find a match'));
+    await tester.pumpAndSettle();
+    Color? ink() => DefaultTextStyle.of(tester.element(find.text('Searching 5v5'))).style.color;
+    expect(ink(), accentInk);
+    look.setFrosted(true);
+    await tester.pumpAndSettle();
+    expect(ink(), Colors.white);
+    look.setFrosted(false);
+    await tester.pumpAndSettle();
+    expect(ink(), accentInk);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  test('search gradient takes the accent, or the seasonal colors while a season is on', () {
+    for (final (_, accent) in accentChoices) {
+      expect(searchColors(accent, null).first, accent);
+    }
+    for (final season in seasonalThemes) {
+      expect(searchColors(season.accent, season.glows).toSet(), season.glows.toSet());
+      for (final tone in searchTones(searchColors(season.accent, season.glows), const Color(0xFF182509))) {
+        expect(tone.computeLuminance(), greaterThan(.2));
+      }
+    }
+  });
+
+  test('search gradient stays readable and loops without a seam on any accent', () {
+    for (var hue = 0; hue < 360; hue += 15) {
+      for (final light in [.25, .5, .75]) {
+        final accent = HSLColor.fromAHSL(1, hue.toDouble(), .8, light).toColor();
+        final ink = accent.computeLuminance() > .35 ? Color.lerp(Colors.black, accent, .14)! : Colors.white;
+        final tones = searchTones(searchColors(accent, null), ink);
+        expect(tones.first, tones.last);
+        for (final tone in tones) {
+          final a = tone.computeLuminance() + .05, b = ink.computeLuminance() + .05;
+          expect(a > b ? a / b : b / a, greaterThanOrEqualTo(4.49), reason: '$accent');
+        }
+      }
+    }
+  });
 
   test('ready sounds are distinct and never replay on repeated state or channel changes', () async {
     final cues = ComCues();
@@ -1567,9 +2329,74 @@ void main() {
     api.match = _match;
     expect(cues.change(accepted, await api.matchmaking('com')), isNull);
     for (final cue in ComCue.values) {
-      final audio = await rootBundle.load('assets/sounds/com_${cue.name}.wav');
-      expect(audio.lengthInBytes, greaterThan(16000));
+      final audio = await rootBundle.load('assets/sounds/com_${cue.name}.mp3');
+      expect(audio.lengthInBytes, greaterThan(4000));
     }
+  });
+
+  test('results, ranks, parties and invites each sound once', () {
+    ComState at({
+      Map<String, dynamic>? result,
+      int rating = 1000,
+      String title = 'Striker',
+      int wins = 1,
+      int party = 1,
+      Object? invites,
+      Object? offer,
+    }) => ComState.fromJson({
+      'readyCheck': true,
+      'queues': [
+        {'size': 5, 'title': title, 'rating': rating, 'wins': wins, 'losses': 0},
+      ],
+      'party': [
+        for (int i = 0; i < party; i++) {'id': '$i', 'username': 'p$i', 'gameName': 'p$i'},
+      ],
+      'invites': invites,
+      'result': result,
+      'offer': offer,
+    });
+    final idle = at();
+    for (final (outcome, cue) in [
+      ('win', ComCue.win),
+      ('loss', ComCue.loss),
+      ('missed', ComCue.missed),
+      ('void', ComCue.closed),
+    ]) {
+      final cues = ComCues(), ended = at(result: {'matchId': outcome, 'size': 5, 'outcome': outcome});
+      expect(cues.change(idle, ended), cue);
+      expect(cues.change(ended, ended), isNull);
+      expect(cues.change(null, ended), isNull);
+    }
+    ComCue? rank(int rating, int delta, {int wins = 3, String outcome = 'win'}) => ComCues.rank(
+      at(
+        wins: wins,
+        result: {'matchId': 'a', 'size': 5, 'outcome': outcome, 'rating': rating, 'delta': delta},
+      ),
+    );
+    expect(rank(1310, 18), ComCue.rankUp);
+    expect(rank(1300, 1), ComCue.rankUp);
+    expect(rank(990, -16, outcome: 'loss'), ComCue.rankDown);
+    expect(rank(1000, -16, outcome: 'loss'), isNull);
+    expect(rank(1010, 8), isNull);
+    expect(rank(984, -16, wins: 1, outcome: 'loss'), isNull); // your first rank
+    expect(rank(900, -100, wins: 0, outcome: 'missed'), isNull);
+    final cues = ComCues();
+    expect(cues.change(idle, at(party: 2)), ComCue.partyJoin);
+    expect(cues.change(at(party: 2), idle), ComCue.partyLeave);
+    final invited = at(
+      invites: [
+        {'id': 'x', 'username': 'X', 'sent': 1},
+      ],
+    );
+    expect(cues.change(idle, invited), ComCue.invite);
+    expect(cues.change(null, invited), isNull);
+    ComState check(int accepted) => at(
+      offer: {'id': 'o', 'size': 5, 'mode': 'Defuse', 'ready': false, 'accepted': accepted, 'seconds': 9, 'maps': []},
+    );
+    expect(cues.change(idle, check(0)), ComCue.found);
+    expect(cues.change(check(0), check(1)), ComCue.playerAccept);
+    expect(cues.change(check(1), check(2), action: 'acceptMatch'), ComCue.youAccept);
+    expect(cues.change(check(2), check(2)), isNull);
   });
 
   test('every COM map has a bundled widescreen screenshot', () async {
@@ -1604,11 +2431,13 @@ void main() {
       await _open(tester, api, Size(width, 750));
       expect(find.text('Match found'), findsOneWidget);
       expect(find.text('0 of 2 accepted'), findsOneWidget);
+      expect(find.text('If you don’t accept, you can’t queue for 2 minutes.'), findsOneWidget);
       await tester.tap(find.text('Accept match'));
       await tester.pumpAndSettle();
       expect(api.calls.where((c) => c?['action'] == 'acceptMatch').single?['matchId'], 'offer42');
       expect(find.text('1 of 2 accepted'), findsOneWidget);
       expect(find.text('Accept match'), findsNothing);
+      expect(find.textContaining('you can’t queue'), findsNothing);
       api.offer = {..._offer, 'accepted': 2, 'ready': true, 'seconds': 15, 'maps': _maps};
       await tester.pump(const Duration(seconds: 1));
       await tester.pumpAndSettle();
@@ -1641,6 +2470,38 @@ void main() {
     });
   }
 
+  for (final (kind, entry) in [('com-ranks', '1005 Elo'), ('com-history', '13 – 8')]) {
+    testWidgets('$kind keeps showing its own list during a game, which is only on Play', (tester) async {
+      final api = _Api()..match = {..._match};
+      await _open(tester, api, const Size(1540, 1020), kind: kind);
+      expect(find.textContaining(entry), findsOneWidget);
+      expect(find.text('Critical Ops room'), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _open(tester, api, const Size(1540, 1020));
+      expect(find.text('Critical Ops room'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    for (final phone in [false, true]) {
+      testWidgets('a game that starts on $kind opens Play on a ${phone ? 'phone' : 'PC'}', (tester) async {
+        final api = _Api()..offer = {..._offer};
+        await _open(tester, api, phone ? const Size(402, 874) : const Size(1540, 1020), kind: kind, phoneRoute: phone);
+        final state = tester.widget<ChatView>(find.byType(ChatView)).state;
+        expect(state.chat!.channelId, 'page-id');
+        await tester.tap(find.text('Accept match'));
+        await tester.pumpAndSettle();
+        api
+          ..offer = null
+          ..match = {..._match};
+        await tester.pump(const Duration(seconds: 1));
+        await tester.pumpAndSettle();
+        expect(state.chat!.channelId, 'play-id');
+        expect(find.text('Critical Ops room'), findsOneWidget);
+        await tester.pumpWidget(const SizedBox.shrink());
+      });
+    }
+  }
+
   testWidgets('a failed ready check dismisses the prompt and restores Play', (tester) async {
     final api = _Api()..offer = {..._offer};
     await _open(tester, api, const Size(1150, 760));
@@ -1651,6 +2512,22 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Match found'), findsNothing);
     expect(find.text('Find a match'), findsOneWidget);
+    expect(find.textContaining('Match cancelled'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('a match someone else didn’t accept goes back to the search and says why', (tester) async {
+    final api = _Api()..offer = {..._offer};
+    await _open(tester, api, const Size(1150, 760));
+    await tester.tap(find.text('Accept match'));
+    await tester.pumpAndSettle();
+    api
+      ..offer = null
+      ..queued = 1;
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('Match found'), findsNothing);
+    expect(find.text('Leave queue'), findsOneWidget);
     expect(find.textContaining('Match cancelled'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
@@ -1679,6 +2556,104 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  for (final size in [const Size(320, 740), const Size(412, 850), const Size(1450, 980)]) {
+    testWidgets('Friends shows who is in a match, queue or party and keeps up while open at $size', (tester) async {
+      final api = _Api()..admin = true;
+      await _open(tester, api, size);
+      await tester.pump(const Duration(seconds: 6));
+      expect(api.friendReads, 0);
+      await tester.tap(find.byTooltip('Friends'));
+      await tester.pumpAndSettle();
+      final order = [
+        'In COM  ·  3',
+        'In game  ·  2v2',
+        'In queue  ·  5v5',
+        'In party  ·  3/5',
+        'Online  ·  1',
+        'Ace',
+        'Offline  ·  1',
+        'Zen',
+      ].map((text) => tester.getTopLeft(find.text(text)).dy).toList();
+      expect(order, [...order]..sort());
+      api.friendRows = [
+        {..._guest, 'status': 'online', 'member': true},
+      ];
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pump();
+      expect(find.text('In queue  ·  5v5'), findsNothing);
+      expect(find.text('Online  ·  1'), findsOneWidget);
+      api.failFriends = true;
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pump();
+      expect(find.text('Echo'), findsNothing);
+      api.failFriends = false;
+      await tester.tap(find.text('Retry'));
+      await tester.pump();
+      await tester.tap(find.text('Echo'));
+      await tester.pumpAndSettle();
+      expect(api.viewed, 'other');
+      final reads = api.friendReads;
+      await tester.pump(const Duration(seconds: 10));
+      expect(api.friendReads, reads);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  for (final size in [const Size(320, 740), const Size(1450, 980)]) {
+    testWidgets('a friend can be invited to the party from Friends at $size', (tester) async {
+      final api = _Api()
+        ..friendRows = [
+          {..._guest, 'status': 'online', 'member': true},
+          {'id': 'nova', 'username': 'Nova#7729', 'status': 'online', 'member': true, 'activity': 'party', 'party': 3},
+          {'id': 'out', 'username': 'Out#1111', 'status': 'online', 'member': false},
+          {'id': 'zen', 'username': 'Zen#6731', 'status': 'offline', 'member': true},
+        ];
+      await _open(tester, api, size);
+      await tester.tap(find.byTooltip('Friends'));
+      await tester.pumpAndSettle();
+      final row = find.ancestor(of: find.text('Echo'), matching: find.byType(ListTile));
+      final invite = find.descendant(of: find.byType(ListTile), matching: find.byTooltip('Invite to party'));
+      expect(invite, findsOneWidget);
+      expect(find.byTooltip('Message'), findsNWidgets(4));
+      await tester.tap(invite);
+      await tester.pumpAndSettle();
+      expect(api.calls.any((c) => c?['action'] == 'invite' && c?['other'] == 'other'), isTrue);
+      expect(find.descendant(of: row, matching: find.byTooltip('Pending')), findsOneWidget);
+      expect(invite, findsNothing);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('a friend’s DM opens beside COM without leaving the queue at $size', (tester) async {
+      final api = _Api()..queued = 5;
+      await _open(tester, api, size);
+      final state = tester.widget<ComView>(find.byType(ComView)).state;
+      await tester.tap(find.byTooltip('Friends'));
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump(const Duration(milliseconds: 400));
+      // Nobody can be invited while you're searching.
+      expect(find.descendant(of: find.byType(ListTile), matching: find.byTooltip('Invite to party')), findsNothing);
+      final row = find.ancestor(of: find.text('Echo'), matching: find.byType(ListTile));
+      await tester.tap(find.descendant(of: row, matching: find.byTooltip('Message')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(api.readChannels, contains('dm-channel'));
+      expect(state.besideChat?.channelId, 'dm-channel');
+      expect(state.showFriends, isFalse);
+      api.calls.clear();
+      await tester.pump(const Duration(seconds: 5));
+      expect(api.calls.any((c) => c?['action'] == 'pulse'), isTrue);
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(state.besideChat, isNull);
+      expect(find.text('Echo'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   testWidgets('a covered Windows queue still detects a match and stops polling after cancellation', (tester) async {
     final api = _Api()..queued = 5;
     await _open(tester, api, const Size(1350, 900));
@@ -1698,6 +2673,349 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
+  // Away from COM: the search goes on without its page, and what it finds shows over whatever is open.
+  Future<(AppState, List<String>)> leave(WidgetTester tester, _Api api) async {
+    await _open(tester, api, const Size(1350, 900));
+    final state = tester.widget<ComView>(find.byType(ComView)).state;
+    final opened = <String>[];
+    state.showFromNotification = opened.add;
+    state.comWatch.onMatch = (target) => opened.add('match:$target');
+    addTearDown(() => windowShown.value = true);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildTheme(),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLanguage.names.keys,
+        home: Scaffold(body: IncomingCallBanner(state)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    return (state, opened);
+  }
+
+  testWidgets('a search goes on in another server and its match can be accepted there', (tester) async {
+    final api = _Api()..queued = 1;
+    final (state, opened) = await leave(tester, api);
+    state.comWatch.follow('com', (await api.matchmaking('com')), target: 'group:com:play');
+    api.calls.clear();
+    await tester.pump(const Duration(seconds: 4));
+    expect(api.calls, [
+      {'action': 'pulse'},
+    ]);
+    expect(find.text('Match found'), findsNothing);
+    api
+      ..queued = null
+      ..offer = _offer;
+    // The server wakes the app when it finds one: no waiting for the next check.
+    await state.comWatch.refresh();
+    await tester.pumpAndSettle();
+    expect(find.text('Match found'), findsOneWidget);
+    expect(find.text('1v1  ·  Elimination'), findsOneWidget);
+    expect(opened, ['match:group:com:play']);
+    await tester.pump(const Duration(seconds: 2));
+    expect(opened, hasLength(1)); // not again with every check
+    await tester.tap(find.bySemanticsLabel('Accept match'));
+    await tester.pumpAndSettle();
+    expect(api.calls, contains(equals({'action': 'acceptMatch', 'matchId': 'offer42'})));
+    expect(opened, ['match:group:com:play', 'group:com:play']);
+    expect(find.text('Match found'), findsNothing);
+    // Everyone accepted and the map is chosen: the game's room is on Play.
+    api
+      ..offer = null
+      ..match = {..._match};
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    expect(opened, ['match:group:com:play', 'group:com:play', 'match:group:com:play']);
+    await tester.pump(const Duration(seconds: 20));
+    expect(opened, hasLength(3));
+    state.comWatch.stop();
+  });
+
+  for (final phone in [false, true]) {
+    testWidgets('a match found while another page covers Play closes that page on a ${phone ? 'phone' : 'PC'}', (
+      tester,
+    ) async {
+      final api = _Api()..queued = 1;
+      await _open(tester, api, phone ? const Size(402, 874) : const Size(1540, 1020), phoneRoute: phone);
+      final navigator = tester.state<NavigatorState>(find.byType(Navigator).first);
+      for (final text in ['Settings', 'Sound']) {
+        unawaited(navigator.push(MaterialPageRoute<void>(builder: (_) => Scaffold(body: Text(text)))));
+        await tester.pumpAndSettle();
+      }
+      api
+        ..queued = null
+        ..offer = _offer;
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+      expect(find.text('Sound'), findsNothing);
+      expect(find.text('Settings'), findsNothing);
+      expect(find.text('Accept match'), findsOneWidget);
+      expect(navigator.canPop(), isFalse);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets('a match found over unsaved work leaves it open, with the card to accept on', (tester) async {
+    final api = _Api()..queued = 1;
+    await _open(tester, api, const Size(1540, 1020), phoneRoute: false);
+    final state = tester.widget<ChatView>(find.byType(ChatView)).state;
+    final navigator = tester.state<NavigatorState>(find.byType(Navigator).first);
+    unawaited(navigator.push(MaterialPageRoute<void>(builder: (_) => const _Editor())));
+    await tester.pumpAndSettle();
+    api
+      ..queued = null
+      ..offer = _offer;
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+    expect(find.byType(_Editor), findsOneWidget);
+    expect(state.comWatch.offer?.id, 'offer42');
+    navigator.pop();
+    await tester.pumpAndSettle();
+    expect(state.comWatch.offer, isNull); // Play shows it itself
+    expect(find.text('Accept match'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('declining a match away from COM ends the checks', (tester) async {
+    final api = _Api()..queued = 1;
+    final (_, opened) = await leave(tester, api);
+    api
+      ..queued = null
+      ..offer = _offer;
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+    await tester.tap(find.bySemanticsLabel('Decline'));
+    await tester.pumpAndSettle();
+    expect(api.calls, contains(equals({'action': 'declineMatch', 'matchId': 'offer42'})));
+    expect(find.text('Match found'), findsNothing);
+    expect(opened, isEmpty);
+    final count = api.calls.length;
+    await tester.pump(const Duration(seconds: 20));
+    expect(api.calls.length, count);
+  });
+
+  testWidgets('a search goes on out of sight, an idle COM does not', (tester) async {
+    final api = _Api()..queued = 1;
+    final (state, _) = await leave(tester, api);
+    windowShown.value = false;
+    var count = api.calls.length;
+    await tester.pump(const Duration(seconds: 8));
+    expect(api.calls.length, count + 2);
+    api.queued = null; // the search ran out
+    await tester.pump(const Duration(seconds: 4));
+    count = api.calls.length;
+    await tester.pump(const Duration(seconds: 30));
+    expect(api.calls.length, count);
+    expect(state.comWatch.offer, isNull);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+  testWidgets('Android keeps a search going behind its notification', (tester) async {
+    const channel = MethodChannel('destinova/search');
+    final notices = <Object?>[];
+    var allowed = true;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
+      notices.add(call.method == 'show' ? (call.arguments as Map)['title'] : call.method);
+      return call.method == 'show' ? allowed : null;
+    });
+    addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, null));
+    Future<void> press(String button) => tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+      channel.name,
+      channel.codec.encodeMethodCall(MethodCall(button)),
+      (_) {},
+    );
+
+    allowed = false; // Android said no: it's asked again with the next check
+    final api = _Api()..queued = 2;
+    final (state, _) = await leave(tester, api);
+    expect(notices.toSet(), {'Searching 2v2'});
+    allowed = true;
+    await tester.pump(const Duration(seconds: 4));
+    notices.clear();
+    await tester.pump(const Duration(seconds: 4));
+    expect(notices, isEmpty);
+
+    // In a game: three checks a minute keep the place in the queue.
+    windowShown.value = false;
+    api.calls.clear();
+    await tester.pump(const Duration(seconds: 60));
+    expect(api.calls.length, 3);
+    // The server wakes the app for a match, which is then followed closely.
+    api
+      ..queued = null
+      ..offer = _offer;
+    await state.comWatch.refresh();
+    await tester.pump();
+    expect(notices, ['Match found']);
+    api.calls.clear();
+    await tester.pump(const Duration(seconds: 5));
+    expect(api.calls.length, 5);
+
+    // Someone didn't accept: back to searching, and out of it with the notification's button.
+    api
+      ..queued = 2
+      ..offer = null;
+    await tester.pump(const Duration(seconds: 1));
+    expect(notices.last, 'Searching 2v2');
+    api
+      ..queued = null
+      ..calls.clear();
+    await press('leave');
+    await tester.pump();
+    expect(api.calls, [
+      {'action': 'leave'},
+    ]);
+    expect(notices.last, 'hide');
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('a match chat is only seen by someone who is there to see it', (tester) async {
+    final api = _Api()
+      ..match = {..._match, 'chatId': 'match1'}
+      ..write(1);
+    await _open(tester, api, const Size(1400, 980));
+    windowActive.value = true;
+    final state = tester.widget<ComView>(find.byType(ComView)).state;
+    Future<void> arrives(int seq) async {
+      api.write(seq);
+      state.live.retry('channel:match1');
+      await step(tester);
+    }
+
+    // On Play with the chat closed, nothing is read.
+    await step(tester);
+    expect(api.readChannels, isEmpty);
+    expect(api.seen, isEmpty);
+
+    await tester.tap(find.text('Match chat'));
+    await step(tester);
+    expect(find.text('Message 1'), findsOneWidget);
+    expect(api.seen, [('match1', 1)]);
+    await arrives(2);
+    expect(api.seen.last, ('match1', 2));
+
+    // Left open beside Play while they're playing: shown, but nobody has seen it.
+    await tester.pump(const Duration(seconds: 40));
+    await arrives(3);
+    expect(find.text('Message 3'), findsOneWidget);
+    expect(api.seen.last, ('match1', 2));
+
+    // Back at the mouse.
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    addTearDown(mouse.removePointer);
+    await mouse.addPointer(location: const Offset(300, 300));
+    await mouse.moveTo(const Offset(320, 300));
+    await step(tester);
+    expect(api.seen.last, ('match1', 3));
+
+    // A page over it hides it too.
+    final navigator = tester.state<NavigatorState>(find.byType(Navigator).first);
+    unawaited(navigator.push(PageRouteBuilder<void>(pageBuilder: (_, _, _) => const Scaffold(body: Text('Settings')))));
+    await step(tester);
+    await arrives(4);
+    expect(api.seen.last, ('match1', 3));
+    navigator.pop();
+    await step(tester);
+    expect(api.seen.last, ('match1', 4));
+
+    // So does typing in the in-game chat over a game, a window of its own.
+    final box = GameChat.instance
+      ..open = true
+      ..viewId = 99;
+    addTearDown(() => box
+      ..open = false
+      ..viewId = null);
+    await arrives(5);
+    expect(api.seen.last, ('match1', 4));
+    box
+      ..open = false
+      ..viewId = null;
+    await tester.tap(find.text('Message 5'));
+    await step(tester);
+    expect(api.seen.last, ('match1', 5));
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+  testWidgets('COM party chat sends to the private channel', (tester) async {
+    final api = _Api()..fullParty = true;
+    await _open(tester, api, const Size(1400, 980));
+    for (final item in [find.byTooltip('Chat'), find.text('Global'), find.text('Party chat')]) {
+      await tester.tap(item);
+      await tester.pumpAndSettle();
+    }
+    expect(api.readChannels, contains('party1'));
+    await tester.enterText(find.byType(TextField).last, 'Ready?');
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.tap(find.text('Send'));
+    await tester.pump();
+    expect(api.sent, [('party1', 'Ready?')]);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final (size, locale) in [
+    (const Size(1400, 980), null),
+    (const Size(402, 874), null),
+    (const Size(320, 740), const Locale('fr')),
+    (const Size(320, 740), const Locale('nl')),
+  ]) {
+    testWidgets('Party voice shows who is in it and asks before joining at $size $locale', (tester) async {
+      final api = _Api()..fullParty = true;
+      await _open(tester, api, size, locale: locale);
+      final state = tester.widget<ComView>(find.byType(ComView)).state;
+      final strings = AppLocalizations.of(tester.element(find.byType(ComView)))!;
+      final join = find.widgetWithText(TextButton, strings.joinVoice);
+      expect(join, findsOneWidget);
+      expect(tester.takeException(), isNull);
+      state.group!.rooms.add(VoiceRoom('com-party-party1', 'Party voice', [User('other', 'Echo#1234'), User('nova', 'Nova#7729')]));
+      // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+      state.notifyListeners();
+      await tester.pump();
+      final row = find.ancestor(of: join, matching: find.byType(Row)).first;
+      expect(find.descendant(of: row, matching: find.byType(Avatar)), findsNWidgets(2));
+      expect(tester.takeException(), isNull);
+      // It asks first, naming the party's voice.
+      await tester.tap(join);
+      await tester.pumpAndSettle();
+      expect(find.text(strings.joinRoom(strings.comPartyVoice)), findsOneWidget);
+      await tester.tap(find.widgetWithText(TextButton, strings.cancel));
+      await tester.pumpAndSettle();
+      // Not again while it connects.
+      state.voice.connecting = true;
+      // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+      state.voice.notifyListeners();
+      await tester.pump();
+      expect(tester.widget<TextButton>(join).onPressed, isNull);
+      state.voice.connecting = false;
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets('Party voice is beside the party chat during a match', (tester) async {
+    final api = _Api()
+      ..fullParty = true
+      ..match = {..._match, 'chatId': 'game'};
+    await _open(tester, api, const Size(402, 874));
+    expect(find.text('Join voice'), findsNothing);
+    await tester.tap(find.byTooltip('Chat'));
+    await tester.pumpAndSettle();
+    expect(find.text('Join voice'), findsNothing);
+    await tester.tap(find.text('Match chat').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Party chat'));
+    await tester.pumpAndSettle();
+    expect(find.text('Join voice'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('No party voice button from a server without it', (tester) async {
+    final api = _Api()
+      ..fullParty = true
+      ..partyVoice = false;
+    await _open(tester, api, const Size(402, 874));
+    expect(find.text('Join voice'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('Staff can review and close a private COM ticket in chat', (tester) async {
     final api = _Api()..admin = true;
     await _open(tester, api, const Size(1400, 980));
@@ -1705,6 +3023,40 @@ void main() {
       await tester.tap(item);
       await tester.pumpAndSettle();
     }
+    expect(find.text('Clip at 00:45'), findsOneWidget);
+    await tester.tap(find.text('Close ticket'));
+    await tester.pumpAndSettle();
+    expect(find.text('No open reports'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('The ticket channel opens a report with the opponent form and lists your own', (tester) async {
+    for (final size in [const Size(1400, 980), const Size(360, 740)]) {
+      final api = _Api();
+      await _open(tester, api, size, kind: 'com-ticket', owner: false);
+      expect(find.text('My old report'), findsOneWidget);
+      expect(find.text('Closed'), findsOneWidget);
+      expect(find.text('Close ticket'), findsNothing);
+      expect(find.text('Review player'), findsNothing);
+      await tester.tap(find.text('Open a report'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Nova#1111'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Echo#1234').last);
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).last, 'Clip at 00:45');
+      await tester.pump();
+      await tester.tap(find.text('Send').last);
+      await tester.pumpAndSettle();
+      expect(api.calls.whereType<Map<String, dynamic>>().last, {'target': 'other', 'game': 'game', 'proof': 'Clip at 00:45'});
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    }
+  });
+
+  testWidgets('Staff see and close open reports in the ticket channel', (tester) async {
+    final api = _Api()..admin = true;
+    await _open(tester, api, const Size(1400, 980), kind: 'com-ticket');
     expect(find.text('Clip at 00:45'), findsOneWidget);
     await tester.tap(find.text('Close ticket'));
     await tester.pumpAndSettle();
@@ -1801,6 +3153,58 @@ void main() {
     });
   }
 
+  testWidgets('COM staff only get queue timeouts', (tester) async {
+    final api = _Api()..staff = true;
+    await _open(tester, api, const Size(320, 715), owner: false);
+    Future<void> tap(Finder f) async {
+      await tester.ensureVisible(f);
+      await tester.tap(f);
+      await tester.pumpAndSettle();
+    }
+
+    expect(find.byTooltip('COM Admin'), findsNothing);
+    await tap(find.byTooltip('COM Staff'));
+    await tap(find.widgetWithText(ListTile, 'Echo#1234'));
+    expect(find.text('Queue timeout'), findsOneWidget);
+    for (final label in ['Ban from COM', 'Set Elo', 'Revert a game', 'Make COM Staff', 'Grant COM Admin']) {
+      expect(find.text(label), findsNothing);
+    }
+    await tap(find.text('Review changes'));
+    expect(api.adminCalls.last, {'action': 'timeout', 'reason': 'toxicity', 'minutes': 15, 'target': 'other'});
+    api.staff = false;
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('COM Staff'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('The COM owner gives and removes the staff role', (tester) async {
+    final api = _Api()..admin = true;
+    await _open(tester, api, const Size(1500, 1000));
+    Future<void> tap(Finder f) async {
+      await tester.ensureVisible(f);
+      await tester.tap(f);
+      await tester.pumpAndSettle();
+    }
+
+    await tap(find.byTooltip('COM Admin'));
+    await tap(find.widgetWithText(ListTile, 'Echo#1234'));
+    expect(find.text('Grant COM Admin'), findsOneWidget);
+    await tap(find.text('Make COM Staff'));
+    expect(find.textContaining('COM staff can handle reports'), findsOneWidget);
+    await tap(find.text('Review changes'));
+    expect(api.adminCalls.last, {'action': 'staff', 'target': 'other'});
+    await tap(find.text('Confirm changes'));
+    api.targetRole = 'staff';
+    await tap(find.widgetWithText(ListTile, 'Echo#1234'));
+    expect(find.text('Make COM Staff'), findsNothing);
+    expect(find.text('Grant COM Admin'), findsOneWidget);
+    await tap(find.text('Remove COM Staff'));
+    await tap(find.text('Review changes'));
+    expect(api.adminCalls.last, {'action': 'revoke', 'target': 'other'});
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('desktop card hover and clicks skip the cut corners for all five seats', (tester) async {
     await _open(tester, _Api()..fullParty = true, const Size(1800, 1200));
     final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
@@ -1842,6 +3246,149 @@ void main() {
     expect(tester.getSize(find.byType(StyledCard)).height, greaterThan(450));
     expect(tester.getBottomLeft(find.text('Find a match')).dy, lessThan(1320));
     expect(find.byIcon(Icons.add_rounded), findsNWidgets(4));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final (locale, size) in [
+    (const Locale('en'), const Size(1540, 1020)),
+    (const Locale('en'), const Size(320, 640)),
+    (const Locale('de'), const Size(320, 640)),
+  ]) {
+    testWidgets('staff follow a game, join its chat, close it and read the log ($locale, ${size.width})', (tester) async {
+      final api = _Api()..admin = true;
+      await _open(tester, api, size, kind: 'com-log', locale: locale);
+      final s = tester.element(find.byType(ComView)).l10n;
+      Future<void> tap(Finder what) async {
+        await tester.ensureVisible(what);
+        await tester.pump();
+        await tester.tap(what);
+        await tester.pumpAndSettle();
+      }
+
+      expect(find.text(s.comStaffDay('9', '7', '2')), findsOneWidget);
+      await tap(find.text('5v5 · Castello'));
+      expect(find.textContaining('3 – 5'), findsOneWidget);
+      // On a phone the room is further down the page.
+      if (size.width > 1000) {
+        expect(find.text(s.comStaffGameRoom('ABCD')), findsOneWidget);
+        tester.widget<ComView>(find.byType(ComView)).state.setStreamerMode(true);
+        await tester.pumpAndSettle();
+        expect(find.textContaining('ABCD', findRichText: true), findsNothing);
+      }
+      expect(find.text(s.comStaffClose), findsOneWidget);
+      await tap(find.text(s.comStaffClose));
+      expect(find.text(s.comStaffCloseHint), findsOneWidget);
+      await tap(find.text(s.comToxicity));
+      await tap(find.widgetWithText(FilledButton, s.comStaffClose));
+      expect(api.staffCalls.single, {'action': 'close', 'matchId': 'aaaa1111-long', 'reason': 'toxicity', 'note': ''});
+      expect(find.text(s.comStaffNoGames), findsOneWidget);
+
+      await tap(find.text(s.comStaffEvents));
+      expect(find.text(s.comLogClose), findsOneWidget);
+      final won = find.text(s.comLogWon(s.comSideCoalition));
+      await tap(won);
+      expect(find.text('1016 (+16)'), findsOneWidget);
+      expect(find.textContaining(s.comLogDeleted), findsOneWidget);
+      await tap(find.text(s.comStaffPlayers));
+      expect(api.logReads.last, ('player', '', null));
+      await tester.enterText(find.byType(TextField), 'Echo');
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+      expect(api.logReads.last, ('player', 'Echo', null));
+      final list = find.descendant(of: find.byType(ListView).last, matching: find.byType(Scrollable)).first;
+      await tester.scrollUntilVisible(find.text(s.more), 100, scrollable: list);
+      await tap(find.text(s.more));
+      expect(api.logReads.last, ('player', 'Echo', 28));
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  for (final (locale, size) in [
+    (const Locale('en'), const Size(1540, 1020)),
+    (const Locale('en'), const Size(320, 640)),
+    (const Locale('de'), const Size(320, 640)),
+  ]) {
+    testWidgets('admins set the result of a finished game from the log ($locale, ${size.width})', (tester) async {
+      final api = _Api()..admin = true;
+      await _open(tester, api, size, kind: 'com-log', locale: locale);
+      final s = tester.element(find.byType(ComView)).l10n;
+      Future<void> tap(Finder what) async {
+        await tester.ensureVisible(what);
+        await tester.pump();
+        await tester.tap(what);
+        await tester.pumpAndSettle();
+      }
+
+      await tap(find.text(s.comStaffEvents));
+      await tap(find.text(s.comLogWon(s.comSideCoalition)));
+      await tap(find.text(s.comResultChange));
+      expect(api.resultCalls.single, {'matchId': 'bbbb2222-long'});
+      final editor = find.byType(Dialog);
+      Finder inside(Finder what) => find.descendant(of: editor, matching: what);
+      final review = inside(find.widgetWithText(FilledButton, s.comReview));
+      expect(tester.widget<FilledButton>(review).onPressed, isNull); // Nobody won yet.
+      await tap(inside(find.widgetWithText(ChoiceChip, s.comSideBreach)));
+      await tap(inside(find.byType(Switch)));
+      await tester.enterText(inside(find.widgetWithText(TextField, s.comSideBreach)), '13');
+      final kills = inside(find.widgetWithText(TextField, 'K'));
+      expect(kills, findsNWidgets(9)); // Not for the deleted account.
+      await tester.ensureVisible(kills.at(5));
+      await tester.enterText(kills.at(5), '15');
+      await tap(review);
+      Map<String, dynamic> stats(int i, int? kills) =>
+          {'id': 'p$i', 'kills': kills, 'deaths': null, 'assists': null, 'damage': null};
+      final result = {
+        'matchId': 'bbbb2222-long', 'winner': 'B', 'left': true, 'scores': [0, 13], 'note': '',
+        'players': [for (var i = 0; i < 9; i++) stats(i, i == 0 ? 3 : i == 5 ? 15 : null)],
+      };
+      expect(api.resultCalls.last, result);
+      expect(inside(find.text('1000 → ${s.comEloValue('1016')}')), findsNWidgets(4));
+      expect(inside(find.text('1000 → ${s.comEloValue('968')}')), findsNWidgets(5));
+      // Back keeps what was filled in.
+      await tap(inside(find.byTooltip(s.back)));
+      expect(inside(find.text('15')), findsOneWidget);
+      await tap(review);
+      await tap(inside(find.widgetWithText(FilledButton, s.comConfirm)));
+      expect(api.resultCalls.last, {...result, 'confirm': 'v1'});
+      expect(editor, findsNothing);
+      expect(find.text(s.comLogResult(s.comSideBreach)), findsOneWidget);
+      expect(find.textContaining(s.comResultLeft), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets('changing a result is only for admins who didn’t play in the game, and the owner', (tester) async {
+    Future<void> open(_Api api, {bool owner = false}) async {
+      await _open(tester, api, const Size(1350, 900), kind: 'com-log', owner: owner);
+      await tester.tap(find.text('Log'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Coalition won'));
+      await tester.pumpAndSettle();
+    }
+
+    await open(_Api()..admin = true);
+    expect(find.text('Change result'), findsNothing); // You played in it.
+    await tester.pumpWidget(const SizedBox.shrink());
+    // Also on a server from before this.
+    await open(_Api()..admin = true..canCorrect = false, owner: true);
+    expect(find.text('Change result'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    final api = _Api()..admin = true;
+    await open(api, owner: true);
+    api.resultError = 409;
+    await tester.tap(find.text('Change result'));
+    await tester.pumpAndSettle();
+    expect(find.text('The details changed. Review the action again.'), findsOneWidget);
+    expect(find.text('Review changes'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('the staff log stays closed to players', (tester) async {
+    await _open(tester, _Api(), const Size(1350, 900), kind: 'com-log');
+    expect(find.text('Live games'), findsNothing);
+    expect(find.text('COM is unavailable here.'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 }

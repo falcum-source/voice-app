@@ -75,6 +75,13 @@ test('the shop is hidden from everyone but admins, and nothing changes for anyon
   const { beta, ...offShop } = (await off.call('GET', '/api/shop', offBoss.token)).body;
   assert.deepEqual(offShop, { shown: false, noWatermark: false, cards: { all: true, manage: true, hidden: [], added: [] } });
   assert.equal(beta.left, BETA_CLAIMS);
+  // A COM rank card can't be had with a free card: only by reaching the rank. Mission cards can, as before.
+  await off.call('PUT', '/api/admin/cards/registry', offBoss.token, { styles: [
+    { id: 'com-tide', batch: 'COM', decor: 'comTide' }, { id: 'com-legend', batch: 'COM', decor: 'comLegend' }] });
+  const { claimable, unreleased } = (await off.call('GET', '/api/shop', offBoss.token)).body.beta;
+  assert.ok(claimable.includes('com-tide'));
+  assert.ok(!claimable.includes('com-legend') && !unreleased.includes('com-legend'));
+  assert.equal((await off.call('POST', '/api/cards/beta-claim', offBoss.token, { style: 'com-legend' })).status, 409);
 });
 
 test('an admin looking as a new account: trial, then basic, claims, test purchases and a membership', async () => {

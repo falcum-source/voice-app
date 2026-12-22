@@ -66,6 +66,7 @@ class FlutterWindow : public Win32Window {
   // The see-through glass the app last asked for (see SetGlass in flutter_window.cpp).
   glass::Style glass_ = glass::Style::Off;
   std::string glass_status_;
+  double custom_blur_ = .5;  // the "Custom blur" style's strength, 0 to 1 (glass_pane.h)
   bool applying_glass_ = false;
   bool glass_posted_ = false;
   bool glass_reset_ = false;

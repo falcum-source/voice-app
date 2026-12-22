@@ -1,6 +1,6 @@
 part of 'com_view.dart';
 
-enum _Panel { profile, notifications, chat, missions, admin }
+enum _Panel { profile, notifications, friends, dm, chat, missions, admin }
 
 /// Keep the queue and its heartbeat mounted while reading messages or invites.
 class _ComFrame extends StatefulWidget {
@@ -42,6 +42,8 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
   bool closing = false;
   String? selected;
   User? member;
+  // A friend's DM, shown here so that reading it doesn't leave the queue or party.
+  DmChat? dm;
   int? profileMode;
   String? _read, _dismissed;
   bool _reading = false;
@@ -149,6 +151,15 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
         (previousData != null && previousData.appearanceVersions[me] != current?.appearanceVersions[me])) {
       _missions.invalidate(visible: showingMissions);
     }
+    final previousParty = previousData?.partyChatId;
+    if (previousParty != null && previousParty != current?.partyChatId && selected == previousParty) {
+      selected = null;
+      if (panel == _Panel.chat) {
+        panel = null;
+        closing = false;
+        _slide.reset();
+      }
+    }
     if (current == null || current == oldWidget.data) return;
     if (panel == _Panel.notifications && !closing) _readInbox();
     final seen = _seen[widget.state] ??= {};
@@ -167,7 +178,7 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
       _open(null);
     }
     final previous = oldWidget.data?.match?.chatId;
-    if (panel == _Panel.admin && !current.isAdmin) _open(null);
+    if (panel == _Panel.admin && !current.canManage) _open(null);
     if (_full(panel) && current.match != null && oldWidget.data?.match?.id != current.match!.id) {
       // Bring the room and its join deadline into view immediately.
       _open(null);
@@ -224,6 +235,15 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
           widget.state.group?.channels.where((c) => c.kind == 'com-chat-global').firstOrNull?.id;
     }
   });
+
+  /// Someone a report is about: the management page for COM admins and staff, else their profile.
+  void _review(User user) {
+    if (widget.data?.canManage == true) {
+      _open(_Panel.admin, player: user);
+    } else {
+      showProfile(context, widget.state, user, server: widget.state.group);
+    }
+  }
 
   Widget _button(_Panel target, IconData icon, String label, int count) {
     final active = panel == target && !closing;
@@ -339,11 +359,13 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
   Widget _sidebar(List<TextChannel> chats, {required bool floating}) {
     final strings = context.l10n;
     final inbox = panel == _Panel.notifications;
+    final direct = panel == _Panel.dm ? dm : null;
     final invites = widget.data?.invites ?? const [];
     final notice = _notice;
     final channel = chats.where((c) => c.id == selected).firstOrNull ?? chats.firstOrNull;
     String label(TextChannel c) => switch (c.kind) {
       'com-tickets' => strings.comTicketsChannel,
+      'com-chat-party' => strings.comPartyChat,
       'com-chat-match' => strings.comMatchChat,
       'com-chat-eu' => strings.comEurope,
       'com-chat-na' => strings.comNorthAmerica,
@@ -364,116 +386,159 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
           borderRadius: BorderRadius.circular(floating ? 18 : 0),
           border: floating ? Border.all(color: lineColor) : const Border(left: BorderSide(color: lineColor)),
         ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(17, 10, 8, 8),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      inbox ? strings.notifications : strings.comChat,
-                      style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: strings.close,
-                    icon: const Icon(Icons.close_rounded, size: 20),
-                    onPressed: () => _open(null),
-                  ),
-                ],
-              ),
-            ),
-            if (inbox) ...[
-              const Divider(height: 1),
-              if (invites.isEmpty && notice == null)
-                Expanded(
-                  child: Center(child: Text(strings.comNoNotifications, style: _ComViewState._hint)),
-                )
-              else
-                Expanded(
-                  child: ListView.separated(
-                    primary: false,
-                    itemCount: invites.length + (notice == null ? 0 : 1),
-                    itemBuilder: (_, i) => i < invites.length ? _invite(invites[i]) : _roomNotice(notice!),
-                    separatorBuilder: (_, _) => const Divider(height: 1),
-                  ),
-                ),
-            ] else if (channel != null) ...[
+        // The message box and the lists keep clear of the home indicator themselves.
+        child: SafeArea(
+          bottom: false,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
               Padding(
-                padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
-                child: PopupMenuButton<String>(
-                  tooltip: strings.comServerChat,
-                  position: PopupMenuPosition.under,
-                  onSelected: (id) => setState(() => selected = id),
-                  itemBuilder: (_) => [
-                    for (final c in chats) ...[
-                      if (c.kind == 'com-chat-eu') ...[
-                        const PopupMenuDivider(),
-                        PopupMenuItem(
-                          enabled: false,
-                          height: 32,
-                          child: Text(strings.comServerChat, style: _ComViewState._hint),
-                        ),
-                      ],
-                      PopupMenuItem(
-                        value: c.id,
-                        child: Row(
-                          children: [
-                            Expanded(child: Text(label(c))),
-                            if (c.id == channel.id)
-                              Icon(Icons.check_rounded, color: accent, size: 18)
-                            else if (c.unread > 0)
-                              Badge.count(count: c.unread),
-                          ],
-                        ),
+                padding: const EdgeInsets.fromLTRB(17, 10, 8, 8),
+                child: Row(
+                  children: [
+                    if (direct != null)
+                      IconButton(
+                        tooltip: strings.back,
+                        icon: const Icon(Icons.arrow_back_rounded, size: 20),
+                        onPressed: () => _open(_Panel.friends),
                       ),
-                    ],
-                  ],
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                    decoration: BoxDecoration(
-                      color: surfaceColor,
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: lineColor),
+                    Expanded(
+                      child: Text(
+                        direct != null
+                            ? direct.title
+                            : inbox
+                            ? strings.notifications
+                            : panel == _Panel.friends
+                            ? strings.friends
+                            : strings.comChat,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+                      ),
                     ),
-                    child: Row(
-                      children: [
-                        Icon(
-                          channel.kind == 'com-chat-global'
-                              ? Icons.public_rounded
-                              : channel.kind == 'com-chat-match'
-                              ? Icons.sports_esports_outlined
-                              : Icons.dns_outlined,
-                          color: accent,
-                          size: 18,
+                    IconButton(
+                      tooltip: strings.close,
+                      icon: const Icon(Icons.close_rounded, size: 20),
+                      onPressed: () => _open(null),
+                    ),
+                  ],
+                ),
+              ),
+              if (inbox) ...[
+                const Divider(height: 1),
+                if (invites.isEmpty && notice == null)
+                  Expanded(
+                    child: Center(child: Text(strings.comNoNotifications, style: _ComViewState._hint)),
+                  )
+                else
+                  Expanded(
+                    child: ListView.separated(
+                      primary: false,
+                      itemCount: invites.length + (notice == null ? 0 : 1),
+                      itemBuilder: (_, i) => i < invites.length ? _invite(invites[i]) : _roomNotice(notice!),
+                      separatorBuilder: (_, _) => const Divider(height: 1),
+                    ),
+                  ),
+              ] else if (panel == _Panel.friends) ...[
+                const Divider(height: 1),
+                Expanded(
+                  child: _ComFriends(
+                    widget.state,
+                    widget.groupId,
+                    widget.data,
+                    invite: widget.busy ? null : (user) => widget.reply('invite', user.id),
+                    message: (chat) {
+                      dm = chat;
+                      _open(_Panel.dm);
+                    },
+                  ),
+                ),
+              ] else if (direct != null) ...[
+                const Divider(height: 1),
+                Expanded(child: _DirectMessages(widget.state, direct, key: ValueKey(direct.id))),
+              ] else if (channel != null) ...[
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+                  child: PopupMenuButton<String>(
+                    tooltip: strings.comServerChat,
+                    position: PopupMenuPosition.under,
+                    onSelected: (id) {
+                      if (id == widget.data?.partyChatId || chats.any((c) => c.id == id && c.kind != 'com-chat-party')) {
+                        setState(() => selected = id);
+                      }
+                    },
+                    itemBuilder: (_) => [
+                      for (final c in chats) ...[
+                        if (c.kind == 'com-chat-eu') ...[
+                          if (widget.data?.partyChatId == null)
+                            PopupMenuItem(enabled: false, child: Text(strings.comPartyChat)),
+                          const PopupMenuDivider(),
+                          PopupMenuItem(
+                            enabled: false,
+                            height: 32,
+                            child: Text(strings.comServerChat, style: _ComViewState._hint),
+                          ),
+                        ],
+                        PopupMenuItem(
+                          value: c.id,
+                          child: Row(
+                            children: [
+                              Expanded(child: Text(label(c))),
+                              if (c.id == channel.id)
+                                Icon(Icons.check_rounded, color: accent, size: 18)
+                              else if (c.mentions > 0)
+                                Badge.count(count: c.mentions),
+                            ],
+                          ),
                         ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Text(label(channel), style: const TextStyle(fontWeight: FontWeight.w700)),
-                        ),
-                        const Icon(Icons.expand_more_rounded, size: 19, color: mutedText),
                       ],
+                    ],
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                      decoration: BoxDecoration(
+                        color: surfaceColor,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: lineColor),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            channel.kind == 'com-chat-global'
+                                ? Icons.public_rounded
+                                : channel.kind == 'com-chat-party'
+                                ? Icons.groups_rounded
+                                : channel.kind == 'com-chat-match'
+                                ? Icons.sports_esports_outlined
+                                : Icons.dns_outlined,
+                            color: accent,
+                            size: 18,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(label(channel), style: const TextStyle(fontWeight: FontWeight.w700)),
+                          ),
+                          const Icon(Icons.expand_more_rounded, size: 19, color: mutedText),
+                        ],
+                      ),
                     ),
                   ),
                 ),
-              ),
-              const Divider(height: 1),
-              Expanded(
-                child: channel.kind == 'com-tickets'
-                    ? _ComTickets(widget.state, widget.groupId, (user) {
-                        if (widget.data?.isAdmin == true) {
-                          _open(_Panel.admin, player: user);
-                        } else {
-                          showProfile(context, widget.state, user, server: widget.state.group);
-                        }
-                      })
-                    : _Conversation(widget.state, channel, key: ValueKey(channel.id)),
-              ),
-            ] else
-              Center(child: Text(strings.comUnavailable)),
-          ],
+                // Also there during a match, when the party itself isn't on the page.
+                if (channel.kind == 'com-chat-party' && widget.data?.partyVoiceId != null)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
+                    child: _PartyVoice(widget.state, widget.groupId, widget.data!.partyVoiceId!),
+                  ),
+                const Divider(height: 1),
+                Expanded(
+                  child: channel.kind == 'com-tickets'
+                      ? _ComTickets(widget.state, widget.groupId, staff: true)
+                      : _Conversation(widget.state, channel, key: ValueKey(channel.id)),
+                ),
+              ] else
+                Center(child: Text(strings.comUnavailable)),
+            ],
+          ),
         ),
       ),
     );
@@ -483,16 +548,25 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
   Widget build(BuildContext context) {
     final strings = context.l10n;
     final matchId = widget.data?.match?.chatId;
+    final partyId = widget.data?.partyChatId;
     final channels = widget.state.group?.channels ?? const <TextChannel>[];
     final chats = [
       if (matchId != null)
         channels.where((c) => c.id == matchId).firstOrNull ?? TextChannel(matchId, 'match', kind: 'com-chat-match'),
-      for (final c in channels)
-        if (c.isComChat && c.kind != 'com-chat-match') c,
+      for (final c in channels) ...[
+        if (c.isComChat && c.kind != 'com-chat-match' && c.kind != 'com-chat-party') c,
+        if (c.kind == 'com-chat-global' && partyId != null)
+          channels.where((c) => c.id == partyId).firstOrNull ?? TextChannel(partyId, 'party', kind: 'com-chat-party'),
+      ],
       if (widget.data?.canReview == true) TextChannel('#tickets', strings.comTicketsChannel, kind: 'com-tickets'),
     ];
-    final admin = widget.data?.isAdmin == true
-        ? _button(_Panel.admin, Icons.admin_panel_settings_outlined, strings.comAdmin, 0)
+    final admin = widget.data?.canManage == true
+        ? _button(
+            _Panel.admin,
+            Icons.admin_panel_settings_outlined,
+            widget.data!.isAdmin ? strings.comAdmin : strings.comStaff,
+            0,
+          )
         : null;
     final profile = _button(_Panel.profile, Icons.person_outline, strings.profile, 0);
     final missions = MouseRegion(
@@ -512,13 +586,15 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
       strings.notifications,
       _unreadInvites.length + (_unreadRoom ? 1 : 0),
     );
+    final friends = _button(_Panel.friends, Icons.people_outline_rounded, strings.friends, 0);
+    // Only messages for you (an @mention or a reply) count here: the regional chats are always busy.
     final chat = _button(
       _Panel.chat,
       Icons.chat_bubble_outline_rounded,
       strings.comChat,
       chats.fold<int>(
         0,
-        (n, c) => n + (panel == _Panel.chat && c.id == (selected ?? chats.firstOrNull?.id) ? 0 : c.unread),
+        (n, c) => n + (panel == _Panel.chat && c.id == (selected ?? chats.firstOrNull?.id) ? 0 : c.mentions),
       ),
     );
     final desktop = MediaQuery.sizeOf(context).width >= 820;
@@ -532,12 +608,19 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
         if (!full || _background?.space != space) {
           _background = (
             space: space,
-            child: widget.body(
-              rail
-                  ? null
-                  : Row(mainAxisSize: MainAxisSize.min, children: [profile, notifications, chat, missions, ?admin]),
-              () => _open(_Panel.chat, channel: matchId),
-              desktop && bodyWidth >= 720,
+            // Only the page's contents keep clear of the status bar and the home indicator. The panels' colour
+            // reaches under both.
+            child: SafeArea(
+              child: widget.body(
+                rail
+                    ? null
+                    : Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [profile, notifications, friends, chat, missions, ?admin],
+                      ),
+                () => _open(_Panel.chat, channel: matchId),
+                desktop && bodyWidth >= 720,
+              ),
             ),
           );
         }
@@ -563,6 +646,7 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
                                         widget.groupId,
                                         () => _open(null),
                                         reported: member,
+                                        staff: widget.data?.isAdmin != true,
                                         paused: widget.data?.paused == true,
                                         setMatchmaking: widget.busy ? null : widget.setMatchmaking,
                                       )
@@ -584,10 +668,12 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
                                 curve: Motion.resize,
                                 tween: Tween(begin: 0, end: 1),
                                 builder: (_, value, child) => Opacity(opacity: value, child: child),
-                                child: Padding(
-                                  padding: EdgeInsets.all(floating ? 12 : 0),
-                                  child: _sidebar(chats, floating: floating),
-                                ),
+                                child: floating
+                                    ? SafeArea(
+                                        minimum: const EdgeInsets.all(12),
+                                        child: _sidebar(chats, floating: true),
+                                      )
+                                    : _sidebar(chats, floating: false),
                               ),
                       ),
                     ),
@@ -625,7 +711,7 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
                             child: FadeTransition(
                               opacity: _progress,
                               child: ColoredBox(
-                                color: rail && panel == _Panel.notifications
+                                color: rail && (panel == _Panel.notifications || panel == _Panel.friends || panel == _Panel.dm)
                                     ? Colors.transparent
                                     : floating
                                     ? Colors.black12
@@ -647,20 +733,24 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
                         color: panelColor,
                         border: const Border(left: BorderSide(color: lineColor)),
                       ),
-                      child: SingleChildScrollView(
-                        primary: false,
-                        child: Column(
-                          children: [
-                            const SizedBox(height: 12),
-                            profile,
-                            const SizedBox(height: 12),
-                            notifications,
-                            const SizedBox(height: 9),
-                            chat,
-                            const SizedBox(height: 9),
-                            missions,
-                            if (admin != null) ...[const SizedBox(height: 9), admin],
-                          ],
+                      child: SafeArea(
+                        child: SingleChildScrollView(
+                          primary: false,
+                          child: Column(
+                            children: [
+                              const SizedBox(height: 12),
+                              profile,
+                              const SizedBox(height: 12),
+                              notifications,
+                              const SizedBox(height: 9),
+                              friends,
+                              const SizedBox(height: 9),
+                              chat,
+                              const SizedBox(height: 9),
+                              missions,
+                              if (admin != null) ...[const SizedBox(height: 9), admin],
+                            ],
+                          ),
                         ),
                       ),
                     ),
@@ -669,7 +759,7 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
               if (desktop && toast != null && space.maxWidth > 350)
                 Positioned(
                   right: rail ? 72 : 14,
-                  bottom: 16,
+                  bottom: 16 + MediaQuery.paddingOf(context).bottom,
                   width: math.min(376, space.maxWidth - 90),
                   child: _InviteToast(
                     key: ValueKey(toast!.key),
@@ -694,6 +784,9 @@ class _Conversation extends StatefulWidget {
   State<_Conversation> createState() => _ConversationState();
 }
 
+// The chat often stays open beside Play for a whole game while its player is in Critical Ops, on their phone or in
+// another window. What arrives then isn't seen until they're back: they touched the mouse or keyboard lately (on a
+// phone the chat fills the screen, which turns itself off), and no other page or the in-game chat is in front.
 class _ConversationState extends State<_Conversation> {
   late final chat = ChannelChat(
     widget.state.api,
@@ -702,11 +795,87 @@ class _ConversationState extends State<_Conversation> {
     myId: widget.state.user!.id,
     myName: widget.state.user!.username,
     live: widget.state.live,
-  );
+  )..watched = () => _here && _onTop && GameChat.keysAreFor(context);
+  final _pc = defaultTargetPlatform != TargetPlatform.android && defaultTargetPlatform != TargetPlatform.iOS;
+  bool _here = true, _touched = true, _onTop = true;
+  Timer? _away;
+
+  @override
+  void initState() {
+    super.initState();
+    if (!_pc) return;
+    WidgetsBinding.instance.pointerRouter.addGlobalRoute(_pointer);
+    HardwareKeyboard.instance.addHandler(_key);
+    // Away after 20 to 40 seconds without either.
+    _away = Timer.periodic(const Duration(seconds: 20), (_) {
+      _here = _touched;
+      _touched = false;
+    });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _onTop = ModalRoute.isCurrentOf(context) ?? true;
+    chat.markRead();
+  }
+
+  // A click also counts when they were here already: it may have come from the in-game chat's window.
+  void _pointer(PointerEvent event) => _back(event is PointerDownEvent);
+  bool _key(KeyEvent _) {
+    _back();
+    return false;
+  }
+
+  void _back([bool click = false]) {
+    _touched = true;
+    if (_here && !click) return;
+    _here = true;
+    chat.markRead();
+  }
+
+  @override
+  void deactivate() {
+    chat.markRead();
+    super.deactivate();
+  }
+
   @override
   void dispose() {
-    chat.markRead();
+    if (_pc) {
+      _away?.cancel();
+      WidgetsBinding.instance.pointerRouter.removeGlobalRoute(_pointer);
+      HardwareKeyboard.instance.removeHandler(_key);
+    }
     chat.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      ChatView(widget.state, chat, showHeader: false, showCall: false, key: ObjectKey(chat));
+}
+
+class _DirectMessages extends StatefulWidget {
+  const _DirectMessages(this.state, this.dm, {super.key});
+  final AppState state;
+  final DmChat dm;
+  @override
+  State<_DirectMessages> createState() => _DirectMessagesState();
+}
+
+class _DirectMessagesState extends State<_DirectMessages> {
+  late final ChannelChat chat;
+
+  @override
+  void initState() {
+    super.initState();
+    chat = widget.state.openBeside(widget.dm);
+  }
+
+  @override
+  void dispose() {
+    widget.state.closeBeside(chat);
     super.dispose();
   }
 

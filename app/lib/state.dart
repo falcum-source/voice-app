@@ -23,6 +23,7 @@ import 'settings_sync.dart';
 import 'avatars.dart';
 import 'banners.dart';
 import 'chat.dart';
+import 'com_watch.dart';
 import 'desktop.dart';
 import 'beta_claims.dart';
 import 'card_access.dart';
@@ -165,7 +166,7 @@ class AppState extends ChangeNotifier {
     push = Push(api)..onOpen = _openFromNotification;
     alerts = Alerts(_prefs)
       ..quiet = (() => user?.status == 'dnd')
-      ..openDm = (() => openDm?.id)
+      ..openDm = (() => (openDm ?? _besideDm)?.id)
       ..onOpen = _openFromNotification
       ..onCallButton = _callButton
       ..emojiPicture = api.emojiImage
@@ -195,6 +196,9 @@ class AppState extends ChangeNotifier {
 
   /// iPhone push notifications through Apple (see push.dart).
   late final Push push;
+
+  /// Your COM search while COM isn't open (com_watch.dart).
+  late final comWatch = ComWatch(api, alerts, push);
 
   /// The phone opens a notification's chat as a page. On launch the tap can arrive before either
   /// the home screen or the chat list. Keep the latest one until both are ready for this account.
@@ -766,6 +770,17 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Takes one of your own stories down for everyone, before its 24 hours are over.
+  Future<void> deleteStory(Story story) async {
+    final session = api.token;
+    await api.deleteStory(story.id);
+    if (_disposed || session != api.token) return;
+    _updateStories(stories.where((s) => s.id != story.id).toList());
+    notifyListeners();
+    // A list asked for just before can still come back with it: ask again.
+    unawaited(loadDms().catchError((Object _) {}));
+  }
+
   void _updateStories(List<Story> loaded) {
     _storyExpiry?.cancel();
     stories = loaded.where((s) => s.active).toList();
@@ -1001,6 +1016,11 @@ class AppState extends ChangeNotifier {
   /// The DM or group chat that's open (its chat is [chat]).
   DmChat? get openDm => chat == null || chat!.isServer ? null : dms.where((d) => d.channelId == chat!.channelId).firstOrNull;
 
+  /// A DM open beside the page you're on (COM's side panel), while [chat] stays the page's own.
+  ChannelChat? besideChat;
+  DmChat? get _besideDm =>
+      besideChat == null ? null : dms.where((d) => d.channelId == besideChat!.channelId).firstOrNull;
+
   /// A server's red count: messages for you (@mentions and replies) across its channels. For the server on screen it's
   /// added up from its channels as last loaded, leaving out the channel you're reading.
   int mentionsIn(GroupSummary g) {
@@ -1025,12 +1045,15 @@ class AppState extends ChangeNotifier {
   int get dmUnread => dms.fold(0, (n, d) => n + (_readingNow(d.channelId) ? 0 : d.unread));
 
   /// The open chat, unless you marked it unread (then it counts as unread in the lists while still open).
-  bool _readingNow(String channelId) => channelId == chat?.channelId && !chat!.markedUnread;
+  bool _readingNow(String channelId) =>
+      (channelId == chat?.channelId && !chat!.markedUnread) ||
+      (channelId == besideChat?.channelId && !besideChat!.markedUnread);
   bool readingNow(String channelId) => _readingNow(channelId);
 
   /// Mark unread from [message] on in the open DM or group chat: it shows as unread in the DM list, without a sound.
-  Future<void> markUnread(ChatMessage message) async {
-    final open = chat;
+  /// ([beside]: in [besideChat].)
+  Future<void> markUnread(ChatMessage message, {bool beside = false}) async {
+    final open = beside ? besideChat : chat;
     if (open == null) return;
     final dm = dms.where((d) => d.channelId == open.channelId).firstOrNull;
     if (dm == null) {
@@ -1068,6 +1091,15 @@ class AppState extends ChangeNotifier {
 
   /// Asks "Join …?" before joining a voice room. Turned off by "Don't ask again" there, or in Voice & audio settings.
   bool askBeforeJoining = true;
+
+  /// Covers the Critical Ops room and its password in COM, for people who stream their screen (ui/com_streamer.dart).
+  /// Kept on this device: the one you stream from.
+  late final streamerMode = ValueNotifier(_prefs.getBool('streamerMode') ?? false);
+
+  void setStreamerMode(bool on) {
+    streamerMode.value = on;
+    unawaited(_prefs.setBool('streamerMode', on));
+  }
 
   /// Set by the home screen: true when the PC/tablet layout (chat beside the lists) is showing.
   bool wideLayout = false;
@@ -1416,6 +1448,7 @@ class AppState extends ChangeNotifier {
     Features.keys.removeListener(_thankBetaTester);
     MemoryTrim.trimRequests.removeListener(_trimInactive);
     live.stop();
+    comWatch.dispose();
     serverUpdate.dispose();
     super.dispose();
   }
@@ -1576,6 +1609,7 @@ class AppState extends ChangeNotifier {
     await voice.leave();
     if (api.token != session) return;
     settingsSync.stop();
+    comWatch.stop();
     push.signedOut();
     profileCards.clear();
     ChatCache.clear();
@@ -2080,9 +2114,13 @@ class AppState extends ChangeNotifier {
     if (left != null && left.id != g.id) _leftGroup(left);
     showFriends = false;
     // On a PC or tablet the server opens on the channel you had open there last time (or its first one).
+    // COM always opens on Play.
     if (restoreChannel && wideLayout && chat == null && g.channels.isNotEmpty) {
       final last = _prefs.getString('lastChannel.${g.id}');
-      openChannel(g.channels.firstWhere((c) => c.id == last && !c.isComChat, orElse: () => g.channels.first));
+      openChannel(
+        g.channels.where((c) => c.kind == 'com').firstOrNull ??
+            g.channels.firstWhere((c) => c.id == last && !c.isComChat, orElse: () => g.channels.first),
+      );
     } else {
       notifyListeners();
     }
@@ -2330,6 +2368,7 @@ class AppState extends ChangeNotifier {
       final friendsBefore = api.lastFriends;
       final (calls, next) = await api.incomingCalls('');
       if (!signedIn || api.token != session) return null;
+      unawaited(comWatch.refresh().catchError((Object _) {})); // a match may have been found
       if (friendsBefore != api.lastFriends) _syncListPoll();
       final changed = _callsMark.isNotEmpty && next != _callsMark;
       // Someone pinged you in a server: the mentions are fetched now (with their sound), not at the next check.
@@ -2447,9 +2486,28 @@ class AppState extends ChangeNotifier {
     _opening = null;
     showFriends = true;
     _lastDmId = dm.id;
-    api.e2ee.remember(dm.channelId, dm.id);
     unawaited(_prefs.setString('lastView', 'dm:${dm.id}'));
     if (lastOpenedDmId != dm.id) unawaited(_prefs.setString('lastDm', dm.id));
+    _dmOpened(dm);
+    if (chat?.channelId != dm.channelId) {
+      _leaveChat();
+      chat = _dmChat(dm);
+    }
+    notifyListeners();
+  }
+
+  ChannelChat _dmChat(DmChat dm) => ChannelChat(
+    api,
+    dm.channelId,
+    channelName: dm.title,
+    myId: user!.id,
+    myName: user!.username,
+    kind: dm.isGroup ? 'group' : 'dm',
+    live: live,
+  );
+
+  void _dmOpened(DmChat dm) {
+    api.e2ee.remember(dm.channelId, dm.id);
     // Opening it reads it: its count (and its picture under Home in the left bar) goes at once, not at the next poll.
     final current = dms.where((d) => d.id == dm.id).firstOrNull;
     if (current != null && current.unread > 0) {
@@ -2459,19 +2517,23 @@ class AppState extends ChangeNotifier {
     dms = [for (final d in dms) d.id == dm.id && d.unread > 0 ? d.read() : d];
     dmRestricted = [for (final d in dmRestricted) d.id == dm.id && d.unread > 0 ? d.read() : d];
     push.read('dm:${dm.id}');
-    if (chat?.channelId != dm.channelId) {
-      _leaveChat();
-      chat = ChannelChat(
-        api,
-        dm.channelId,
-        channelName: dm.title,
-        myId: user!.id,
-        myName: user!.username,
-        kind: dm.isGroup ? 'group' : 'dm',
-        live: live,
-      );
-    }
-    notifyListeners();
+  }
+
+  /// Your DM with someone (started if needed), to open beside the page you're on with [openBeside].
+  Future<DmChat> dmWithUser(String userId) => _startDm([userId]);
+
+  /// Opens a DM as [besideChat], leaving the page (and [chat]) as it is. Whoever shows it closes it with [closeBeside].
+  ChannelChat openBeside(DmChat dm) {
+    _dmOpened(dm);
+    final opened = besideChat = _dmChat(dm);
+    // Called while the panel is being built.
+    scheduleMicrotask(notifyListeners);
+    return opened;
+  }
+
+  void closeBeside(ChannelChat open) {
+    if (besideChat == open) besideChat = null;
+    _leaveDm(open);
   }
 
   Future<DmChat> _startDm(List<String> users, {String? name, bool group = false}) async {
@@ -2540,22 +2602,24 @@ class AppState extends ChangeNotifier {
   void _leaveChat() {
     final open = chat;
     if (open == null) return;
-    // What arrived while you were looking is read: the server hears it now (not only at the chat's next page)...
+    if (!open.isServer) return _leaveDm(open);
+    // What arrived while you were looking is read: the server hears it now (not only at the chat's next page).
     open.markRead();
-    final seen = open.visible && !open.markedUnread;
     open.dispose();
-    if (!open.isServer) {
-      // ...and the DM's count in the list goes at once instead of flashing until the list's next check.
-      if (seen) {
-        _dmReadTicket[open.channelId] = _dmsAsked;
-        dms = [for (final d in dms) d.channelId == open.channelId && d.unread > 0 ? d.read() : d];
-      }
-      return;
-    }
     for (final g in {group, ..._seen.values}.nonNulls) {
       final i = g.channels.indexWhere((c) => c.id == open.channelId);
       if (i >= 0) g.channels[i] = g.channels[i].read();
     }
+  }
+
+  void _leaveDm(ChannelChat open) {
+    open.markRead();
+    final seen = open.visible && !open.markedUnread;
+    open.dispose();
+    // The DM's count in the list goes at once instead of flashing until the list's next check.
+    if (!seen) return;
+    _dmReadTicket[open.channelId] = _dmsAsked;
+    dms = [for (final d in dms) d.channelId == open.channelId && d.unread > 0 ? d.read() : d];
   }
 
   void closeChannel({bool notify = true}) {

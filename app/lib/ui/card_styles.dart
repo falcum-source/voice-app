@@ -11,11 +11,12 @@
 // good: never reuse or rename one (cards are saved by them).
 import 'dart:async';
 import 'dart:math';
-import 'dart:ui' show ClipOp, ImageFilter, Picture, PictureRecorder;
+import 'dart:typed_data' show Float32List;
+import 'dart:ui' show ClipOp, Image, ImageFilter, Picture, PictureRecorder, PointMode, RSTransform;
 
-import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, visibleForTesting;
 import 'package:flutter/rendering.dart' show BoxConstraints, PaintingContext, PipelineOwner, RenderBox;
-import 'package:material_ui/material_ui.dart';
+import 'package:material_ui/material_ui.dart' hide Image;
 
 import '../card_access.dart';
 import 'gpt1_ink.dart';
@@ -23,8 +24,10 @@ import 'profile_banner.dart' show ProfileBanner;
 import 'theme.dart';
 import 'window_active.dart';
 
+part 'card_layers.dart';
 part 'card_motifs.dart';
 part 'card_upcoming_com.dart';
+part 'card_upcoming_com_ranks.dart';
 part 'card_anime.dart';
 part 'card_upcoming_gpt1.dart';
 part 'card_upcoming_gpt2.dart';
@@ -279,7 +282,17 @@ enum CardDecor {
   comAscent.private('Crimson Steps'),
   comNeon.private('Neon Ronin'),
   comFrost.private('Whiteout'),
-  comEclipse.private('Golden Eclipse');
+  comEclipse.private('Golden Eclipse'),
+  comDune.private('Long Caravan'),
+  comTemple.private('Lost Temple'),
+  comStorm.private('Stormwatch'),
+  comOrbit.private('Orbital Drop'),
+  comGlass.private('Glass Cathedral'),
+  comStriker.private('Crossed Steel'),
+  comVanguard.private('Shield Wall'),
+  comAce.private('Winged Ace'),
+  comElite.private('Amethyst Crown'),
+  comLegend.private('Golden Oath');
 
   const CardDecor() : _privateLabel = null;
   const CardDecor.private(this._privateLabel);
@@ -292,7 +305,8 @@ enum CardDecor {
   /// A full scene that fills the top of the card (the private batches, gpt1- and claude1-): over a banner it plays
   /// once when the card opens and then fades away, so it doesn't hide the person's banner.
   bool get scene => name.startsWith('gpt1') || name.startsWith('claude1') || isCom;
-  bool get isCom => name.startsWith('com');
+  /// The COM cards, listed last (not Comet, which only starts with the same letters).
+  bool get isCom => index >= comTide.index;
   static final selectable = values.where((d) => !d.isPrivate).toList(growable: false);
 
   /// Also draws a layer over the card (its words, the picture): a few things passing in front, for depth. The rest of
@@ -1267,6 +1281,7 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
   @override
   void initState() {
     super.initState();
+    _Layers.hold();
     _open();
   }
 
@@ -1339,6 +1354,7 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
   void dispose() {
     _scroll?.removeListener(_queueCheck);
     _behind.dispose();
+    _Layers.release();
     _roll?.dispose();
     super.dispose();
   }
@@ -1492,7 +1508,7 @@ class _EffectArea {
   final key = GlobalKey();
   int _overlays = 0;
   Picture? _picture;
-  (Size, _Effect, double, double, Rect?)? _last;
+  (Size, _Effect, double, double, Rect?, bool)? _last;
 
   /// Where the person's banner is on the card, once its [CardEffectOver] has drawn. The batches' scenes
   /// ([CardDecor.isPrivate]) are laid out for a short banner, as in the pickers: on a card with a taller one (a
@@ -1502,9 +1518,13 @@ class _EffectArea {
   /// Notify the background painter after layout, once the new banner position is known.
   final bannerChanges = ValueNotifier(0);
 
-  void setBanner(Rect at, CardDecor decor) {
-    if (banner == at) return;
+  /// The person keeps their banner in view: a COM scene is drawn below it instead of over it.
+  bool bannerClear = false;
+
+  void setBanner(Rect at, CardDecor decor, bool clear) {
+    if (banner == at && bannerClear == clear) return;
     banner = at;
+    bannerClear = clear;
     if (!decor._usesBanner) return;
     WidgetsBinding.instance.addPostFrameCallback((_) => bannerChanges.value++);
   }
@@ -1513,10 +1533,21 @@ class _EffectArea {
     if (--_overlays == 0) dispose();
   }
 
+  /// The card's own copy of the effect. A COM scene that stays over the banner covers it completely: what's under
+  /// the banner is left out, or every scene would be drawn twice.
+  void drawBehind(Canvas canvas, Size size, _Effect decor, double radius, double time) {
+    final b = banner;
+    final covered = decor.$1.isCom && !bannerClear && _overlays > 0 && b != null && b.top <= 0 && b.left <= 0 && b.right >= size.width;
+    canvas.save();
+    if (covered) canvas.clipRect(Rect.fromLTRB(0, b.bottom.floorToDouble() - 1, size.width, size.height), doAntiAlias: false);
+    draw(canvas, size, decor, radius, time);
+    canvas.restore();
+  }
+
   void draw(Canvas canvas, Size size, _Effect decor, double radius, double time) {
-    final next = (size, decor, radius, time, decor.$1._usesBanner ? banner : null);
+    final next = (size, decor, radius, time, decor.$1._usesBanner ? banner : null, bannerClear);
     if (_last != next) {
-      final frame = _Frame(null, 0, glow: false, radius: radius, decor: decor.$1, tint: decor.$2, time: time, banner: next.$5);
+      final frame = _Frame(null, 0, glow: false, radius: radius, decor: decor.$1, tint: decor.$2, time: time, banner: next.$5, bannerClear: next.$6);
       // A card without a banner, or one whose scene has faded, has no second consumer of the picture.
       if (_overlays == 0) return frame.paint(canvas, size);
       final recorder = PictureRecorder();
@@ -1545,7 +1576,7 @@ class _BehindPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    area.draw(canvas, size, decor, radius, _StyledCardState._turn.value);
+    area.drawBehind(canvas, size, decor, radius, _StyledCardState._turn.value);
     // Keep dark text legible even as black flames cross a pale card.
     // The banner replays the original picture without this wash.
     if (light) {
@@ -1637,11 +1668,13 @@ class _CardEffectOverState extends State<CardEffectOver> with SingleTickerProvid
     final scope = context.dependOnInheritedWidgetOfExactType<_CardEffectScope>();
     final scroll = Scrollable.maybeOf(context)?.position;
     final decor = scope?.decor.$1;
+    // A COM card either covers the banner for good or leaves it alone.
     // Only temporary scenes need a timer. Switching to a permanent scene also cancels a pending fade.
     // Keep an earned scene moving over a plain swatch. Reveal personal pictures as usual.
     final photo = widget.child is ProfileBanner ? widget.child as ProfileBanner : null;
     final reveal = decor?.isCom != true || photo?.look?.banner != null || photo?.picture != null;
-    _play(reveal && !widget.keepScene && decor != null && decor.scene ? decor : null,
+    final clear = decor?.isCom == true && reveal && !widget.keepScene;
+    _play(reveal && !clear && !widget.keepScene && decor != null && decor.scene ? decor : null,
         MediaQuery.disableAnimationsOf(context));
     Widget? over;
     if (scope != null) {
@@ -1649,7 +1682,8 @@ class _CardEffectOverState extends State<CardEffectOver> with SingleTickerProvid
         decor: scope.decor,
         area: scope.area,
         radius: scope.radius,
-        clock: scope.moving ? whileShown(context, _StyledCardState._turn) : null,
+        clear: clear,
+        clock: scope.moving && !clear ? whileShown(context, _StyledCardState._turn) : null,
         // Scrolling inside the card moves the banner over the effect: drawn again then too. Not for the list the
         // whole card is in (that redrew the effect on every scroll step for nothing).
         scroll: scroll == scope.outerScroll ? null : scroll,
@@ -1679,7 +1713,8 @@ class _SceneFade extends StatusTransitionWidget {
 }
 
 class _EffectOver extends LeafRenderObjectWidget {
-  const _EffectOver({required this.decor, required this.area, required this.radius, this.clock, this.scroll});
+  const _EffectOver({required this.decor, required this.area, required this.radius, this.clear = false, this.clock, this.scroll});
+  final bool clear;
   final _Effect decor;
   final _EffectArea area;
   final double radius;
@@ -1687,13 +1722,14 @@ class _EffectOver extends LeafRenderObjectWidget {
   final Listenable? scroll;
 
   @override
-  RenderObject createRenderObject(BuildContext context) => _RenderEffectOver(decor, area, radius, clock, scroll);
+  RenderObject createRenderObject(BuildContext context) => _RenderEffectOver(decor, area, radius, clear, clock, scroll);
 
   @override
   void updateRenderObject(BuildContext context, _RenderEffectOver renderObject) => renderObject
     ..decor = decor
     ..area = area
     ..radius = radius
+    ..clear = clear
     ..clock = clock
     ..scroll = scroll;
 }
@@ -1701,7 +1737,14 @@ class _EffectOver extends LeafRenderObjectWidget {
 /// Draws the part of a card's effect that's where this is on the card. Its own layer, so drawing it again doesn't
 /// draw the banner and the rest of the card again; clicks go through it.
 class _RenderEffectOver extends RenderBox {
-  _RenderEffectOver(this._decor, this._area, this._radius, this._clock, this._scroll);
+  _RenderEffectOver(this._decor, this._area, this._radius, this._clear, this._clock, this._scroll);
+
+  bool _clear;
+  set clear(bool value) {
+    if (value == _clear) return;
+    _clear = value;
+    markNeedsPaint();
+  }
 
   _Effect _decor;
   set decor(_Effect value) {
@@ -1777,13 +1820,14 @@ class _RenderEffectOver extends RenderBox {
     if (card is! RenderBox || !card.attached || !card.hasSize) return;
     // Where this is on the card.
     final at = MatrixUtils.transformPoint(getTransformTo(card), Offset.zero);
+    _area.setBanner(at & size, _decor.$1, _clear);
+    if (_clear) return;
     final canvas = context.canvas;
     canvas.save();
     canvas.translate(offset.dx - at.dx, offset.dy - at.dy);
     // Not smoothed, and a pixel past the banner's bottom: the banner's own half-drawn edge row showed as a line
     // across the scene.
     canvas.clipRect(Rect.fromLTWH(at.dx, at.dy, size.width, size.height + 1), doAntiAlias: false);
-    _area.setBanner(at & size, _decor.$1);
     _area.draw(canvas, card.size, _decor, _radius, time);
     canvas.restore();
   }
@@ -1817,7 +1861,9 @@ class _Frame extends CustomPainter {
     this.seed = 0,
     this.layer = _Layer.behind,
     this.banner,
+    this.bannerClear = false,
   });
+  final bool bannerClear;
   final List<Color>? colors;
 
   /// Where the person's banner is on the card, if it has one and the effect leaves room for it (see
@@ -1861,8 +1907,8 @@ class _Frame extends CustomPainter {
     canvas.save();
     canvas.clipRRect(RRect.fromRectAndRadius(rect, Radius.circular(radius)));
     switch (decor) {
-      case CardDecor.comTide || CardDecor.comAscent || CardDecor.comNeon || CardDecor.comFrost || CardDecor.comEclipse:
-        _paintCom(canvas, size, decor, time, banner);
+      case _ when decor.isCom:
+        _paintCom(canvas, size, decor, time, banner, bannerClear);
       case CardDecor.snow:
         _snow(canvas, size);
       case CardDecor.lights:
@@ -3827,6 +3873,7 @@ class _Frame extends CustomPainter {
 
   // Blur only the stroke mask. The solid rim and the card contents stay sharp.
   static void _rimGlow(Canvas canvas, RRect edge, Color color, double width, {Shader? shader}) {
+    if (shader == null && _keptRimGlow(canvas, edge, color, width)) return;
     canvas.drawRRect(
       edge,
       Paint()
@@ -3836,6 +3883,45 @@ class _Frame extends CustomPainter {
         ..strokeWidth = width
         ..maskFilter = MaskFilter.blur(BlurStyle.normal, min(12.0, width * .75)),
     );
+  }
+
+  /// The glow from a kept picture of a small rim, stretched along the sides, so the blur isn't worked out again for
+  /// every frame. It's kept in white and coloured as it's drawn; a pulsing [width] goes in quarter steps.
+  static bool _keptRimGlow(Canvas canvas, RRect edge, Color color, double width) {
+    final wide = (width * 4).round() / 4;
+    final sigma = min(12.0, wide * .75);
+    final out = (wide / 2 + sigma * 3).ceilToDouble();
+    final radius = edge.tlRadiusX;
+    // From the outside of the glow to where it's straight and the same all along.
+    final corner = (out + max(radius, out)).ceilToDouble();
+    if (edge.width + out * 2 < corner * 2 + 2 || edge.height + out * 2 < corner * 2 + 2) return false;
+    final ratio = _Layers.pixelRatio;
+    final pixels = (corner * ratio).ceil() * 2 + 2;
+    final image = _Layers.of(('rim glow', radius, wide, ratio), pixels, pixels, (kept) {
+      kept.scale(ratio);
+      kept.drawRRect(
+        RRect.fromRectAndRadius((Offset.zero & Size.square(pixels / ratio)).deflate(out), Radius.circular(radius)),
+        Paint()
+          ..color = Colors.white
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = wide
+          ..maskFilter = MaskFilter.blur(BlurStyle.normal, sigma),
+      );
+    });
+    if (image == null) return false;
+    final area = edge.outerRect.inflate(out);
+    canvas.save();
+    canvas.scale(1 / ratio);
+    canvas.drawImageNine(
+      image,
+      Rect.fromLTWH(pixels / 2 - 1, pixels / 2 - 1, 2, 2),
+      Rect.fromLTRB(area.left * ratio, area.top * ratio, area.right * ratio, area.bottom * ratio),
+      Paint()
+        ..filterQuality = FilterQuality.low
+        ..colorFilter = ColorFilter.mode(color, BlendMode.srcIn),
+    );
+    canvas.restore();
+    return true;
   }
 
   /// The glow frame (goes with the Glow effects): a soft glow in the frame's colour that breathes, a fine bright line,
@@ -4133,14 +4219,17 @@ class _Frame extends CustomPainter {
         }
       }
     }
-    Paint stroke(Color c, double w, [double blur = 0]) => Paint()
+    Paint stroke(Color c, double w) => Paint()
       ..color = c
       ..style = PaintingStyle.stroke
       ..strokeWidth = w
       ..strokeJoin = StrokeJoin.round
-      ..strokeCap = StrokeCap.round
-      ..maskFilter = blur > 0 ? MaskFilter.blur(BlurStyle.normal, blur) : null;
-    canvas.drawPath(arcs, stroke(deep.withValues(alpha: .9), 4 * scale + 1.5, 3 * scale + 1));
+      ..strokeCap = StrokeCap.round;
+    // A glow of widening faint strokes. A real blur follows the arcs all round the card on every frame, and cost
+    // more than everything else on it.
+    for (final (w, alpha) in const [(13.0, .1), (9.5, .15), (6.5, .22), (4.0, .3)]) {
+      canvas.drawPath(arcs, stroke(deep.withValues(alpha: alpha), w * scale + 1.5));
+    }
     canvas.drawPath(arcs, stroke(pale, 1.6 * scale + .6));
     canvas.drawPath(arcs, stroke(white, .7 * scale + .3));
   }
@@ -4153,7 +4242,7 @@ class _Frame extends CustomPainter {
     final t = turn;
     final edge = RRect.fromRectAndRadius((Offset.zero & size).deflate(1.5), Radius.circular(radius));
     _rimGlow(canvas, edge, teal.withValues(alpha: .35), 12 * scale + 3);
-    final points = _edgePoints(size, 0, 2.5);
+    final points = _edgePoints(size, 0, 3);
     final n = points.length;
     final perimeter = 2 * (size.width + size.height);
     // A whole number of waves round the card, so the loop joins up.

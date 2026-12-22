@@ -24,6 +24,8 @@
     <uses-permission android:name="android.permission.MANAGE_OWN_CALLS" />
     <!-- Sharing your screen in a call (ScreenShareService.kt). Android asks the person each time. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <!-- Keeps a search for a match going while you're in a game (SearchService.kt). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <!-- Installing the app's own updates (lib/android_update.dart). Android still asks the person each time. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- The floating clip button over games while the replay buffer runs (ClipBubble.kt). Android asks the person in its
@@ -55,6 +57,17 @@
             android:foregroundServiceType="mediaProjection"
             android:stopWithTask="true"
             android:exported="false" />
+        <!-- Searching for a COM match (SearchService.kt). None of Android's own kinds of service fit, so Google Play asks
+             what it's for: Play Console, App content, Foreground service permissions. -->
+        <service
+            android:name=".SearchService"
+            android:foregroundServiceType="specialUse"
+            android:stopWithTask="true"
+            android:exported="false">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps a matchmaking search the person started going while they use another app or the screen is off, so they hear when a match is found and can accept it in time. It ends with a match, when they leave the queue, or after 30 minutes." />
+        </service>
         <!-- Streaming your screen to Twitch or YouTube (StreamService.kt); the microphone for your voice out of voice. -->
         <service
             android:name=".StreamService"

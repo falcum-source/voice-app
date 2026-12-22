@@ -14,6 +14,7 @@ import 'role_name.dart';
 import 'server_settings.dart' show roleColors, roleColor;
 import 'settings_screen.dart';
 import 'theme.dart';
+import 'unsaved_work.dart';
 
 /// The servers whose onboarding was offered this run, so closing it with "Later" doesn't bring it straight back.
 final _offered = <String>{};
@@ -510,7 +511,7 @@ class OnboardingSettings extends StatefulWidget {
   State<OnboardingSettings> createState() => _OnboardingSettingsState();
 }
 
-class _OnboardingSettingsState extends State<OnboardingSettings> {
+class _OnboardingSettingsState extends State<OnboardingSettings> with UnsavedWork {
   AppState? _state;
   String? _groupId;
   bool enabled = false;

@@ -7,6 +7,7 @@
 #include <flutter/standard_method_codec.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -19,6 +20,7 @@
 #include "chat_window.h"
 #include "desktop.h"
 #include "flutter/generated_plugin_registrant.h"
+#include "glass_pane.h"
 #include "links_windows.h"
 #include "mic_chain_windows.h"
 #include "mirror_recorder.h"
@@ -234,7 +236,13 @@ bool FlutterWindow::OnCreate() {
         else if (*style == "clear") glass_ = glass::Style::Clear;
         else if (*style == "blur") glass_ = glass::Style::Blur;
         else if (*style == "plain") glass_ = glass::Style::Plain;
+        else if (style->rfind("custom:", 0) == 0) {  // with its blur, 0 to 100
+          glass_ = glass::Style::Custom;
+          custom_blur_ = std::atoi(style->c_str() + 7) / 100.;
+        }
         else glass_ = glass::Style::Off;
+        // Choosing it again or "Refresh glass" makes the custom blur anew.
+        if (!restore) glass_pane::Close();
         // The launcher's delayed restores should not flash a working backdrop off and on.
         ReapplyGlass(!restore || previous != glass_);
         result->Success(flutter::EncodableValue(glass_status_));
@@ -403,6 +411,15 @@ bool FlutterWindow::OnCreate() {
           const std::wstring id = WideArgument(args, "id");
           SetEnvironmentVariableW(L"DESTINOVA_SCREEN_SOUND_DEVICE", id.empty() ? nullptr : id.c_str());
           result->Success();
+        } else if (method == "fullSpeed") {
+          desktop::FullSpeed(BoolArgument(args, "on"));
+          result->Success();
+        } else if (method == "screenCaptureStatus") {
+          // Set by our screen capturer (native/libwebrtc), in this same process.
+          wchar_t buffer[512] = {};
+          const DWORD length = GetEnvironmentVariableW(L"DESTINOVA_SCREEN_CAPTURE_STATUS", buffer, 512);
+          const std::wstring status = (length > 0 && length < 512) ? std::wstring(buffer, length) : std::wstring();
+          result->Success(flutter::EncodableValue(Utf8FromUtf16(status.c_str())));
         } else if (method == "screenSoundStatus") {
           // Set by our screen-sound capture (native/flutter_webrtc), in this same process.
           wchar_t buffer[2048] = {};
@@ -787,13 +804,19 @@ void FlutterWindow::ReapplyGlass(bool reset) {
   applying_glass_ = true;
   const auto applied = SetGlass(window, glass_, reset);
   applying_glass_ = false;
+  if (glass_ != glass::Style::Custom) glass_pane::Close();
   if (glass_ == glass::Style::Off) {
     KillTimer(window, kGlassTimer);
     glass_reset_ = false;
     glass_status_.clear();
     return;
   }
-  const auto status = GlassStatus(applied);
+  auto status = GlassStatus(applied);
+  if (glass_ == glass::Style::Custom) {
+    // Where Windows turns its effects off, the blur would be solid black: without it, what's behind still shows.
+    if (status != "ok") glass_pane::Close();
+    else if (!glass_pane::Show(window, custom_blur_)) status = "failed";
+  }
   if (status != glass_status_) {
     glass_status_ = status;
     if (glass_channel_) glass_channel_->InvokeMethod("status", std::make_unique<flutter::EncodableValue>(status));
@@ -835,6 +858,7 @@ void FlutterWindow::OnDestroy() {
   perf_graph::Close();
   chat_window::Close();
   overlay::Close();
+  glass_pane::Close();
   banner::Close();
   tray::Remove();
   desktop::SavePlacementNow();
@@ -959,6 +983,9 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     }
     return 0;
   }
+
+  // The custom blur's pane stays right under this window.
+  if (message == WM_WINDOWPOSCHANGED) glass_pane::Follow();
 
   // The tray icon's clicks and menu (tray.h).
   if (message == WM_SHOWWINDOW && wparam) tray::WindowShown();

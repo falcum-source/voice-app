@@ -185,7 +185,7 @@ class Sounds {
   void muted() => _play('sounds/mute.wav');
   void deafened() => _play('sounds/deafen.wav');
 
-  void matchmaking(ComCue cue) => _play('sounds/com_${cue.name}.wav', alert: true);
+  void matchmaking(ComCue cue) => _play('sounds/com_${cue.name}.mp3', alert: true, quick: cue.quick);
 
   /// Someone mentioned you or replied to you in a server.
   void pinged() => _play(_sound('ping'), alert: true);
@@ -266,21 +266,27 @@ class Sounds {
   AudioPlayer? _alerts;
   final _lastAlert = <String, DateTime>{};
 
-  void _play(String asset, {bool alert = false}) {
+  bool _quick = false; // the last alert was a small tick
+
+  void _play(String asset, {bool alert = false, bool quick = false}) {
     // Pings and messages have their own player, so they don't cut off a voice chime (and vice versa). A burst of
     // the same sound plays it once, not a stutter; a ping still plays right after a message sound (it matters more).
     if (alert) {
       final now = DateTime.now();
       final last = _lastAlert[asset];
-      if (last != null && now.difference(last) < const Duration(milliseconds: 1500)) return;
+      if (!quick && last != null && now.difference(last) < const Duration(milliseconds: 1500)) return;
       _lastAlert[asset] = now;
     }
     final player = alert ? ((_alerts ??= _firstUse(alert: true)) ?? _player) : _chimes;
     if (player == null) return;
+    if (alert) {
+      if (quick && !_quick && player.state == PlayerState.playing) return;
+      _quick = quick;
+    }
     // iPhone sound fixes (audio_mode.dart): in voice, friends heard these through your mic.
     if (alert && inCall()) {
       if (iphoneFix('noChimes')) return;
-      if (iphoneFix('hushChimes')) unawaited(hushMic(const Duration(milliseconds: 1500)));
+      if (iphoneFix('hushChimes')) unawaited(hushMic(Duration(milliseconds: quick ? 400 : 1500)));
     }
     unawaited(
       () async {

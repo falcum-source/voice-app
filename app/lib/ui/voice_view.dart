@@ -1247,23 +1247,28 @@ class ReturnToCallBar extends StatelessWidget {
   /// The page's own chat: no bar when the call is this DM's (its call is shown in the chat).
   final String? channelId;
 
+  static bool shown(BuildContext context, AppState state, {String? channelId}) {
+    final voice = state.voice;
+    final here = voice.dmCall && state.dms.any((d) => d.id == voice.groupId && d.channelId == channelId);
+    return (voice.connected || voice.connecting) && !here && MediaQuery.sizeOf(context).width < 820;
+  }
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: Listenable.merge([state, state.voice]),
     builder: (context, _) {
       final voice = state.voice;
-      final here = voice.dmCall && state.dms.any((d) => d.id == voice.groupId && d.channelId == channelId);
-      final show = (voice.connected || voice.connecting) && !here && MediaQuery.sizeOf(context).width < 820;
       return MotionSize(
         alignment: Alignment.center,
-        child: !show
+        child: !shown(context, state, channelId: channelId)
             ? const SizedBox(width: double.infinity)
             : Material(
                 color: speakingGreen.withValues(alpha: .18),
                 child: InkWell(
                   onTap: () => openCurrentCall(context, state),
                   child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                    // On a page without an app bar (COM) its colour reaches under the status bar.
+                    padding: EdgeInsets.fromLTRB(16, 8 + MediaQuery.paddingOf(context).top, 16, 8),
                     child: Row(
                       children: [
                         Icon(

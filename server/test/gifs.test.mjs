@@ -6,8 +6,8 @@ import { createGifs } from '../gifs.mjs';
 import { openDatabase } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
 
-async function start(gifs, links) {
-  const server = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000, gifs, ...(links && { links }) }).listen(0);
+async function start(gifs, links, db = openDatabase(':memory:')) {
+  const server = createApp({ db, liveKit: liveKit({}), attemptsPerMinute: 1000, gifs, ...(links && { links }) }).listen(0);
   await new Promise(resolve => server.once('listening', resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
   const api = async (method, path, { token, body } = {}) => {
@@ -230,5 +230,37 @@ test('a GIF sent as a picture can be favourited: a copy at its own public link, 
     const tooBig = await upload(Buffer.concat([Buffer.from('GIF89a'), Buffer.alloc(25 * 1024 * 1024, 3)]));
     assert.equal(tooBig.status, 413);
     assert.equal(tooBig.body.error, 'GIFs can be up to 25 MB to favourite.');
+  } finally { server.close(); }
+});
+
+test('a GIF an open app already has the card of still loads after the server restarts', async () => {
+  const db = openDatabase(':memory:');
+  const gif = Buffer.concat([Buffer.from('GIF89a'), Buffer.alloc(40, 7)]);
+  const before = await start(createGifs(), undefined, db);
+  let own, path, other;
+  try {
+    const base = `http://127.0.0.1:${before.server.address().port}`;
+    own = (await (await fetch(base + '/api/me/gif-favourites/file', { method: 'POST',
+      headers: { 'content-type': 'application/octet-stream', authorization: 'Bearer ' + before.token }, body: gif })).json()).added;
+    path = (await before.api('GET', `/api/links/preview?url=${encodeURIComponent(own)}`, { token: before.token })).body.preview.image;
+    other = (await before.api('GET', `/api/links/preview?url=${encodeURIComponent('https://giphy.com/gifs/cat-JIX9t2j0ZTN9S')}`,
+      { token: before.token })).body.preview.image;
+  } finally { before.server.close(); }
+  // The same database, a new server: what a release does.
+  const server = createApp({ db, liveKit: liveKit({}), attemptsPerMinute: 1000, gifs: createGifs() }).listen(0);
+  await new Promise(resolve => server.once('listening', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const get = p => fetch(base + p, { headers: { authorization: 'Bearer ' + before.token } });
+  try {
+    const picture = await get(path);
+    assert.equal(picture.status, 200);
+    assert.deepEqual(Buffer.from(await picture.arrayBuffer()), gif);
+    // Any other link's picture keeps its address too.
+    const card = await (await get(`/api/links/preview?url=${encodeURIComponent('https://giphy.com/gifs/cat-JIX9t2j0ZTN9S')}`)).json();
+    assert.equal(card.preview.image, other);
+    // This server's own GIFs are public, so an address signed by an older server (another key) works as well; anything
+    // else still needs this server's signature.
+    assert.equal((await get(path.replace(/&s=.*/, '&s=' + 'A'.repeat(22)))).status, 200);
+    assert.equal((await get(other.replace(/&s=.*/, '&s=' + 'A'.repeat(22)))).status, 404);
   } finally { server.close(); }
 });

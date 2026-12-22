@@ -96,102 +96,118 @@ class _ComProfileState extends State<_ComProfile> {
     final gameName = data?.gameName ?? data?.match?.players.where((p) => p.id == user?.id).firstOrNull?.gameName;
     return Material(
       color: panelColor,
-      child: LayoutBuilder(
-        builder: (context, space) {
-          final wide = space.maxWidth >= 940;
-          final gap = wide ? 22.0 : 14.0;
-          final inset = wide ? (space.maxWidth * .04).clamp(28.0, 76.0) : 14.0;
-          final official = gameName == null
-              ? null
-              : _box(
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
+      child: SafeArea(
+        bottom: false,
+        child: LayoutBuilder(
+          builder: (context, space) {
+            final wide = space.maxWidth >= 940;
+            final gap = wide ? 22.0 : 14.0;
+            final inset = wide ? (space.maxWidth * .04).clamp(28.0, 76.0) : 14.0;
+            final official = gameName == null
+                ? null
+                : _box(
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Text(s.criticalOpsAccount, style: _title),
+                        const SizedBox(height: 8),
+                        Text(
+                          gameName,
+                          style: TextStyle(color: accent, fontSize: 17, fontWeight: FontWeight.w700),
+                        ),
+                        const SizedBox(height: 10),
+                        CopsPlayerDetails(widget.state, gameName, lifetimeOnly: true, key: ValueKey(gameName)),
+                      ],
+                    ),
+                  );
+            return Column(
+              children: [
+                Padding(
+                  padding: EdgeInsets.fromLTRB(inset, wide ? 20 : 6, inset, wide ? 12 : 6),
+                  child: Row(
                     children: [
-                      Text(s.criticalOpsAccount, style: _title),
-                      const SizedBox(height: 8),
-                      Text(
-                        gameName,
-                        style: TextStyle(color: accent, fontSize: 17, fontWeight: FontWeight.w700),
+                      Icon(Icons.person_outline_rounded, color: accent),
+                      const SizedBox(width: 10),
+                      Expanded(child: Text(s.profile, style: _ComViewState._heading)),
+                      if (peer != null && peer.encounters.isNotEmpty)
+                        IconButton(
+                          tooltip: s.comReportOpponent,
+                          icon: const Icon(Icons.flag_outlined),
+                          onPressed: () async {
+                            final sent = await showDialog<String>(
+                              context: context,
+                              builder: (_) => _ReportOpponent(widget.state.api, widget.groupId, [
+                                ComOpponent(widget.member!, peer.encounters),
+                              ]),
+                            );
+                            if (context.mounted && sent != null) showMessage(context, s.comReported);
+                          },
+                        ),
+                      IconButton(
+                        tooltip: MaterialLocalizations.of(context).refreshIndicatorSemanticLabel,
+                        icon: const Icon(Icons.refresh),
+                        onPressed: () => setState(_reload),
                       ),
-                      const SizedBox(height: 10),
-                      CopsPlayerDetails(widget.state, gameName, lifetimeOnly: true, key: ValueKey(gameName)),
+                      IconButton(tooltip: s.close, icon: const Icon(Icons.close_rounded), onPressed: widget.close),
                     ],
                   ),
-                );
-          return Column(
-            children: [
-              Padding(
-                padding: EdgeInsets.fromLTRB(inset, wide ? 20 : 6, inset, wide ? 12 : 6),
-                child: Row(
-                  children: [
-                    Icon(Icons.person_outline_rounded, color: accent),
-                    const SizedBox(width: 10),
-                    Expanded(child: Text(s.profile, style: _ComViewState._heading)),
-                    if (peer != null && peer.encounters.isNotEmpty)
-                      IconButton(
-                        tooltip: s.comReportOpponent,
-                        icon: const Icon(Icons.flag_outlined),
-                        onPressed: () async {
-                          final sent = await showDialog<bool>(
-                            context: context,
-                            builder: (_) => _ReportOpponent(widget.state.api, widget.groupId, widget.member!, peer.encounters),
-                          );
-                          if (context.mounted && sent == true) showMessage(context, s.comReported);
-                        },
-                      ),
-                    IconButton(
-                      tooltip: MaterialLocalizations.of(context).refreshIndicatorSemanticLabel,
-                      icon: const Icon(Icons.refresh),
-                      onPressed: () => setState(_reload),
-                    ),
-                    IconButton(tooltip: s.close, icon: const Icon(Icons.close_rounded), onPressed: widget.close),
-                  ],
                 ),
-              ),
-              Expanded(
-                child: SingleChildScrollView(
-                  primary: false,
-                  padding: EdgeInsets.fromLTRB(inset, gap / 2, inset, 36),
-                  child: Center(
-                    child: ConstrainedBox(
-                      constraints: BoxConstraints(maxWidth: wide ? 1480 : 700),
-                      child: user == null || data == null || q == null
-                          ? Text(s.comUnavailable)
-                          : Flex(
-                              direction: wide ? Axis.horizontal : Axis.vertical,
-                              crossAxisAlignment: wide ? CrossAxisAlignment.start : CrossAxisAlignment.stretch,
-                              children: [
-                                SizedBox(
-                                  width: wide ? (space.maxWidth * .27).clamp(270.0, 352.0) : null,
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                                    children: [
-                                      _Identity(
-                                        widget.state,
-                                        user,
-                                        widget.groupId,
-                                        version: (widget.data?.appearanceVersions[user.id], revision),
-                                        compact: !wide,
-                                      ),
-                                      if (wide && official != null) ...[SizedBox(height: gap), official],
-                                    ],
+                Expanded(
+                  child: SingleChildScrollView(
+                    primary: false,
+                    padding: EdgeInsets.fromLTRB(inset, gap / 2, inset, 36 + MediaQuery.paddingOf(context).bottom),
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: BoxConstraints(maxWidth: wide ? 1480 : 700),
+                        child: user == null || data == null || q == null
+                            ? Text(s.comUnavailable)
+                            : Flex(
+                                direction: wide ? Axis.horizontal : Axis.vertical,
+                                crossAxisAlignment: wide ? CrossAxisAlignment.start : CrossAxisAlignment.stretch,
+                                children: [
+                                  SizedBox(
+                                    width: wide ? (space.maxWidth * .27).clamp(270.0, 352.0) : null,
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                                      children: [
+                                        _Identity(
+                                          widget.state,
+                                          user,
+                                          widget.groupId,
+                                          version: (widget.data?.appearanceVersions[user.id], revision),
+                                          compact: !wide,
+                                        ),
+                                        if (user.id == widget.state.user?.id) ...[
+                                          SizedBox(height: gap),
+                                          _box(
+                                            _ComCardChoice(
+                                              widget.state,
+                                              widget.groupId,
+                                              () => setState(() => revision++),
+                                              key: ValueKey(revision),
+                                            ),
+                                          ),
+                                        ],
+                                        if (wide && official != null) ...[SizedBox(height: gap), official],
+                                      ],
+                                    ),
                                   ),
-                                ),
-                                SizedBox(width: gap, height: gap),
-                                if (wide)
-                                  Expanded(child: _dashboard(data, q, user, gap, peer))
-                                else
-                                  _dashboard(data, q, user, gap, peer),
-                                if (!wide && official != null) ...[SizedBox(height: gap), official],
-                              ],
-                            ),
+                                  SizedBox(width: gap, height: gap),
+                                  if (wide)
+                                    Expanded(child: _dashboard(data, q, user, gap, peer))
+                                  else
+                                    _dashboard(data, q, user, gap, peer),
+                                  if (!wide && official != null) ...[SizedBox(height: gap), official],
+                                ],
+                              ),
+                      ),
                     ),
                   ),
                 ),
-              ),
-            ],
-          );
-        },
+              ],
+            );
+          },
+        ),
       ),
     );
   }
@@ -337,7 +353,13 @@ class _ComProfileState extends State<_ComProfile> {
                 const SizedBox(height: 12),
                 FittedBox(
                   fit: BoxFit.scaleDown,
-                  child: Text(q.placed ? q.title : s.comUnranked, style: _label),
+                  child: Row(
+                    children: [
+                      ComEmblem.of(q, size: roomy ? 24 : 18),
+                      const SizedBox(width: 6),
+                      Text(q.placed ? q.title : s.comUnranked, style: _label),
+                    ],
+                  ),
                 ),
                 const SizedBox(height: 2),
                 FittedBox(
@@ -421,7 +443,9 @@ class _ComProfileState extends State<_ComProfile> {
     );
   }
 
-  Widget _row(ComResult r) {
+  Widget _row(ComResult r) => _pastGame(widget.state, r, _summary(r), member: widget.member);
+
+  Widget _summary(ComResult r) {
     final s = context.l10n;
     final locale = MaterialLocalizations.of(context);
     final tone = switch (r.outcome) {
@@ -436,63 +460,69 @@ class _ComProfileState extends State<_ComProfile> {
       'win' => s.comVictory,
       'loss' => s.comDefeat,
       'missed' => s.comMissed,
-      _ => s.comVoid,
+      _ => r.staff ? s.comStaffClosed : s.comVoid,
     };
     final stats = [r.kills, r.deaths, r.assists, r.damage];
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 14),
-      child: LayoutBuilder(
-        builder: (_, space) => Row(
-          children: [
-            Container(
-              height: 38,
-              width: 3,
-              decoration: BoxDecoration(color: tone, borderRadius: BorderRadius.circular(4)),
-            ),
-            const SizedBox(width: 12),
-            if (r.map != null && space.maxWidth >= 560) ...[_mapPreview(r.map!, width: 116), const SizedBox(width: 14)],
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
+      child: Row(
+        children: [
+          Container(
+            height: 38,
+            width: 3,
+            decoration: BoxDecoration(color: tone, borderRadius: BorderRadius.circular(4)),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  [label, ?_walkout(s, r), if (r.scores.isNotEmpty) r.scores.join(' – '), ?r.map].join('  ·  '),
+                  style: TextStyle(color: tone, fontWeight: FontWeight.w700),
+                ),
+                if (stats.any((n) => n != null))
                   Text(
-                    [label, if (r.scores.isNotEmpty) r.scores.join(' – '), ?r.map].join('  ·  '),
-                    style: TextStyle(color: tone, fontWeight: FontWeight.w700),
-                  ),
-                  if (stats.any((n) => n != null))
-                    Text(
-                      s.comGameStats(
-                        '${r.kills ?? '–'}',
-                        '${r.deaths ?? '–'}',
-                        '${r.assists ?? '–'}',
-                        '${r.damage ?? '–'}',
-                      ),
-                      style: _label,
+                    s.comGameStats(
+                      '${r.kills ?? '–'}',
+                      '${r.deaths ?? '–'}',
+                      '${r.assists ?? '–'}',
+                      '${r.damage ?? '–'}',
                     ),
-                  if (_roundStats(s, r) case final line?) Text(line, style: _label),
-                  if (r.ended != null)
-                    Text(locale.formatShortDate(DateTime.fromMillisecondsSinceEpoch(r.ended!)), style: _label),
+                    style: _label,
+                  ),
+                if (_roundStats(s, r) case final line?) Text(line, style: _label),
+                if (r.ended != null)
+                  Text(locale.formatShortDate(DateTime.fromMillisecondsSinceEpoch(r.ended!)), style: _label),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          if (r.rating != null)
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 112),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Text(s.comEloValue('${r.rating}'), style: const TextStyle(fontWeight: FontWeight.w700)),
+                  if (r.delta != null) Text(_signed(r.delta!), style: TextStyle(color: tone)),
                 ],
               ),
             ),
-            const SizedBox(width: 8),
-            if (r.rating != null)
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 112),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: [
-                    Text(s.comEloValue('${r.rating}'), style: const TextStyle(fontWeight: FontWeight.w700)),
-                    if (r.delta != null) Text(_signed(r.delta!), style: TextStyle(color: tone)),
-                  ],
-                ),
-              ),
-          ],
-        ),
+        ],
       ),
     );
   }
 }
+
+/// Why a game ended before its last round, if a team walked out of it.
+String? _walkout(AppLocalizations s, ComResult r) => !r.left
+    ? null
+    : r.outcome == 'win'
+    ? s.comOpponentsLeft
+    : r.outcome == 'loss'
+    ? s.comLeftEarly
+    : null;
 
 String _signed(int value) => '${value > 0 ? '+' : ''}$value';
 
@@ -526,7 +556,7 @@ class _IdentityState extends State<_Identity> {
     builder: (context, snapshot) {
       final s = context.l10n;
       final user = widget.user;
-      final look = (user.id == widget.state.user?.id ? cards.myLook : null) ?? snapshot.data?.look;
+      final look = (user.id == widget.state.user?.id ? cards.myComLook : null) ?? snapshot.data?.look.inCom(snapshot.data?.comCard);
       final style = cardStyleOf(look?.cardStyle);
       final banner = ProfileBanner.colorOf(user.username, look);
       final joined = snapshot.data?.serverJoinedAt;
@@ -611,6 +641,91 @@ class _IdentityState extends State<_Identity> {
             );
           },
         ),
+      );
+    },
+  );
+}
+
+/// Your player card's own style in COM, apart from your profile's card.
+class _ComCardChoice extends StatefulWidget {
+  const _ComCardChoice(this.state, this.groupId, this.onChanged, {super.key});
+  final AppState state;
+  final String groupId;
+  final VoidCallback onChanged;
+  @override
+  State<_ComCardChoice> createState() => _ComCardChoiceState();
+}
+
+class _ComCardChoiceState extends State<_ComCardChoice> {
+  late final cards = widget.state.profileCards;
+  late final Future<Profile> loaded = cards.load(widget.state.user!.id, widget.groupId);
+  bool busy = false;
+
+  Future<void> _save({String? style, bool? cover, bool same = false}) async {
+    if (busy) return;
+    final session = (widget.state.api.token, widget.state.user?.id);
+    setState(() => busy = true);
+    try {
+      final saved = await widget.state.api.setComCard(
+        widget.groupId,
+        style: style,
+        keepBannerEffect: cover,
+        same: same,
+      );
+      if (session != (widget.state.api.token, widget.state.user?.id)) return;
+      cards.myComCard = saved;
+      if (mounted) widget.onChanged();
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> _pick(ProfileLook look) async {
+    final picked = await customiseCard(
+      context,
+      start: look.cardStyle,
+      banner: ProfileBanner.colorOf(widget.state.user!.username, look),
+      keepScene: look.keepBannerEffect,
+    );
+    if (mounted && picked != look.cardStyle) await _save(style: picked, cover: look.keepBannerEffect);
+  }
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder(
+    future: loaded,
+    builder: (context, _) {
+      final s = context.l10n;
+      final look = cards.myComLook;
+      final own = cards.myComCard != null;
+      final decor = cardStyleOf(look?.cardStyle).decor;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(s.comCardStyle, style: _ComProfileState._title),
+          const SizedBox(height: 5),
+          Text(own ? s.comCardStyleOwn : s.comCardStyleSame, style: _ComProfileState._label),
+          const SizedBox(height: 12),
+          FilledButton.icon(
+            onPressed: busy || look == null ? null : () => _pick(look),
+            icon: const Icon(Icons.palette_outlined),
+            label: Text(s.comCardStylePick),
+          ),
+          if (own && look != null) ...[
+            if (decor.isCom)
+              ComBannerChoice(look, (cover) => _save(style: look.cardStyle, cover: cover))
+            else if (decor.scene)
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(s.keepBannerEffect),
+                value: look.keepBannerEffect,
+                onChanged: busy ? null : (on) => _save(style: look.cardStyle, cover: on),
+              ),
+            const SizedBox(height: 4),
+            TextButton(onPressed: busy ? null : () => _save(same: true), child: Text(s.comCardStyleReset)),
+          ],
+        ],
       );
     },
   );

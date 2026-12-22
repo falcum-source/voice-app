@@ -6,12 +6,38 @@ String _reason(AppLocalizations s, String reason) => switch (reason) {
   'cheating' => s.comCheating,
   'abuse' => s.comAbuse,
   'correction' => s.comCorrection,
+  'accept' => s.comNotAccepted, // set by the server, never picked by staff
+  'left' => s.comLeftReason, // this one too
   _ => s.comOtherReason,
 };
 
+/// [role]: the COM role a 'revoke' takes away.
+String _adminLabel(AppLocalizations s, String key, {Object? role}) => switch (key) {
+  'timeout' => s.comRestrict,
+  'lift' => s.comLift,
+  'ban' => s.comBan,
+  'elo' => s.comSetElo,
+  'revert' => s.comUndoGame,
+  'grant' => s.comGrant,
+  'staff' => s.comGrantStaff,
+  'revoke' => role == 'staff' ? s.comRemoveStaff : s.comRemoveAdmin,
+  _ => s.comInvalid,
+};
+
 class _ComAdmin extends StatefulWidget {
-  const _ComAdmin(this.state, this.groupId, this.close, {this.reported, required this.paused, required this.setMatchmaking});
+  const _ComAdmin(
+    this.state,
+    this.groupId,
+    this.close, {
+    this.reported,
+    required this.staff,
+    required this.paused,
+    required this.setMatchmaking,
+  });
   final User? reported;
+
+  /// COM staff, not an admin: only queue timeouts.
+  final bool staff;
   final bool paused;
   final ValueChanged<bool>? setMatchmaking;
   final AppState state;
@@ -43,7 +69,11 @@ class _ComAdminState extends State<_ComAdmin> {
   final games = <Map<String, dynamic>>[];
   final removed = <String>{};
   bool get owner => widget.state.group?.isOwner == true;
-  bool get roleChange => action == 'grant' || action == 'revoke';
+  bool get roleChange => const ['grant', 'staff', 'revoke'].contains(action);
+
+  /// What the role being given or taken can do.
+  String _roleInfo(AppLocalizations s) =>
+      action == 'staff' || action == 'revoke' && data?['role'] == 'staff' ? s.comStaffInfo : s.comAdminInfo;
   int? get duration => int.tryParse(minutes.text);
   int? get rating => int.tryParse(elo.text);
   bool get valid => switch (action) {
@@ -58,17 +88,6 @@ class _ComAdminState extends State<_ComAdmin> {
     elo.dispose();
     super.dispose();
   }
-
-  String _label(AppLocalizations s, String key) => switch (key) {
-    'timeout' => s.comRestrict,
-    'lift' => s.comLift,
-    'ban' => s.comBan,
-    'elo' => s.comSetElo,
-    'revert' => s.comUndoGame,
-    'grant' => s.comGrant,
-    'revoke' => s.comRemoveAdmin,
-    _ => s.comInvalid,
-  };
 
   Future<void> _send(Map<String, dynamic> request, void Function(Map<String, dynamic>) done) async {
     if (busy) return;
@@ -164,68 +183,85 @@ class _ComAdminState extends State<_ComAdmin> {
     final review = preview;
     return Material(
       color: panelColor,
-      child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 810),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  children: [
-                    if (user == null)
-                      Icon(Icons.admin_panel_settings_outlined, color: accent)
-                    else
-                      IconButton(
-                        tooltip: s.back,
-                        onPressed: busy
-                            ? null
-                            : () => setState(() {
-                                if (preview != null) {
-                                  preview = null;
-                                } else {
-                                  target = null;
-                                  search = '';
-                                }
-                              }),
-                        icon: const Icon(Icons.arrow_back_rounded),
-                      ),
-                    const SizedBox(width: 8),
-                    Expanded(child: Text(review != null ? s.comReview : s.comAdmin, style: _ComViewState._heading)),
-                    IconButton(tooltip: s.close, onPressed: widget.close, icon: const Icon(Icons.close_rounded)),
-                  ],
-                ),
-                if (busy) const LinearProgressIndicator() else const SizedBox(height: 4),
-                const SizedBox(height: 10),
-                if (user == null)
-                  Expanded(child: _members(s))
-                else ...[
+      child: SafeArea(
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 810),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
                   Row(
                     children: [
-                      InkWell(onTap: () => openComProfile(context, user), child: Avatar(user.username, size: 40)),
-                      const SizedBox(width: 12),
+                      if (user == null)
+                        Icon(Icons.admin_panel_settings_outlined, color: accent)
+                      else
+                        IconButton(
+                          tooltip: s.back,
+                          onPressed: busy
+                              ? null
+                              : () => setState(() {
+                                  if (preview != null) {
+                                    preview = null;
+                                  } else {
+                                    target = null;
+                                    search = '';
+                                  }
+                                }),
+                          icon: const Icon(Icons.arrow_back_rounded),
+                        ),
+                      const SizedBox(width: 8),
                       Expanded(
-                        child: Text(user.username, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 17)),
+                        child: Text(
+                          review != null
+                              ? s.comReview
+                              : widget.staff
+                              ? s.comStaff
+                              : s.comAdmin,
+                          style: _ComViewState._heading,
+                        ),
                       ),
-                      if (data?['admin'] == true) Icon(Icons.shield_outlined, color: accent, semanticLabel: s.comAdmin),
+                      IconButton(tooltip: s.close, onPressed: widget.close, icon: const Icon(Icons.close_rounded)),
                     ],
                   ),
-                  const SizedBox(height: 16),
-                  Expanded(
-                    child: IgnorePointer(ignoring: busy, child: review == null ? _form(s, user) : _review(s, review)),
-                  ),
-                  const Divider(height: 18),
-                  FilledButton.icon(
-                    style: review != null && action == 'ban'
-                        ? FilledButton.styleFrom(backgroundColor: danger, foregroundColor: Colors.white)
-                        : null,
-                    onPressed: busy || !valid ? null : _submit,
-                    icon: Icon(review == null ? Icons.arrow_forward_rounded : Icons.check_rounded),
-                    label: Text(review == null ? s.comReview : s.comConfirm),
-                  ),
+                  if (busy) const LinearProgressIndicator() else const SizedBox(height: 4),
+                  const SizedBox(height: 10),
+                  if (user == null)
+                    Expanded(child: _members(s))
+                  else ...[
+                    Row(
+                      children: [
+                        InkWell(onTap: () => openComProfile(context, user), child: Avatar(user.username, size: 40)),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Text(user.username, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 17)),
+                        ),
+                        if (data?['admin'] == true)
+                          Icon(Icons.shield_outlined, color: accent, semanticLabel: s.comAdmin)
+                        else if (data?['role'] == 'staff')
+                          Tooltip(
+                            message: s.comStaff,
+                            child: Icon(Icons.support_agent_rounded, color: accent, semanticLabel: s.comStaff),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+                    Expanded(
+                      child: IgnorePointer(ignoring: busy, child: review == null ? _form(s, user) : _review(s, review)),
+                    ),
+                    const Divider(height: 18),
+                    FilledButton.icon(
+                      style: review != null && action == 'ban'
+                          ? FilledButton.styleFrom(backgroundColor: danger, foregroundColor: Colors.white)
+                          : null,
+                      onPressed: busy || !valid ? null : _submit,
+                      icon: Icon(review == null ? Icons.arrow_forward_rounded : Icons.check_rounded),
+                      label: Text(review == null ? s.comReview : s.comConfirm),
+                    ),
+                  ],
                 ],
-              ],
+              ),
             ),
           ),
         ),
@@ -270,6 +306,8 @@ class _ComAdminState extends State<_ComAdmin> {
                 ),
                 const SizedBox(height: 16),
                 Text(s.comAdminInfo, style: _ComViewState._hint),
+                const SizedBox(height: 6),
+                Text(s.comStaffInfo, style: _ComViewState._hint),
                 const SizedBox(height: 16),
               ],
               TextField(
@@ -336,13 +374,16 @@ class _ComAdminState extends State<_ComAdmin> {
           runSpacing: 6,
           children: [
             for (final key in [
-              if (!self) ...['timeout', if (until != null) 'lift', 'ban'],
-              'elo',
-              'revert',
-              if (!self && owner) info['admin'] == true ? 'revoke' : 'grant',
+              if (!self) ...['timeout', if (until != null) 'lift', if (!widget.staff) 'ban'],
+              if (!widget.staff) ...['elo', 'revert'],
+              if (!self && owner) ...[
+                if (info['role'] != 'staff') 'staff',
+                if (info['admin'] != true) 'grant',
+                if (info['admin'] == true || info['role'] == 'staff') 'revoke',
+              ],
             ])
               ChoiceChip(
-                label: Text(_label(s, key)),
+                label: Text(_adminLabel(s, key, role: info['role'])),
                 selected: key == action,
                 onSelected: (_) => setState(() => _choose(key)),
               ),
@@ -369,7 +410,7 @@ class _ComAdminState extends State<_ComAdmin> {
           _number(elo, s.comNewElo),
         ],
         if (roleChange)
-          Text(s.comAdminInfo, style: _ComViewState._hint)
+          Text(_roleInfo(s), style: _ComViewState._hint)
         else ...[
           if (action == 'ban') Text(s.comBanHint, style: _ComViewState._hint),
           const SizedBox(height: 14),
@@ -440,14 +481,14 @@ class _ComAdminState extends State<_ComAdmin> {
             children: [
               Text(
                 [
-                  _label(s, action),
+                  _adminLabel(s, action, role: data?['role']),
                   if (action == 'timeout') s.comForMinutes('$duration'),
                   if (!roleChange) _reason(s, reason),
                 ].join(' · '),
                 style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 17),
               ),
               const SizedBox(height: 10),
-              if (roleChange) Text(s.comAdminInfo, style: _ComViewState._hint),
+              if (roleChange) Text(_roleInfo(s), style: _ComViewState._hint),
               if (action == 'ban') Text(s.comBanHint, style: _ComViewState._hint),
               if (action == 'ban' || action == 'revert') ...[
                 const SizedBox(height: 14),

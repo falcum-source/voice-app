@@ -1,3 +1,5 @@
+import 'api.dart' show User;
+
 // COM ratings and rosters belong to Destinova's custom games. They are
 // independent of a player's official Critical Ops account.
 class ComRank {
@@ -18,6 +20,19 @@ class ComRank {
     for (final row in rows as List? ?? const []) ComRank.fromJson(row as Map<String, dynamic>),
   ];
 }
+
+/// The ranks and the Elo each starts at, lowest first (`divisions` in server/com-missions.mjs).
+const comRanks = <({String rank, int elo})>[
+  (rank: 'Recruit', elo: 0),
+  (rank: 'Scout', elo: 800),
+  (rank: 'Striker', elo: 1000),
+  (rank: 'Vanguard', elo: 1300),
+  (rank: 'Ace', elo: 1650),
+  (rank: 'Elite', elo: 2050),
+  (rank: 'Legend', elo: 2500),
+];
+({String rank, int elo}) comRankAt(int rating) =>
+    comRanks.lastWhere((r) => rating >= r.elo, orElse: () => comRanks.first);
 
 class ComPlayer {
   ComPlayer.fromJson(Map<String, dynamic> json)
@@ -54,28 +69,101 @@ class ComOffer {
   int get count => voting ? maps.fold(0, (n, m) => n + m.votes) : accepted;
 }
 
-enum ComCue { searching, leaving, found, accepted, cancelled }
+/// COM’s sounds: `assets/sounds/com_<name>.mp3`, made by tool/make_com_sounds.py.
+enum ComCue {
+  mode(quick: true),
+  searching,
+  leaving,
+  queueEnded,
+  found,
+  youAccept,
+  playerAccept(quick: true),
+  accepted,
+  cancelled,
+  closed,
+  win,
+  loss,
+  missed,
+  rankUp,
+  rankDown,
+  invite,
+  partyJoin,
+  partyLeave,
+  levelUp,
+  rewardClaimed,
+  reportSent;
+
+  const ComCue({this.quick = false});
+
+  /// A small tick that can follow another at once. It never cuts off a longer sound.
+  final bool quick;
+}
 
 /// Keep repeated polls and navigation between COM channels from replaying a cue.
 class ComCues {
-  String? _announced;
-  ComCue? change(ComState? previous, ComState next, {bool left = false}) {
+  String? _announced, _result;
+  final _invites = <(String, int)>{};
+
+  /// [action] is what you just pressed, when [next] is the answer to it.
+  ComCue? change(ComState? previous, ComState next, {String? action}) {
     final before = previous?.offer;
     final current = next.offer;
+    final left = action == 'leave';
+    final invited = _invited(next);
     if (current == null) {
+      if (_finished(previous, next) case final cue?) return cue;
       // Only a confirmed transition into a queue. Reopening Play mid-search
       // is silent, and an immediate match takes priority over the search cue.
       if (previous != null && previous.queued == null && next.queued != null) return ComCue.searching;
       if (left && previous?.queued != null && next.queued == null && next.match == null) return ComCue.leaving;
       if (before != null && !before.voting && next.match == null && next.result == null) return ComCue.cancelled;
-      return null;
+      if (action == null && previous?.queued != null && next.queued == null && next.match == null && !next.paused) {
+        return ComCue.queueEnded;
+      }
+      // The server leaves the party out while you have a game or a ready check.
+      if (previous != null && before == null && previous.match == null && next.match == null) {
+        final change = next.party.length.clamp(1, 5) - previous.party.length.clamp(1, 5);
+        if (change != 0) return change > 0 ? ComCue.partyJoin : ComCue.partyLeave;
+      }
+      return invited ? ComCue.invite : null;
     }
     if (!current.ready && _announced != current.id) {
       _announced = current.id;
       return ComCue.found;
     }
     if (before?.id == current.id && !before!.ready && current.ready) return ComCue.accepted;
+    if (before?.id == current.id && !current.ready && current.accepted > before!.accepted) {
+      return action == 'acceptMatch' ? ComCue.youAccept : ComCue.playerAccept;
+    }
     return null;
+  }
+
+  // Once per game, also when COM opens on results you haven't seen yet.
+  ComCue? _finished(ComState? previous, ComState next) {
+    final result = next.result;
+    final id = result?.matchId;
+    if (result == null || id == null || id == _result) return null;
+    _result = id;
+    if (!result.showRecap && previous?.match == null) return null;
+    return switch (result.outcome) {
+      'win' => ComCue.win,
+      'loss' => ComCue.loss,
+      'missed' => ComCue.missed,
+      _ => ComCue.closed,
+    };
+  }
+
+  bool _invited(ComState next) {
+    final fresh = next.invites.where((i) => !i.shown && !i.seen && !_invites.contains(i.key)).isNotEmpty;
+    _invites.addAll(next.invites.map((i) => i.key));
+    return fresh;
+  }
+
+  /// The rank changed with the game that just ended. A first placement is neither up nor down.
+  static ComCue? rank(ComState next) {
+    final (before, after) = next.resultRanks;
+    if (before == null || after == null || before == after) return null;
+    return next.result!.delta! > 0 ? ComCue.rankUp : ComCue.rankDown;
   }
 }
 
@@ -105,6 +193,8 @@ class ComMatch {
       roomName = json['room']?['name'] as String?,
       chatId = json['chatId'] as String?,
       joinSeconds = json['joinSeconds'] as int?,
+      walkoutTeam = json['walkout']?['team'] as String?,
+      walkoutSeconds = json['walkout']?['seconds'] as int?,
       lobby = json['lobby'] as String?,
       password = json['password'] as String?,
       closeVote = json['closeVote'] == null ? null : ComCloseVote.fromJson(json['closeVote']),
@@ -113,6 +203,10 @@ class ComMatch {
 
   final String id, team;
   final int? joinSeconds;
+
+  /// The team that's gone from the room while the other one stayed, and how long it has to come back.
+  final String? walkoutTeam;
+  final int? walkoutSeconds;
   final String? roomId, roomName, chatId, map, mode;
   final int size;
   final bool captain;
@@ -181,6 +275,8 @@ class ComResult {
       scoreboard = [for (final p in json['scoreboard'] as List? ?? const []) ComScoreRow.fromJson(p)],
       size = json['size'] as int,
       outcome = json['outcome'] as String,
+      staff = json['staff'] == true,
+      left = json['left'] == true,
       ended = json['ended'] as int?,
       delta = json['delta'] as int?,
       rating = json['rating'] as int?,
@@ -209,9 +305,21 @@ class ComResult {
   }
 
   final List<ComScoreRow> scoreboard;
+
+  /// COM's staff closed the game.
+  final bool staff;
+
+  /// The losing team walked out before the end.
+  final bool left;
   bool get showRecap => matchId != null && outcome != 'failed';
   final List<int> scores;
   final int? kills, deaths, assists, damage, ended, delta, rating;
+
+  /// The titles of your rank before and after the game, going by its Elo.
+  (String?, String?) get ranks => switch ((rating, delta)) {
+    (final rating?, final delta?) => (comRankAt(rating - delta).rank, comRankAt(rating).rank),
+    _ => (null, null),
+  };
 }
 
 class ComRoomNotice {
@@ -233,6 +341,7 @@ class ComState {
       paused = json['paused'] == true,
       canReview = json['canReview'] == true,
       isAdmin = json['isAdmin'] == true,
+      isStaff = json['isStaff'] == true,
       timeoutReason = json['timeoutReason'] as String?,
       queues = ComRank.list(json['queues']),
       queued = json['queued'] as int?,
@@ -246,23 +355,41 @@ class ComState {
       liveMatches = json['liveMatches'] as int? ?? 0,
       partyRanks = {for (final p in json['party'] as List? ?? const []) p['id'] as String: ComRank.list(p['ranks'])},
       appearanceVersions = Map<String, String>.from(json['appearanceVersions'] as Map? ?? const {}),
+      partyChatId = json['partyChatId'] as String?,
+      partyVoiceId = json['partyVoiceId'] as String?,
       party = _people(json['party']),
       cooldown = json['cooldown'] as int? ?? 0,
       invites = [for (final row in json['invites'] as List? ?? const []) ComInvite.fromJson(row)],
       pending = _people(json['pending']),
       offer = json['offer'] == null ? null : ComOffer.fromJson(json['offer']),
       match = json['match'] == null ? null : ComMatch.fromJson(json['match']);
+
+  /// Your ranks before and after [result]. Null while you have none: before your first rated game.
+  (String?, String?) get resultRanks {
+    final (before, after) = result?.ranks ?? (null, null);
+    final queue = queues.where((q) => q.size == result?.size).firstOrNull;
+    if (queue == null || !queue.placed) return (null, null);
+    final first = queue.wins + queue.losses == 1 && const ['win', 'loss'].contains(result!.outcome);
+    return (first ? null : before, after);
+  }
+
   final List<ComRank> queues;
   final int? queued, secondsLeft, range;
   final int liveMatches;
   final String? gameName;
-  final bool autoHost, needsNames, canReview, isAdmin, readyCheck, paused;
+  final bool autoHost, needsNames, canReview, isAdmin, isStaff, readyCheck, paused;
+
+  /// Whether they get the management page: staff see only what staff can do there.
+  bool get canManage => isAdmin || isStaff;
   final String? timeoutReason;
   final ComResult? result;
   final ComRoomNotice? roomNotice;
   final Map<String, String> appearanceVersions;
   final Map<String, List<ComRank>> partyRanks;
   final int cooldown;
+
+  /// Your party's own chat and voice room. No voice room from servers without one.
+  final String? partyChatId, partyVoiceId;
   final List<PartyMember> party, pending;
   final List<ComInvite> invites;
   final ComOffer? offer;
@@ -282,16 +409,30 @@ class ComMission {
   int get target => done ? targets.last : targets[completed];
 }
 
+/// A card to earn: at a level of the mission track, or ([elo]) by reaching a rank. The lowest ranks have no card.
 class ComReward {
   ComReward.fromJson(Map<String, dynamic> json)
-    : id = json['id'] as String,
-      xp = json['xp'] as int,
-      level = json['level'] as int,
+    : id = json['id'] as String? ?? '',
+      xp = json['xp'] as int? ?? 0,
+      level = json['level'] as int? ?? 0,
+      title = json['title'] as String?,
+      elo = json['elo'] as int?,
       claimed = json['claimed'] == true,
       equipped = json['equipped'] == true;
   final String id;
+  final String? title;
+  final int? elo;
   final int xp, level;
   final bool claimed, equipped;
+}
+
+/// A separate style for someone's player card in COM ([cardStyle] null: the plain card).
+class ComCard {
+  const ComCard(this.cardStyle, this.keepBannerEffect);
+  final String? cardStyle;
+  final bool keepBannerEffect;
+  static ComCard? maybe(Object? json) =>
+      json is Map ? ComCard(json['cardStyle'] as String?, json['keepBannerEffect'] == true) : null;
 }
 
 class ComMissions {
@@ -299,16 +440,56 @@ class ComMissions {
     : level = json['level'] as int,
       xp = json['xp'] as int,
       xpPerTier = json['xpPerTier'] as int,
+      peak = json['peak'] as int? ?? 0,
+      ranks = [for (final r in json['divisions'] as List? ?? const []) ComReward.fromJson(r as Map<String, dynamic>)],
       profile = json['profile'] as Map<String, dynamic>?,
+      comCard = ComCard.maybe(json['comCard']),
       rewards = [for (final r in json['rewards'] as List) ComReward.fromJson(r as Map<String, dynamic>)],
       missions = [for (final m in json['missions'] as List) ComMission.fromJson(m as Map<String, dynamic>)];
-  final int level, xp, xpPerTier;
+
+  /// [peak]: the best Elo after a rated game, in any mode.
+  final int level, xp, xpPerTier, peak;
   final Map<String, dynamic>? profile;
-  final List<ComReward> rewards;
+  final ComCard? comCard;
+  final List<ComReward> rewards, ranks;
   final List<ComMission> missions;
 
+  bool reached(ComReward r) => switch (r.elo) {
+    final elo? => peak >= elo,
+    _ => xp >= r.xp,
+  };
+  ComReward? card(String? id) => [...rewards, ...ranks].where((r) => r.id == id && id != '').firstOrNull;
   ComReward get featured => rewards.where((r) => !r.claimed).firstOrNull ?? rewards.last;
   ComReward? get next => rewards.where((r) => r.xp > xp).firstOrNull;
+}
+
+enum ComActivity { match, queue, party }
+
+/// A friend, whether they're online, and what they're doing in COM (null: nothing, or they look offline).
+class ComFriend {
+  ComFriend.fromJson(Map<String, dynamic> json)
+    : user = User(json['id'] as String, json['username'] as String),
+      status = json['status'] as String,
+      member = json['member'] == true,
+      activity = ComActivity.values.asNameMap()[json['activity']],
+      size = json['size'] as int?,
+      party = json['party'] as int?;
+  final User user;
+  final String status;
+  final bool member;
+  final ComActivity? activity;
+  final int? size, party;
+  bool get online => status != 'offline';
+}
+
+/// Someone you can report: an opponent, with the matches you played against them.
+class ComOpponent {
+  ComOpponent(this.player, this.games);
+  ComOpponent.fromJson(Map<String, dynamic> json)
+    : player = User(json['id'] as String, json['username'] as String),
+      games = (json['games'] as List).cast<Map<String, dynamic>>();
+  final User player;
+  final List<Map<String, dynamic>> games;
 }
 
 class ComMemberStats {

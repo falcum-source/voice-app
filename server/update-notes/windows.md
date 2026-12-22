@@ -1,16 +1,11 @@
-<!-- id: 1.0.3-windows-languages -->
+<!-- id: 1.0.4-windows-video-stories -->
 ## Added
-- Destinova is now in Portuguese, Turkish, French, Dutch, German, Spanish and Italian
-  Pick it in Settings → Accessibility
-- A new shop checkout with previews of what you're buying
-- Critical Ops commands are now under one switch in Settings → Accessibility
+- Stories can be videos, up to 30 seconds with sound
+  Add text, links and stickers on top, like on a picture
 ## Fixed
-- Chat reconnects by itself after a Wi-Fi login page or a network change
-- If the app can't reach your account, it tries another way or offers the browser
-- The unmute sound plays in full on speakers again
-- A message stopped by the word filter can be edited and sent again
-- Unread DMs stay in the right order, profile picture and banner buttons line up
+- Smoother screen sharing while a full-screen game is open
+- GIFs and link pictures keep loading after an update
+- Role gradients cover the whole letters in every name font
 ## To test
-- Switching language
-- Buying something from the shop
-- Chat after switching Wi-Fi or waking the PC
+- Posting a video story and watching a friend's
+- Sharing a game: is it smooth, and does your game keep its frame rate?

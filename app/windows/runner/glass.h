@@ -3,7 +3,7 @@
 
 namespace glass {
 
-enum class Style { Off, Acrylic, Wallpaper, Clear, Blur, Plain };
+enum class Style { Off, Acrylic, Wallpaper, Clear, Blur, Plain, Custom };
 enum class Result { Applied, UsingClear, Failed };
 
 // A system backdrop and a window accent are mutually exclusive. Remove the old effect and
@@ -33,7 +33,8 @@ Result Apply(Style requested, bool active, bool reset, Accent accent, Backdrop b
   backdrop(none);
   // Only Windows 10's plain blur needs the extended frame. On Windows 11 it covers the accent.
   if (!extend(requested == Style::Blur)) return Result::Failed;
-  if (requested == Style::Plain) return accent(transparent, 0) ? Result::Applied : Result::Failed;
+  // Custom's blur is a window of its own under this one (glass_pane.h): this one only lets it show through.
+  if (requested == Style::Plain || requested == Style::Custom) return accent(transparent, 0) ? Result::Applied : Result::Failed;
   if (requested == Style::Blur) return accent(blur, 0) ? Result::Applied : Result::Failed;
   if (!accent(clear, 0x01000000u)) return Result::Failed;
   return requested == Style::Acrylic && active ? Result::UsingClear : Result::Applied;

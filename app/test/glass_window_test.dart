@@ -25,6 +25,10 @@ void main() {
     expect(glassEffect('wallpaper', 22000), 'wallpaper');
     expect(glassEffect('acrylic', 22631), 'acrylic');
     expect(glassEffect('plain', 22631), 'plain');
+    expect(glassEffect('custom', 22631, blur: .35), 'custom:35');
+    expect(glassEffect('custom', 22631, blur: 2), 'custom:100');
+    expect(glassEffect('custom', 19045, blur: .35), 'blur');
+    expect(isMilkyGlass('custom'), isFalse);
     expect(isMilkyGlass('acrylic'), isTrue);
     expect(isMilkyGlass('plain'), isFalse);
   });
@@ -50,6 +54,17 @@ void main() {
     await setSeeThrough(false);
     await status('failed');
     expect(seeThroughProblem.value, isNull);
+  }, variant: windows);
+
+  testWidgets('moving the blur slider changes the custom blur without resetting the glass', (tester) async {
+    final sent = <(String, String)>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
+      sent.add((call.method, call.arguments as String));
+      return 'ok';
+    });
+    await setSeeThrough(true, style: 'plain');
+    await setCustomBlur(.8);
+    expect(sent, [('set', 'plain')]); // another style has no blur to change
   }, variant: windows);
 
   testWidgets('a failed apply retries once and a stale reply cannot undo a new choice', (tester) async {
@@ -179,6 +194,33 @@ void main() {
     await tester.pump();
     expect(sent.length, before + 1);
     expect(sent.last, 'plain');
+    // The custom blur's slider, where Windows has it.
+    expect(find.text('Custom blur'), findsNothing);
+    final build = windowsBuild;
+    addTearDown(() => windowsBuild = build);
+    windowsBuild = 22000;
+    expect(defaultGlassStyle, 'clear');
+    windowsBuild = 22631;
+    expect(defaultGlassStyle, 'acrylic');
+    look.setGlassLevel(1);
+    await tester.pump();
+    expect(find.text('Blur amount'), findsNothing);
+    await tester.ensureVisible(find.text('Custom blur'));
+    await tester.tap(find.text('Custom blur'));
+    await tester.pump();
+    expect(sent.last, 'custom:50');
+    final slider = find.descendant(
+      of: find.ancestor(of: find.text('Blur amount'), matching: find.byType(Column)).first,
+      matching: find.byType(Slider),
+    );
+    await tester.ensureVisible(slider);
+    await tester.pump();
+    await tester.tapAt(tester.getTopRight(slider) + Offset(-26, tester.getSize(slider).height / 2));
+    await tester.pump();
+    expect(sent.last, 'custom:100');
+    expect(state.prefs.getDouble('appearance.glassBlur'), 1);
+    look.setGlassBlur(.2);
+    expect(sent.last, 'custom:20');
     look.setGlassDarkness(1);
     expect(look.seeThroughShade, closeTo(.9, .001));
     look.setSeeThroughWindow(false);

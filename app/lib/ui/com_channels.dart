@@ -32,11 +32,12 @@ class _DirectoryState extends State<_Directory> {
             child: Text(widget.people.isEmpty ? context.l10n.comFirst : context.l10n.comNone),
           )
         else
-          ConstrainedBox(
-            constraints: const BoxConstraints(maxHeight: 270),
+          Flexible(
             child: ListView.builder(
               primary: false,
               shrinkWrap: true,
+              // Keeps the scroll bar beside the invite icons, not over them.
+              padding: const EdgeInsets.only(right: 16),
               itemCount: found.length,
               itemBuilder: (_, i) {
                 final p = found[i];
@@ -160,7 +161,20 @@ class _LeaderboardState extends State<_Leaderboard> {
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(fontWeight: FontWeight.w700),
                             ),
-                            Text(p.rank.title, style: _ComViewState._hint),
+                            Row(
+                              children: [
+                                ComEmblem.of(p.rank, size: 18),
+                                const SizedBox(width: 5),
+                                Flexible(
+                                  child: Text(
+                                    p.rank.title,
+                                    style: _ComViewState._hint,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ],
+                            ),
                           ],
                         ),
                       ),
@@ -189,5 +203,70 @@ class _LeaderboardState extends State<_Leaderboard> {
         },
       ),
     ],
+  );
+}
+
+/// Joins or leaves your party's own voice room, and shows who's in it.
+class _PartyVoice extends StatelessWidget {
+  const _PartyVoice(this.state, this.groupId, this.roomId, {this.size});
+  final AppState state;
+  final String groupId, roomId;
+  final double? size;
+
+  Future<void> _join(BuildContext context) async {
+    final name = context.l10n.comPartyVoice;
+    if (state.askBeforeJoining && !await confirmJoinVoice(context, state, name)) return;
+    if (!context.mounted || state.group?.id != groupId) return;
+    await state.joinVoice(VoiceRoom(roomId, name, []), keepChannel: true);
+    if (context.mounted && state.voice.error != null) showError(context, state.voice.error!);
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([state, state.voice]),
+    builder: (context, _) {
+      final voice = state.voice;
+      final here = voice.connected && voice.roomId == roomId;
+      final me = state.user;
+      final listed = state.group?.rooms.where((r) => r.id == roomId).firstOrNull?.inVoice ?? const <User>[];
+      // The server's list can be a moment behind for you.
+      final people = [
+        if (here && me != null) me,
+        for (final p in listed)
+          if (p.id != me?.id) p,
+      ];
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final p in people.take(5))
+            Padding(
+              padding: const EdgeInsets.only(right: 3),
+              child: Tooltip(message: p.username, child: Avatar(p.username, size: 22)),
+            ),
+          Flexible(
+            child: Tooltip(
+              message: context.l10n.comPartyVoice,
+              child: TextButton.icon(
+                icon: Icon(
+                  here ? Icons.headset_off_outlined : Icons.headset_mic_outlined,
+                  size: size == null ? 18 : 22,
+                ),
+                label: Text(
+                  here ? context.l10n.leaveVoice : context.l10n.joinVoice,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: size == null ? null : TextStyle(fontSize: size),
+                ),
+                onPressed: voice.connecting
+                    ? null
+                    : here
+                    ? voice.leave
+                    : () => _join(context),
+              ),
+            ),
+          ),
+        ],
+      );
+    },
   );
 }

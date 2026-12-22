@@ -57,7 +57,7 @@ ConnectionIssue _connectionIssue(Object error) {
 }
 
 class ApiException implements Exception {
-  ApiException(this.status, this.message, {this.appeal, this.connectionFailed = false, this.issue});
+  ApiException(this.status, this.message, {this.appeal, this.players = const [], this.connectionFailed = false, this.issue});
   ApiException.unreachable([ConnectionIssue issue = ConnectionIssue.offline])
       : this(0, 'Can’t reach the server. Check your connection.', connectionFailed: true, issue: issue);
   ApiException.unexpectedResponse()
@@ -71,6 +71,9 @@ class ApiException implements Exception {
 
   /// A picture or video the check removed from a server: the id to appeal with ([Api.appeal]).
   final String? appeal;
+
+  /// Who in your COM party the error is about, by username.
+  final List<String> players;
   @override
   String toString() => message;
 }
@@ -1471,7 +1474,10 @@ class TextChannel {
   /// reports, feature requests and questions instead of messages).
   final String kind;
 
-  bool get isCom => kind == 'com' || kind == 'com-history' || kind == 'com-ranks';
+  bool get isCom => kind == 'com' || kind == 'com-history' || kind == 'com-ranks' || kind == 'com-ticket' || kind == 'com-log';
+
+  /// An open COM report's own channel: its reporter and COM staff talk in it.
+  bool get isComReport => kind == 'com-report';
   bool get isComChat => kind.startsWith('com-chat-');
 
   /// How many of the unread messages @mention you or reply to you.
@@ -1568,6 +1574,9 @@ class VoiceRoom {
 
   /// Whether you can join it (false: you see it, but only some roles can join).
   final bool canJoin;
+
+  /// A team's or a party's own room in COM: nobody can be moved into it.
+  bool get isCom => id.startsWith('com-');
 
   /// The category it's in (null: none, above them all), and its place there (shared with the text channels).
   final String? categoryId;
@@ -2275,6 +2284,9 @@ class OutgoingPicture {
 /// The most a video sent in a chat can be.
 const maxVideoBytes = 250 * 1024 * 1024;
 
+/// How long a story's video can be.
+const storyVideoLength = Duration(seconds: 30);
+
 /// What kind of video some bytes are (MP4, MOV or WebM), from their first bytes; null for anything else.
 String? videoTypeOf(Uint8List bytes) {
   if (bytes.length < 12) return null;
@@ -2537,9 +2549,13 @@ class Story {
         username = json['username'] as String,
         expires = DateTime.fromMillisecondsSinceEpoch(json['expires'] as int),
         seen = json['seen'] == 1,
-        mine = json['mine'] == 1;
+        mine = json['mine'] == 1,
+        video = json['video'] == 1;
 
   final bool mine;
+
+  /// A video, not a picture ([Api.storyImage] is then its first frame).
+  final bool video;
   bool get official => author == 'destinova';
   final String id, author, username;
   final DateTime expires;
@@ -2919,7 +2935,7 @@ class Api {
     bool cut,
     void Function() check,
   ) async {
-    final attachment = method == 'POST' && RegExp(r'/api/channels/[^/]+/(pictures|videos|files|voice)$').hasMatch(uri.path);
+    final attachment = method == 'POST' && RegExp(r'/api/(channels/[^/]+/(pictures|videos|files|voice)|(destinova/)?stories/videos)$').hasMatch(uri.path);
     if (body != null && headers.containsKey('authorization') &&
         ((cut && body.length > _piece) || (attachment && body.length >= 2 << 20))) {
       return _upInPieces(method, uri, headers, body, timeout, cut);
@@ -3047,12 +3063,14 @@ class Api {
     if (response.statusCode >= 400) {
       var message = 'Something went wrong (${response.statusCode}).';
       String? appeal;
+      var players = const <String>[];
       try {
         final json = jsonDecode(response.body) as Map<String, dynamic>;
         message = json['error'] as String? ?? message;
         appeal = json['appeal'] as String?;
+        players = (json['players'] as List?)?.cast<String>().toList() ?? players;
       } catch (_) {}
-      throw ApiException(response.statusCode, message, appeal: appeal);
+      throw ApiException(response.statusCode, message, appeal: appeal, players: players);
     }
     readLayers?.call(response.headers['x-story-layers']);
     return response.bodyBytes;
@@ -3083,13 +3101,23 @@ class Api {
   }
 
   Future<void> postStory(OutgoingPicture picture, {String? layers, bool official = false}) =>
-      _bytes('POST', official ? '/api/destinova/stories' : '/api/stories',
-          body: picture.bytes, type: picture.type, storyLayers: layers);
+      _bytes('POST', '/api/${official ? 'destinova/' : ''}stories${picture.video ? '/videos' : ''}',
+          body: picture.bytes, type: picture.type, storyLayers: layers,
+          timeout: picture.video ? const Duration(minutes: 30) : const Duration(seconds: 30));
   Future<Uint8List?> storyImage(String id, {void Function(String?)? readLayers}) =>
       _bytes('GET', '/api/stories/$id', readLayers: readLayers);
+  /// A link that plays a story's video as it loads (see [videoLink]).
+  Future<String?> storyVideoLink(String id) => _playLink('/api/stories/$id/stream');
+
+  /// A story's whole video, where it can't be streamed.
+  Future<Uint8List?> storyVideo(String id) =>
+      _bytes('GET', '/api/stories/$id/video', timeout: const Duration(minutes: 10));
   Future<List<String>> storyViewers(String id) async =>
       ((await _send('GET', '/api/stories/$id/viewers'))['viewers'] as List).cast<String>();
   Future<void> viewStory(String id) => _send('POST', '/api/stories/$id/view');
+
+  /// Takes one of your own stories down.
+  Future<void> deleteStory(String id) => _send('DELETE', '/api/stories/$id');
 
   /// Sets your profile picture: a small square PNG (see squarePicture), or a GIF as it is.
   Future<void> setAvatar(Uint8List bytes, String type) => _bytes('PUT', '/api/me/avatar', body: bytes, type: type);
@@ -3611,20 +3639,59 @@ class Api {
   Future<Map<String, dynamic>> comAdmin(String groupId, Map<String, dynamic> action) =>
       _send('POST', '/api/groups/$groupId/com/admin', action);
 
-  Future<void> comReport(String groupId, String target, String game, String proof) async {
-    await _send('POST', '/api/groups/$groupId/com/reports', {'target': target, 'game': game, 'proof': proof});
+  /// Reports an opponent. Gives the report's own channel (null from a server from before those).
+  Future<String?> comReport(String groupId, String target, String game, String proof) async {
+    final body = {'target': target, 'game': game, 'proof': proof};
+    return (await _send('POST', '/api/groups/$groupId/com/reports', body))['chatId'] as String?;
   }
+
+  Future<List<ComOpponent>> comOpponents(String groupId) async => [
+    for (final o in (await _send('GET', '/api/groups/$groupId/com/opponents'))['opponents'] as List)
+      ComOpponent.fromJson(o as Map<String, dynamic>),
+  ];
+
+  /// Your friends, with who is in a COM queue, party or match.
+  Future<List<ComFriend>> comFriends(String groupId) async => [
+    for (final f in (await _send('GET', '/api/groups/$groupId/com/friends'))['friends'] as List)
+      ComFriend.fromJson(f as Map<String, dynamic>),
+  ];
 
   Future<List<Map<String, dynamic>>> comTickets(String groupId, {int? close, int? before}) async {
     final result = await _send('POST', '/api/groups/$groupId/com/tickets', {'close': ?close, 'before': ?before});
     return (result['tickets'] as List).cast<Map<String, dynamic>>();
   }
 
+  /// COM's staff: the games, queues and timeouts right now. With [action]: joins or leaves a match chat, or closes a game.
+  Future<Map<String, dynamic>> comStaff(String groupId, [Map<String, dynamic>? action]) =>
+      _send(action == null ? 'GET' : 'POST', '/api/groups/$groupId/com/staff', action);
+
+  Future<Map<String, dynamic>> comStaffLog(String groupId, {String topic = 'all', String search = '', int? before}) =>
+      _send('GET', Uri(path: '/api/groups/$groupId/com/staff/log', queryParameters: {
+        'topic': topic,
+        if (search.isNotEmpty) 'search': search,
+        if (before != null) 'before': '$before',
+      }).toString());
+
+  /// The result of a finished game, for COM admins. Only its `matchId`: the game as it stands. With a result: what that
+  /// changes for everyone in it, and with that answer's `version` as `confirm`, it's saved.
+  Future<Map<String, dynamic>> comResult(String groupId, Map<String, dynamic> body) =>
+      _send('POST', '/api/groups/$groupId/com/staff/result', body);
+
   Future<ComMemberStats> comProfile(String groupId, String id) async =>
       ComMemberStats.fromJson(await _send('GET', '/api/groups/$groupId/com/profiles/$id'));
 
   Future<ComMissions> comMissions(String groupId, [Map<String, dynamic>? action]) async =>
-      ComMissions.fromJson(await _send(action == null ? 'GET' : 'POST', '/api/groups/$groupId/com/missions', action));
+      ComMissions.fromJson(await _send(action == null ? 'GET' : 'POST', '/api/groups/$groupId/com/missions?v=2', action));
+
+  /// Gives your player card its own style in COM; [same]: it follows your profile's card again. The card now set.
+  Future<ComCard?> setComCard(String groupId, {String? style, bool? keepBannerEffect, bool same = false}) async =>
+      ComCard.maybe(
+        (await _send(
+          'PUT',
+          '/api/groups/$groupId/com/card',
+          same ? {'same': true} : {'style': style, 'keepBannerEffect': ?keepBannerEffect},
+        ))['comCard'],
+      );
 
   Future<List<ComResult>> comHistory(String groupId) async {
     final json = await _send('GET', '/api/groups/$groupId/com/history');
@@ -4729,11 +4796,13 @@ class Api {
 
   /// A link that plays video [id] as it loads (the server sends the part the player asks for), so it needn't be
   /// downloaded first; null where it can't be (an encrypted video, or a server from before).
-  Future<String?> videoLink(String id) async {
+  Future<String?> videoLink(String id) => _playLink('/api/pictures/$id/stream');
+
+  Future<String?> _playLink(String path) async {
     if (await _inPieces) return null; // the player's own requests would hang there: downloaded in pieces instead
     try {
       // On the pictures' kept connection: a new one (a full secure handshake) before the player can even start.
-      final json = await _send('GET', '/api/pictures/$id/stream', null, const Duration(seconds: 20), _pictureClient);
+      final json = await _send('GET', path, null, const Duration(seconds: 20), _pictureClient);
       final url = json['url'];
       return url is String ? baseUrl.replaceAll(RegExp(r'/$'), '') + url : null;
     } catch (_) {
@@ -5295,6 +5364,17 @@ class ProfileLook {
     keepBannerEffect: keepBannerEffect,
   );
 
+  /// This look with the card they wear in COM; the same look when they picked none.
+  ProfileLook inCom(ComCard? card) => card == null
+      ? this
+      : ProfileLook(
+          bio: bio,
+          bannerColor: bannerColor,
+          banner: banner,
+          cardStyle: card.cardStyle,
+          keepBannerEffect: card.keepBannerEffect,
+        );
+
   factory ProfileLook.fromJson(Map<String, dynamic> json) => ProfileLook(
     bio: json['bio'] as String? ?? '',
     bannerColor: (json['bannerColor'] as num?)?.toInt(),
@@ -5410,6 +5490,7 @@ class Profile {
     this.channels = const [],
     this.apps,
     this.comRanks = const [],
+    this.comCard,
     this.canManageHistory = false,
     this.gameHistory,
     this.callTimeTogether,
@@ -5422,6 +5503,9 @@ class Profile {
   /// How long you and they have been in calls together (null on your own card, or from an older server).
   final Duration? callTimeTogether;
   final List<ComRank> comRanks;
+
+  /// Their separate player card in COM; null when COM shows [look].
+  final ComCard? comCard;
   final bool canManageHistory;
   final List<GameTime>? gameHistory;
 
@@ -5455,6 +5539,7 @@ class Profile {
     final user = json['user'] as Map<String, dynamic>;
     return Profile(
       comRanks: ComRank.list(json['comRanks']),
+      comCard: ComCard.maybe(json['comCard']),
       canManageHistory: json.containsKey('gameHistory'),
       gameHistory: (json['gameHistory'] as List?)
           ?.map((game) => GameTime.fromJson(game as Map<String, dynamic>))

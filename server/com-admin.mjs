@@ -1,10 +1,19 @@
 import { createHash, randomUUID } from 'node:crypto';
 
-// This role belongs only to COM. Giving it never grants permissions elsewhere.
-// Its membership ends on leaving the server. Queue restrictions survive a rejoin.
-export function createComAdmin({ db, now, q, fail, ranks, protectedMember, interrupt }) {
+// COM's own roles. Giving one never grants permissions elsewhere. Staff handle
+// reports and queue timeouts. Admins can also ban, change Elo and reverse games.
+// Only the owner gives or takes a role. A role ends on leaving the server. Queue restrictions survive a rejoin.
+const staffActions = ['inspect', 'timeout', 'lift'];
+const acceptTimeout = 2 * 60_000;
+
+export function createComAdmin({ db, now, q, fail, transaction, ranks, protectedMember, interrupt, forgive, onAction = () => {} }) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS com_admins (
+      group_id TEXT NOT NULL, user_id TEXT PRIMARY KEY,
+      FOREIGN KEY (group_id,user_id) REFERENCES members(group_id,user_id) ON DELETE CASCADE
+    );
+    -- Apart from com_admins: a server from before staff takes every row there for an admin.
+    CREATE TABLE IF NOT EXISTS com_staff (
       group_id TEXT NOT NULL, user_id TEXT PRIMARY KEY,
       FOREIGN KEY (group_id,user_id) REFERENCES members(group_id,user_id) ON DELETE CASCADE
     );
@@ -18,10 +27,17 @@ export function createComAdmin({ db, now, q, fail, ranks, protectedMember, inter
     CREATE INDEX IF NOT EXISTS com_history_game ON com_history(match_id);
     CREATE INDEX IF NOT EXISTS com_actions_target ON com_actions(target);
   `);
-  const role = db.prepare('SELECT 1 FROM com_admins WHERE group_id=? AND user_id=?');
+  const adminRow = db.prepare('SELECT 1 FROM com_admins WHERE group_id=? AND user_id=?');
+  const staffRow = db.prepare('SELECT 1 FROM com_staff WHERE group_id=? AND user_id=?');
   const timeout = db.prepare('SELECT * FROM com_timeouts WHERE user_id=? AND until>?');
   const active = id => timeout.get(id, now());
-  const admin = (g, id) => g.owner_id === id || Boolean(role.get(g.id, id));
+  const setHold = db.prepare(`INSERT INTO com_timeouts VALUES (?,?,?) ON CONFLICT(user_id) DO UPDATE SET
+    until=excluded.until, reason=excluded.reason WHERE excluded.until>until`);
+  /// Out of the queue for something they did themselves. An ordinary timeout, so staff can see and lift it.
+  const hold = (id, until, reason) => setHold.run(id, until, reason);
+  const notAccepted = id => hold(id, now() + acceptTimeout, 'accept');
+  /// Someone's COM role: 'admin' (the owner too), 'staff' or null.
+  const role = (g, id) => g.owner_id === id || adminRow.get(g.id, id) ? 'admin' : staffRow.get(g.id, id) ? 'staff' : null;
   const rated = `FROM com_history WHERE user_id=? AND match_id!='legacy'
     AND json_extract(summary,'$.outcome') IN ('win','loss') AND json_type(summary,'$.delta')='integer'`;
   const page = db.prepare(`SELECT match_id AS id,ended,summary ${rated} ORDER BY ended DESC,rowid DESC LIMIT 21 OFFSET ?`);
@@ -38,38 +54,70 @@ export function createComAdmin({ db, now, q, fail, ranks, protectedMember, inter
   const change = db.prepare(`INSERT INTO com_ratings VALUES (?,?,?,0,0) ON CONFLICT(user_id,size) DO UPDATE SET
     rating=excluded.rating,wins=max(0,wins-?),losses=max(0,losses-?)`);
   const correction = db.prepare('INSERT INTO com_history VALUES (?,?,?,?)');
+  const queueGames = db.prepare(`SELECT rowid n,summary FROM com_history WHERE user_id=? AND match_id!='legacy'
+    AND json_extract(summary,'$.size')=? ORDER BY ended,rowid`);
+  const rewrite = db.prepare('UPDATE com_history SET summary=? WHERE rowid=?');
+  const drop = db.prepare('DELETE FROM com_history WHERE rowid=?');
+  // Nothing of a reverted game stays in someone's record: only that it was reverted. The Elo after every later
+  // game in that queue becomes what it would have been without it, so their chart and best Elo are right too.
+  function erase(id, size) {
+    let gone = 0;
+    for (const { n, summary } of queueGames.all(id, size)) {
+      const r = JSON.parse(summary);
+      if (r.outcome === 'refund') {
+        gone += r.delta;
+        drop.run(n);
+      } else if (r.outcome === 'reverted' && r.delta != null) {
+        gone += r.delta;
+        rewrite.run(JSON.stringify({ size: r.size, map: r.map, mode: r.mode, outcome: r.outcome }), n);
+      } else if (gone && Number.isInteger(r.rating)) {
+        rewrite.run(JSON.stringify({ ...r, rating: Math.max(0, r.rating - gone) }), n);
+      }
+    }
+  }
+  // Reverting used to keep the game's numbers and add a 'refund' entry that gave the Elo back. Clear those the same way.
+  transaction(() => {
+    for (const { user_id, size } of db.prepare(`SELECT DISTINCT user_id,json_extract(summary,'$.size') size FROM com_history
+      WHERE json_extract(summary,'$.outcome')='refund'`).all()) erase(user_id, size);
+  });
   const record = db.prepare('INSERT INTO com_actions VALUES (?,?,?,?,?,?,?)');
+  const reasons = ['cheating','toxicity','griefing','abuse','correction','other'];
   const stale = () => fail(409, 'Review the updated COM action.');
   const invalid = () => fail(400, 'Choose a valid COM action.');
   const forbidden = () => fail(403, 'You can’t manage this player.');
   function act(group, actor, body, closed) {
-    if (!admin(group, actor)) forbidden();
+    const actorRole = role(group, actor);
+    if (!actorRole) forbidden();
     const { target, action, minutes, size, rating, matchId, reverse, reason, confirm } = body;
     if (typeof target !== 'string' || !q.member.get(group.id, target)) fail(404, 'That person isn’t in this server.');
     const owner = actor === group.owner_id;
-    const isAdmin = admin(group, target);
-    if (!owner && (isAdmin || protectedMember(group, target))) forbidden();
+    if (actorRole === 'staff' && !staffActions.includes(action)) forbidden();
+    const targetRole = role(group, target);
+    // Admins manage staff, but nobody manages their own rank or above.
+    if (!owner && (targetRole === 'admin' || (targetRole && actorRole === 'staff')
+      || protectedMember(group, target))) forbidden();
     const restriction = active(target);
     const queues = ranks(target);
     if (action === 'inspect') {
       const offset = body.offset ?? 0;
       if (!Number.isSafeInteger(offset) || offset < 0) invalid();
       const games = page.all(target, offset);
-      return { admin: isAdmin, queues, until: restriction?.until, reason: restriction?.reason,
+      return { admin: targetRole === 'admin', role: targetRole, queues, until: restriction?.until, reason: restriction?.reason,
         more: games.length > 20, games: games.slice(0,20).map(({id,ended,summary}) => {
           const { size, delta, scores, outcome, map } = JSON.parse(summary);
           return { id, ended, size, delta, scores, outcome, map };
         }) };
     }
-    const assigning = ['grant','revoke'].includes(action);
+    const assigning = ['grant','staff','revoke'].includes(action);
     if (actor === target && !['elo','revert'].includes(action)) forbidden();
     if (assigning && !owner) forbidden();
-    if (!assigning && !['cheating','toxicity','griefing','abuse','correction','other'].includes(reason)) invalid();
+    if (!assigning && !reasons.includes(reason)) invalid();
     const params = {};
     let rows = [];
     switch (action) {
-      case 'grant': case 'revoke':
-        if ((action === 'grant') === isAdmin) stale();
+      case 'grant': case 'staff': case 'revoke':
+        if (targetRole === { grant:'admin', staff:'staff', revoke:null }[action]) stale();
+        if (action === 'revoke') params.role = targetRole; // Which one, for the staff log.
         break;
       case 'timeout':
         if (!Number.isInteger(minutes) || minutes < 1 || minutes > 43200) invalid();
@@ -98,7 +146,7 @@ export function createComAdmin({ db, now, q, fail, ranks, protectedMember, inter
 
     // Undo exactly the signed delta each participant actually received, including
     // floor-clamped losses. Independent games, adjustments and no-shows stay intact.
-    const affected = new Map(), games = new Set();
+    const affected = new Map(), games = new Set(), walkouts = [];
     function player(id, username, mode) {
       const key = JSON.stringify([id,mode]);
       if (!affected.has(key)) {
@@ -115,6 +163,7 @@ export function createComAdmin({ db, now, q, fail, ranks, protectedMember, inter
       p.after -= r.delta;
       if (r.outcome === 'win') p.wins++;
       else p.losses++;
+      if (r.left && r.outcome === 'loss') walkouts.push(row);
     }
     const user = q.userById.get(target);
     if (action === 'elo') player(target, user.username, size).after = rating;
@@ -136,12 +185,19 @@ export function createComAdmin({ db, now, q, fail, ranks, protectedMember, inter
     }
     for (const p of changes) {
       change.run(p.id,p.size,p.after,p.wins,p.losses);
-      correction.run(p.id, id + '-' + p.size, at, JSON.stringify({
-        outcome: action === 'elo' ? 'adjusted' : 'refund', size:p.size, rating:p.after, delta:p.after-p.before,
+      if (action === 'elo') correction.run(p.id, id + '-' + p.size, at, JSON.stringify({
+        outcome:'adjusted', size:p.size, rating:p.after, delta:p.after-p.before,
       }));
+      else erase(p.id, p.size);
+    }
+    for (const r of walkouts) forgive(r.user_id, r.match_id);
+    if (assigning) {
+      // One role at a time: giving the other one replaces it.
+      db.prepare('DELETE FROM com_admins WHERE user_id=?').run(target);
+      db.prepare('DELETE FROM com_staff WHERE user_id=?').run(target);
     }
     if (action === 'grant') db.prepare('INSERT INTO com_admins VALUES (?,?)').run(group.id,target);
-    if (action === 'revoke') db.prepare('DELETE FROM com_admins WHERE user_id=?').run(target);
+    if (action === 'staff') db.prepare('INSERT INTO com_staff VALUES (?,?)').run(group.id,target);
     if (action === 'lift') db.prepare('DELETE FROM com_timeouts WHERE user_id=?').run(target);
     if (action === 'timeout') db.prepare('INSERT OR REPLACE INTO com_timeouts VALUES (?,?,?)').run(target,at+minutes*60000,reason);
     if (action === 'timeout' || action === 'ban') interrupt(target, action === 'ban', closed);
@@ -150,7 +206,8 @@ export function createComAdmin({ db, now, q, fail, ranks, protectedMember, inter
       q.deleteMember.run(group.id,target);
     }
     record.run(id,actor,target,at,action,assigning ? null : reason,JSON.stringify(details));
+    onAction(action,actor,target,assigning ? null : reason,details);
     return { applied:true };
   }
-  return { admin, active, act };
+  return { role, active, act, reasons, hold, notAccepted };
 }

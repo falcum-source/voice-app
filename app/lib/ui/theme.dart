@@ -156,6 +156,7 @@ class Appearance extends ChangeNotifier {
   bool frosted = false;
   bool seeThrough = false; // the Windows app's window shows what's behind it (see glass_window.dart)
   String glassStyle = defaultGlassStyle; // ...in which of the glassStyles (see glass_window.dart)
+  double glassBlur = .5; // how blurred it is with the custom blur style: 0 not at all, 1 the most
   double glassLevel = .5; // how see-through the glass is: 0 nearly solid, 1 nearly clear
   double glassTint = .5; // how dark the see-through window's tint is, from [glassLevel] (see _apply)
   double glassDarkness = 0; // extra darkness over the see-through window: 0 none, 1 nearly black (its own slider)
@@ -287,6 +288,7 @@ class Appearance extends ChangeNotifier {
     textScale = (prefs.getDouble('appearance.textScale') ?? 1).clamp(minTextScale, maxTextScale);
     frosted = prefs.getBool('appearance.frosted') ?? false;
     glassLevel = (prefs.getDouble('appearance.glassLevel') ?? .5).clamp(0, 1);
+    glassBlur = (prefs.getDouble('appearance.glassBlur') ?? .5).clamp(0, 1);
     glassDarkness = (prefs.getDouble('appearance.glassDarkness') ?? 0).clamp(0, 1);
     seeThrough = canSeeThrough && (prefs.getBool('appearance.seeThrough') ?? false);
     // Before the styles, Mica was a switch of its own.
@@ -315,7 +317,7 @@ class Appearance extends ChangeNotifier {
     ownFontName = prefs.getString('appearance.ownFontName') ?? '';
     if (appFont == 'file') unawaited(_loadOwnFont());
     _apply();
-    if (seeThrough) unawaited(setSeeThrough(true, style: glassStyle));
+    if (seeThrough) unawaited(setSeeThrough(true, style: glassStyle, blur: glassBlur));
   }
 
   static String _knownFont(Object? v) => appFontChoices.any((c) => c.$1 == v) ? v as String : 'inter';
@@ -483,14 +485,14 @@ class Appearance extends ChangeNotifier {
   void setSeeThroughWindow(bool on) {
     seeThrough = on && canSeeThrough;
     unawaited(_prefs?.setBool('appearance.seeThrough', seeThrough));
-    unawaited(setSeeThrough(seeThrough, style: glassStyle));
+    unawaited(setSeeThrough(seeThrough, style: glassStyle, blur: glassBlur));
     _changed();
   }
 
   void setGlassStyle(String style) {
     glassStyle = _knownStyle(style);
     unawaited(_prefs?.setString('appearance.glassStyle', glassStyle));
-    unawaited(setSeeThrough(seeThrough, style: glassStyle));
+    unawaited(setSeeThrough(seeThrough, style: glassStyle, blur: glassBlur));
     _changed();
   }
 
@@ -504,6 +506,13 @@ class Appearance extends ChangeNotifier {
     _changed();
   }
 
+  void setGlassBlur(double blur) {
+    glassBlur = blur.clamp(0, 1);
+    unawaited(_prefs?.setDouble('appearance.glassBlur', glassBlur));
+    unawaited(setCustomBlur(glassBlur));
+    _changed();
+  }
+
   void setGlassDarkness(double darkness) {
     glassDarkness = darkness.clamp(0, 1);
     unawaited(_prefs?.setDouble('appearance.glassDarkness', glassDarkness));
@@ -512,6 +521,7 @@ class Appearance extends ChangeNotifier {
 
   void reset() {
     glassLevel = .5;
+    glassBlur = .5;
     glassDarkness = 0;
     if (seeThrough) unawaited(setSeeThrough(false));
     seeThrough = false;
@@ -537,7 +547,7 @@ class Appearance extends ChangeNotifier {
     highlightFrom = 0xFF5F6D;
     highlightTo = 0xFFC371;
     appFont = 'inter';
-    for (final key in ['appearance.font', 'appearance.highlight', 'appearance.highlightFrom', 'appearance.highlightTo', 'appearance.snowQuality', 'appearance.snowPauseSharing', 'appearance.effectsOnlyInFront', 'appearance.alwaysAnimate', 'appearance.season', 'appearance.snow', 'appearance.snowAlone', 'appearance.seasonSounds', 'appearance.snowPile', 'appearance.snowSweep', 'appearance.snowSpeed', 'appearance.snowAmount', 'appearance.snowSize', 'appearance.accent', 'appearance.textScale', 'appearance.frosted', 'appearance.seeThrough', 'appearance.glassLevel', 'appearance.glassDarkness', 'appearance.wallpaperGlass', 'appearance.glassStyle']) {
+    for (final key in ['appearance.font', 'appearance.highlight', 'appearance.highlightFrom', 'appearance.highlightTo', 'appearance.snowQuality', 'appearance.snowPauseSharing', 'appearance.effectsOnlyInFront', 'appearance.alwaysAnimate', 'appearance.season', 'appearance.snow', 'appearance.snowAlone', 'appearance.seasonSounds', 'appearance.snowPile', 'appearance.snowSweep', 'appearance.snowSpeed', 'appearance.snowAmount', 'appearance.snowSize', 'appearance.accent', 'appearance.textScale', 'appearance.frosted', 'appearance.seeThrough', 'appearance.glassLevel', 'appearance.glassBlur', 'appearance.glassDarkness', 'appearance.wallpaperGlass', 'appearance.glassStyle']) {
       unawaited(_prefs?.remove(key));
     }
     _changed();

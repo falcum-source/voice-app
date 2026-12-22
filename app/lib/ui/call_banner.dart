@@ -1,8 +1,11 @@
 // "… is calling": shown on top of every screen while someone calls you in a DM or group chat, with Answer and Decline.
+// Also "Match found", with Accept and Decline, when COM finds you a game while you're elsewhere in the app: until Play
+// has opened, or as long as something unsaved keeps it from opening.
 import 'package:material_ui/material_ui.dart';
 
 import '../l10n/language.dart';
 import '../api.dart';
+import '../com.dart' show ComOffer;
 import '../state.dart';
 import 'theme.dart';
 
@@ -66,7 +69,6 @@ class _IncomingCallBannerState extends State<IncomingCallBanner> {
 
   @override
   Widget build(BuildContext context) {
-    if (_shown.isEmpty) return const SizedBox.shrink();
     return Align(
       alignment: Alignment.topCenter,
       child: SafeArea(
@@ -82,6 +84,7 @@ class _IncomingCallBannerState extends State<IncomingCallBanner> {
                   onGone: () => _gone(call.chatId),
                   child: _CallCard(widget.state, call),
                 ),
+              _FoundMatch(widget.state),
             ],
           ),
         ),
@@ -160,6 +163,37 @@ class _CallCard extends StatelessWidget {
   final IncomingCall call;
 
   @override
+  Widget build(BuildContext context) => _Card(
+    leading: Avatar(call.fromName, size: 42),
+    title: context.l10n.incoming(shownName(call.fromName)),
+    detail: call.isGroup ? call.title : context.l10n.directCall,
+    actions: [
+      _RoundAction(
+        icon: Icons.call_end,
+        color: danger,
+        label: context.l10n.decline,
+        onTap: () => state.declineCall(call),
+      ),
+      _RoundAction(
+        icon: Icons.call,
+        color: speakingGreen,
+        iconColor: Colors.black,
+        label: context.l10n.answer,
+        onTap: () => state.answerCall(call).then((_) {
+          if (context.mounted && state.voice.error != null) showError(context, state.voice.error!);
+        }),
+      ),
+    ],
+  );
+}
+
+class _Card extends StatelessWidget {
+  const _Card({required this.leading, required this.title, required this.detail, required this.actions});
+  final Widget leading;
+  final String title, detail;
+  final List<Widget> actions;
+
+  @override
   Widget build(BuildContext context) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
@@ -173,7 +207,7 @@ class _CallCard extends StatelessWidget {
             padding: const EdgeInsets.fromLTRB(14, 12, 10, 12),
             child: Row(
               children: [
-                Avatar(call.fromName, size: 42),
+                leading,
                 const SizedBox(width: 12),
                 Expanded(
                   child: Column(
@@ -181,39 +215,99 @@ class _CallCard extends StatelessWidget {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Text(
-                        context.l10n.incoming(shownName(call.fromName)),
+                        title,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
                       ),
                       Text(
-                        call.isGroup ? call.title : context.l10n.directCall,
+                        detail,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(color: mutedText, fontSize: 13),
                       ),
                     ],
                   ),
                 ),
-                const SizedBox(width: 8),
-                _RoundAction(
-                  icon: Icons.call_end,
-                  color: danger,
-                  label: context.l10n.decline,
-                  onTap: () => state.declineCall(call),
-                ),
-                const SizedBox(width: 8),
-                _RoundAction(
-                  icon: Icons.call,
-                  color: speakingGreen,
-                  iconColor: Colors.black,
-                  label: context.l10n.answer,
-                  onTap: () => state.answerCall(call).then((_) {
-                    if (context.mounted && state.voice.error != null) showError(context, state.voice.error!);
-                  }),
-                ),
+                for (final action in actions) ...[const SizedBox(width: 8), action],
               ],
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _FoundMatch extends StatefulWidget {
+  const _FoundMatch(this.state);
+  final AppState state;
+
+  @override
+  State<_FoundMatch> createState() => _FoundMatchState();
+}
+
+class _FoundMatchState extends State<_FoundMatch> {
+  late final _watch = widget.state.comWatch;
+  ComOffer? _shown; // stays until its card has slid back up
+
+  @override
+  void initState() {
+    super.initState();
+    _shown = _watch.offer;
+    _watch.addListener(_sync);
+  }
+
+  @override
+  void dispose() {
+    _watch.removeListener(_sync);
+    super.dispose();
+  }
+
+  bool _leaving = false;
+  void _sync() {
+    final offer = _watch.offer;
+    if (offer == null ? _shown == null || _leaving : offer.id == _shown?.id && !_leaving) return;
+    setState(() {
+      _leaving = offer == null;
+      _shown = offer ?? _shown;
+    });
+  }
+
+  Future<void> _answer(ComOffer offer, {required bool accept}) async {
+    final target = _watch.target;
+    await _watch.answer(offer, accept: accept);
+    // The others still accepting and the vote for the map are in Play.
+    if (accept && target != null) widget.state.showFromNotification?.call(target);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final offer = _shown;
+    if (offer == null) return const SizedBox.shrink();
+    return _SlideDown(
+      key: ValueKey(offer.id),
+      leaving: _leaving,
+      onGone: () {
+        if (mounted && _leaving) setState(() => _shown = null);
+      },
+      child: _Card(
+        leading: Icon(Icons.sports_esports_rounded, size: 34, color: accent),
+        title: context.l10n.comFound,
+        detail: offer.label,
+        actions: [
+          _RoundAction(
+            icon: Icons.close_rounded,
+            color: danger,
+            label: context.l10n.decline,
+            onTap: () => _answer(offer, accept: false),
+          ),
+          _RoundAction(
+            icon: Icons.check_rounded,
+            color: speakingGreen,
+            iconColor: Colors.black,
+            label: context.l10n.comAcceptMatch,
+            onTap: () => _answer(offer, accept: true),
+          ),
+        ],
       ),
     );
   }

@@ -249,6 +249,14 @@ void main() {
     expect(captured.advice, contains('Capture is running at 28 of 60 fps'));
   });
 
+  test('a stream is judged by the pictures there were to send, not by a rate the game never reached', () {
+    expect(VoiceController.reachableFps(60, 45), 45);
+    expect(VoiceController.reachableFps(60, 61), 60);
+    expect(VoiceController.reachableFps(30, 60), 30);
+    expect(VoiceController.reachableFps(60, null), 60);
+    expect(VoiceController.reachableFps(60, 0), 60); // capture tells nothing yet
+  });
+
   test('first-minute readings start when sending, stay bounded, and reset for the next stream', () {
     final startup = StreamStartup();
     const waiting = StreamHealth(level: StreamLevel.waiting, targetFps: 60);

@@ -287,6 +287,19 @@ extension _CardMotifs on _Frame {
       ..lineTo(7, 0)
       ..lineTo(0, -4)
       ..close();
+  static final _frond = () {
+    final path = Path()
+      ..moveTo(0, 0)
+      ..lineTo(0, 12);
+    for (var j = 0; j < 3; j++) {
+      for (final side in const [-1.0, 1.0]) {
+        path
+          ..moveTo(0, j * 3.0)
+          ..lineTo(side * (7 - j), j * 3.0 + 4);
+      }
+    }
+    return path;
+  }();
   static final _petals = List.generate(5, (j) => Offset.fromDirection(j * 2 * pi / 5, 4.2));
 
   // Stationary motifs share the sampled rim. Different gaps give at most three sets of placements per rim.
@@ -295,6 +308,50 @@ extension _CardMotifs on _Frame {
   static (Offset, double) _place(List<(Offset, Offset)> points, double u) {
     final (p, inward) = _Frame._along(points, u * points.length);
     return (p, atan2(-inward.dx, inward.dy));
+  }
+
+  /// Every frost leaf from one kept white leaf, coloured and turned, in a single draw. False until it's been made.
+  bool _frostRim(Canvas canvas, double s, List<(Offset, double)> positions, Color base, Color light) {
+    final ratio = _Layers.pixelRatio * s;
+    const leaf = Rect.fromLTRB(-10, -3, 10, 15);
+    final image = _Layers.of(('frost leaf', ratio), (leaf.width * ratio).ceil(), (leaf.height * ratio).ceil(), (kept) {
+      kept
+        ..scale(ratio)
+        ..translate(-leaf.left, -leaf.top)
+        ..drawPath(
+          _frond,
+          Paint()
+            ..color = Colors.white
+            ..style = PaintingStyle.stroke
+            ..strokeCap = StrokeCap.round
+            ..strokeWidth = 1.7,
+        );
+    });
+    if (image == null) return false;
+    final whole = Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble());
+    canvas.drawAtlas(
+      image,
+      [
+        for (final (i, (p, angle)) in positions.indexed)
+          RSTransform.fromComponents(
+            rotation: angle + .22 * sin(i + turn * 4 * pi),
+            scale: s / ratio,
+            anchorX: -leaf.left * ratio,
+            anchorY: -leaf.top * ratio,
+            translateX: p.dx,
+            translateY: p.dy,
+          ),
+      ],
+      List.filled(positions.length, whole),
+      [
+        for (var i = 0; i < positions.length; i++)
+          Color.lerp(base, light, .5 + .5 * cos((i / positions.length * 5 - turn * 3) * 2 * pi))!,
+      ],
+      BlendMode.modulate,
+      null,
+      Paint()..filterQuality = FilterQuality.low,
+    );
+    return true;
   }
 
   /// Orient each motif along the rounded rim, with its local Y axis pointing
@@ -325,6 +382,7 @@ extension _CardMotifs on _Frame {
     final pulsing = edge != FrameKind.rosettes && edge != FrameKind.braid;
     final tinted = pulsing && edge != FrameKind.piano && edge != FrameKind.lotus;
     pen.strokeWidth = 1.7;
+    if (edge == FrameKind.frostleaf && _frostRim(canvas, s, positions!, base, light)) return;
     for (var i = 0; i < count; i++) {
       final u = i / count;
       final (p, angle) = positions == null ? _place(points, u + turn) : positions[i];
@@ -385,12 +443,7 @@ extension _CardMotifs on _Frame {
           canvas.drawOval(Rect.fromLTWH(-2.5, -1, 5, 8 + 4 * pulse), fill..color = light);
         case FrameKind.frostleaf:
           canvas.rotate(.22 * sin(i + turn * 4 * pi));
-          canvas.drawLine(Offset.zero, const Offset(0, 12), pen);
-          for (var j = 0; j < 3; j++) {
-            for (final side in const [-1.0, 1.0]) {
-              canvas.drawLine(Offset(0, j * 3.0), Offset(side * (7 - j), j * 3.0 + 4), pen);
-            }
-          }
+          canvas.drawPath(_frond, pen);
         case FrameKind.sunburst:
           canvas.drawLine(const Offset(0, -3), Offset(0, (i.isEven ? 11 : 5) * (.6 + .4 * pulse)), pen);
         default:

@@ -7,13 +7,16 @@ import 'package:flutter/gestures.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:permission_handler/permission_handler.dart' show Permission, PermissionActions, PermissionStatusGetters;
+import 'package:video_player/video_player.dart';
 
 import '../api.dart';
+import '../l10n/language.dart';
 import '../pictures.dart';
 import '../state.dart';
 import 'profile_card.dart' show showProfile;
 import 'theme.dart';
 import 'story_editor.dart';
+import 'video_view.dart' show VideoVolume, readyVideo, videoLengthOf, videoSizeOf;
 
 /// Whether a camera can be opened for a story here: phones (apps and phone browsers) and browsers, which offer the
 /// camera or fall back to choosing a file. Computers without a camera picker choose a picture instead.
@@ -25,8 +28,11 @@ bool get _storyCamera {
   }
 }
 
+/// Where a story's picture or video comes from.
+enum _From { photo, film, library }
+
 /// The story row at the top of the DMs: your own bubble (your picture with a + to add a story, ringed once you have
-/// one; it asks: take a photo or choose a picture), friends who are live, then your friends' stories: the ones you haven't watched first with a
+/// one; it asks: take a photo, film a video or choose one), friends who are live, then your friends' stories: the ones you haven't watched first with a
 /// coloured ring, the watched ones after them with a grey ring, still there to watch again.
 class StoryRow extends StatefulWidget {
   const StoryRow(this.state, {super.key});
@@ -66,17 +72,36 @@ class _StoryRowState extends State<StoryRow> {
     });
   }
 
-  /// Takes a picture (or, where there's no camera, chooses one) and opens it in the editor, ready to share.
-  Future<void> _add({bool camera = false}) async {
+  /// What goes out for a picture or video, made ready; throws why it can't be a story.
+  Future<OutgoingPicture> _prepare(Uint8List bytes) async {
+    final type = videoTypeOf(bytes);
+    if (type == null) {
+      final picture = await preparePicture(bytes);
+      if (picture.bytes.length > 10 * 1024 * 1024) throw ApiException(413, 'Stories can be up to 10 MB.');
+      return picture;
+    }
+    if (bytes.length > maxVideoBytes) throw ApiException(413, context.l10n.storyVideoTooBig);
+    // A little over is fine: cameras stop a moment late. A video that doesn't say is measured by the server.
+    final length = videoLengthOf(bytes);
+    if (length != null && length > storyVideoLength + const Duration(seconds: 1)) {
+      throw ApiException(400, context.l10n.storyVideoTooLong(storyVideoLength.inSeconds));
+    }
+    final (width, height) = videoSizeOf(bytes) ?? (720, 1280);
+    return OutgoingPicture(bytes, type, width, height);
+  }
+
+  /// Takes a picture or video (or, where there's no camera, chooses one) and opens it in the editor, ready to share.
+  Future<void> _add([_From from = _From.library]) async {
     final state = widget.state;
     final session = state.api.token;
     if (busy) return;
     setState(() => busy = true);
+    var video = from == _From.film;
     try {
-      final bytes = await storyPicturePicker(context, camera: camera);
+      final bytes = await storyPicturePicker(context, camera: from != _From.library, video: from == _From.film);
       if (bytes == null || !mounted || session != state.api.token) return;
-      final picture = await preparePicture(bytes);
-      if (picture.bytes.length > 10 * 1024 * 1024) throw ApiException(413, 'Stories can be up to 10 MB.');
+      video = videoTypeOf(bytes) != null;
+      final picture = await _prepare(bytes);
       if (!mounted || session != state.api.token) return;
       final result = await Navigator.push<StoryDraft>(
         context,
@@ -84,31 +109,37 @@ class _StoryRowState extends State<StoryRow> {
           builder: (_) => StoryEditor(
             picture.bytes,
             username: state.user?.username,
-            retake: _retake,
+            // The editor's camera button: another picture (or video) in place of the one being edited.
+            retake: video && _storyCamera && _inCall ? null : (context) => _retake(context, video),
             canPostOfficial: state.api.owner,
           ),
         ),
       );
       if (result == null || !mounted || session != state.api.token) return;
-      final shared = identical(result.bytes, picture.bytes) ? picture : await preparePicture(result.bytes);
-      if (shared.bytes.length > 10 * 1024 * 1024) throw ApiException(413, 'Stories can be up to 10 MB.');
+      video = videoTypeOf(result.bytes) != null;
+      final shared = identical(result.bytes, picture.bytes) ? picture : await _prepare(result.bytes);
       if (!mounted || session != state.api.token) return;
+      // A video can take a while to upload; the + shows it's busy.
+      if (shared.video) showMessage(context, context.l10n.storyVideoSharing);
       await state.api.postStory(shared, layers: result.layers.isEmpty ? null : result.layers, official: result.official);
       if (mounted) showMessage(context, result.official ? 'Shared as Destinova with everyone' : 'Story shared with friends');
       await state.loadDms().catchError((Object _) {});
     } catch (error) {
-      if (mounted) showMessage(context, error is ApiException ? error.message : 'Couldn’t share this picture.');
+      if (mounted) showMessage(context, error is ApiException ? error.message : video ? context.l10n.storyVideoFailed : 'Couldn’t share this picture.');
     } finally {
       if (mounted) setState(() => busy = false);
     }
   }
 
-  /// The + (and your bubble with no story): take a photo or choose a picture, then the editor. Where there's no camera
-  /// to open, it goes straight to choosing one.
+  /// Filming needs the microphone, which a call has (on the iPhone it would cut the call's sound).
+  bool get _inCall => widget.state.voice.connected || widget.state.voice.connecting;
+
+  /// The + (and your bubble with no story): take a photo, film a video or choose one, then the editor. Where there's no
+  /// camera to open, it goes straight to choosing one.
   Future<void> _addStory() async {
     if (busy) return;
     if (!_storyCamera) return _add();
-    final camera = await showModalBottomSheet<bool>(
+    final from = await showModalBottomSheet<_From>(
       context: context,
       showDragHandle: true,
       builder: (context) => SafeArea(
@@ -119,23 +150,43 @@ class _StoryRowState extends State<StoryRow> {
               key: const ValueKey('story-pick-camera'),
               leading: const Icon(Icons.photo_camera_outlined),
               title: const Text('Take a photo'),
-              onTap: () => Navigator.pop(context, true),
+              onTap: () => Navigator.pop(context, _From.photo),
+            ),
+            ListTile(
+              key: const ValueKey('story-pick-film'),
+              enabled: !_inCall,
+              leading: const Icon(Icons.videocam_outlined),
+              title: Text(context.l10n.storyFilm),
+              subtitle: Text(
+                _inCall ? context.l10n.storyFilmInCall : context.l10n.storyFilmLength(storyVideoLength.inSeconds),
+              ),
+              onTap: () => Navigator.pop(context, _From.film),
             ),
             ListTile(
               key: const ValueKey('story-pick-gallery'),
               leading: const Icon(Icons.photo_library_outlined),
-              title: const Text('Choose a picture'),
-              onTap: () => Navigator.pop(context, false),
+              title: Text(context.l10n.storyChooseMedia),
+              onTap: () => Navigator.pop(context, _From.library),
             ),
           ],
         ),
       ),
     );
-    if (camera != null && mounted) await _add(camera: camera);
+    if (from != null && mounted) await _add(from);
   }
 
-  /// The editor's camera button: another picture in place of the one being edited.
-  Future<Uint8List?> _retake(BuildContext context) => storyPicturePicker(context, camera: true);
+  Future<Uint8List?> _retake(BuildContext context, bool video) async {
+    final bytes = await storyPicturePicker(context, camera: true, video: video);
+    if (bytes == null || videoTypeOf(bytes) == null) return bytes;
+    try {
+      return (await _prepare(bytes)).bytes;
+    } catch (error) {
+      if (context.mounted) {
+        showMessage(context, error is ApiException ? error.message : context.l10n.storyVideoFailed);
+      }
+      return null;
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -315,12 +366,13 @@ class _StoryRowState extends State<StoryRow> {
   }
 }
 
-/// Where the story row gets its pictures; tests put their own in.
+/// Where the story row gets its pictures and videos; tests put their own in.
 @visibleForTesting
-Future<Uint8List?> Function(BuildContext context, {bool camera}) storyPicturePicker = pickStoryPicture;
+Future<Uint8List?> Function(BuildContext context, {bool camera, bool video}) storyPicturePicker = pickStoryPicture;
 
-/// A picture for a story: from the camera when [camera] and there is one, else chosen from the device.
-Future<Uint8List?> pickStoryPicture(BuildContext context, {bool camera = false}) async {
+/// A picture or video for a story: from the camera when [camera] and there is one (filmed when [video]), else chosen
+/// from the device (either).
+Future<Uint8List?> pickStoryPicture(BuildContext context, {bool camera = false, bool video = false}) async {
   final useCamera = camera && _storyCamera;
   XFile? file;
   try {
@@ -331,22 +383,39 @@ Future<Uint8List?> pickStoryPicture(BuildContext context, {bool camera = false})
     if (!context.mounted) return null;
     // Camera photos are made smaller here already (preparePicture does the rest); chosen pictures go as they are, so
     // GIFs stay animated.
-    file = useCamera
-        ? await ImagePicker().pickImage(source: ImageSource.camera, maxWidth: 2048, maxHeight: 2048, imageQuality: 90)
-        : await ImagePicker().pickImage(source: ImageSource.gallery);
+    file = !useCamera
+        ? await ImagePicker().pickMedia()
+        : video
+        ? await ImagePicker().pickVideo(source: ImageSource.camera, maxDuration: storyVideoLength)
+        : await ImagePicker().pickImage(source: ImageSource.camera, maxWidth: 2048, maxHeight: 2048, imageQuality: 90);
   } catch (_) {
     if (context.mounted) {
       showMessage(
         context,
         useCamera
             ? 'Couldn’t open the camera. Check that $appName is allowed to use it.'
-            : 'Couldn’t open your pictures.',
+            : context.l10n.storyLibraryFailed,
       );
     }
     return null;
   }
+  // Refused before it's read into memory: a long video can be gigabytes.
+  if (file != null && await file.length() > maxVideoBytes) {
+    if (context.mounted) showMessage(context, context.l10n.storyVideoTooBig);
+    return null;
+  }
   return file?.readAsBytes();
 }
+
+/// Opens a story's video, ready to play (null when it's gone or no longer [wanted]); tests put their own in.
+@visibleForTesting
+Future<VideoPlayerController?> Function(Api api, Story story, bool Function() wanted) storyVideoOpener =
+    (api, story, wanted) => readyVideo(
+      'story-${story.id}',
+      wanted: wanted,
+      link: () => api.storyVideoLink(story.id),
+      load: () => api.storyVideo(story.id),
+    );
 
 class StoryReplay extends StatelessWidget {
   const StoryReplay(this.state, this.author, {super.key});
@@ -410,7 +479,22 @@ class _ViewerState extends State<_Viewer> with TickerProviderStateMixin {
   Story get current => stories[index];
   late Future<Uint8List?> image;
   List<StoryLayer> layers = [];
-  late final progress = AnimationController(vsync: this, duration: const Duration(seconds: 6));
+  static const _still = Duration(seconds: 6);
+  late final progress = AnimationController(vsync: this, duration: _still);
+
+  /// The video being watched, once it's ready (null for a picture).
+  VideoPlayerController? clip;
+  int _clipRequest = 0;
+
+  /// The video can't be played here: its first frame shows instead, as long as a picture does.
+  bool clipFailed = false;
+  bool posterShown = false;
+
+  /// Moves on when a player doesn't say it has finished.
+  Timer? clipEnd;
+
+  /// Sound off, for the rest of the stories watched now.
+  bool muted = false;
 
   /// How far the story has been pulled down to close it, and the animation that springs it back or sends it away.
   final pull = ValueNotifier(Offset.zero);
@@ -430,7 +514,12 @@ class _ViewerState extends State<_Viewer> with TickerProviderStateMixin {
     index = math.max(0, stories.indexWhere((s) => s.active && !widget.state.watched(s)));
     session = widget.state.api.token;
     progress.addStatusListener((status) {
-      if (status == AnimationStatus.completed) _move(1);
+      if (status != AnimationStatus.completed) return;
+      if (clip == null) return _move(1);
+      // The bar can be done a moment before the video is.
+      clipEnd = Timer(const Duration(milliseconds: 1500), () {
+        if (mounted && !paused) _move(1);
+      });
     });
     _load();
   }
@@ -438,6 +527,9 @@ class _ViewerState extends State<_Viewer> with TickerProviderStateMixin {
   void _load() {
     paused = false;
     shown = false;
+    _releaseClip();
+    clipFailed = posterShown = false;
+    progress.duration = _still;
     progress.reset();
     expiry?.cancel();
     expiry = Timer(current.expires.difference(DateTime.now()), () => _move(1));
@@ -449,6 +541,87 @@ class _ViewerState extends State<_Viewer> with TickerProviderStateMixin {
         if (mounted && current == story) layers = StoryLayer.decode(raw);
       },
     );
+    if (story.video) unawaited(_openClip(story));
+  }
+
+  void _releaseClip() {
+    _clipRequest++;
+    clipEnd?.cancel();
+    final old = clip;
+    clip = null;
+    if (old == null) return;
+    old.removeListener(_clipChanged);
+    unawaited(old.pause());
+    // Often called by the player itself (it has ended, or failed): let go once it's done telling.
+    unawaited(Future.microtask(old.dispose));
+  }
+
+  Future<void> _openClip(Story story) async {
+    final request = _clipRequest;
+    bool wanted() => mounted && !closing && request == _clipRequest;
+    VideoPlayerController? made;
+    try {
+      made = await storyVideoOpener(widget.state.api, story, wanted);
+      if (!wanted()) return;
+      if (made == null || made.value.duration <= Duration.zero) throw StateError('no video');
+      await made.setVolume(muted ? 0 : await VideoVolume.load());
+      if (!wanted()) return;
+      final ready = made;
+      made = null;
+      progress.duration = ready.value.duration;
+      setState(() => clip = ready);
+      ready.addListener(_clipChanged);
+      if (!paused) await ready.play();
+    } catch (_) {
+      if (wanted()) _failClip(story);
+    } finally {
+      unawaited(made?.dispose());
+    }
+  }
+
+  void _failClip(Story story) {
+    setState(() {
+      _releaseClip();
+      clipFailed = true;
+    });
+    progress.duration = _still;
+    if (shown) {
+      if (!paused) progress.forward();
+    } else if (posterShown) {
+      _displayed(story);
+    }
+  }
+
+  /// Keeps the bar with the video: it runs by itself between the player's updates, waits while the video loads, and is
+  /// put right when it's off.
+  void _clipChanged() {
+    final value = clip?.value;
+    if (value == null || closing) return;
+    if (value.hasError) return _failClip(current);
+    if (value.isCompleted) {
+      if (!paused) _move(1);
+      return;
+    }
+    if (paused || !value.isPlaying || value.isBuffering) return progress.stop();
+    if (value.position == Duration.zero) return; // asked to play, not there yet
+    if (!shown) _displayed(current);
+    final length = value.duration.inMilliseconds;
+    final at = value.position.inMilliseconds / length;
+    if ((progress.value - at).abs() * length > 350) progress.value = at.clamp(0, .999);
+    if (!progress.isAnimating && !progress.isCompleted) progress.forward();
+  }
+
+  void _setMuted(bool off) {
+    setState(() => muted = off);
+    unawaited(VideoVolume.load().then((level) => clip?.setVolume(muted ? 0 : level)));
+  }
+
+  /// Holds the story (a finger on it, or a sheet over it) until [_resume].
+  void _hold() {
+    paused = true;
+    progress.stop();
+    clipEnd?.cancel();
+    unawaited(clip?.pause());
   }
 
   bool get own => current.mine || current.author == widget.state.user?.id;
@@ -460,9 +633,12 @@ class _ViewerState extends State<_Viewer> with TickerProviderStateMixin {
   void _resume() {
     if (closing) return;
     paused = false;
-    if (!current.active) {
+    final clip = this.clip;
+    if (!current.active || (clip?.value.isCompleted ?? false)) {
       _move(1);
-    } else if (shown) {
+    } else if (clip != null) {
+      unawaited(clip.play());
+    } else if (shown && (!current.video || clipFailed)) {
       progress.forward();
     }
   }
@@ -479,8 +655,7 @@ class _ViewerState extends State<_Viewer> with TickerProviderStateMixin {
     drag = Offset.zero;
     pulling = false;
     settle.stop();
-    paused = true;
-    progress.stop();
+    _hold();
   }
 
   void _updateDrag(DragUpdateDetails details) {
@@ -506,8 +681,7 @@ class _ViewerState extends State<_Viewer> with TickerProviderStateMixin {
   void _close({VoidCallback? after}) {
     if (closing || !mounted) return;
     closing = true;
-    paused = true;
-    progress.stop();
+    _hold();
     expiry?.cancel();
     final height = MediaQuery.sizeOf(context).height;
     _animatePull(
@@ -563,8 +737,7 @@ class _ViewerState extends State<_Viewer> with TickerProviderStateMixin {
       return;
     }
     sheetOpen = true;
-    paused = true;
-    progress.stop();
+    _hold();
     final story = current;
     final viewers = own ? widget.state.api.storyViewers(story.id) : null;
     final sent = await showModalBottomSheet<bool>(
@@ -581,6 +754,63 @@ class _ViewerState extends State<_Viewer> with TickerProviderStateMixin {
     sheetOpen = false;
     if (sent == true) showMessage(context, 'Reply sent');
     _resume();
+  }
+
+  /// Asks, then takes your story down for everyone.
+  Future<void> _delete() async {
+    if (sheetOpen || closing) return;
+    sheetOpen = true;
+    _hold();
+    final story = current;
+    final sure = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(context.l10n.storyDeleteQuestion),
+        content: Text(context.l10n.storyDeleteWarning),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: Text(context.l10n.cancel)),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: danger, foregroundColor: Colors.white),
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(context.l10n.delete),
+          ),
+        ],
+      ),
+    );
+    Object? problem;
+    if (sure == true) {
+      try {
+        await widget.state.deleteStory(story);
+      } catch (error) {
+        problem = error;
+      }
+    }
+    if (!mounted) return;
+    sheetOpen = false;
+    if (sure == true && problem == null) {
+      showMessage(context, context.l10n.storyDeleted);
+      return _gone(story);
+    }
+    if (problem != null) {
+      showMessage(context, problem is ApiException ? problem.message : context.l10n.storyDeleteFailed);
+    }
+    _resume();
+  }
+
+  /// Takes a deleted story out of the ones being watched: on to the next one, else the one before it, else it closes.
+  void _gone(Story story) {
+    if (closing) return;
+    final list = widget.authors.firstWhere((list) => list.contains(story));
+    // You can have moved on while it was being deleted.
+    final here = identical(list, stories), watching = story == current;
+    if (here && list.length == 1) return _close();
+    setState(() {
+      final at = list.indexOf(story);
+      list.removeAt(at);
+      if (here && (at < index || index == list.length)) index--;
+      if (watching) _load();
+    });
+    if (!watching) _resume();
   }
 
   void _move(int step, {bool skipAuthor = false}) {
@@ -608,12 +838,18 @@ class _ViewerState extends State<_Viewer> with TickerProviderStateMixin {
     }
   }
 
+  /// A video's first frame is there: enough when it can't be played.
+  void _posterDisplayed() {
+    posterShown = true;
+    if (clipFailed) _displayed(current);
+  }
+
   void _displayed(Story story) {
     if (shown) return;
     shown = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || story != current || !story.active) return;
-      if (!paused) progress.forward();
+      if (!paused && clip == null) progress.forward();
       unawaited(
         widget.state.markWatched(story).catchError((Object _) {
           if (mounted) showMessage(context, 'Couldn’t save your viewing progress.');
@@ -625,6 +861,7 @@ class _ViewerState extends State<_Viewer> with TickerProviderStateMixin {
   @override
   void dispose() {
     expiry?.cancel();
+    _releaseClip();
     progress.dispose();
     settle.dispose();
     pull.dispose();
@@ -698,6 +935,12 @@ class _ViewerState extends State<_Viewer> with TickerProviderStateMixin {
               trailing: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  if (current.video)
+                    IconButton(
+                      tooltip: muted ? context.l10n.unmute : context.l10n.mute,
+                      icon: Icon(muted ? Icons.volume_off_rounded : Icons.volume_up_rounded, color: Colors.white),
+                      onPressed: () => _setMuted(!muted),
+                    ),
                   if (own && widget.onAdd != null)
                     IconButton(
                       tooltip: 'Add to your story',
@@ -716,10 +959,7 @@ class _ViewerState extends State<_Viewer> with TickerProviderStateMixin {
               child: GestureDetector(
                 behavior: HitTestBehavior.opaque,
                 onTapUp: (tap) => _move(tap.localPosition.dx < MediaQuery.sizeOf(context).width / 3 ? -1 : 1),
-                onLongPressStart: (_) {
-                  paused = true;
-                  progress.stop();
-                },
+                onLongPressStart: (_) => _hold(),
                 onLongPressEnd: (_) => _resume(),
                 child: Center(
                   child: FutureBuilder<Uint8List?>(
@@ -728,14 +968,16 @@ class _ViewerState extends State<_Viewer> with TickerProviderStateMixin {
                     builder: (context, result) {
                       if (result.connectionState != ConnectionState.done) return const CircularProgressIndicator();
                       final bytes = result.data;
-                      if (bytes == null) return const Text('Story unavailable', style: TextStyle(color: Colors.white));
+                      if (bytes == null && clip == null) return const Text('Story unavailable', style: TextStyle(color: Colors.white));
                       return StoryCanvas(
                         radius: 14,
-                        image: StoryPicture(bytes, onDisplayed: () => _displayed(current)),
+                        image: current.video
+                            ? StoryVideo(clip, poster: bytes, onDisplayed: _posterDisplayed)
+                            : StoryPicture(bytes!, onDisplayed: () => _displayed(current)),
                         layers: layers,
                         onLink: (url) async {
-                          paused = sheetOpen = true;
-                          progress.stop();
+                          sheetOpen = true;
+                          _hold();
                           await openStoryLink(context, url);
                           if (!mounted) return;
                           sheetOpen = false;
@@ -748,11 +990,28 @@ class _ViewerState extends State<_Viewer> with TickerProviderStateMixin {
               ),
             ),
             if (!current.official || own)
-              TextButton.icon(
-                onPressed: _actions,
-                style: TextButton.styleFrom(foregroundColor: Colors.white),
-                icon: const Icon(Icons.keyboard_arrow_up),
-                label: Text(own ? 'Viewers' : 'Send message'),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Flexible(
+                    child: TextButton.icon(
+                      onPressed: _actions,
+                      style: TextButton.styleFrom(foregroundColor: Colors.white),
+                      icon: const Icon(Icons.keyboard_arrow_up),
+                      label: Text(own ? 'Viewers' : 'Send message'),
+                    ),
+                  ),
+                  if (own)
+                    Flexible(
+                      child: TextButton.icon(
+                        key: const ValueKey('story-delete'),
+                        onPressed: _delete,
+                        style: TextButton.styleFrom(foregroundColor: Colors.white),
+                        icon: const Icon(Icons.delete_outline),
+                        label: Text(context.l10n.delete),
+                      ),
+                    ),
+                ],
               ),
           ],
         ),

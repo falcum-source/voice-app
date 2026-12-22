@@ -135,7 +135,10 @@ function privateAddress(ip) {
 }
 
 export function createLinks({ allowPrivate = false, resolve = lookup } = {}) {
-  const secret = randomBytes(32);
+  // Signs the pictures' addresses. The server gives the one it keeps (see app.mjs): apps hold on to the cards they have
+  // been given, so with a new one at each start every GIF and link picture in an open app was gone after an update.
+  let secret = randomBytes(32);
+  const setSecret = value => { secret = value; };
   const cache = new Map(); // url → { at, ttl, value: Promise }
   const images = new Map(); // url → { type, bytes } (small, recent)
   let imageBytes = 0;
@@ -490,8 +493,10 @@ export function createLinks({ allowPrivate = false, resolve = lookup } = {}) {
     app.get('/api/links/image', auth, imageLimit, async (req, res, next) => {
       try {
         const url = String(req.query.u ?? '');
-        if (!url || String(req.query.s ?? '') !== sign(url)) fail(404, 'That picture is gone.');
-        const picture = await image(url).catch(() => null);
+        // This server's own GIFs are public (/gif/<id>.gif), so they need no signature.
+        const own = url ? ownImage(url) : null;
+        if (!own && (!url || String(req.query.s ?? '') !== sign(url))) fail(404, 'That picture is gone.');
+        const picture = own ?? await image(url).catch(() => null);
         if (!picture) fail(404, 'That picture is gone.');
         res.set({ 'content-type': picture.type, 'cache-control': 'private, max-age=86400', 'x-content-type-options': 'nosniff' })
           .end(picture.bytes);
@@ -501,5 +506,5 @@ export function createLinks({ allowPrivate = false, resolve = lookup } = {}) {
     });
   }
 
-  return { routes, preview, checkUrl, proxied, setOwnImages };
+  return { routes, preview, checkUrl, proxied, setOwnImages, setSecret };
 }

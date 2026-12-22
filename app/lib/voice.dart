@@ -774,6 +774,30 @@ class ToggleKey {
 
   /// For the Windows app's keyboard hook.
   int get packed => code | mods << 16;
+
+  /// Whether the key never types or edits text (F1 to F24, Print Screen, Scroll Lock, Pause, a mouse button or a media
+  /// key), so its shortcut also works while you type in the app.
+  bool get typesNothing => Desktop.available
+      ? (code >= 0x70 && code <= 0x87) || // F1-F24
+            const {0x04, 0x05, 0x06, 0x13, 0x2c, 0x91}.contains(code) || // middle and side buttons, Pause, PrtSc, ScrLk
+            (code >= 0xa6 && code <= 0xb7) // browser, volume, media and app keys
+      : (code >= LogicalKeyboardKey.f1.keyId && code <= LogicalKeyboardKey.f24.keyId) || _quietKeys.contains(code);
+
+  static final _quietKeys = {
+    for (final key in [
+      LogicalKeyboardKey.pause,
+      LogicalKeyboardKey.printScreen,
+      LogicalKeyboardKey.scrollLock,
+      LogicalKeyboardKey.audioVolumeMute,
+      LogicalKeyboardKey.audioVolumeDown,
+      LogicalKeyboardKey.audioVolumeUp,
+      LogicalKeyboardKey.mediaPlayPause,
+      LogicalKeyboardKey.mediaStop,
+      LogicalKeyboardKey.mediaTrackNext,
+      LogicalKeyboardKey.mediaTrackPrevious,
+    ])
+      key.keyId,
+  };
 }
 
 /// See [VoiceController.speakers].
@@ -816,6 +840,7 @@ class PhoneSpeakerLevels {
 class VoiceController extends ChangeNotifier {
   VoiceController() {
     if (onPhone) addListener(_syncPhoneScreens);
+    if (Desktop.available) addListener(_syncFullSpeed);
     unawaited(_loadPushToTalk());
     // Android's "Sharing your screen" notification has a Stop button (ScreenShareService.kt).
     if (isAndroid) {
@@ -1031,8 +1056,9 @@ class VoiceController extends ChangeNotifier {
     }
     final key = which == 0 ? muteKey : deafenKey;
     if (key == null || pickingKey) return;
-    // While you type in the app, no shortcut works (with or without Ctrl, Shift or Alt): the keys are for typing.
-    if (_typingHere() && (!Desktop.available || await Desktop.focused() == true)) return;
+    // While you type in the app, a key that types or edits does only that, with or without Ctrl, Shift or Alt. F1 and
+    // the like still work: with the app open the message box nearly always has the keyboard.
+    if (!key.typesNothing && _typingHere() && (!Desktop.available || await Desktop.focused() == true)) return;
     if (which == 0) {
       await toggleMic();
     } else {
@@ -3192,6 +3218,12 @@ class VoiceController extends ChangeNotifier {
   // Report IDs separate old senders even when they reuse a layer's rid.
   final _healthBytes = <String, ({num bytes, num at})>{};
 
+  /// The frame rate a stream is judged by: a game that draws 45 pictures a second is shared whole at 45, whatever the
+  /// chosen quality allows (the Windows app takes each picture once, as it's drawn).
+  @visibleForTesting
+  static double reachableFps(int targetFps, double? capturedFps) =>
+      capturedFps == null || capturedFps < 1 ? targetFps.toDouble() : min(targetFps.toDouble(), capturedFps);
+
   void _judgeStream(List<ScreenSenderStats> stats, List<rtc.RTCRtpEncoding> encodings, int targetFps) {
     final samples = <(ScreenSenderStats, double)>[];
     for (final s in stats) {
@@ -3208,8 +3240,12 @@ class VoiceController extends ChangeNotifier {
       samples.add((s, kbps.toDouble()));
     }
     if (samples.isEmpty) return;
-    final decision = CoreOp.stream.numbers([
+    final reachable = reachableFps(
       targetFps,
+      samples.map((s) => s.$1.capturedFps).whereType<double>().fold<double?>(null, (a, fps) => max(a ?? 0, fps)),
+    );
+    final decision = CoreOp.stream.numbers([
+      reachable,
       for (final (s, kbps) in samples) ...[
         kbps, s.framesPerSecond ?? double.nan,
         switch (s.qualityLimitationReason) {'cpu' => 2, 'bandwidth' => 1, _ => 0},
@@ -3229,9 +3265,9 @@ class VoiceController extends ChangeNotifier {
         'cpu' => 'computer',
         _ => null,
       };
-      final level = measuredLevel ?? (heldBack == 'computer' || (fps != null && fps < targetFps * .7)
+      final level = measuredLevel ?? (heldBack == 'computer' || (fps != null && fps < reachable * .7)
           ? StreamLevel.poor
-          : heldBack == 'upload' || (fps != null && fps < targetFps * .9)
+          : heldBack == 'upload' || (fps != null && fps < reachable * .9)
           ? StreamLevel.fair
           : StreamLevel.good);
       final encoding = encodings.where((e) => e.rid == best.rid).firstOrNull ?? encodings.lastOrNull;
@@ -3628,6 +3664,23 @@ class VoiceController extends ChangeNotifier {
     }
   }
 
+  /// Whether your live screen is told to keep its frame rate and sharpness both (see [_keepWhole]).
+  bool _keptWhole = false;
+
+  /// A screen encoded on the graphics card keeps every frame at full size (the Windows app; see
+  /// .github/whole-game-share.ps1). WebRTC takes the time a frame spends in the graphics card's encoder for processor
+  /// load, so while a game kept the card busy it left out frames to relieve a processor that had little to do. Your
+  /// upload still sets the bitrate. Encoded on the processor it can lower the frame rate, as before.
+  Future<void> _keepWhole(LocalVideoTrack track) async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.windows) return;
+    final whole = screenOnGraphicsCard == true;
+    if (whole == _keptWhole) return;
+    _keptWhole = whole;
+    await track.setDegradationPreference(
+      whole ? DegradationPreference.maintainFramerateAndResolution : DegradationPreference.maintainResolution,
+    );
+  }
+
   /// Lowers (or raises back) your live screen's sharpness, frame rate and bitrate to the call's [screenLimit], without
   /// sharing it again: the top copy's encoder is told to scale down, so viewers keep watching. Smaller copies (720p,
   /// 360p; phones send none) keep those heights, from the real picture, and go at the same frame rate as the top one. Changes nothing when nothing
@@ -3707,6 +3760,7 @@ class VoiceController extends ChangeNotifier {
             long: max(seen?.long ?? 0, size.long),
           );
         }
+        await _keepWhole(track);
       } catch (_) {}
     }
     final limit = _effectiveScreenLimit;
@@ -3765,6 +3819,7 @@ class VoiceController extends ChangeNotifier {
     _senderBase = null;
     _sourceSize = null;
     _limitChanged = DateTime(0);
+    _keptWhole = false;
     screenHeldBack = null;
     screenStartup.clear();
     screenHealth.value = null;
@@ -4811,6 +4866,16 @@ class VoiceController extends ChangeNotifier {
     }
     unawaited(room.dispose().catchError((Object _) => false));
     if (this.roomId != roomId) onJoinDropped?.call(roomId, dmCall: dmCall);
+  }
+
+  bool _fullSpeed = false;
+
+  /// Windows: the app isn't slowed down behind a full-screen game while you're in a call (see [Desktop.fullSpeed]).
+  void _syncFullSpeed() {
+    final on = connected || connecting;
+    if (on == _fullSpeed) return;
+    _fullSpeed = on;
+    unawaited(Desktop.fullSpeed(on));
   }
 
   /// Hangs up. Your name goes from the room at once; the connection closes just after.

@@ -35,6 +35,16 @@ class _MissionFeed extends ChangeNotifier {
 
   void refresh() => unawaited(_request());
 
+  // Remembered on the device, so a level reached in a game is heard the first time you see it here.
+  Future<void> _levelUp(int level) async {
+    final prefs = await SharedPreferences.getInstance();
+    final key = 'comLevel.${state.user?.id}';
+    final known = prefs.getInt(key);
+    if (known == level) return;
+    await prefs.setInt(key, level);
+    if (known != null && level > known && current) Sounds.instance.matchmaking(ComCue.levelUp);
+  }
+
   Future<void> _request([ComReward? reward]) async {
     if (_disposed || !current || busy) return;
     reading = reward == null;
@@ -50,13 +60,18 @@ class _MissionFeed extends ChangeNotifier {
       if (reward != null) {
         if (result.profile case final profile?) {
           state.profileCards.myLook = ProfileLook.fromJson(profile);
+          state.profileCards.myComCard = result.comCard;
         }
-        if (!reward.claimed) unawaited(state.loadShop());
+        if (!reward.claimed) {
+          Sounds.instance.matchmaking(ComCue.rewardClaimed);
+          unawaited(state.loadShop());
+        }
       }
       if (!_reload) {
         data = result;
         _updated = DateTime.now();
       }
+      await _levelUp(result.level);
     } catch (_) {
       if (reward != null) {
         _updated = null;
@@ -123,89 +138,112 @@ class _ComMissionsState extends State<_ComMissions> {
   Widget build(BuildContext context) =>
       ListenableBuilder(listenable: widget.feed, builder: (context, _) => _panel(context));
 
+  Future<void> _coverBanner(bool cover) async {
+    final state = widget.feed.state, look = state.profileCards.myComLook;
+    if (look == null || busy) return;
+    try {
+      // The card worn in COM: the separate one if there is one, else the profile's.
+      if (state.profileCards.myComCard != null) {
+        final saved = await state.api.setComCard(widget.feed.groupId, style: look.cardStyle, keepBannerEffect: cover);
+        if (!widget.feed.current) return;
+        state.profileCards.myComCard = saved;
+      } else {
+        final saved = await state.api.setCardStyle(look.cardStyle, keepBannerEffect: cover);
+        if (!widget.feed.current) return;
+        state.profileCards.myLook = saved;
+      }
+      if (mounted) setState(() {});
+    } catch (_) {
+      if (mounted && widget.feed.current) showError(context, context.l10n.comMissionUpdateError);
+    }
+  }
+
   Widget _panel(BuildContext context) {
     final s = context.l10n;
     final refresh = widget.feed.refresh;
     return Material(
       color: panelColor,
-      child: LayoutBuilder(
-        builder: (context, space) {
-          final wide = space.maxWidth >= 940;
-          final inset = wide ? (space.maxWidth * .04).clamp(28.0, 76.0) : 14.0;
-          return Column(
-            children: [
-              Padding(
-                padding: EdgeInsets.fromLTRB(inset, wide ? 20 : 6, inset, wide ? 12 : 6),
-                child: Row(
-                  children: [
-                    Icon(Icons.military_tech_outlined, color: accent),
-                    const SizedBox(width: 10),
-                    Expanded(child: Text(s.comMissions, style: _ComViewState._heading)),
-                    IconButton(
-                      tooltip: MaterialLocalizations.of(context).refreshIndicatorSemanticLabel,
-                      icon: const Icon(Icons.refresh),
-                      onPressed: busy ? null : refresh,
-                    ),
-                    IconButton(tooltip: s.close, icon: const Icon(Icons.close_rounded), onPressed: widget.close),
-                  ],
+      child: SafeArea(
+        bottom: false,
+        child: LayoutBuilder(
+          builder: (context, space) {
+            final wide = space.maxWidth >= 940;
+            final inset = wide ? (space.maxWidth * .04).clamp(28.0, 76.0) : 14.0;
+            return Column(
+              children: [
+                Padding(
+                  padding: EdgeInsets.fromLTRB(inset, wide ? 20 : 6, inset, wide ? 12 : 6),
+                  child: Row(
+                    children: [
+                      Icon(Icons.military_tech_outlined, color: accent),
+                      const SizedBox(width: 10),
+                      Expanded(child: Text(s.comMissions, style: _ComViewState._heading)),
+                      IconButton(
+                        tooltip: MaterialLocalizations.of(context).refreshIndicatorSemanticLabel,
+                        icon: const Icon(Icons.refresh),
+                        onPressed: busy ? null : refresh,
+                      ),
+                      IconButton(tooltip: s.close, icon: const Icon(Icons.close_rounded), onPressed: widget.close),
+                    ],
+                  ),
                 ),
-              ),
-              Expanded(
-                child: Builder(
-                  builder: (context) {
-                    final data = widget.feed.data;
-                    if (widget.feed.failed) {
-                      return Center(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(s.comMissionError),
-                            TextButton(onPressed: refresh, child: Text(s.retry)),
-                          ],
+                Expanded(
+                  child: Builder(
+                    builder: (context) {
+                      final data = widget.feed.data;
+                      if (widget.feed.failed) {
+                        return Center(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(s.comMissionError),
+                              TextButton(onPressed: refresh, child: Text(s.retry)),
+                            ],
+                          ),
+                        );
+                      }
+                      if (data == null) {
+                        return const Center(child: CircularProgressIndicator());
+                      }
+                      final collection = SliverToBoxAdapter(
+                        child: ValueListenableBuilder(
+                          valueListenable: selected,
+                          builder: (_, id, _) =>
+                              _collection(data, data.card(id) ?? data.featured),
                         ),
                       );
-                    }
-                    if (data == null) {
-                      return const Center(child: CircularProgressIndicator());
-                    }
-                    final collection = SliverToBoxAdapter(
-                      child: ValueListenableBuilder(
-                        valueListenable: selected,
-                        builder: (_, id, _) =>
-                            _collection(data, data.rewards.where((r) => r.id == id).firstOrNull ?? data.featured),
-                      ),
-                    );
-                    final objectives = _objectives(data);
-                    final pad = math.max(inset, (space.maxWidth - (wide ? 1480 : 680)) / 2);
-                    return CustomScrollView(
-                      primary: false,
-                      slivers: [
-                        SliverPadding(
-                          padding: EdgeInsets.fromLTRB(pad, wide ? 16 : 4, pad, 36),
-                          sliver: wide
-                              ? SliverCrossAxisGroup(
-                                  slivers: [
-                                    SliverCrossAxisExpanded(flex: 11, sliver: collection),
-                                    const SliverConstrainedCrossAxis(maxExtent: 28, sliver: SliverToBoxAdapter()),
-                                    SliverCrossAxisExpanded(flex: 10, sliver: objectives),
-                                  ],
-                                )
-                              : SliverMainAxisGroup(
-                                  slivers: [
-                                    collection,
-                                    const SliverToBoxAdapter(child: SizedBox(height: 24)),
-                                    objectives,
-                                  ],
-                                ),
-                        ),
-                      ],
-                    );
-                  },
+                      final objectives = _objectives(data);
+                      final pad = math.max(inset, (space.maxWidth - (wide ? 1480 : 680)) / 2);
+                      return CustomScrollView(
+                        primary: false,
+                        slivers: [
+                          SliverPadding(
+                            padding: EdgeInsets.fromLTRB(pad, wide ? 16 : 4, pad, 36 + MediaQuery.paddingOf(context).bottom),
+                            sliver: wide
+                                ? SliverCrossAxisGroup(
+                                    slivers: [
+                                      SliverCrossAxisExpanded(flex: 11, sliver: collection),
+                                      const SliverConstrainedCrossAxis(maxExtent: 28, sliver: SliverToBoxAdapter()),
+                                      SliverCrossAxisExpanded(flex: 10, sliver: objectives),
+                                    ],
+                                  )
+                                : SliverMainAxisGroup(
+                                    slivers: [
+                                      collection,
+                                      const SliverToBoxAdapter(child: SizedBox(height: 24)),
+                                      objectives,
+                                    ],
+                                  ),
+                          ),
+                        ],
+                      );
+                    },
+                  ),
                 ),
-              ),
-            ],
-          );
-        },
+              ],
+            );
+          },
+        ),
       ),
     );
   }
@@ -241,7 +279,7 @@ class _ComMissionsState extends State<_ComMissions> {
     final s = context.l10n;
     final next = data.next;
     final previous = data.level == 0 ? 0 : data.rewards[data.level - 1].xp;
-    final locked = !current.claimed && data.xp < current.xp;
+    final locked = !current.claimed && !data.reached(current);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -290,11 +328,17 @@ class _ComMissionsState extends State<_ComMissions> {
                   switchOutCurve: Motion.resize,
                   child: CardOnMyProfile(
                     cardStyleOf(current.id),
-                    subtitle: s.copsLevel(current.level.toString()),
+                    subtitle: current.title ?? s.copsLevel(current.level.toString()),
+                    keepScene: widget.feed.state.profileCards.myComLook?.keepBannerEffect,
                     key: ValueKey(current.id),
                   ),
                 ),
               ),
+              if (widget.feed.state.profileCards.myComLook case final look?)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: ComBannerChoice(look, _coverBanner),
+                ),
               Padding(
                 padding: const EdgeInsets.all(16),
                 child: Row(
@@ -307,7 +351,9 @@ class _ComMissionsState extends State<_ComMissions> {
                           const SizedBox(height: 4),
                           Text(
                             locked
-                                ? s.comUnlockStyle(current.level, current.xp)
+                                ? current.elo != null
+                                      ? s.comRankUnlock(current.elo!, current.title!)
+                                      : s.comUnlockStyle(current.level, current.xp)
                                 : current.equipped && current.claimed
                                 ? s.comWearing
                                 : current.claimed
@@ -335,15 +381,69 @@ class _ComMissionsState extends State<_ComMissions> {
           ),
         ),
         const SizedBox(height: 12),
-        Row(
-          children: [
-            for (final reward in data.rewards) ...[
-              if (reward != data.rewards.first) const SizedBox(width: 6),
-              Expanded(child: _tile(reward, current == reward, data.xp >= reward.xp)),
+        for (int start = 0; start < data.rewards.length; start += 5)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: Row(
+              children: [
+                for (int i = start; i < start + 5; i++) ...[
+                  if (i > start) const SizedBox(width: 6),
+                  Expanded(
+                    child: i < data.rewards.length
+                        ? _tile(data.rewards[i], current == data.rewards[i], data.reached(data.rewards[i]))
+                        : const SizedBox.shrink(),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        if (data.ranks.isNotEmpty) ...[
+          const SizedBox(height: 18),
+          Row(
+            children: [
+              Expanded(child: Text(s.comEloRanks, style: _section)),
+              if (data.peak > 0) Text(s.comBestElo(data.peak), style: _label),
             ],
-          ],
-        ),
+          ),
+          const SizedBox(height: 12),
+          Container(
+            decoration: _box,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+            child: Column(
+              children: [
+                for (final rank in data.ranks) ...[
+                  if (rank != data.ranks.first) const Divider(height: 1),
+                  _rank(data, rank, current == rank),
+                ],
+              ],
+            ),
+          ),
+        ],
       ],
+    );
+  }
+
+  Widget _rank(ComMissions data, ComReward rank, bool active) {
+    final reached = data.peak > 0 && data.reached(rank);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 9),
+      child: Row(
+        children: [
+          Opacity(opacity: reached ? 1 : .55, child: ComEmblem(rank.title!, size: 40)),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(rank.title!, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
+                const SizedBox(height: 2),
+                Text(context.l10n.comEloFrom(rank.elo!), style: _label.copyWith(color: reached ? accent : null)),
+              ],
+            ),
+          ),
+          if (rank.id.isNotEmpty) SizedBox(width: 74, child: _tile(rank, active, reached)),
+        ],
+      ),
     );
   }
 

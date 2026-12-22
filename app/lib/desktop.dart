@@ -300,6 +300,10 @@ class Desktop {
   /// Keeps Windows from turning other apps' sound down while in a voice channel (call before joining).
   static Future<void> dontDuckOtherSounds() => _call('dontDuck');
 
+  /// In a call: runs the app at full speed also while a full-screen game covers its window ([on]), and leaves that to
+  /// Windows again after it. Windows 11 otherwise slows covered programs down, and their clock with them.
+  static Future<void> fullSpeed(bool on) => _call('fullSpeed', {'on': on});
+
   /// The id of Windows' default microphone ([input]) or sound output (as the voice engine lists its devices), null
   /// where there's none. The voice engine would otherwise use Windows' *communications* devices (see voice.dart).
   static Future<String?> defaultDeviceId({required bool input}) async {
@@ -339,6 +343,13 @@ class Desktop {
   /// screen sends the sound of the apps playing there, not this app's (native/flutter_webrtc), so mixers such as
   /// Elgato Wave Link that play your microphone and the call back on another device aren't heard twice.
   static Future<void> screenSoundDevice(String? id) => _call('screenSoundDevice', {'id': id ?? ''});
+
+  /// How your shared screen's pictures are taken, over the last few seconds (native/libwebrtc's screen_loop.h; for the
+  /// performance report), null when none is shared.
+  static Future<String?> screenCaptureStatus() async {
+    final status = await _call<String>('screenCaptureStatus');
+    return status == null || status.isEmpty ? null : status;
+  }
 
   /// What a shared screen's sound takes now (which apps; for the performance report), null when none is shared.
   static Future<String?> screenSoundStatus() async {

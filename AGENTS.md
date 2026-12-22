@@ -223,6 +223,8 @@ The user relies on it and it has broken before. When changing anything near it:
   (`DWMWA_SYSTEMBACKDROP_TYPE`) or `DwmExtendFrameIntoClientArea`. window_manager does all three: never call its
   `setBackgroundColor`, `setTitleBarStyle`, `setAsFrameless`, `setHasShadow` or full screen after startup, and if one
   is ever needed, call `ReapplyGlass` (re-send the glass from Dart) right after.
+- "Custom blur" (`glass_pane.cpp`, Windows 11) is a separate window kept right under the main one, which itself only gets
+  the "No blur" accent. Windows' own styles have a fixed blur; keep them as they are.
 - A new plugin with Windows code: check it doesn't set any of the above.
 - The window has no system menu (`kWindowStyle` in `win32_window.cpp`), so Windows doesn't draw its own caption
   buttons behind the see-through title bar. Keep `WS_SYSMENU` off; Alt+F4 is handled there (`SC_CLOSE`).

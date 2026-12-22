@@ -37,6 +37,14 @@ class _Api extends Api {
   @override
   Future<void> viewStory(String id) async { views.add(id); }
 
+  final deleted = <String>[];
+  Object? deleteError;
+  @override
+  Future<void> deleteStory(String id) async {
+    if (deleteError case final error?) throw error;
+    deleted.add(id);
+  }
+
   final requests = <Completer<Profile>>[];
   final historyChanges = <bool>[];
 
@@ -564,7 +572,7 @@ void main() {
     await tester.pumpAndSettle();
     // "Add" in your story closes it and goes on to a new picture.
     final picks = <bool>[];
-    storyPicturePicker = (_, {bool camera = false}) async {
+    storyPicturePicker = (_, {bool camera = false, bool video = false}) async {
       picks.add(camera);
       return null;
     };
@@ -572,8 +580,8 @@ void main() {
     await tester.tap(find.byTooltip('Add to your story').last);
     await tester.pumpAndSettle();
     expect(find.text('Viewers'), findsNothing);
-    // It asks: take a photo or choose a picture.
-    await tester.tap(find.text('Choose a picture'));
+    // It asks: take a photo, film a video or choose one.
+    await tester.tap(find.text('Choose a picture or video'));
     await tester.pumpAndSettle();
     expect(picks, [false]);
     // Your own stories stay with you: going on from them closes the viewer instead of running into your friends'.
@@ -593,6 +601,86 @@ void main() {
     await tester.tap(find.byTooltip('Send'));
     await tester.pumpAndSettle();
     expect(state.messages, [(friend.id, 'Story reply\nNice!')]);
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox.shrink());
+    state.dispose();
+  });
+
+  testWidgets('you can delete your own stories, one at a time, and nobody else’s', (tester) async {
+    mockDevices(tester);
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 640);
+    addTearDown(tester.view.reset);
+    final api = _Api();
+    final me = User('me', 'me#0001');
+    Story story(User author, String id) => Story({
+      'author': author.id,
+      'username': author.username,
+      'id': id,
+      'seen': 0,
+      'expires': DateTime.now().add(const Duration(hours: 1)).millisecondsSinceEpoch,
+    });
+    final state = _StoryState(await SharedPreferences.getInstance(), api)
+      ..user = me
+      ..stories = [story(me, 'one'), story(me, 'two'), story(friend, 'theirs'), story(me, 'three')];
+    await tester.pumpWidget(AppScope(
+      state: state,
+      child: MaterialApp(
+        theme: buildTheme(),
+        home: Scaffold(body: ListenableBuilder(listenable: state, builder: (_, _) => StoryRow(state))),
+      ),
+    ));
+    Future<void> tap(Finder f) async {
+      await tester.tap(f);
+      await tester.pumpAndSettle();
+    }
+
+    final delete = find.byKey(const ValueKey('story-delete'));
+    Future<void> remove() async {
+      await tap(delete);
+      expect(find.text('Delete this story?'), findsOneWidget);
+      await tap(find.widgetWithText(FilledButton, 'Delete'));
+    }
+
+    int bars() => find.byType(LinearProgressIndicator).evaluate().length;
+    List<String> left() => [for (final s in state.stories) s.id];
+
+    await tap(find.text('Ari'));
+    expect(find.text('Send message'), findsOneWidget);
+    expect(delete, findsNothing);
+    await tap(find.byTooltip('Close'));
+
+    await tap(find.text('Your story'));
+    expect(bars(), 3);
+    await tap(delete);
+    await tap(find.text('Cancel'));
+    expect(api.deleted, isEmpty);
+    // One that can't be deleted stays.
+    api.deleteError = ApiException(0, 'Can’t reach the server.');
+    await remove();
+    expect(find.text('Can’t reach the server.'), findsOneWidget);
+    expect(bars(), 3);
+    expect(left(), ['one', 'two', 'theirs', 'three']);
+    api.deleteError = null;
+    // On to the next one…
+    await remove();
+    expect(find.text('Story deleted'), findsOneWidget);
+    expect(api.deleted, ['one']);
+    expect(bars(), 2);
+    expect(left(), ['two', 'theirs', 'three']);
+    // …from the last one back to the one before it…
+    await tester.tapAt(tester.getCenter(find.text('Story unavailable')) + const Offset(60, 0));
+    await tester.pumpAndSettle();
+    await remove();
+    expect(api.deleted, ['one', 'three']);
+    expect(bars(), 1);
+    // …and after the only one the viewer closes, with no story of yours left.
+    await remove();
+    expect(api.deleted, ['one', 'three', 'two']);
+    expect(find.text('Viewers'), findsNothing);
+    expect(left(), ['theirs']);
+    expect(find.byKey(const ValueKey('story-ring')), findsOneWidget);
     await tester.pump(const Duration(seconds: 4));
     await tester.pumpAndSettle();
     await tester.pumpWidget(const SizedBox.shrink());
@@ -724,16 +812,16 @@ void main() {
     expect(find.text('Replay story'), findsOneWidget);
     expect(api.views, ['first', 'second']);
 
-    // With no story of your own, your bubble asks: take a photo or choose a picture (rather than opening a story).
+    // With no story of your own, your bubble asks: take a photo, film a video or choose one (rather than opening a story).
     final picks = <bool>[];
-    storyPicturePicker = (_, {bool camera = false}) async {
+    storyPicturePicker = (_, {bool camera = false, bool video = false}) async {
       picks.add(camera);
       return null;
     };
     addTearDown(() => storyPicturePicker = pickStoryPicture);
     await tester.tap(find.text('Your story'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Choose a picture'));
+    await tester.tap(find.text('Choose a picture or video'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Your story'));
     await tester.pumpAndSettle();

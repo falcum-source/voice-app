@@ -158,10 +158,11 @@ class _ChatScreenState extends State<ChatScreen> {
   Widget build(BuildContext context) {
     final (state, chat) = (widget.state, this.chat);
     final com = chat.isServer && state.group?.channels.any((c) => c.id == chat.channelId && c.isCom) == true;
+    final view = ChatView(state, chat, showHeader: false, key: ObjectKey(chat));
     final body = Column(
       children: [
         ReturnToCallBar(state, channelId: chat.channelId),
-        Expanded(child: ChatView(state, chat, showHeader: false, key: ObjectKey(chat))),
+        Expanded(child: com ? _BelowCallBar(state, child: view) : view),
       ],
     );
     return PopScope(
@@ -174,10 +175,40 @@ class _ChatScreenState extends State<ChatScreen> {
           title: ListenableBuilder(listenable: chat, builder: (context, _) => _ChannelTitle(chat)),
           actions: [_ChatActions(state, chat)],
         ),
-        body: com ? SafeArea(child: body) : body,
+        // COM keeps its contents clear of the status bar and the home indicator itself, so its panels (Chat, Friends,
+        // Profile...) reach both edges of the screen.
+        body: com ? SafeArea(top: false, bottom: false, child: body) : body,
       ),
     );
   }
+}
+
+/// A page without an app bar, under the bar back to your call: that bar takes the space behind the status bar while
+/// it shows, so the page only keeps clear of it when there's no call.
+class _BelowCallBar extends StatelessWidget {
+  const _BelowCallBar(this.state, {required this.child});
+  final AppState state;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([state, state.voice]),
+    child: child,
+    builder: (context, child) => TweenAnimationBuilder<double>(
+      // In step with the bar opening and closing (MotionSize).
+      duration: Motion.time(context, 180),
+      curve: Motion.resize,
+      tween: Tween(end: ReturnToCallBar.shown(context, state) ? 0 : 1),
+      child: child,
+      builder: (context, part, child) {
+        final media = MediaQuery.of(context);
+        return MediaQuery(
+          data: media.copyWith(padding: media.padding.copyWith(top: media.padding.top * part)),
+          child: child!,
+        );
+      },
+    ),
+  );
 }
 
 /// # and the name for a server's channel, a group icon for a group chat; in a DM, the other person's picture with
@@ -429,7 +460,7 @@ class _ChatActions extends StatelessWidget {
         );
       }
 
-      if (chat.isServer && state.group?.channels.any((c) => c.id == chat.channelId && (c.isCom || c.isComChat)) == true) {
+      if (chat.isServer && state.group?.channels.any((c) => c.id == chat.channelId && (c.isCom || c.isComChat || c.isComReport)) == true) {
         return Row(mainAxisSize: MainAxisSize.min, children: [search, pins]);
       }
       if (chat.isServer) return actions(MembersButton(state));
@@ -2869,7 +2900,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           await chat.setPinned(message, picked == _HoldAction.pin);
           if (mounted) showMessage(context, picked == _HoldAction.pin ? 'Pinned' : 'Unpinned');
         case _HoldAction.markUnread:
-          await widget.state.markUnread(message);
+          await widget.state.markUnread(message, beside: widget.chat == widget.state.besideChat);
           if (mounted) showMessage(context, 'Marked unread');
         case _HoldAction.edit:
           _startEdit(message);

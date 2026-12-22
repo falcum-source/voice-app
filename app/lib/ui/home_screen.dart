@@ -47,6 +47,7 @@ import 'resize_edge.dart';
 import 'theme.dart';
 import 'tutorial.dart';
 import 'swipe_back.dart';
+import 'unsaved_work.dart';
 import 'voice_view.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -102,6 +103,12 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  /// COM found you a match, or its game starts: Play opens by itself. Over unsaved work there's only the card to
+  /// accept the match on (call_banner.dart).
+  void _openMatch(String target) {
+    if (!UnsavedWork.open) _openFromNotification(target);
+  }
+
   void _openIncoming(String address) {
     final link = incomingAppLink(address);
     if (link == null || !mounted) return;
@@ -117,6 +124,7 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void dispose() {
     if (_state?.showFromNotification == _openFromNotification) _state?.showFromNotification = null;
+    if (_state?.comWatch.onMatch == _openMatch) _state?.comWatch.onMatch = null;
     if (_state?.voice.onMicError == _micError) _state?.voice.onMicError = null;
     HardwareKeyboard.instance.removeHandler(_find);
     _swipe.stop();
@@ -158,6 +166,7 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget build(BuildContext context) {
     final state = _state = AppScope.of(context);
     state.showFromNotification = _openFromNotification;
+    state.comWatch.onMatch = _openMatch;
     state.voice.onMicError = _micError;
     PerfContextCollector.where = () => _place(state);
     return ListenableBuilder(
@@ -2439,6 +2448,8 @@ class _ChannelTile extends StatelessWidget {
   }
 
   Widget _tile(BuildContext context, bool open, int unread, int mentions, bool bright) {
+    // COM opens and closes a report's channel itself: there's nothing to change about it.
+    final manage = group.can(ServerPermission.manageChannels) && !channel.isComReport;
     return MotionSurface(
       color: open ? cardColor : Colors.transparent,
       child: InkWell(
@@ -2446,10 +2457,10 @@ class _ChannelTile extends StatelessWidget {
         onTap: () => openChannel(context, state, channel),
         // On a phone, holding a channel picks it up to move it, and letting go without moving it opens its menu (see
         // _ChannelTreeState); its options are also on the … button.
-        onLongPress: group.can(ServerPermission.manageChannels) && !_touchFirst
+        onLongPress: manage && !_touchFirst
             ? () => channelMenu(context, state, group, channel)
             : null,
-        onSecondaryTapUp: group.can(ServerPermission.manageChannels)
+        onSecondaryTapUp: manage
             ? (d) => _settingsMenu(
                 context,
                 state,
@@ -2486,7 +2497,7 @@ class _ChannelTile extends StatelessWidget {
                     style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: Colors.white),
                   ),
                 ),
-              if (group.can(ServerPermission.manageChannels))
+              if (manage)
                 InkWell(
                   onTap: () => channelMenu(context, state, group, channel),
                   child: const Padding(
@@ -2627,6 +2638,7 @@ String channelLabel(BuildContext context, TextChannel channel) => switch ((chann
   ('com', 'play') => context.l10n.comPlay,
   ('com-history', 'history') => context.l10n.comHistory,
   ('com-ranks', 'rank-leaderboards') => context.l10n.comBoards,
+  ('com-log', 'staff-log') => context.l10n.comStaffLog,
   _ => channel.name,
 };
 
@@ -2634,6 +2646,9 @@ String channelLabel(BuildContext context, TextChannel channel) => switch ((chann
 IconData channelIcon(TextChannel channel) => switch (channel.kind) {
   'com-history' => Icons.history_rounded,
   'com-ranks' => Icons.leaderboard_outlined,
+  'com-log' => Icons.manage_search_rounded,
+  'com-ticket' => Icons.flag_outlined,
+  'com-report' => Icons.forum_outlined,
   'com' => Icons.play_circle_outline,
   'text' => channel.viewRoles != null ? Icons.lock_outline : Icons.tag,
   _ => channelKinds.firstWhere((k) => k.$1 == channel.kind, orElse: () => channelKinds.first).$4,

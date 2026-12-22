@@ -8,11 +8,12 @@ import 'package:flutter/services.dart';
 bool get canSeeThrough => defaultTargetPlatform == TargetPlatform.windows;
 
 // e.g. '"Windows 11 Home" 10.0 (Build 22631)'.
-final _build = int.tryParse(RegExp(r'Build (\d+)').firstMatch(Platform.operatingSystemVersion)?.group(1) ?? '') ?? 0;
+@visibleForTesting
+int windowsBuild = int.tryParse(RegExp(r'Build (\d+)').firstMatch(Platform.operatingSystemVersion)?.group(1) ?? '') ?? 0;
 
 /// The first available style is the default.
 List<(String, String, String)> get glassStyles => [
-  if (canSeeThrough && _build >= 22523)
+  if (canSeeThrough && windowsBuild >= 22523)
     (
       'acrylic',
       'Windows acrylic',
@@ -25,7 +26,9 @@ List<(String, String, String)> get glassStyles => [
       'Clear',
       'The windows and desktop behind the app show through, lightly blurred. The slider sets how much.',
     ),
-  if (canSeeThrough && _build >= 22000)
+  // Named and explained in the app's language where it's shown (settings_screen.dart).
+  if (canSeeThrough && windowsBuild >= 22000) (customBlurStyle, 'Custom blur', ''),
+  if (canSeeThrough && windowsBuild >= 22000)
     (
       'wallpaper',
       'Wallpaper only',
@@ -39,16 +42,21 @@ List<(String, String, String)> get glassStyles => [
     ),
 ];
 
+/// The style whose blur is chosen with a slider (app/windows/runner/glass_pane.h).
+const customBlurStyle = 'custom';
+
 String get defaultGlassStyle => glassStyles.isEmpty ? 'clear' : glassStyles.first.$1;
 
 bool isMilkyGlass(String style) => style == 'acrylic' || style == 'wallpaper';
 
+/// What the Windows side is asked for. [blur] (0 to 1) only counts for the custom blur, as 'custom:0' to 'custom:100'.
 /// Windows 10's blur stutters less during dragging, but goes black on Windows 11.
 @visibleForTesting
-String glassEffect(String style, int build) => switch (style) {
+String glassEffect(String style, int build, {double blur = .5}) => switch (style) {
   'acrylic' when build >= 22523 => 'acrylic',
   'wallpaper' when build >= 22000 => 'wallpaper',
   'plain' => 'plain',
+  customBlurStyle when build >= 22000 => 'custom:${(blur.clamp(0, 1) * 100).round()}',
   _ => build >= 22000 ? 'clear' : 'blur',
 };
 
@@ -76,16 +84,25 @@ void _updateStatus(String? status) {
 
 /// Keep the latest request even when the channel isn't ready yet. Re-selecting a style
 /// must be able to repair a failed apply, and a delayed retry must never turn glass back on.
-Future<void> setSeeThrough(bool on, {String style = 'clear'}) async {
+Future<void> setSeeThrough(bool on, {String style = 'clear', double blur = .5}) async {
   if (!canSeeThrough) return;
   if (_revision == 0) {
     _glass.setMethodCallHandler((call) async {
       if (call.method == 'status') _updateStatus(call.arguments as String?);
     });
   }
-  _effect = on ? glassEffect(style, _build) : 'off';
+  _effect = on ? glassEffect(style, windowsBuild, blur: blur) : 'off';
   if (!on) seeThroughProblem.value = null;
   await _send();
+}
+
+/// Changes only how strong the custom blur is, while its slider moves: the glass stays on the window as it is.
+Future<void> setCustomBlur(double blur) async {
+  if (!canSeeThrough || !_effect.startsWith('$customBlurStyle:')) return;
+  final effect = glassEffect(customBlurStyle, windowsBuild, blur: blur);
+  if (effect == _effect) return;
+  _effect = effect;
+  await _send(reset: false);
 }
 
 Future<void> reapplySeeThrough({bool reset = false}) async {

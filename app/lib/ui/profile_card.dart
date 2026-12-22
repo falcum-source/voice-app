@@ -24,6 +24,7 @@ import '../state.dart';
 import '../visible_timer.dart';
 import 'card_styles.dart';
 import 'chat_view.dart';
+import 'com_emblem.dart';
 import 'custom_emoji.dart' show ServerAvatar;
 import 'custom_status.dart';
 import 'dialogs.dart';
@@ -406,7 +407,7 @@ Future<void> _act(BuildContext context, AppState state, User person, String acti
           title: Text('Move $name to…'),
           children: [
             for (final room in server.rooms)
-              if (room.id != from?.id)
+              if (room.id != from?.id && !room.isCom)
                 SimpleDialogOption(
                   onPressed: () => Navigator.pop(context, room),
                   child: Row(
@@ -514,7 +515,7 @@ bool canNickname(Group server, String me, String personId) =>
 /// Move members and are above them in the server's roles.
 bool canMoveIn(Group server, String me, String personId) =>
     personId != me &&
-    server.rooms.length > 1 &&
+    server.rooms.any((r) => !r.isCom && !r.inVoice.any((u) => u.id == personId)) &&
     server.can(ServerPermission.move) &&
     server.rooms.any((r) => r.inVoice.any((u) => u.id == personId)) &&
     server.memberById(personId) != null &&
@@ -1013,7 +1014,7 @@ class _ProfileCardState extends State<_ProfileCard> {
                           Padding(
                             padding: const EdgeInsets.symmetric(vertical: 4),
                             child: Row(children: [
-                              Icon(Icons.shield_outlined, size: 17, color: rank.placed ? accent : _muted),
+                              ComEmblem.of(rank, size: 22),
                               const SizedBox(width: 6),
                               Text(rank.mode, style: const TextStyle(fontWeight: FontWeight.w700)),
                               const SizedBox(width: 12),

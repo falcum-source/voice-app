@@ -877,6 +877,14 @@
   },
   "comReviewPlayer": "Review player",
   "comReportMatch": "Match",
+  "comReports": "Reports",
+  "comReportsHint": "Report a player from one of your matches. Each report gets its own private channel where you can talk with COM staff.",
+  "comNewReport": "Open a report",
+  "comReportPlayer": "Player",
+  "comOpenReport": "Open chat",
+  "comReportClosed": "Closed",
+  "comNoOwnReports": "You have no reports.",
+  "comNoOpponents": "There’s nobody to report: you can report opponents from your latest matches.",
   "comAdmin": "COM Admin",
   "comMatchmakingToggle": "Matchmaking",
   "comPauseHint": "Turning this off clears all queues, ready checks and map votes. Active games can finish.",
@@ -885,6 +893,10 @@
   "comGrant": "Grant COM Admin",
   "comRemoveAdmin": "Remove COM Admin",
   "comAdminInfo": "Only the owner can assign this role. COM admins can manage queues, ban members, change Elo and reverse rated matches.",
+  "comStaff": "COM Staff",
+  "comGrantStaff": "Make COM Staff",
+  "comRemoveStaff": "Remove COM Staff",
+  "comStaffInfo": "Only the owner can assign this role. COM staff can handle reports, follow live games and set or lift queue timeouts.",
   "comRestrict": "Queue timeout",
   "comLift": "Lift queue timeout",
   "comBan": "Ban from COM",
@@ -1018,6 +1030,20 @@
   "comMissionElo": "Peak Elo in any queue",
   "comMissionMaps": "Different maps played",
   "comMissionModes": "Queue modes won",
+  "comCardStyle": "Player card in COM",
+  "comCardStyleSame": "COM shows your profile card. Choose another style to wear only here.",
+  "comCardStyleOwn": "This style only shows in COM. Your profile card keeps its own.",
+  "comCardStylePick": "Choose a COM style",
+  "comCardStyleReset": "Use my profile card",
+  "comCoverBanner": "Cover my banner",
+  "comShowBanner": "Show my banner",
+  "comEloRanks": "Elo ranks",
+  "comEloFrom": "From {elo} Elo",
+  "@comEloFrom": {"placeholders": {"elo": {"type": "int"}}},
+  "comBestElo": "Your best: {elo} Elo",
+  "@comBestElo": {"placeholders": {"elo": {"type": "int"}}},
+  "comRankUnlock": "Reach {title} at {elo} Elo in a rated match",
+  "@comRankUnlock": {"placeholders": {"elo": {"type": "int"}, "title": {}}},
   "comStyleView": "Preview {name}",
   "@comStyleView": {
     "placeholders": {
@@ -1068,6 +1094,12 @@
   "comLifetime": "Lifetime stats",
   "comStatsMissing": "The game didn’t report individual stats.",
   "comVictory": "Victory",
+  "comRankUp": "Rank up",
+  "@comRankUp": {"description": "Beside your new, higher rank after a match"},
+  "comRankDown": "Rank down",
+  "@comRankDown": {"description": "Beside your new, lower rank after a match"},
+  "comFirstRank": "First rank",
+  "@comFirstRank": {"description": "Beside the rank from your first rated match"},
   "comDefeat": "Defeat",
   "comEnded": "Search ended. Join again when you’re ready.",
   "comShare": "Share your custom game",
@@ -1181,6 +1213,8 @@
   "comChange": "Elo change",
   "comFound": "Match found",
   "comAcceptMatch": "Accept match",
+  "comAcceptRule": "If you don’t accept, you can’t queue for 2 minutes.",
+  "comNotAccepted": "Didn’t accept a match",
   "comPickMap": "Vote for a map",
   "comMapHint": "The most votes wins. Ties are settled at random.",
   "comReadyWait": "Waiting for the other players…",
@@ -1224,9 +1258,59 @@
   "comSouthAmerica": "South America",
   "comTurkey": "Turkey",
   "comAsia": "Asia",
+  "comPartyChat": "Party chat",
   "comMatchChat": "Match chat",
   "comInboxEmpty": "No pending invitations.",
   "comNoNotifications": "No notifications yet.",
+  "comFriendsActive": "In COM  ·  {count}",
+  "@comFriendsActive": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "comFriendsOnline": "Online  ·  {count}",
+  "@comFriendsOnline": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "comFriendsOffline": "Offline  ·  {count}",
+  "@comFriendsOffline": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "comFriendMatch": "In game  ·  {mode}",
+  "@comFriendMatch": {
+    "placeholders": {
+      "mode": {
+        "type": "String"
+      }
+    }
+  },
+  "comFriendQueue": "In queue  ·  {mode}",
+  "@comFriendQueue": {
+    "placeholders": {
+      "mode": {
+        "type": "String"
+      }
+    }
+  },
+  "comFriendParty": "In party  ·  {count}/5",
+  "@comFriendParty": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "comNoFriends": "No friends yet. Add people on the Friends page to see them here.",
   "comJoined": "In room",
   "comMissing": "Missing",
   "comUnknown": "Checking",
@@ -1341,6 +1425,8 @@
     }
   },
   "comRangeHint": "The range widens as you wait. Keep this channel open. Search stops after 5 minutes.",
+  "comSearchHint": "The range widens slowly as you wait. Keep this channel open. Search stops after 30 minutes.",
+  "comSearchAway": "The range widens slowly as you wait. You can leave this channel, and you’ll hear when a match is found. Search stops after 30 minutes.",
   "comLeaveQueue": "Leave queue",
   "comPending": "Pending",
   "comVoid": "No contest",
@@ -1453,6 +1539,36 @@
   "comOnlyLeader": "Only your party leader can start a search.",
   "comLarge": "Your party is too large for this queue.",
   "comMember": "A party member is unavailable.",
+  "comMembersUnavailable": "{count, plural, =1{{names} is unavailable.} other{These players are unavailable: {names}}}",
+  "@comMembersUnavailable": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "names": {
+        "type": "String"
+      }
+    }
+  },
+  "comMembersTimeout": "{count, plural, =1{{names} has a matchmaking timeout.} other{These players have a matchmaking timeout: {names}}}",
+  "@comMembersTimeout": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "names": {
+        "type": "String"
+      }
+    }
+  },
+  "comMemberPlaying": "{name} is already queued or playing.",
+  "@comMemberPlaying": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
   "comStarted": "A match already started.",
   "comOver": "This match has ended.",
   "comCaptains": "Only the captains can do that.",
@@ -1574,5 +1690,146 @@
   "voiceSoundsHint": "A chime when someone comes into or leaves your voice room, a stream starts or ends, or someone starts or stops watching yours.",
   "mutedServerHint": "Mute a server from its menu (the arrow next to its name): no sounds or notifications from it, even for @mentions.",
   "mutedChatHint": "Hold or right-click a DM or group chat in the list to mute it: no sounds or notifications from it. Calls still ring.",
-  "alertSync": "Your choices and what you muted follow your account to all your devices. Whether this device shows notifications at all is set on each device."
+  "alertSync": "Your choices and what you muted follow your account to all your devices. Whether this device shows notifications at all is set on each device.",
+  "comStaffLog": "Staff log",
+  "comStaffClosed": "Closed by COM staff",
+  "comStaffLive": "Live games",
+  "comStaffEvents": "Log",
+  "comStaffNoGames": "No games right now.",
+  "comStaffNoEvents": "Nothing in the log yet.",
+  "comStaffDay": "Last 24 hours: {found} found · {ended} ended · {cancelled} cancelled before starting",
+  "@comStaffDay": {"placeholders": {"found": {"type": "String"}, "ended": {"type": "String"}, "cancelled": {"type": "String"}}},
+  "comStaffQueue": "In queue",
+  "comStaffNoQueue": "Nobody is searching.",
+  "comStaffTimeouts": "Active timeouts",
+  "comStaffNoShow": "Missed a game",
+  "comStageReady": "Accepting",
+  "comStageMaps": "Voting on a map",
+  "comStageRoom": "Opening the room",
+  "comStageJoining": "Players joining",
+  "comStagePlaying": "Playing",
+  "comStaffAccepted": "Accepted",
+  "comStaffWaiting": "Waiting",
+  "comStaffInRoom": "In the room",
+  "comStaffNotInRoom": "Not in the room",
+  "comStaffGameRoom": "Room {code}",
+  "@comStaffGameRoom": {"placeholders": {"code": {"type": "String"}}},
+  "comStaffGameRoomHint": "Don’t join the Critical Ops room yourself: an extra person in it voids the game.",
+  "comStaffVotes": "Votes to close: Coalition {a} · The Breach {b} · {needed} needed from each",
+  "@comStaffVotes": {"placeholders": {"a": {"type": "String"}, "b": {"type": "String"}, "needed": {"type": "String"}}},
+  "comStaffJoinChat": "Join chat",
+  "comStaffLeaveChat": "Leave chat",
+  "comStaffJoinHint": "The players see it in the chat when you join, and it’s logged.",
+  "comStaffChatLater": "The chat opens once a map is chosen.",
+  "comStaffInChat": "Staff in the chat: {names}",
+  "@comStaffInChat": {"placeholders": {"names": {"type": "String"}}},
+  "comStaffPlaying": "You’re playing in this game.",
+  "comStaffClose": "Close game",
+  "comStaffCloseHint": "This closes the game, its chat and team voice for everyone. Elo stays unchanged.",
+  "comStaffNote": "Note (optional, only staff see it)",
+  "comStaffAll": "All",
+  "comStaffGames": "Games",
+  "comStaffActions": "Staff",
+  "comStaffPlayers": "Players",
+  "comStaffSearch": "Player name or match ID",
+  "comLogFound": "Game found",
+  "comLogOpened": "Map chosen, opening the room",
+  "comLogStarted": "Game started",
+  "comLogWon": "{side} won",
+  "@comLogWon": {"placeholders": {"side": {"type": "String"}}},
+  "comLogFailed": "Ended: the Critical Ops room failed",
+  "comLogNoShow": "Ended: not everyone joined",
+  "comLogVoted": "Ended: the players voted to close it",
+  "comLogBanned": "Ended: a player was banned",
+  "comLogExpired": "Ended: out of time",
+  "comLogLeft": "Ended: a player left COM",
+  "comLogUnrated": "Ended without a result",
+  "comLogDeclined": "Cancelled: {name} declined",
+  "@comLogDeclined": {"placeholders": {"name": {"type": "String"}}},
+  "comLogNotAccepted": "Cancelled: not everyone accepted",
+  "comLogPaused": "Cancelled: matchmaking was paused",
+  "comLogRestricted": "Cancelled: a player got a timeout or ban",
+  "comLogNoRooms": "Cancelled: no free voice rooms",
+  "comLogWatch": "Joined a game’s chat",
+  "comLogUnwatch": "Left a game’s chat",
+  "comLogClose": "Closed a game",
+  "comLogPause": "Paused matchmaking",
+  "comLogResume": "Resumed matchmaking",
+  "comLogReport": "Reported {name}",
+  "@comLogReport": {"placeholders": {"name": {"type": "String"}}},
+  "comLogReportClosed": "Closed a report on {name}",
+  "@comLogReportClosed": {"placeholders": {"name": {"type": "String"}}},
+  "comLogAccount": "{name} set their Critical Ops account to {game}",
+  "@comLogAccount": {"placeholders": {"name": {"type": "String"}, "game": {"type": "String"}}},
+  "comLogPrevious": "Before: {game}",
+  "@comLogPrevious": {"placeholders": {"game": {"type": "String"}}},
+  "comLogMissed": "{name} missed a game",
+  "@comLogMissed": {"placeholders": {"name": {"type": "String"}}},
+  "comLogBy": "By {name}",
+  "@comLogBy": {"placeholders": {"name": {"type": "String"}}},
+  "comLogDeleted": "Deleted account",
+  "customBlur": "Custom blur",
+  "customBlurNote": "The windows and desktop behind the app show through, as blurred as you choose below.",
+  "blurAmount": "Blur amount",
+  "storyFilm": "Film a video",
+  "storyFilmLength": "Up to {seconds} seconds",
+  "@storyFilmLength": {"placeholders": {"seconds": {"type": "int"}}},
+  "storyFilmInCall": "Leave the call first to film with sound",
+  "storyChooseMedia": "Choose a picture or video",
+  "storyLibraryFailed": "Couldn’t open your pictures and videos.",
+  "storyVideoTooLong": "Story videos can be up to {seconds} seconds. Choose a shorter one.",
+  "@storyVideoTooLong": {"placeholders": {"seconds": {"type": "int"}}},
+  "storyVideoTooBig": "Videos can be up to 250 MB.",
+  "storyVideoSharing": "Sharing your video…",
+  "storyVideoFailed": "Couldn’t share this video.",
+  "storyVideoNoPreview": "This device can’t play this video, but you can still share it.",
+  "storyLinkWording": "Wording (optional)",
+  "@storyLinkWording": {"x-pendingTranslation": true},
+  "storyDeleteQuestion": "Delete this story?",
+  "@storyDeleteQuestion": {"x-pendingTranslation": true},
+  "storyDeleteWarning": "Nobody can watch it anymore.",
+  "@storyDeleteWarning": {"x-pendingTranslation": true},
+  "storyDeleted": "Story deleted",
+  "@storyDeleted": {"x-pendingTranslation": true},
+  "storyDeleteFailed": "Couldn’t delete this story.",
+  "@storyDeleteFailed": {"x-pendingTranslation": true},
+  "comPartyVoice": "Party voice",
+  "comStreamer": "Streamer mode",
+  "comStreamerOn": "Streamer mode is on",
+  "comStreamerHint": "Covers the Critical Ops room and password, so your viewers can’t see them.",
+  "comStreamerCovered": "Hidden",
+  "comShowRoom": "Show room",
+  "comHideRoom": "Hide room",
+  "comLeaveRule": "If your whole team leaves before the end, you lose double Elo and can’t queue for a while.",
+  "@comLeaveRule": {"x-pendingTranslation": true},
+  "comTeamGone": "Your team left the game. Rejoin in time, or you lose double Elo and can’t queue for a while.",
+  "@comTeamGone": {"x-pendingTranslation": true},
+  "comOpponentsGone": "The other team left. You win if they don’t come back in time.",
+  "@comOpponentsGone": {"x-pendingTranslation": true},
+  "comOpponentsLeft": "The other team left",
+  "@comOpponentsLeft": {"x-pendingTranslation": true},
+  "comLeftEarly": "Left early, double Elo lost",
+  "@comLeftEarly": {"x-pendingTranslation": true},
+  "comLeftReason": "Left a game early",
+  "@comLeftReason": {"x-pendingTranslation": true},
+  "comLogWalkout": "Ended: {side} left the game",
+  "@comLogWalkout": {"x-pendingTranslation": true, "placeholders": {"side": {"type": "String"}}},
+  "comLogLeftEarly": "{name} left a game early",
+  "@comLogLeftEarly": {"x-pendingTranslation": true, "placeholders": {"name": {"type": "String"}}},
+  "comResultChange": "Change result",
+  "@comResultChange": {"x-pendingTranslation": true},
+  "comResultHint": "Everyone’s Elo, wins and losses follow the result you set. Leave stats you don’t know empty.",
+  "@comResultHint": {"x-pendingTranslation": true},
+  "comResultWinner": "Who won?",
+  "@comResultWinner": {"x-pendingTranslation": true},
+  "comResultLeft": "The losing team left early",
+  "@comResultLeft": {"x-pendingTranslation": true},
+  "comResultLeftHint": "They lose double Elo.",
+  "@comResultLeftHint": {"x-pendingTranslation": true},
+  "comResultScore": "Score",
+  "@comResultScore": {"x-pendingTranslation": true},
+  "comResultForbidden": "You can only change games you didn’t play in.",
+  "@comResultForbidden": {"x-pendingTranslation": true},
+  "comLogResult": "Result changed: {side} won",
+  "@comLogResult": {"x-pendingTranslation": true, "placeholders": {"side": {"type": "String"}}}
 }
