@@ -1001,7 +1001,7 @@ class _ComViewState extends State<ComView> {
     ];
   }
 
-  Widget _meter(ComRank q, Color tone) => Row(
+  Widget _meter(ComRank q, Color tone, [int? filled]) => Row(
     children: [
       for (var i = 0; i < q.size * 2; i++)
         Expanded(
@@ -1009,7 +1009,7 @@ class _ComViewState extends State<ComView> {
             margin: EdgeInsets.only(right: i == q.size - 1 ? 5 : 2),
             height: 5,
             decoration: BoxDecoration(
-              color: i < q.waiting ? tone : Colors.white12,
+              color: i < (filled ?? q.waiting) ? tone : Colors.white12,
               borderRadius: BorderRadius.circular(3),
             ),
           ),
@@ -1297,19 +1297,21 @@ class _ComViewState extends State<ComView> {
   }
 
   Widget _searching(ComState current, ComRank q, bool wide, bool tall) {
-    final needed = 2 * q.size - q.waiting;
+    // Not everyone in the queue: most may be too far off in Elo to play with you.
+    final fill = current.fill;
+    final needed = 2 * q.size - (fill ?? q.waiting);
     final panel = _panel([
       _SearchingButton(context.l10n.comSearching(q.mode), deadline: deadline, wide: wide, tall: tall),
       const SizedBox(height: 18),
       Semantics(
         liveRegion: true,
         child: Text(
-          context.l10n.comCount('${q.waiting}'),
+          fill == null ? context.l10n.comCount('${q.waiting}') : context.l10n.comMatchFill('$fill', '${q.size * 2}'),
           style: TextStyle(color: accent, fontSize: 30, fontWeight: FontWeight.w800),
         ),
       ),
       const SizedBox(height: 10),
-      _meter(q, accent),
+      _meter(q, accent, fill),
       const SizedBox(height: 8),
       Text(
         needed > 0 ? context.l10n.comNeeded('$needed', '${q.size * 2}') : context.l10n.comBalanced('${q.size}'),

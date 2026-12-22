@@ -396,6 +396,7 @@ class ComState {
       queued = json['queued'] as int?,
       secondsLeft = json['secondsLeft'] as int?,
       range = json['range'] as int?,
+      fill = json['fill'] as int?,
       autoHost = json['autoHost'] == true,
       gameName = json['gameName'] as String?,
       needsNames = (json['party'] as List? ?? const []).any((p) => p['gameName'] == null),
@@ -425,6 +426,9 @@ class ComState {
 
   final List<ComRank> queues;
   final int? queued, secondsLeft, range;
+
+  /// While searching: how many players the fullest match you could be in now has, you included. Null from older servers.
+  final int? fill;
   final int liveMatches;
   final ComBoost? boost;
   final String? gameName;

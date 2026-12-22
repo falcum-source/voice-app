@@ -845,6 +845,7 @@ test('accepting party invites, party size, shared search, team placement, declin
   await com(a, { ...join, size: 1 }, 400);
   const search = await com(a, join);
   assert.equal(search.queues[1].waiting, 2);
+  assert.equal(search.fill, 2);
   assert.equal((await com(b)).queued, 2);
   await com(b, { action: 'depart' }, 409);
   await com(b, { action: 'leave' });
@@ -897,6 +898,40 @@ test('a COM party searches by the highest Elo in it', async () => {
   const five = [...carried, ...[2000, 2000, 2000, 1900, 1900, 1900, 1900, 1900].flatMap((elo, i) => party('s' + i, elo))];
   const sums = matchTeams(five, 5, 0).map(team => team.reduce((n, p) => n + p.rating, 0));
   assert.deepEqual(sums.toSorted(), [9000, 9500]);
+});
+
+test('a search counts only the players who could be in its match', async () => {
+  const { matchFill, matchTeams, spread } = await import('../com-queue.mjs');
+  const party = (leader, ...values) => values.map(rating => ({ leader, rating, started: 0 }));
+  // Eleven searching, in two groups too far apart.
+  const split = [...[1000, 1010, 1020, 1030].flatMap((elo, i) => party('low' + i, elo)),
+    ...[1500, 1510, 1520, 1530, 1540, 1550, 1560].flatMap((elo, i) => party('high' + i, elo))];
+  assert.equal(matchTeams(split, 5, 0), null);
+  assert.equal(matchFill(split, 5, 0).low0, 4);
+  assert.equal(matchFill(split, 5, 0).high0, 7);
+  assert.equal(matchFill(split, 5, 900_000).low0, 10);
+  // Parties that don't fit together don't count either.
+  const trios = ['a', 'b', 'c', 'd'].flatMap(id => party(id, 1000, 1000, 1000));
+  assert.deepEqual(matchFill(trios, 5, 0), { a: 6, b: 6, c: 6, d: 6 });
+  // Someone who has waited longer reaches further, and takes you along.
+  const long = [{ leader: 'long', rating: 1300, started: -300_000 }, ...party('new', 1000)];
+  assert.equal(spread(300_000), 350);
+  assert.deepEqual(matchFill(long, 1, 0), { long: 2, new: 2 });
+  // It's full exactly when there's a match.
+  let seed = 7;
+  const random = n => (seed = seed * 48271 % 2147483647) % n;
+  let full = 0;
+  for (let round = 0; round < 1500; round++) {
+    const size = [1, 2, 5][random(3)];
+    const rows = Array.from({ length: 1 + random(9) }, (_, i) => {
+      const started = -random(12) * 60_000;
+      return Array.from({ length: 1 + random(size) }, () => ({ leader: 'p' + i, rating: 600 + random(1500), started }));
+    }).flat();
+    const match = Boolean(matchTeams(rows, size, 0));
+    full += match;
+    assert.equal(Object.values(matchFill(rows, size, 0)).includes(size * 2), match);
+  }
+  assert.ok(full > 100 && full < 1400);
 });
 
 test('COM matcher skips deep incompatible parties without changing queue, distance or captain tie breaks', async () => {

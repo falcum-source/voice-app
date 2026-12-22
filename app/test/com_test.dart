@@ -460,6 +460,7 @@ class _Api extends Api {
 
   int? queued;
   int waiting = 0;
+  int? fill;
   int partyUnread = 0;
   bool invite = false, guest = false;
   Map<String, dynamic>? match, result, roomNotice, offer;
@@ -708,6 +709,7 @@ class _Api extends Api {
           },
       ],
       'range': 100,
+      'fill': fill,
       'secondsLeft': 300,
       'queued': queued,
       'match': match,
@@ -1242,6 +1244,15 @@ void main() {
     await tester.pump();
     expect(find.text('6 in queue'), findsOneWidget);
     expect(find.text('4 more needed for 10 players'), findsOneWidget);
+    // Eleven are searching, but only four of them could play together with you.
+    api.waiting = 11;
+    api.fill = 4;
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pump();
+    expect(find.text('11 in queue'), findsNothing);
+    expect(find.text('4 of 10 players found'), findsOneWidget);
+    expect(find.text('6 more needed for 10 players'), findsOneWidget);
+    expect(find.textContaining('two balanced teams'), findsNothing);
     expect(api.calls.last?['action'], 'pulse');
     await tester.ensureVisible(find.text('Leave queue'));
     await tester.pumpAndSettle();

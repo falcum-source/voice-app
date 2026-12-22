@@ -1428,6 +1428,18 @@
       }
     }
   },
+  "comMatchFill": "{count} of {total} players found",
+  "@comMatchFill": {
+    "x-pendingTranslation": true,
+    "placeholders": {
+      "count": {
+        "type": "String"
+      },
+      "total": {
+        "type": "String"
+      }
+    }
+  },
   "comNeeded": "{count} more needed for {total} players",
   "@comNeeded": {
     "placeholders": {
