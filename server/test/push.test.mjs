@@ -451,6 +451,23 @@ test('replying to someone who left the server doesn\u2019t send them the reply',
   assert.equal(sent.length, 0);
 });
 
+test('someone whose name ends in a dot is told of a mention, and so is who the name before it is', async () => {
+  const [owner, dotted, plain] = [await person('pushdots'), await person('dotty.'), await person('dotty')];
+  const group = (await api('POST', '/api/groups', { token: owner.token, body: { name: 'Push' } })).body.group;
+  for (const [p, n] of [[dotted, 46], [plain, 47]]) {
+    await api('POST', '/api/groups/join', { token: p.token, body: { code: group.inviteCode } });
+    await api('POST', '/api/me/push', { token: p.token, body: { token: tokenFor(n) } });
+  }
+  const told = async words => {
+    sent.length = 0;
+    await say(owner, group.channels[0].id, words);
+    await settle();
+    return sent.map(s => s.token).sort();
+  };
+  assert.deepEqual(await told('hi @dotty. and all'), [tokenFor(46), tokenFor(47)].sort());
+  assert.deepEqual(await told('hi @dotty and all'), [tokenFor(47)]);
+});
+
 test('expired sign-ins stop receiving notifications before the next login cleanup', async () => {
   const [a, b] = [await person('notifyfrom'), await person('notifyexpired')];
   await befriend(a, b);

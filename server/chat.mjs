@@ -901,8 +901,9 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       // Not someone who has left (or was kicked) since: a public channel's words are for its members.
       if (original && q.isMember.get(group.id, original.user_id)) ids.add(original.user_id);
     }
+    // With and without dots at the end: they may end the sentence, or the name.
     const named = new Set([...String(words ?? '').matchAll(/(?<![\w@])@([A-Za-z0-9_.]+)/g)]
-      .map(m => m[1].replace(/\.+$/, '').toLowerCase()));
+      .flatMap(m => [m[1], m[1].replace(/\.+$/, '')]).filter(Boolean).map(name => name.toLowerCase()));
     if (named.size) {
       for (const m of q.memberNames.all(JSON.stringify([...named]), group.id)) {
         if (named.has(shownName(m.username).toLowerCase())) { ids.add(m.id); tagged?.add(m.id); }
