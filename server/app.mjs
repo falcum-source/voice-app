@@ -4215,7 +4215,12 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
       // Ones the app doesn't know about stay as they were.
       const wanted = [...cleanPerms(req.body.permissions).filter(p => known.includes(p)), ...perms.filter(p => !known.includes(p))];
       // Only the permissions you change are checked: a role can keep ones you don't have, if you leave them alone.
-      mustHavePerms(group, req, [...wanted.filter(p => !perms.includes(p)), ...perms.filter(p => !wanted.includes(p))]);
+      const added = wanted.filter(p => !perms.includes(p));
+      mustHavePerms(group, req, [...added, ...perms.filter(p => !wanted.includes(p))]);
+      // As when setting up the onboarding: a role anyone can pick in it can't carry permissions.
+      if (added.length && onboardingJson(group.id).questions.some(qn => qn.options.some(o => o.roleIds.includes(role.id)))) {
+        fail(400, `${role.name} is given by an onboarding answer anyone can pick, so it can’t have permissions.`);
+      }
       perms = wanted;
     }
     // A role everyone gets by joining: turning that on is giving it out, so its permissions have to be your own (as when
