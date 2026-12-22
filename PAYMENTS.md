@@ -15,7 +15,7 @@ artwork and any required review information. Once a product exists, manage subse
 | --- | --- | --- | --- | --- |
 | Permanent style | `style_royal_flush` | Non-consumable | One-time product | One payment |
 | Permanent bundle | `bundle_glow` | Non-consumable | One-time product | One payment |
-| Supporter | `supporter_monthly` | Auto-renewable, one month | Auto-renewing monthly base plan `monthly` | €2.99 for 30 days |
+| Supporter | `supporter_monthly` | Auto-renewable, one month | Auto-renewing monthly base plan `monthly` | €29.99 for 30 days |
 | Streamer | `member_monthly` | Auto-renewable, one month | Auto-renewing monthly base plan `monthly` | €3.99 for 30 days |
 
 IDs use `style_` or `bundle_` with hyphens replaced by underscores.
