@@ -3,7 +3,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { setImmediate as yieldToLoop } from 'node:timers/promises';
-import { matchTeams, nextWidening, searchLimit, spread } from './com-queue.mjs';
+import { matchFill, matchTeams, nextWidening, searchLimit, spread } from './com-queue.mjs';
 import { createComPoll } from './com-poll.mjs';
 import { createHosts, performanceElo, readResult } from './com-host.mjs';
 import { createComAdmin, offences } from './com-admin.mjs';
@@ -752,9 +752,13 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
         return { ...p, gameName: hosts.account(p.id)?.name ?? null, ranks: ranks(p.id) };
       });
       // What a party member's timeout is for stays between them and staff.
+      const fill = me && poll.fill(me.size, now(), () => {
+        const rows = waiting.all(me.size);
+        return { until: nextWidening(rows, now()), value: matchFill(rows, me.size, now()) };
+      })[me.leader];
       return { ...common, ...(timeoutPlayer ? { timeoutPlayer } : { timeoutReason }), cooldown: timeout,
         ...account, ...status, party, appearanceVersions: appearanceVersions(id, status), liveMatches, queued: me?.size ?? null,
-        ...(me && { secondsLeft: Math.ceil((searchLimit - elapsed) / 1000), range: spread(elapsed) }) };
+        ...(me && { secondsLeft: Math.ceil((searchLimit - elapsed) / 1000), range: spread(elapsed), fill }) };
     }
     const game = match.get(me.match_id);
     const selection = ready.status(game, id);

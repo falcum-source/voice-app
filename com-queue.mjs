@@ -21,8 +21,7 @@ export function nextWidening(rows, now) {
   return next;
 }
 
-export function matchTeams(rows, size, now) {
-  if (rows.length < size * 2) return null;
+function ticketsOf(rows) {
   const byLeader = new Map();
   for (const p of rows) {
     let party = byLeader.get(p.leader);
@@ -34,8 +33,13 @@ export function matchTeams(rows, size, now) {
     party.sum += p.rating;
     party.top = Math.max(party.top, p.rating);
   }
+  return byLeader;
+}
+
+export function matchTeams(rows, size, now) {
+  if (rows.length < size * 2) return null;
   // One synchronous trip to Rust. Names and player IDs stay in Node.
-  const tickets = [...byLeader.values()];
+  const tickets = [...ticketsOf(rows).values()];
   const offset = core.com_queue_buffer(tickets.length);
   const input = new Float64Array(core.memory.buffer, offset, tickets.length * 4);
   let i = 0;
@@ -54,4 +58,54 @@ export function matchTeams(rows, size, now) {
   }
   if (randomInt(2)) teams.reverse();
   return teams;
+}
+
+// The most seats these whole parties fill in two teams of `size`: always the ones
+// in `sure`, and whichever fit of `counts` (how many parties there are of each size).
+function seats(size, sure, counts) {
+  const stride = size + 1;
+  let ways = new Set([0]);
+  const add = (n, must) => {
+    const next = new Set(must ? [] : ways);
+    for (const way of ways) {
+      const a = Math.floor(way / stride), b = way % stride;
+      if (a + n <= size) next.add(way + n * stride);
+      if (b + n <= size) next.add(way + n);
+    }
+    ways = next;
+  };
+  for (const n of sure) add(n, true);
+  counts.forEach((count, n) => {
+    for (let i = Math.min(count, 2 * Math.floor(size / n)); i > 0; i--) add(n, false);
+  });
+  return Math.max(0, ...[...ways].map(way => Math.floor(way / stride) + way % stride));
+}
+
+// How many players of the fullest match each party could be in now has, by leader. A match
+// is everyone within one ticket's range (`select` in core/com.rs), so the players too far
+// off in Elo, or in parties that don't fit, aren't counted: a full match here is one
+// matchTeams makes. The whole queue's size would promise a match that isn't coming.
+export function matchFill(rows, size, now) {
+  const parties = [...ticketsOf(rows)].map(([leader, t]) => ({ leader, n: t.players.length, top: t.top, range: spread(now - t.started) }))
+    .sort((a, b) => a.top - b.top);
+  const best = Object.fromEntries(parties.map(p => [p.leader, p.n]));
+  for (const [at, anchor] of parties.entries()) {
+    let from = at, to = at + 1;
+    while (from > 0 && anchor.top - parties[from - 1].top <= anchor.range) from--;
+    while (to < parties.length && parties[to].top - anchor.top <= anchor.range) to++;
+    const near = parties.slice(from, to);
+    const counts = Array(size + 1).fill(0);
+    for (const p of near) counts[p.n]++;
+    counts[anchor.n]--;
+    const alone = seats(size, [anchor.n], counts);
+    const withParty = new Map();
+    for (const p of near) {
+      if (p !== anchor && !withParty.has(p.n)) {
+        const others = counts.with(p.n, counts[p.n] - 1);
+        withParty.set(p.n, seats(size, [anchor.n, p.n], others));
+      }
+      best[p.leader] = Math.max(best[p.leader], p === anchor ? alone : withParty.get(p.n));
+    }
+  }
+  return best;
 }

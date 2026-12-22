@@ -1,7 +1,7 @@
 {
   "web": {
     "id": "1.0.4-web-com-missions",
-    "version": "1.0.5-test.2367",
+    "version": "1.0.5-test.2368",
     "text": "## Added\n- Stories can be videos, up to 30 seconds with sound\n  Add text, links and stickers on top, like on a picture\n- Delete your own story, or give a link in it your own text\n- Destinova is now in Portuguese, Turkish, French, Dutch, German, Spanish and Italian\n  Pick it in Settings → Accessibility\n- COM: daily missions, and you claim your XP yourself\n  Levels take longer and cards cost more XP; cards you claimed stay yours\n- COM: Elite starts at 1800 Elo, and Legend is the top 100 of a queue\n- COM: parties have their own private voice room\n- COM: if your whole team leaves early, you lose double Elo and get a timeout\n- COM: report teammates too, and say what they did\n  Staff have preset timeouts that get longer each time\n## Fixed\n- COM: you keep searching when someone else declines the match\n- COM: the search button says why you can’t search\n- GIFs and link pictures keep loading after an update\n- Role gradients cover the whole letters in every name font\n- The mouse wheel scrolls the story row\n## To test\n- Posting a video story and watching a friend’s\n- Switching language\n- A COM match with a party, using its voice room\n- Finishing a daily mission and claiming the XP"
   },
   "windows": {
