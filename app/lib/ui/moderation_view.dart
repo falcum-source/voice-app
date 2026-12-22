@@ -30,7 +30,11 @@ class _ModerationScreenState extends State<ModerationScreen> {
       if (mounted) showError(context, e);
     } finally {
       reviewing.remove(id);
-      if (mounted) setState(() => invites = AppScope.of(context).api.inviteRequests());
+      if (mounted) {
+        setState(() {
+          invites = AppScope.of(context).api.inviteRequests();
+        });
+      }
     }
   }
 
@@ -855,7 +859,9 @@ class _PersonLogScreenState extends State<PersonLogScreen> {
   late Future<Map<String, dynamic>> log = _load();
 
   Future<Map<String, dynamic>> _load() => AppScope.of(context).api.personLog(widget.userId);
-  void _reload() => setState(() => log = _load());
+  void _reload() => setState(() {
+    log = _load();
+  });
 
   @override
   Widget build(BuildContext context) => SettingsPage(

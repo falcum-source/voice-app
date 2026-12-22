@@ -1767,7 +1767,9 @@ class _MyReportsState extends State<_MyReports> {
                           onPressed: () async {
                             final api = AppScope.of(context).api;
                             if (await appealRemoval(context, api, r.id) && mounted) {
-                              setState(() => reports = api.myReportsAndRemoved());
+                              setState(() {
+                                reports = api.myReportsAndRemoved();
+                              });
                             }
                           },
                           child: const Text('Appeal'),
