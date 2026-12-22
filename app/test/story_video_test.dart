@@ -8,6 +8,7 @@ import 'package:destinova/ui/stories.dart';
 import 'package:destinova/ui/story_editor.dart';
 import 'package:destinova/ui/theme.dart';
 import 'package:destinova/ui/video_view.dart' show videoLengthOf;
+import 'package:destinova/ui/window_active.dart' show windowShown;
 import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -291,6 +292,39 @@ void main() {
     await tester.pump();
     expect(find.byType(StoryVideo), findsNothing);
     expect(find.byTooltip('Mute'), findsNothing); // the picture after it has no sound
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+    await close(tester, state);
+  });
+
+  testWidgets('a picture’s time stands still while the app is in the background', (tester) async {
+    final (state, _) = await row(tester, [story(friend, 'one', video: false), story(friend, 'two', video: false)]);
+    addTearDown(() => windowShown.value = true);
+    await tester.runAsync(() => precacheImage(MemoryImage(_picture), tester.element(find.byType(StoryRow))));
+    await watch(tester, []);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 2));
+    final before = bar(tester);
+    expect(before, inExclusiveRange(.2, .5));
+    windowShown.value = false;
+    await tester.pump(const Duration(seconds: 30));
+    expect((bar(tester), bar(tester, 1)), (before, 0));
+    windowShown.value = true;
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 2));
+    expect(bar(tester), closeTo(before + 1 / 3, .02));
+    // Held while away: it waits for the finger too.
+    final finger = await tester.startGesture(tester.getCenter(find.byType(StoryPicture)));
+    await tester.pump(const Duration(seconds: 1));
+    final held = bar(tester);
+    windowShown.value = false;
+    windowShown.value = true;
+    await tester.pump(const Duration(seconds: 3));
+    expect(bar(tester), held);
+    await finger.up();
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 6));
+    expect(bar(tester), 1); // on to the next one
     await tester.tap(find.byTooltip('Close'));
     await tester.pumpAndSettle();
     await close(tester, state);
