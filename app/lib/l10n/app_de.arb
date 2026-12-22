@@ -673,7 +673,6 @@
   "comMissionAssists": "Assists insgesamt",
   "comMissionDamage": "Verursachter Schaden",
   "comMissionElo": "Höchstes Elo in einer Warteschlange",
-  "comMissionMaps": "Verschiedene gespielte Karten",
   "comMissionModes": "Gewonnene Warteschlangenmodi",
   "comStyleView": "Vorschau: {name}",
   "comMemberRecentEmpty": "Noch keine Matches in diesem Modus.",

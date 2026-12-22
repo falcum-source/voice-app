@@ -147,8 +147,10 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
       _collection = _ComMissions(_missions, () => _open(null));
       if (showingMissions) _missions.prepare();
     } else if ((previousData?.match != null && current?.match == null) ||
-        _ratingsChanged(previousData?.queues, current?.queues) ||
-        (previousData != null && previousData.appearanceVersions[me] != current?.appearanceVersions[me])) {
+        _ratingsChanged(previousData?.queues, current?.queues)) {
+      // Read them after a game even while closed: the button shows how many have XP to claim.
+      _missions.invalidate(visible: true);
+    } else if (previousData != null && previousData.appearanceVersions[me] != current?.appearanceVersions[me]) {
       _missions.invalidate(visible: showingMissions);
     }
     final previousParty = previousData?.partyChatId;
@@ -577,7 +579,15 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
         onPointerDown: (_) {
           if (panel != _Panel.missions) _missions.prepare();
         },
-        child: _button(_Panel.missions, Icons.military_tech_outlined, strings.comMissions, 0),
+        child: ListenableBuilder(
+          listenable: _missions,
+          builder: (_, _) => _button(
+            _Panel.missions,
+            Icons.military_tech_outlined,
+            strings.comMissions,
+            panel == _Panel.missions ? 0 : _missions.data?.claimable ?? 0,
+          ),
+        ),
       ),
     );
     final notifications = _button(

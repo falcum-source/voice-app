@@ -986,7 +986,7 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       // progress and any claim together without an intervening await.
       for (;;) {
         check(req);
-        const result = transaction(() => missions.read(req.user.id, body, req.query.v === '2'));
+        const result = transaction(() => missions.read(req.user.id, body, Number(req.query.v) || 1));
         if (result) return result;
         await yieldToLoop();
       }

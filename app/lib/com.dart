@@ -91,7 +91,15 @@ enum ComCue {
   partyLeave,
   levelUp,
   rewardClaimed,
-  reportSent;
+  reportSent,
+  // Claiming mission XP: each claim soon after the last one sounds a step higher.
+  xp1(quick: true),
+  xp2(quick: true),
+  xp3(quick: true),
+  xp4(quick: true),
+  xp5(quick: true);
+
+  static const xpSteps = [xp1, xp2, xp3, xp4, xp5];
 
   const ComCue({this.quick = false});
 
@@ -401,12 +409,21 @@ class ComMission {
     : id = json['id'] as String,
       value = json['value'] as int,
       completed = json['completed'] as int,
+      claimed = json['claimed'] as int? ?? json['completed'] as int,
+      xp = json['xp'] as int? ?? 100,
+      day = json['day'] as int?,
       targets = (json['targets'] as List).cast<int>();
   final String id;
-  final int value, completed;
+
+  /// [claimed] of the [completed] milestones paid their [xp]. The others wait for the player to claim them.
+  final int value, completed, claimed, xp;
+
+  /// The day a daily mission is for (days since 1970, UTC); null for the milestones.
+  final int? day;
   final List<int> targets;
   bool get done => completed == targets.length;
   int get target => done ? targets.last : targets[completed];
+  int get claimable => (completed - claimed) * xp;
 }
 
 /// A card to earn: at a level of the mission track, or ([elo]) by reaching a rank. The lowest ranks have no card.
@@ -445,14 +462,20 @@ class ComMissions {
       profile = json['profile'] as Map<String, dynamic>?,
       comCard = ComCard.maybe(json['comCard']),
       rewards = [for (final r in json['rewards'] as List) ComReward.fromJson(r as Map<String, dynamic>)],
-      missions = [for (final m in json['missions'] as List) ComMission.fromJson(m as Map<String, dynamic>)];
+      missions = [for (final m in json['missions'] as List) ComMission.fromJson(m as Map<String, dynamic>)],
+      daily = [for (final m in json['daily'] as List? ?? const []) ComMission.fromJson(m as Map<String, dynamic>)],
+      nextDaily = DateTime.now().add(Duration(seconds: json['nextDaily'] as int? ?? 0));
 
   /// [peak]: the best Elo after a rated game, in any mode.
   final int level, xp, xpPerTier, peak;
   final Map<String, dynamic>? profile;
   final ComCard? comCard;
   final List<ComReward> rewards, ranks;
-  final List<ComMission> missions;
+  final List<ComMission> missions, daily;
+
+  /// When the daily missions change.
+  final DateTime nextDaily;
+  int get claimable => [...daily, ...missions].where((m) => m.claimable > 0).length;
 
   bool reached(ComReward r) => switch (r.elo) {
     final elo? => peak >= elo,

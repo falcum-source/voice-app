@@ -1,20 +1,32 @@
-// Each milestone pays once. Levels are independent of rank and server chat XP.
+// Milestones: each pays once, when the player claims it. Levels are independent of rank and server chat XP.
+// One game shouldn't move a level: the first goals of the running totals sit around ten
+// to twenty games, then they spread out (the owner, Dec 22, 2026: one win gave level 4).
 const goals = {
-  games: [1, 10, 50, 150],
-  wins: [1, 5, 25, 75],
-  streak: [2, 3, 5, 8],
-  best: [5, 10, 20, 30],
-  kills: [10, 100, 500, 2000],
-  assists: [3, 20, 75, 300],
-  damage: [1000, 10000, 50000, 200000],
-  elo: [1050, 1150, 1300],
-  maps: [2, 5, 10],
-  modes: [1, 2, 3],
+  games: [10, 50, 100, 200],
+  wins: [10, 30, 60, 100],
+  streak: [3, 5, 6, 8],
+  best: [20, 25, 28, 30],
+  kills: [250, 1000, 2000, 3500],
+  assists: [50, 150, 300, 500],
+  damage: [30000, 100000, 200000, 350000],
+  elo: [1100, 1200, 1300],
+  modes: [2, 3],
 };
-// Never raise a price that is out: someone may have reached it and not claimed yet.
+// Three of these a day, the same for everyone.
+const dailies = [
+  { id: 'games', goal: 3, xp: 20 }, { id: 'wins', goal: 2, xp: 25 }, { id: 'kills', goal: 40, xp: 20 },
+  { id: 'assists', goal: 8, xp: 20 }, { id: 'damage', goal: 5000, xp: 20 }, { id: 'best', goal: 18, xp: 25 },
+];
+const dayLength = 86_400_000; // days change at midnight UTC
+const trios = dailies.flatMap((a, i) => dailies.slice(i + 1).flatMap((b, j) => dailies.slice(i + j + 2).map(c => [a, b, c])));
+/** The missions of a day (days since 1970). All 20 sets come by before one repeats. */
+export const dailyMissions = day => trios[day * 7 % trios.length];
+// Raising a price or a goal locks cards someone reached but didn't claim yet: only when the owner
+// asks for it. Claimed cards always stay. With the milestones alone the last levels are out of
+// reach: they take a few months of daily missions too.
 const rewards = [
-  ['com-tide', 200], ['com-dune', 400], ['com-ascent', 600], ['com-temple', 900], ['com-neon', 1200],
-  ['com-storm', 1600], ['com-frost', 2000], ['com-orbit', 2500], ['com-eclipse', 3000], ['com-glass', 3500],
+  ['com-tide', 200], ['com-dune', 500], ['com-ascent', 900], ['com-temple', 1400], ['com-neon', 2000],
+  ['com-storm', 2700], ['com-frost', 3500], ['com-orbit', 4400], ['com-eclipse', 5400], ['com-glass', 6500],
 ];
 // Apps from before the divisions only have these. Any other id shows as a plain card there.
 const firstRewards = new Set(['com-tide', 'com-ascent', 'com-neon', 'com-frost', 'com-eclipse']);
@@ -39,12 +51,16 @@ const batchSize = 512;
 export const isDivisionCard = id => divisionCards.some(d => d.card === id);
 export const isComCard = id => isDivisionCard(id) || rewards.some(([key]) => key === id);
 
+// Auto-host writes the stat fields even if an individual counter is null.
+// Pre-auto-host captain votes have no game stats and cannot award XP.
+const counts = game => ['win','loss'].includes(game.outcome) && Object.hasOwn(game, 'kills');
+
 // Save the running streak as well as the record. A win in the next batch
-// can extend it, and winning modes and played maps are distinct sets.
+// can extend it, and the modes won are a distinct set.
 function progress(saved, rows, store) {
   const previous = saved && JSON.parse(saved.totals);
   const values = previous?.values ?? Object.fromEntries(Object.keys(goals).map(key => [key, 0]));
-  const maps = new Set(previous?.maps), modes = new Set(previous?.modes);
+  const modes = new Set(previous?.modes);
   let streak = previous?.streak ?? 0;
   const more = rows.length > batchSize;
   let through = saved?.through, ties = saved?.ties ?? 0;
@@ -56,42 +72,26 @@ function progress(saved, rows, store) {
     ties = ended === through ? ties + 1 : 1;
     through = ended;
     const r = JSON.parse(summary);
-    if (!['win','loss'].includes(r.outcome)) continue;
-    // Auto-host writes the stat fields even if an individual counter is null.
-    // Pre-auto-host captain votes have no game stats and cannot award XP.
-    if (!Object.hasOwn(r, 'kills')) continue;
+    if (!counts(r)) continue;
     values.games++;
     if (r.outcome === 'win') {
       values.wins++;
       modes.add(r.size);
       values.streak = Math.max(values.streak, ++streak);
     } else streak = 0;
-    if (r.map) maps.add(r.map);
     values.best = Math.max(values.best, r.kills ?? 0);
     values.elo = Math.max(values.elo, r.rating ?? 0);
     values.kills += r.kills ?? 0;
     values.assists += r.assists ?? 0;
     values.damage += r.damage ?? 0;
   }
-  values.maps = maps.size;
   values.modes = modes.size;
   if (rows.length) {
     const next = rows[batchSize];
     if (through != null && (!more || (Array.isArray(next) ? next[0] : next.ended) !== through)) ties = 0;
-    store(through, ties, JSON.stringify({ values, streak, maps:[...maps], modes:[...modes] }));
+    store(through, ties, JSON.stringify({ values, streak, modes:[...modes] }));
   }
   return more ? null : values;
-}
-
-function track(values, prizes) {
-  // Keep the thresholds and XP out of the checkpoint. They are cheap to
-  // recompute and changing a goal must not change previously earned styles.
-  const missions = Object.entries(goals).map(([id, targets]) => {
-    const value = values[id];
-    return { id, value, targets, completed: targets.filter(n => n <= value).length };
-  });
-  const xp = missions.reduce((sum, m) => sum + m.completed * xpPerTier, 0);
-  return { missions, xp, xpPerTier, level: prizes.filter(([, cost]) => xp >= cost).length };
 }
 
 export function createMissions({ db, q, fail, now, profileShape, comCard, setLook, lookOf }) {
@@ -113,6 +113,23 @@ export function createMissions({ db, q, fail, now, profileShape, comCard, setLoo
     END;
     CREATE TRIGGER IF NOT EXISTS com_mission_delete AFTER DELETE ON com_history BEGIN
       DELETE FROM com_mission_progress WHERE user_id=OLD.user_id;
+    END;
+    CREATE TABLE IF NOT EXISTS com_mission_claims (
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      mission TEXT NOT NULL, tiers INTEGER NOT NULL, PRIMARY KEY (user_id, mission)
+    ) WITHOUT ROWID;
+    -- The goal and XP as they were, so changing the list never changes XP already claimed.
+    CREATE TABLE IF NOT EXISTS com_daily_claims (
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      day INTEGER NOT NULL, mission TEXT NOT NULL, goal INTEGER NOT NULL, xp INTEGER NOT NULL,
+      recheck INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (user_id, day, mission)
+    ) WITHOUT ROWID;
+    -- A reverted game takes back what that day only had because of it.
+    CREATE TRIGGER IF NOT EXISTS com_daily_update AFTER UPDATE ON com_history BEGIN
+      UPDATE com_daily_claims SET recheck=1 WHERE user_id=OLD.user_id AND day=OLD.ended/${dayLength};
+    END;
+    CREATE TRIGGER IF NOT EXISTS com_daily_delete AFTER DELETE ON com_history BEGIN
+      UPDATE com_daily_claims SET recheck=1 WHERE user_id=OLD.user_id AND day=OLD.ended/${dayLength};
     END;
   `);
   const checkpoint = db.prepare('SELECT through,ties,totals FROM com_mission_progress WHERE user_id=?');
@@ -146,14 +163,88 @@ export function createMissions({ db, q, fail, now, profileShape, comCard, setLoo
   const owned = db.prepare("SELECT item FROM shop_items WHERE user_id=? AND kind='style' AND source='com-mission'");
   const claim = db.prepare(`INSERT OR IGNORE INTO shop_items(user_id,kind,item,source,created_at,ref)
     VALUES (?,'style',?,'com-mission',?,?)`);
-  // [full]: the app knows the second set of cards and the divisions.
-  function read(id, body, full = true) {
+
+  const claimedTiers = db.prepare('SELECT mission,tiers FROM com_mission_claims WHERE user_id=?');
+  const claimTiers = db.prepare(`INSERT INTO com_mission_claims VALUES (?,?,?)
+    ON CONFLICT(user_id,mission) DO UPDATE SET tiers=max(tiers,excluded.tiers)`);
+  const played = db.prepare(`SELECT summary FROM com_history WHERE user_id=? AND match_id!='legacy' AND ended>=? AND ended<?`);
+  const claimDaily = db.prepare('INSERT OR IGNORE INTO com_daily_claims(user_id,day,mission,goal,xp) VALUES (?,?,?,?,?)');
+  const dailyDone = db.prepare('SELECT mission FROM com_daily_claims WHERE user_id=? AND day=?');
+  const dailyXp = db.prepare('SELECT coalesce(sum(xp),0) xp FROM com_daily_claims WHERE user_id=?');
+  const unsure = db.prepare('SELECT day,mission,goal FROM com_daily_claims WHERE user_id=? AND recheck=1');
+  const settle = db.prepare('UPDATE com_daily_claims SET recheck=0 WHERE user_id=?');
+  const takeBack = db.prepare('DELETE FROM com_daily_claims WHERE user_id=? AND day=? AND mission=?');
+  function dayTotals(id, day) {
+    const t = { games: 0, wins: 0, kills: 0, assists: 0, damage: 0, best: 0 };
+    for (const { summary } of played.all(id, day * dayLength, (day + 1) * dayLength)) {
+      const r = JSON.parse(summary);
+      if (!counts(r)) continue;
+      t.games++;
+      if (r.outcome === 'win') t.wins++;
+      t.kills += r.kills ?? 0;
+      t.assists += r.assists ?? 0;
+      t.damage += r.damage ?? 0;
+      t.best = Math.max(t.best, r.kills ?? 0);
+    }
+    return t;
+  }
+  function recheck(id) {
+    const rows = unsure.all(id);
+    if (!rows.length) return;
+    const totals = new Map();
+    for (const { day, mission, goal } of rows) {
+      if (!totals.has(day)) totals.set(day, dayTotals(id, day));
+      if (totals.get(day)[mission] < goal) takeBack.run(id, day, mission);
+    }
+    settle.run(id);
+  }
+  // Today's missions, and what's finished but not claimed yet from the day before: a match can end just before midnight.
+  function daily(id, today) {
+    return [today, today - 1].flatMap(day => {
+      const totals = dayTotals(id, day), done = new Set(dailyDone.all(id, day).map(row => row.mission));
+      return dailyMissions(day).map(({ id: mission, goal, xp }) => ({ id: mission, day, value: totals[mission], targets: [goal],
+        completed: Number(totals[mission] >= goal), claimed: Number(done.has(mission)), xp }))
+        .filter(m => day === today || m.completed > m.claimed);
+    });
+  }
+  function claimXp(id, body, values, today) {
+    if (body.day === undefined) {
+      if (!Object.hasOwn(goals, body.mission)) fail(400, 'Unknown mission.');
+      const reached = goals[body.mission].filter(n => n <= values[body.mission]).length;
+      if (!reached) fail(409, 'Mission not finished yet.');
+      claimTiers.run(id, body.mission, reached);
+      return;
+    }
+    const mission = [today, today - 1].includes(body.day) && dailyMissions(body.day).find(m => m.id === body.mission);
+    if (!mission) fail(400, 'Unknown mission.');
+    if (dayTotals(id, body.day)[mission.id] < mission.goal) fail(409, 'Mission not finished yet.');
+    claimDaily.run(id, body.day, mission.id, mission.goal, mission.xp);
+  }
+
+  // [version]: 2 knows the second set of cards and the divisions, 3 claims its XP and has the daily missions.
+  // For the apps before 3 the milestones still pay by themselves, or they'd never get past level 0.
+  function read(id, body, version = 3) {
     const values = advance(id);
     if (!values) return null;
+    const full = version >= 2, today = Math.floor(now() / dayLength);
     const prizes = full ? rewards : rewards.filter(([key]) => firstRewards.has(key));
-    const data = track(values, prizes);
+    recheck(id);
+    if (body?.action === 'xp') claimXp(id, body, values, today);
+    const tiers = new Map(claimedTiers.all(id).map(row => [row.mission, row.tiers]));
+    const missions = Object.entries(goals).map(([key, targets]) => {
+      const value = values[key], completed = targets.filter(n => n <= value).length;
+      if (version < 3 && completed > (tiers.get(key) ?? 0)) {
+        claimTiers.run(id, key, completed);
+        tiers.set(key, completed);
+      }
+      // A reverted game can leave more claimed than reached: that XP is gone until it's reached again.
+      return { id: key, value, targets, completed, claimed: Math.min(completed, tiers.get(key) ?? 0), xp: xpPerTier };
+    });
+    const xp = missions.reduce((sum, m) => sum + m.claimed * xpPerTier, dailyXp.get(id).xp);
+    const data = { missions, xp, xpPerTier, level: prizes.filter(([, cost]) => xp >= cost).length,
+      ...(version >= 3 && { daily: daily(id, today), nextDaily: Math.ceil(((today + 1) * dayLength - now()) / 1000) }) };
     const claims = new Set(owned.all(id).map(row => row.item));
-    if (body !== undefined) {
+    if (body !== undefined && body?.action !== 'xp') {
       const key = body?.reward;
       const division = divisionCards.find(d => d.card === key);
       const reward = rewards.find(([card]) => card === key);
