@@ -1,0 +1,176 @@
+// Server settings: what you change while an earlier change is still being saved isn't lost.
+import 'dart:async';
+
+import 'package:destinova/api.dart';
+import 'package:destinova/main.dart';
+import 'package:destinova/state.dart';
+import 'package:destinova/ui/server_settings.dart';
+import 'package:destinova/ui/theme.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+/// Saves that wait until the test answers them.
+class _Api extends Api {
+  _Api() : super('http://test', token: 'test');
+  final saves = <Completer<void>>[];
+  final orders = <List<String>>[];
+  List<Role> roles = [for (final (i, name) in ['A', 'B', 'C', 'D'].indexed) Role(name, 'Role $name', 0x100000 * i)];
+  List<String> words = [];
+  Onboarding onboarding = const Onboarding();
+  Map<String, List<String>> answers = const {};
+
+  Group get server => Group(
+    id: 'g',
+    name: 'Server',
+    isOwner: true,
+    ownerId: 'me',
+    inviteCode: 'test',
+    rooms: [],
+    channels: [],
+    members: [User('me', 'me#0001')],
+    roles: roles,
+    settings: ServerSettings(blockedWords: words),
+    onboarding: onboarding,
+    onboardingAnswers: answers,
+  );
+
+  Future<void> _answer() {
+    final save = Completer<void>();
+    saves.add(save);
+    return save.future;
+  }
+
+  @override
+  Future<Group> orderRoles(String groupId, List<String> roleIds) async {
+    orders.add(roleIds);
+    await _answer();
+    roles = [for (final id in roleIds) roles.firstWhere((r) => r.id == id)];
+    return server;
+  }
+
+  @override
+  Future<Group> saveOnboarding(String groupId, Onboarding changed) async {
+    await _answer();
+    onboarding = changed;
+    return server;
+  }
+
+  @override
+  Future<Group> saveServerSettings(String groupId, Map<String, Object?> changes) async {
+    await _answer();
+    words = [...changes['blockedWords']! as List<String>];
+    return server;
+  }
+}
+
+Future<_Api> _open(WidgetTester tester, String page) async {
+  tester.view
+    ..devicePixelRatio = 1
+    ..physicalSize = const Size(900, 1600);
+  addTearDown(tester.view.reset);
+  SharedPreferences.setMockInitialValues({});
+  for (final name in ['FlutterWebRTC.Method', 'FlutterWebRTC.Event', 'destinova/audioRoutes', 'destinova/desktop']) {
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      MethodChannel(name),
+      (call) async => call.method == 'getSources' ? <String, Object>{'sources': <Object>[]} : null,
+    );
+  }
+  final api = _Api();
+  final state = AppState(await SharedPreferences.getInstance(), api)
+    ..user = User('me', 'me#0001')
+    ..group = api.server;
+  addTearDown(state.dispose);
+  await tester.pumpWidget(
+    AppScope(
+      state: state,
+      child: MaterialApp(theme: buildTheme(), home: const ServerSettingsScreen()),
+    ),
+  );
+  await tester.pump(const Duration(seconds: 1));
+  await tester.tap(find.text(page));
+  await tester.pumpAndSettle();
+  return api;
+}
+
+void main() {
+  testWidgets('a role moved while the last move is being saved is the one that moves', (tester) async {
+    final api = await _open(tester, 'Roles');
+    ReorderableListView list() => tester.widget(find.byType(ReorderableListView));
+    double top(String id) => tester.getTopLeft(find.text('Role $id')).dy;
+    List<String> order() => ['A', 'B', 'C', 'D']..sort((a, b) => top(a).compareTo(top(b)));
+
+    list().onReorderItem!(0, 1);
+    await tester.pumpAndSettle();
+    expect(order(), ['B', 'A', 'C', 'D']);
+    list().onReorderItem!(0, 3); // B to the end
+    await tester.pumpAndSettle();
+    expect(order(), ['A', 'C', 'D', 'B']);
+    api.saves.removeAt(0).complete();
+    await tester.pumpAndSettle();
+    expect(order(), ['A', 'C', 'D', 'B']); // (the first answer doesn't undo the second move)
+    api.saves.removeAt(0).complete();
+    await tester.pumpAndSettle();
+    expect(order(), ['A', 'C', 'D', 'B']);
+    expect(api.orders, [
+      ['B', 'A', 'C', 'D'],
+      ['A', 'C', 'D', 'B'],
+    ]);
+
+    // Two steps up from the menu, the second before the first is saved.
+    for (var i = 0; i < 2; i++) {
+      await tester.tap(find.byTooltip('Role options').at(3 - i));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Move up'));
+      await tester.pumpAndSettle();
+    }
+    while (api.saves.isNotEmpty) {
+      api.saves.removeAt(0).complete();
+      await tester.pumpAndSettle();
+    }
+    expect(order(), ['A', 'B', 'C', 'D']);
+    expect([for (final r in api.roles) r.id], ['A', 'B', 'C', 'D']);
+  });
+
+  testWidgets('words typed while the word filter saves are kept', (tester) async {
+    final api = await _open(tester, 'Word filter');
+    await tester.enterText(find.byType(TextField), 'one');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save'));
+    await tester.pump();
+    await tester.enterText(find.byType(TextField), 'one\ntwo');
+    api.saves.removeAt(0).complete();
+    await tester.pumpAndSettle();
+    expect(find.text('one\ntwo'), findsOneWidget);
+    await tester.tap(find.text('Save'));
+    await tester.pump();
+    api.saves.removeAt(0).complete();
+    await tester.pumpAndSettle();
+    expect(api.words, ['one', 'two']);
+    await tester.pump(const Duration(seconds: 8));
+  });
+
+  testWidgets('onboarding changed while it saves can be saved again', (tester) async {
+    final api = await _open(tester, 'Onboarding');
+    final button = find.ancestor(of: find.text('Save'), matching: find.byType(FilledButton));
+    bool canSave() => tester.widget<FilledButton>(button).onPressed != null;
+    final title = find.byWidgetPredicate((w) => w is TextField && w.decoration?.labelText == 'Title');
+    await tester.enterText(title, 'Hello');
+    await tester.pumpAndSettle();
+    await tester.tap(button);
+    await tester.pump();
+    await tester.enterText(title, 'Hello there');
+    api.saves.removeAt(0).complete();
+    await tester.pumpAndSettle();
+    expect(api.onboarding.title, 'Hello');
+    expect(canSave(), isTrue);
+    await tester.tap(button);
+    await tester.pump();
+    api.saves.removeAt(0).complete();
+    await tester.pumpAndSettle();
+    expect(api.onboarding.title, 'Hello there');
+    expect(canSave(), isFalse);
+    await tester.pump(const Duration(seconds: 8));
+  });
+}

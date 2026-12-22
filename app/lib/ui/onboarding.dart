@@ -2,6 +2,7 @@
 // accept, and questions whose answers give roles (and so open the channels those roles see). Until they've gone
 // through it they can read but not write. Server settings → Onboarding sets it all up, with a preview.
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
 
@@ -589,13 +590,15 @@ class _OnboardingSettingsState extends State<OnboardingSettings> with UnsavedWor
 
   Future<void> _save({bool? on}) async {
     final state = _state!, id = _groupId!;
+    final sent = _draft(on: on);
+    final before = jsonEncode(sent.toJson());
     setState(() => busy = true);
     try {
-      state.setGroup(await state.api.saveOnboarding(id, _draft(on: on)));
+      state.setGroup(await state.api.saveOnboarding(id, sent));
       if (!mounted) return;
       setState(() {
         if (on != null) enabled = on;
-        dirty = false;
+        dirty = jsonEncode(_draft().toJson()) != before; // (changed again since it was sent)
       });
       showMessage(context, on == null ? 'Onboarding saved' : (on ? 'Onboarding is on' : 'Onboarding is off'));
     } catch (e) {
