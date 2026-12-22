@@ -543,6 +543,16 @@ HRESULT WmfH265Encoder::ProcessOutput(Encoded* encoded) {
   if (output_data.pEvents) output_data.pEvents->Release();
   output_data.pEvents = nullptr;
 
+  if (hr == MF_E_TRANSFORM_STREAM_CHANGE) {
+    // Destinova: the encoder wants its output type set again (some do once at the start).
+    Microsoft::WRL::ComPtr<IMFMediaType> type;
+    if (FAILED(encoder_->GetOutputAvailableType(output_stream_id_, 0, &type)) ||
+        FAILED(encoder_->SetOutputType(output_stream_id_, type.Get(), 0))) {
+      encoder_->SetOutputType(output_stream_id_, output_type_.Get(), 0);
+    }
+    return MF_E_TRANSFORM_NEED_MORE_INPUT;
+  }
+
   if (hr == MF_E_TRANSFORM_NEED_MORE_INPUT) {
     return hr;  // Not an error, just need more input
   }
