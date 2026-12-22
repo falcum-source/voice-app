@@ -67,10 +67,29 @@ class _Api extends Api {
 
   @override
   Future<Uint8List?> attachment(String id, {String? chatId, int? enc}) async => Uint8List.fromList([7]);
+  Completer<void>? starting;
+  @override
+  Future<DmChat> startDm(List<String> userIds, {String? name, bool group = false}) async {
+    await starting?.future;
+    return DmChat(
+      id: 'dm',
+      isGroup: false,
+      title: 'Bea',
+      name: null,
+      ownerId: '',
+      isOwner: false,
+      members: const [],
+      channelId: 'dm chat',
+      unread: 0,
+    );
+  }
+
+  Group? server;
   int loads = 0;
   @override
   Future<(Group, String, String)> groupWhenChanged(String id, String mark) async {
     loads++;
+    if (server case final server?) return (server, '', '');
     throw ApiException(503, 'Server is offline.');
   }
 
@@ -953,6 +972,20 @@ void main() {
     arrives(['ana#1234', 'ben#1234']);
     await tester.pumpAndSettle();
     expect(find.textContaining('ben', findRichText: true), findsOneWidget);
+  });
+
+  check('picking a friend to forward to twice leaves the chat open', (tester, view) async {
+    view.state.friends = Friends([User('bea', 'bea#1234', displayName: 'Bea')], [], []);
+    view.api.starting = Completer();
+    await view.action('Forward');
+    await tester.tap(find.text('Bea'));
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tap(find.text('Bea'));
+    view.api.starting!.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('Forward to…'), findsNothing);
+    expect(find.byType(ChatView), findsOneWidget);
+    expect(view.api.sent.single, ('dm chat', 'Original'));
   });
 
   check('answering a join line stops an edit first', (tester, view) async {

@@ -8067,7 +8067,11 @@ class _ForwardDialogState extends State<_ForwardDialog> {
           onTap: () async {
             try {
               final dm = await widget.state.api.startDm([friend.id]);
-              if (context.mounted) Navigator.pop(context, (dm.channelId, dm.title));
+              // Tapped twice, or something else picked while it started: this window is already closing, and a
+              // second pop would close the page under it.
+              if (context.mounted && (ModalRoute.of(context)?.isCurrent ?? true)) {
+                Navigator.pop(context, (dm.channelId, dm.title));
+              }
             } catch (e) {
               if (context.mounted) showError(context, e);
             }
