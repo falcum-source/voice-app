@@ -1,4 +1,4 @@
-<!-- id: 1.0.3-android-languages -->
+<!-- id: 1.0.3-android-final -->
 ## Added
 - Destinova is now in Portuguese, Turkish, French, Dutch, German, Spanish and Italian
   Pick it in Settings → Accessibility
@@ -14,6 +14,7 @@
 - The unmute sound plays in full on speakers again
 - A message stopped by the word filter can be edited and sent again
 - Unread DMs stay in the right order, long card names fit on one line, profile effects use less battery
+- Three-character invite links open in the app
 ## To test
 - Switching language
 - A long call and screen sharing: does the phone stay cooler?
