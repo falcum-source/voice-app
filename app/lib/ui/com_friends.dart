@@ -192,7 +192,7 @@ class _ComFriendsState extends State<_ComFriends> {
     ];
     return ListView.builder(
       primary: false,
-      padding: const EdgeInsets.only(bottom: 12),
+      padding: EdgeInsets.only(bottom: 12 + MediaQuery.paddingOf(context).bottom),
       itemCount: rows.length,
       itemBuilder: (_, i) => switch (rows[i]) {
         final ComFriend f => _row(f),

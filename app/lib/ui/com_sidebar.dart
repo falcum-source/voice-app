@@ -386,149 +386,153 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
           borderRadius: BorderRadius.circular(floating ? 18 : 0),
           border: floating ? Border.all(color: lineColor) : const Border(left: BorderSide(color: lineColor)),
         ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(17, 10, 8, 8),
-              child: Row(
-                children: [
-                  if (direct != null)
-                    IconButton(
-                      tooltip: strings.back,
-                      icon: const Icon(Icons.arrow_back_rounded, size: 20),
-                      onPressed: () => _open(_Panel.friends),
-                    ),
-                  Expanded(
-                    child: Text(
-                      direct != null
-                          ? direct.title
-                          : inbox
-                          ? strings.notifications
-                          : panel == _Panel.friends
-                          ? strings.friends
-                          : strings.comChat,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: strings.close,
-                    icon: const Icon(Icons.close_rounded, size: 20),
-                    onPressed: () => _open(null),
-                  ),
-                ],
-              ),
-            ),
-            if (inbox) ...[
-              const Divider(height: 1),
-              if (invites.isEmpty && notice == null)
-                Expanded(
-                  child: Center(child: Text(strings.comNoNotifications, style: _ComViewState._hint)),
-                )
-              else
-                Expanded(
-                  child: ListView.separated(
-                    primary: false,
-                    itemCount: invites.length + (notice == null ? 0 : 1),
-                    itemBuilder: (_, i) => i < invites.length ? _invite(invites[i]) : _roomNotice(notice!),
-                    separatorBuilder: (_, _) => const Divider(height: 1),
-                  ),
-                ),
-            ] else if (panel == _Panel.friends) ...[
-              const Divider(height: 1),
-              Expanded(
-                child: _ComFriends(
-                  widget.state,
-                  widget.groupId,
-                  widget.data,
-                  invite: widget.busy ? null : (user) => widget.reply('invite', user.id),
-                  message: (chat) {
-                    dm = chat;
-                    _open(_Panel.dm);
-                  },
-                ),
-              ),
-            ] else if (direct != null) ...[
-              const Divider(height: 1),
-              Expanded(child: _DirectMessages(widget.state, direct, key: ValueKey(direct.id))),
-            ] else if (channel != null) ...[
+        // The message box and the lists keep clear of the home indicator themselves.
+        child: SafeArea(
+          bottom: false,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
               Padding(
-                padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
-                child: PopupMenuButton<String>(
-                  tooltip: strings.comServerChat,
-                  position: PopupMenuPosition.under,
-                  onSelected: (id) {
-                    if (id == widget.data?.partyChatId || chats.any((c) => c.id == id && c.kind != 'com-chat-party')) {
-                      setState(() => selected = id);
-                    }
-                  },
-                  itemBuilder: (_) => [
-                    for (final c in chats) ...[
-                      if (c.kind == 'com-chat-eu') ...[
-                        if (widget.data?.partyChatId == null)
-                          PopupMenuItem(enabled: false, child: Text(strings.comPartyChat)),
-                        const PopupMenuDivider(),
-                        PopupMenuItem(
-                          enabled: false,
-                          height: 32,
-                          child: Text(strings.comServerChat, style: _ComViewState._hint),
-                        ),
-                      ],
-                      PopupMenuItem(
-                        value: c.id,
-                        child: Row(
-                          children: [
-                            Expanded(child: Text(label(c))),
-                            if (c.id == channel.id)
-                              Icon(Icons.check_rounded, color: accent, size: 18)
-                            else if (c.mentions > 0)
-                              Badge.count(count: c.mentions),
-                          ],
-                        ),
+                padding: const EdgeInsets.fromLTRB(17, 10, 8, 8),
+                child: Row(
+                  children: [
+                    if (direct != null)
+                      IconButton(
+                        tooltip: strings.back,
+                        icon: const Icon(Icons.arrow_back_rounded, size: 20),
+                        onPressed: () => _open(_Panel.friends),
                       ),
-                    ],
-                  ],
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                    decoration: BoxDecoration(
-                      color: surfaceColor,
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: lineColor),
+                    Expanded(
+                      child: Text(
+                        direct != null
+                            ? direct.title
+                            : inbox
+                            ? strings.notifications
+                            : panel == _Panel.friends
+                            ? strings.friends
+                            : strings.comChat,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+                      ),
                     ),
-                    child: Row(
-                      children: [
-                        Icon(
-                          channel.kind == 'com-chat-global'
-                              ? Icons.public_rounded
-                              : channel.kind == 'com-chat-party'
-                              ? Icons.groups_rounded
-                              : channel.kind == 'com-chat-match'
-                              ? Icons.sports_esports_outlined
-                              : Icons.dns_outlined,
-                          color: accent,
-                          size: 18,
+                    IconButton(
+                      tooltip: strings.close,
+                      icon: const Icon(Icons.close_rounded, size: 20),
+                      onPressed: () => _open(null),
+                    ),
+                  ],
+                ),
+              ),
+              if (inbox) ...[
+                const Divider(height: 1),
+                if (invites.isEmpty && notice == null)
+                  Expanded(
+                    child: Center(child: Text(strings.comNoNotifications, style: _ComViewState._hint)),
+                  )
+                else
+                  Expanded(
+                    child: ListView.separated(
+                      primary: false,
+                      itemCount: invites.length + (notice == null ? 0 : 1),
+                      itemBuilder: (_, i) => i < invites.length ? _invite(invites[i]) : _roomNotice(notice!),
+                      separatorBuilder: (_, _) => const Divider(height: 1),
+                    ),
+                  ),
+              ] else if (panel == _Panel.friends) ...[
+                const Divider(height: 1),
+                Expanded(
+                  child: _ComFriends(
+                    widget.state,
+                    widget.groupId,
+                    widget.data,
+                    invite: widget.busy ? null : (user) => widget.reply('invite', user.id),
+                    message: (chat) {
+                      dm = chat;
+                      _open(_Panel.dm);
+                    },
+                  ),
+                ),
+              ] else if (direct != null) ...[
+                const Divider(height: 1),
+                Expanded(child: _DirectMessages(widget.state, direct, key: ValueKey(direct.id))),
+              ] else if (channel != null) ...[
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+                  child: PopupMenuButton<String>(
+                    tooltip: strings.comServerChat,
+                    position: PopupMenuPosition.under,
+                    onSelected: (id) {
+                      if (id == widget.data?.partyChatId || chats.any((c) => c.id == id && c.kind != 'com-chat-party')) {
+                        setState(() => selected = id);
+                      }
+                    },
+                    itemBuilder: (_) => [
+                      for (final c in chats) ...[
+                        if (c.kind == 'com-chat-eu') ...[
+                          if (widget.data?.partyChatId == null)
+                            PopupMenuItem(enabled: false, child: Text(strings.comPartyChat)),
+                          const PopupMenuDivider(),
+                          PopupMenuItem(
+                            enabled: false,
+                            height: 32,
+                            child: Text(strings.comServerChat, style: _ComViewState._hint),
+                          ),
+                        ],
+                        PopupMenuItem(
+                          value: c.id,
+                          child: Row(
+                            children: [
+                              Expanded(child: Text(label(c))),
+                              if (c.id == channel.id)
+                                Icon(Icons.check_rounded, color: accent, size: 18)
+                              else if (c.mentions > 0)
+                                Badge.count(count: c.mentions),
+                            ],
+                          ),
                         ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Text(label(channel), style: const TextStyle(fontWeight: FontWeight.w700)),
-                        ),
-                        const Icon(Icons.expand_more_rounded, size: 19, color: mutedText),
                       ],
+                    ],
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                      decoration: BoxDecoration(
+                        color: surfaceColor,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: lineColor),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            channel.kind == 'com-chat-global'
+                                ? Icons.public_rounded
+                                : channel.kind == 'com-chat-party'
+                                ? Icons.groups_rounded
+                                : channel.kind == 'com-chat-match'
+                                ? Icons.sports_esports_outlined
+                                : Icons.dns_outlined,
+                            color: accent,
+                            size: 18,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(label(channel), style: const TextStyle(fontWeight: FontWeight.w700)),
+                          ),
+                          const Icon(Icons.expand_more_rounded, size: 19, color: mutedText),
+                        ],
+                      ),
                     ),
                   ),
                 ),
-              ),
-              const Divider(height: 1),
-              Expanded(
-                child: channel.kind == 'com-tickets'
-                    ? _ComTickets(widget.state, widget.groupId, staff: true)
-                    : _Conversation(widget.state, channel, key: ValueKey(channel.id)),
-              ),
-            ] else
-              Center(child: Text(strings.comUnavailable)),
-          ],
+                const Divider(height: 1),
+                Expanded(
+                  child: channel.kind == 'com-tickets'
+                      ? _ComTickets(widget.state, widget.groupId, staff: true)
+                      : _Conversation(widget.state, channel, key: ValueKey(channel.id)),
+                ),
+              ] else
+                Center(child: Text(strings.comUnavailable)),
+            ],
+          ),
         ),
       ),
     );
@@ -598,12 +602,19 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
         if (!full || _background?.space != space) {
           _background = (
             space: space,
-            child: widget.body(
-              rail
-                  ? null
-                  : Row(mainAxisSize: MainAxisSize.min, children: [profile, notifications, friends, chat, missions, ?admin]),
-              () => _open(_Panel.chat, channel: matchId),
-              desktop && bodyWidth >= 720,
+            // Only the page's contents keep clear of the status bar and the home indicator. The panels' colour
+            // reaches under both.
+            child: SafeArea(
+              child: widget.body(
+                rail
+                    ? null
+                    : Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [profile, notifications, friends, chat, missions, ?admin],
+                      ),
+                () => _open(_Panel.chat, channel: matchId),
+                desktop && bodyWidth >= 720,
+              ),
             ),
           );
         }
@@ -651,10 +662,12 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
                                 curve: Motion.resize,
                                 tween: Tween(begin: 0, end: 1),
                                 builder: (_, value, child) => Opacity(opacity: value, child: child),
-                                child: Padding(
-                                  padding: EdgeInsets.all(floating ? 12 : 0),
-                                  child: _sidebar(chats, floating: floating),
-                                ),
+                                child: floating
+                                    ? SafeArea(
+                                        minimum: const EdgeInsets.all(12),
+                                        child: _sidebar(chats, floating: true),
+                                      )
+                                    : _sidebar(chats, floating: false),
                               ),
                       ),
                     ),
@@ -714,22 +727,24 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
                         color: panelColor,
                         border: const Border(left: BorderSide(color: lineColor)),
                       ),
-                      child: SingleChildScrollView(
-                        primary: false,
-                        child: Column(
-                          children: [
-                            const SizedBox(height: 12),
-                            profile,
-                            const SizedBox(height: 12),
-                            notifications,
-                            const SizedBox(height: 9),
-                            friends,
-                            const SizedBox(height: 9),
-                            chat,
-                            const SizedBox(height: 9),
-                            missions,
-                            if (admin != null) ...[const SizedBox(height: 9), admin],
-                          ],
+                      child: SafeArea(
+                        child: SingleChildScrollView(
+                          primary: false,
+                          child: Column(
+                            children: [
+                              const SizedBox(height: 12),
+                              profile,
+                              const SizedBox(height: 12),
+                              notifications,
+                              const SizedBox(height: 9),
+                              friends,
+                              const SizedBox(height: 9),
+                              chat,
+                              const SizedBox(height: 9),
+                              missions,
+                              if (admin != null) ...[const SizedBox(height: 9), admin],
+                            ],
+                          ),
                         ),
                       ),
                     ),
@@ -738,7 +753,7 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
               if (desktop && toast != null && space.maxWidth > 350)
                 Positioned(
                   right: rail ? 72 : 14,
-                  bottom: 16,
+                  bottom: 16 + MediaQuery.paddingOf(context).bottom,
                   width: math.min(376, space.maxWidth - 90),
                   child: _InviteToast(
                     key: ValueKey(toast!.key),

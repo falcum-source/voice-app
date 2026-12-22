@@ -163,84 +163,87 @@ class _ComMissionsState extends State<_ComMissions> {
     final refresh = widget.feed.refresh;
     return Material(
       color: panelColor,
-      child: LayoutBuilder(
-        builder: (context, space) {
-          final wide = space.maxWidth >= 940;
-          final inset = wide ? (space.maxWidth * .04).clamp(28.0, 76.0) : 14.0;
-          return Column(
-            children: [
-              Padding(
-                padding: EdgeInsets.fromLTRB(inset, wide ? 20 : 6, inset, wide ? 12 : 6),
-                child: Row(
-                  children: [
-                    Icon(Icons.military_tech_outlined, color: accent),
-                    const SizedBox(width: 10),
-                    Expanded(child: Text(s.comMissions, style: _ComViewState._heading)),
-                    IconButton(
-                      tooltip: MaterialLocalizations.of(context).refreshIndicatorSemanticLabel,
-                      icon: const Icon(Icons.refresh),
-                      onPressed: busy ? null : refresh,
-                    ),
-                    IconButton(tooltip: s.close, icon: const Icon(Icons.close_rounded), onPressed: widget.close),
-                  ],
+      child: SafeArea(
+        bottom: false,
+        child: LayoutBuilder(
+          builder: (context, space) {
+            final wide = space.maxWidth >= 940;
+            final inset = wide ? (space.maxWidth * .04).clamp(28.0, 76.0) : 14.0;
+            return Column(
+              children: [
+                Padding(
+                  padding: EdgeInsets.fromLTRB(inset, wide ? 20 : 6, inset, wide ? 12 : 6),
+                  child: Row(
+                    children: [
+                      Icon(Icons.military_tech_outlined, color: accent),
+                      const SizedBox(width: 10),
+                      Expanded(child: Text(s.comMissions, style: _ComViewState._heading)),
+                      IconButton(
+                        tooltip: MaterialLocalizations.of(context).refreshIndicatorSemanticLabel,
+                        icon: const Icon(Icons.refresh),
+                        onPressed: busy ? null : refresh,
+                      ),
+                      IconButton(tooltip: s.close, icon: const Icon(Icons.close_rounded), onPressed: widget.close),
+                    ],
+                  ),
                 ),
-              ),
-              Expanded(
-                child: Builder(
-                  builder: (context) {
-                    final data = widget.feed.data;
-                    if (widget.feed.failed) {
-                      return Center(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text(s.comMissionError),
-                            TextButton(onPressed: refresh, child: Text(s.retry)),
-                          ],
+                Expanded(
+                  child: Builder(
+                    builder: (context) {
+                      final data = widget.feed.data;
+                      if (widget.feed.failed) {
+                        return Center(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(s.comMissionError),
+                              TextButton(onPressed: refresh, child: Text(s.retry)),
+                            ],
+                          ),
+                        );
+                      }
+                      if (data == null) {
+                        return const Center(child: CircularProgressIndicator());
+                      }
+                      final collection = SliverToBoxAdapter(
+                        child: ValueListenableBuilder(
+                          valueListenable: selected,
+                          builder: (_, id, _) =>
+                              _collection(data, data.card(id) ?? data.featured),
                         ),
                       );
-                    }
-                    if (data == null) {
-                      return const Center(child: CircularProgressIndicator());
-                    }
-                    final collection = SliverToBoxAdapter(
-                      child: ValueListenableBuilder(
-                        valueListenable: selected,
-                        builder: (_, id, _) =>
-                            _collection(data, data.card(id) ?? data.featured),
-                      ),
-                    );
-                    final objectives = _objectives(data);
-                    final pad = math.max(inset, (space.maxWidth - (wide ? 1480 : 680)) / 2);
-                    return CustomScrollView(
-                      primary: false,
-                      slivers: [
-                        SliverPadding(
-                          padding: EdgeInsets.fromLTRB(pad, wide ? 16 : 4, pad, 36),
-                          sliver: wide
-                              ? SliverCrossAxisGroup(
-                                  slivers: [
-                                    SliverCrossAxisExpanded(flex: 11, sliver: collection),
-                                    const SliverConstrainedCrossAxis(maxExtent: 28, sliver: SliverToBoxAdapter()),
-                                    SliverCrossAxisExpanded(flex: 10, sliver: objectives),
-                                  ],
-                                )
-                              : SliverMainAxisGroup(
-                                  slivers: [
-                                    collection,
-                                    const SliverToBoxAdapter(child: SizedBox(height: 24)),
-                                    objectives,
-                                  ],
-                                ),
-                        ),
-                      ],
-                    );
-                  },
+                      final objectives = _objectives(data);
+                      final pad = math.max(inset, (space.maxWidth - (wide ? 1480 : 680)) / 2);
+                      return CustomScrollView(
+                        primary: false,
+                        slivers: [
+                          SliverPadding(
+                            padding: EdgeInsets.fromLTRB(pad, wide ? 16 : 4, pad, 36 + MediaQuery.paddingOf(context).bottom),
+                            sliver: wide
+                                ? SliverCrossAxisGroup(
+                                    slivers: [
+                                      SliverCrossAxisExpanded(flex: 11, sliver: collection),
+                                      const SliverConstrainedCrossAxis(maxExtent: 28, sliver: SliverToBoxAdapter()),
+                                      SliverCrossAxisExpanded(flex: 10, sliver: objectives),
+                                    ],
+                                  )
+                                : SliverMainAxisGroup(
+                                    slivers: [
+                                      collection,
+                                      const SliverToBoxAdapter(child: SizedBox(height: 24)),
+                                      objectives,
+                                    ],
+                                  ),
+                          ),
+                        ],
+                      );
+                    },
+                  ),
                 ),
-              ),
-            ],
-          );
-        },
+              ],
+            );
+          },
+        ),
       ),
     );
   }

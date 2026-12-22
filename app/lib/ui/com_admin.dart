@@ -181,83 +181,85 @@ class _ComAdminState extends State<_ComAdmin> {
     final review = preview;
     return Material(
       color: panelColor,
-      child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 810),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  children: [
-                    if (user == null)
-                      Icon(Icons.admin_panel_settings_outlined, color: accent)
-                    else
-                      IconButton(
-                        tooltip: s.back,
-                        onPressed: busy
-                            ? null
-                            : () => setState(() {
-                                if (preview != null) {
-                                  preview = null;
-                                } else {
-                                  target = null;
-                                  search = '';
-                                }
-                              }),
-                        icon: const Icon(Icons.arrow_back_rounded),
-                      ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        review != null
-                            ? s.comReview
-                            : widget.staff
-                            ? s.comStaff
-                            : s.comAdmin,
-                        style: _ComViewState._heading,
-                      ),
-                    ),
-                    IconButton(tooltip: s.close, onPressed: widget.close, icon: const Icon(Icons.close_rounded)),
-                  ],
-                ),
-                if (busy) const LinearProgressIndicator() else const SizedBox(height: 4),
-                const SizedBox(height: 10),
-                if (user == null)
-                  Expanded(child: _members(s))
-                else ...[
+      child: SafeArea(
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 810),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
                   Row(
                     children: [
-                      InkWell(onTap: () => openComProfile(context, user), child: Avatar(user.username, size: 40)),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Text(user.username, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 17)),
-                      ),
-                      if (data?['admin'] == true)
-                        Icon(Icons.shield_outlined, color: accent, semanticLabel: s.comAdmin)
-                      else if (data?['role'] == 'staff')
-                        Tooltip(
-                          message: s.comStaff,
-                          child: Icon(Icons.support_agent_rounded, color: accent, semanticLabel: s.comStaff),
+                      if (user == null)
+                        Icon(Icons.admin_panel_settings_outlined, color: accent)
+                      else
+                        IconButton(
+                          tooltip: s.back,
+                          onPressed: busy
+                              ? null
+                              : () => setState(() {
+                                  if (preview != null) {
+                                    preview = null;
+                                  } else {
+                                    target = null;
+                                    search = '';
+                                  }
+                                }),
+                          icon: const Icon(Icons.arrow_back_rounded),
                         ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          review != null
+                              ? s.comReview
+                              : widget.staff
+                              ? s.comStaff
+                              : s.comAdmin,
+                          style: _ComViewState._heading,
+                        ),
+                      ),
+                      IconButton(tooltip: s.close, onPressed: widget.close, icon: const Icon(Icons.close_rounded)),
                     ],
                   ),
-                  const SizedBox(height: 16),
-                  Expanded(
-                    child: IgnorePointer(ignoring: busy, child: review == null ? _form(s, user) : _review(s, review)),
-                  ),
-                  const Divider(height: 18),
-                  FilledButton.icon(
-                    style: review != null && action == 'ban'
-                        ? FilledButton.styleFrom(backgroundColor: danger, foregroundColor: Colors.white)
-                        : null,
-                    onPressed: busy || !valid ? null : _submit,
-                    icon: Icon(review == null ? Icons.arrow_forward_rounded : Icons.check_rounded),
-                    label: Text(review == null ? s.comReview : s.comConfirm),
-                  ),
+                  if (busy) const LinearProgressIndicator() else const SizedBox(height: 4),
+                  const SizedBox(height: 10),
+                  if (user == null)
+                    Expanded(child: _members(s))
+                  else ...[
+                    Row(
+                      children: [
+                        InkWell(onTap: () => openComProfile(context, user), child: Avatar(user.username, size: 40)),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Text(user.username, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 17)),
+                        ),
+                        if (data?['admin'] == true)
+                          Icon(Icons.shield_outlined, color: accent, semanticLabel: s.comAdmin)
+                        else if (data?['role'] == 'staff')
+                          Tooltip(
+                            message: s.comStaff,
+                            child: Icon(Icons.support_agent_rounded, color: accent, semanticLabel: s.comStaff),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+                    Expanded(
+                      child: IgnorePointer(ignoring: busy, child: review == null ? _form(s, user) : _review(s, review)),
+                    ),
+                    const Divider(height: 18),
+                    FilledButton.icon(
+                      style: review != null && action == 'ban'
+                          ? FilledButton.styleFrom(backgroundColor: danger, foregroundColor: Colors.white)
+                          : null,
+                      onPressed: busy || !valid ? null : _submit,
+                      icon: Icon(review == null ? Icons.arrow_forward_rounded : Icons.check_rounded),
+                      label: Text(review == null ? s.comReview : s.comConfirm),
+                    ),
+                  ],
                 ],
-              ],
+              ),
             ),
           ),
         ),

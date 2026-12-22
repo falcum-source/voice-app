@@ -398,12 +398,14 @@ class _ComViewState extends State<ComView> {
   Widget build(BuildContext context) {
     final offer = data?.offer;
     if (offer != null) {
-      return _ReadyScreen(
-        offer,
-        busy,
-        error == null ? null : _errorText(error!),
-        (action, vote) => _act(action, matchId: offer.id, vote: vote),
-        key: ValueKey((offer.id, offer.voting)),
+      return SafeArea(
+        child: _ReadyScreen(
+          offer,
+          busy,
+          error == null ? null : _errorText(error!),
+          (action, vote) => _act(action, matchId: offer.id, vote: vote),
+          key: ValueKey((offer.id, offer.voting)),
+        ),
       );
     }
     return _ComFrame(

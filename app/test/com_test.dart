@@ -1838,6 +1838,81 @@ void main() {
     });
   }
 
+  testWidgets('COM panels reach the edges of a phone with their contents clear of them', (tester) async {
+    const screen = Rect.fromLTWH(0, 0, 402, 874);
+    tester.view.padding = const FakeViewPadding(top: 59, bottom: 34);
+    tester.view.viewPadding = const FakeViewPadding(top: 59, bottom: 34);
+    await _open(tester, _Api()..admin = true, screen.size, phoneRoute: true);
+    expect(tester.getRect(find.byType(BackButton)).top, greaterThanOrEqualTo(59));
+    for (final (panel, title) in [
+      ('Chat', 'Chat'),
+      ('Notifications', 'Notifications'),
+      ('Friends', 'Friends'),
+      ('Profile', 'Profile'),
+      ('Missions', 'Missions'),
+      ('COM Admin', 'COM Admin'),
+    ]) {
+      await tester.tap(find.byTooltip(panel).first);
+      await step(tester);
+      final heading = find.text(title).last;
+      final surface = find.ancestor(of: heading, matching: find.byType(Material)).first;
+      expect(tester.getRect(surface), screen, reason: panel);
+      expect(tester.getRect(heading).top, greaterThanOrEqualTo(59), reason: panel);
+      expect(tester.getRect(find.byTooltip('Close').last).top, greaterThanOrEqualTo(59), reason: panel);
+      if (panel == 'Chat') {
+        final box = tester.getRect(find.byType(TextField).last);
+        expect(box.bottom, lessThan(screen.bottom));
+        expect(box.bottom, greaterThan(screen.bottom - 34 - 30));
+      }
+      await tester.tap(find.byTooltip('Close').last);
+      await step(tester);
+    }
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('In a call, the bar back to it fills the top of COM on a phone and the chat starts under it', (
+    tester,
+  ) async {
+    tester.view.padding = const FakeViewPadding(top: 59, bottom: 34);
+    tester.view.viewPadding = const FakeViewPadding(top: 59, bottom: 34);
+    await _open(tester, _Api(), const Size(402, 874), phoneRoute: true);
+    final state = tester.widget<ChatScreen>(find.byType(ChatScreen)).state;
+    state.voice.connecting = true;
+    // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+    state.notifyListeners();
+    await step(tester);
+    final call = tester.getRect(
+      find.ancestor(of: find.byIcon(Icons.volume_up_rounded), matching: find.byType(Material)).first,
+    );
+    expect(call.top, 0);
+    expect(tester.getRect(find.byIcon(Icons.volume_up_rounded)).top, greaterThanOrEqualTo(59));
+    // The space behind the status bar isn't kept twice.
+    expect(tester.getRect(find.byType(BackButton)).top, inInclusiveRange(call.bottom, call.bottom + 30));
+    await tester.tap(find.byTooltip('Chat'));
+    await step(tester);
+    final chat = find.ancestor(of: find.text('Chat').last, matching: find.byType(Material)).first;
+    expect(tester.getRect(chat), Rect.fromLTRB(0, call.bottom, 402, 874));
+    state.voice.connecting = false;
+    // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+    state.notifyListeners();
+    await step(tester);
+    expect(tester.getRect(chat), const Rect.fromLTWH(0, 0, 402, 874));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('COM on a tablet keeps its page, buttons and chat below the status bar', (tester) async {
+    tester.view.padding = const FakeViewPadding(top: 24, bottom: 20);
+    tester.view.viewPadding = const FakeViewPadding(top: 24, bottom: 20);
+    await _open(tester, _Api(), const Size(1194, 834), phoneRoute: false);
+    expect(tester.getRect(find.byTooltip('Profile')).top, greaterThanOrEqualTo(24));
+    await tester.tap(find.byTooltip('Chat'));
+    await tester.pumpAndSettle();
+    final chat = find.ancestor(of: find.text('Chat').last, matching: find.byType(Material)).first;
+    expect(tester.getRect(chat), const Rect.fromLTRB(1194 - 58 - 390 + 12, 24, 1194 - 58 - 12, 834 - 20));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('profile handles inaccessible history, retries, and yields to a new match while searching', (
     tester,
   ) async {
