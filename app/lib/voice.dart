@@ -3193,6 +3193,12 @@ class VoiceController extends ChangeNotifier {
   // Report IDs separate old senders even when they reuse a layer's rid.
   final _healthBytes = <String, ({num bytes, num at})>{};
 
+  /// The frame rate a stream is judged by: a game that draws 45 pictures a second is shared whole at 45, whatever the
+  /// chosen quality allows (the Windows app takes each picture once, as it's drawn).
+  @visibleForTesting
+  static double reachableFps(int targetFps, double? capturedFps) =>
+      capturedFps == null || capturedFps < 1 ? targetFps.toDouble() : min(targetFps.toDouble(), capturedFps);
+
   void _judgeStream(List<ScreenSenderStats> stats, List<rtc.RTCRtpEncoding> encodings, int targetFps) {
     final samples = <(ScreenSenderStats, double)>[];
     for (final s in stats) {
@@ -3209,8 +3215,12 @@ class VoiceController extends ChangeNotifier {
       samples.add((s, kbps.toDouble()));
     }
     if (samples.isEmpty) return;
-    final decision = CoreOp.stream.numbers([
+    final reachable = reachableFps(
       targetFps,
+      samples.map((s) => s.$1.capturedFps).whereType<double>().fold<double?>(null, (a, fps) => max(a ?? 0, fps)),
+    );
+    final decision = CoreOp.stream.numbers([
+      reachable,
       for (final (s, kbps) in samples) ...[
         kbps, s.framesPerSecond ?? double.nan,
         switch (s.qualityLimitationReason) {'cpu' => 2, 'bandwidth' => 1, _ => 0},
@@ -3230,9 +3240,9 @@ class VoiceController extends ChangeNotifier {
         'cpu' => 'computer',
         _ => null,
       };
-      final level = measuredLevel ?? (heldBack == 'computer' || (fps != null && fps < targetFps * .7)
+      final level = measuredLevel ?? (heldBack == 'computer' || (fps != null && fps < reachable * .7)
           ? StreamLevel.poor
-          : heldBack == 'upload' || (fps != null && fps < targetFps * .9)
+          : heldBack == 'upload' || (fps != null && fps < reachable * .9)
           ? StreamLevel.fair
           : StreamLevel.good);
       final encoding = encodings.where((e) => e.rid == best.rid).firstOrNull ?? encodings.lastOrNull;
@@ -3629,6 +3639,23 @@ class VoiceController extends ChangeNotifier {
     }
   }
 
+  /// Whether your live screen is told to keep its frame rate and sharpness both (see [_keepWhole]).
+  bool _keptWhole = false;
+
+  /// A screen encoded on the graphics card keeps every frame at full size (the Windows app; see
+  /// .github/whole-game-share.ps1). WebRTC takes the time a frame spends in the graphics card's encoder for processor
+  /// load, so while a game kept the card busy it left out frames to relieve a processor that had little to do. Your
+  /// upload still sets the bitrate. Encoded on the processor it can lower the frame rate, as before.
+  Future<void> _keepWhole(LocalVideoTrack track) async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.windows) return;
+    final whole = screenOnGraphicsCard == true;
+    if (whole == _keptWhole) return;
+    _keptWhole = whole;
+    await track.setDegradationPreference(
+      whole ? DegradationPreference.maintainFramerateAndResolution : DegradationPreference.maintainResolution,
+    );
+  }
+
   /// Lowers (or raises back) your live screen's sharpness, frame rate and bitrate to the call's [screenLimit], without
   /// sharing it again: the top copy's encoder is told to scale down, so viewers keep watching. Smaller copies (720p,
   /// 360p; phones send none) keep those heights, from the real picture, and go at the same frame rate as the top one. Changes nothing when nothing
@@ -3708,6 +3735,7 @@ class VoiceController extends ChangeNotifier {
             long: max(seen?.long ?? 0, size.long),
           );
         }
+        await _keepWhole(track);
       } catch (_) {}
     }
     final limit = _effectiveScreenLimit;
@@ -3766,6 +3794,7 @@ class VoiceController extends ChangeNotifier {
     _senderBase = null;
     _sourceSize = null;
     _limitChanged = DateTime(0);
+    _keptWhole = false;
     screenHeldBack = null;
     screenStartup.clear();
     screenHealth.value = null;
