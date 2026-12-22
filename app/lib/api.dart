@@ -3651,7 +3651,17 @@ class Api {
       ComMemberStats.fromJson(await _send('GET', '/api/groups/$groupId/com/profiles/$id'));
 
   Future<ComMissions> comMissions(String groupId, [Map<String, dynamic>? action]) async =>
-      ComMissions.fromJson(await _send(action == null ? 'GET' : 'POST', '/api/groups/$groupId/com/missions', action));
+      ComMissions.fromJson(await _send(action == null ? 'GET' : 'POST', '/api/groups/$groupId/com/missions?v=2', action));
+
+  /// Gives your player card its own style in COM; [same]: it follows your profile's card again. The card now set.
+  Future<ComCard?> setComCard(String groupId, {String? style, bool? keepBannerEffect, bool same = false}) async =>
+      ComCard.maybe(
+        (await _send(
+          'PUT',
+          '/api/groups/$groupId/com/card',
+          same ? {'same': true} : {'style': style, 'keepBannerEffect': ?keepBannerEffect},
+        ))['comCard'],
+      );
 
   Future<List<ComResult>> comHistory(String groupId) async {
     final json = await _send('GET', '/api/groups/$groupId/com/history');
@@ -5322,6 +5332,17 @@ class ProfileLook {
     keepBannerEffect: keepBannerEffect,
   );
 
+  /// This look with the card they wear in COM; the same look when they picked none.
+  ProfileLook inCom(ComCard? card) => card == null
+      ? this
+      : ProfileLook(
+          bio: bio,
+          bannerColor: bannerColor,
+          banner: banner,
+          cardStyle: card.cardStyle,
+          keepBannerEffect: card.keepBannerEffect,
+        );
+
   factory ProfileLook.fromJson(Map<String, dynamic> json) => ProfileLook(
     bio: json['bio'] as String? ?? '',
     bannerColor: (json['bannerColor'] as num?)?.toInt(),
@@ -5437,6 +5458,7 @@ class Profile {
     this.channels = const [],
     this.apps,
     this.comRanks = const [],
+    this.comCard,
     this.canManageHistory = false,
     this.gameHistory,
     this.callTimeTogether,
@@ -5449,6 +5471,9 @@ class Profile {
   /// How long you and they have been in calls together (null on your own card, or from an older server).
   final Duration? callTimeTogether;
   final List<ComRank> comRanks;
+
+  /// Their separate player card in COM; null when COM shows [look].
+  final ComCard? comCard;
   final bool canManageHistory;
   final List<GameTime>? gameHistory;
 
@@ -5482,6 +5507,7 @@ class Profile {
     final user = json['user'] as Map<String, dynamic>;
     return Profile(
       comRanks: ComRank.list(json['comRanks']),
+      comCard: ComCard.maybe(json['comCard']),
       canManageHistory: json.containsKey('gameHistory'),
       gameHistory: (json['gameHistory'] as List?)
           ?.map((game) => GameTime.fromJson(game as Map<String, dynamic>))

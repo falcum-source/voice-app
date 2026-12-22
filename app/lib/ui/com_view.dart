@@ -13,8 +13,10 @@ import '../state.dart';
 import '../sounds.dart';
 import '../visible_timer.dart';
 import 'chat_view.dart' show ChatView;
+import 'card_customiser.dart' show customiseCard;
 import 'card_styles.dart';
 import 'beta_cards_view.dart' show CardOnMyProfile;
+import 'com_emblem.dart';
 import 'com_lineup.dart';
 import 'cops_view.dart' show CopsPlayerDetails;
 import 'custom_emoji.dart' show ServerAvatar;
@@ -1079,18 +1081,40 @@ class _ComViewState extends State<ComView> {
               ],
             ),
             const SizedBox(height: 9),
-            Text(
-              narrow ? strings.comEloValue('${q.rating}') : strings.comRating('${q.rating}', title),
-              style: TextStyle(
-                fontSize: narrow
-                    ? 11
-                    : tall
-                    ? 16
-                    : 13,
-                fontWeight: FontWeight.w600,
-              ),
+            Row(
+              children: [
+                ComEmblem.of(
+                  q,
+                  size: narrow
+                      ? 20
+                      : tall
+                      ? 34
+                      : 24,
+                ),
+                SizedBox(width: narrow ? 4 : 8),
+                Expanded(
+                  child: narrow
+                      ? FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: Alignment.centerLeft,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                strings.comEloValue('${q.rating}'),
+                                style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
+                              ),
+                              Text(title, style: const TextStyle(fontSize: 11, color: mutedText)),
+                            ],
+                          ),
+                        )
+                      : Text(
+                          strings.comRating('${q.rating}', title),
+                          style: TextStyle(fontSize: tall ? 16 : 13, fontWeight: FontWeight.w600),
+                        ),
+                ),
+              ],
             ),
-            if (narrow) Text(title, style: const TextStyle(fontSize: 11, color: mutedText)),
             const Spacer(),
             const SizedBox(height: 16),
             _meter(q, tone),
