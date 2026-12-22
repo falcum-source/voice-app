@@ -169,7 +169,12 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
   const player = db.prepare('SELECT * FROM com_players WHERE user_id = ?');
   const parties = createParties({ db, now, fail, player,
     canInvite: (groupId, id) => q.member.get(groupId, id) && chat.canView(config.channel_id, groupId, id) &&
-      !mutedUntil(groupId, id) });
+      !mutedUntil(groupId, id),
+    addRoom(room, groupId) {
+      q.insertRoom.run(room, groupId, 'Party voice', now(), groupId);
+      q.setRoomAccess.run('', room);
+    },
+    dropRoom: room => q.deleteRoom.run(room) });
   const hosts = createHosts({ db, cops, now, fail, transaction, complete, canClose: id => {
     const game = match.get(id);
     return game && closeVote(game).passed;
@@ -507,6 +512,9 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       for (const room of rooms) closeRoom(room);
     }
   }
+  function syncPartyRooms() {
+    for (const room of transaction(() => parties.syncRooms(config.group_id))) closeRoom(room);
+  }
   function advanceReady() {
     const due = ready.overdue();
     if (!due.length) return;
@@ -530,6 +538,7 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     if (!config || !poll.due(at)) return;
     dropStale.run(at - queueLease, at - searchLimit);
     parties.clean();
+    syncPartyRooms();
     advanceReady();
     const stale = expired.all(at - gameLifetime, at - lobbyLifetime);
     if (stale.length) {
@@ -572,7 +581,7 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     // 2255 already disables search when readyCheck is false. Later builds
     // can also explain why, without treating a pause as a player timeout.
     const paused = Boolean(setup.get().paused);
-    const common = { partyChatId: parties.chatId(id), queues, roomNotice, isAdmin: role === 'admin', isStaff: role === 'staff', canReview: reviewer(group, id), paused, readyCheck: !paused };
+    const common = { partyChatId: parties.chatId(id), partyVoiceId: parties.roomId(id), queues, roomNotice, isAdmin: role === 'admin', isStaff: role === 'staff', canReview: reviewer(group, id), paused, readyCheck: !paused };
     if (!me?.match_id) {
       const elapsed = me && now() - me.started;
       const status = parties.status(id);
@@ -1024,6 +1033,8 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       }
       clean();
       const closed = [];
+      const leaver = action === 'depart' ? id : action === 'kick' && typeof req.body.other === 'string' ? req.body.other : null;
+      const leftRoom = leaver && parties.roomId(leaver);
       const formed = transaction(() => {
         const me = player.get(id);
         if (action === 'readNotifications' || action === 'inviteShown') {
@@ -1119,6 +1130,9 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       if (formed) groupChanged(group.id);
       if (formed || closed.length || action === 'closeMap' || action === 'cancel') void hosts.tick();
       notify(closed);
+      if (leaver || action === 'accept') syncPartyRooms();
+      // Out of the party's voice as well, while the others stay in it.
+      if (leftRoom && parties.roomId(leaver) !== leftRoom) leaveRooms([leftRoom], leaver);
       return state(id, group);
     }));
   }
@@ -1126,11 +1140,13 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     limited: (groupId, build) => groupId === config?.group_id && (build ?? 0) < minimumBuild,
     ready: () => Boolean(config && q.member.get(config.group_id, q.group.get(config.group_id)?.owner_id ?? '')),
     isStaff, staffIn,
-    // Staff can open a game's rooms, never a party's private chat.
+    // Staff can open a game's rooms, never a party's private chat or voice.
     canJoin: (room, id) => room.kind === 'com-report'
       ? seesReport(room.id, id)
       : room.kind === 'com-chat-party'
       ? parties.chatId(id) === room.id
+      : room.id.startsWith('com-party-')
+      ? parties.roomId(id) === room.id
       : (room.kind === 'com-chat-match'
       ? player.get(id)?.match_id === room.id && match.get(room.id)?.created > now() - gameLifetime
       : Boolean(assigned.get(id, room.id, now() - gameLifetime))) || staffIn(room, id) };

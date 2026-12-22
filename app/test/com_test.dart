@@ -408,6 +408,7 @@ class _Api extends Api {
   }
 
   String? gameName;
+  bool partyVoice = true;
   int cooldown = 0;
   final readChannels = <String>[];
   final sent = <(String, String)>[];
@@ -608,6 +609,7 @@ class _Api extends Api {
       'appearanceVersions': {'other': peerStyle ?? 'initial'},
       'pending': [if (pending) _guest],
       if (fullParty || guest) 'partyChatId': 'party1',
+      if (partyVoice && (fullParty || guest)) 'partyVoiceId': 'com-party-party1',
       'party': [
         if (fullParty)
           for (final (i, p) in _party.indexed)
@@ -2493,6 +2495,71 @@ void main() {
     await tester.tap(find.text('Send'));
     await tester.pump();
     expect(api.sent, [('party1', 'Ready?')]);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final (size, locale) in [
+    (const Size(1400, 980), null),
+    (const Size(402, 874), null),
+    (const Size(320, 740), const Locale('fr')),
+    (const Size(320, 740), const Locale('nl')),
+  ]) {
+    testWidgets('Party voice shows who is in it and asks before joining at $size $locale', (tester) async {
+      final api = _Api()..fullParty = true;
+      await _open(tester, api, size, locale: locale);
+      final state = tester.widget<ComView>(find.byType(ComView)).state;
+      final strings = AppLocalizations.of(tester.element(find.byType(ComView)))!;
+      final join = find.widgetWithText(TextButton, strings.joinVoice);
+      expect(join, findsOneWidget);
+      expect(tester.takeException(), isNull);
+      state.group!.rooms.add(VoiceRoom('com-party-party1', 'Party voice', [User('other', 'Echo#1234'), User('nova', 'Nova#7729')]));
+      // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+      state.notifyListeners();
+      await tester.pump();
+      final row = find.ancestor(of: join, matching: find.byType(Row)).first;
+      expect(find.descendant(of: row, matching: find.byType(Avatar)), findsNWidgets(2));
+      expect(tester.takeException(), isNull);
+      // It asks first, naming the party's voice.
+      await tester.tap(join);
+      await tester.pumpAndSettle();
+      expect(find.text(strings.joinRoom(strings.comPartyVoice)), findsOneWidget);
+      await tester.tap(find.widgetWithText(TextButton, strings.cancel));
+      await tester.pumpAndSettle();
+      // Not again while it connects.
+      state.voice.connecting = true;
+      // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+      state.voice.notifyListeners();
+      await tester.pump();
+      expect(tester.widget<TextButton>(join).onPressed, isNull);
+      state.voice.connecting = false;
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets('Party voice is beside the party chat during a match', (tester) async {
+    final api = _Api()
+      ..fullParty = true
+      ..match = {..._match, 'chatId': 'game'};
+    await _open(tester, api, const Size(402, 874));
+    expect(find.text('Join voice'), findsNothing);
+    await tester.tap(find.byTooltip('Chat'));
+    await tester.pumpAndSettle();
+    expect(find.text('Join voice'), findsNothing);
+    await tester.tap(find.text('Match chat').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Party chat'));
+    await tester.pumpAndSettle();
+    expect(find.text('Join voice'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('No party voice button from a server without it', (tester) async {
+    final api = _Api()
+      ..fullParty = true
+      ..partyVoice = false;
+    await _open(tester, api, const Size(402, 874));
+    expect(find.text('Join voice'), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

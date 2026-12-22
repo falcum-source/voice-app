@@ -1757,5 +1757,7 @@
   "storyVideoFailed": "Couldn’t share this video.",
   "@storyVideoFailed": {"x-pendingTranslation": true},
   "storyVideoNoPreview": "This device can’t play this video, but you can still share it.",
-  "@storyVideoNoPreview": {"x-pendingTranslation": true}
+  "@storyVideoNoPreview": {"x-pendingTranslation": true},
+  "comPartyVoice": "Party voice",
+  "@comPartyVoice": {"x-pendingTranslation": true}
 }

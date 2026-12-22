@@ -350,7 +350,8 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     roomCategory: db.prepare('UPDATE rooms SET category_id = ? WHERE id = ?'),
     setRoomPosition: db.prepare('UPDATE rooms SET position = ? WHERE id = ? AND group_id = ?'),
     room: db.prepare('SELECT * FROM rooms WHERE id = ?'),
-    roomCount: db.prepare('SELECT COUNT(*) AS n FROM rooms WHERE group_id = ?'),
+    // COM's party rooms (com-party.mjs) come and go with the parties: they never use up a server's rooms.
+    roomCount: db.prepare("SELECT COUNT(*) AS n FROM rooms WHERE group_id = ? AND id NOT LIKE 'com-party-%'"),
     // A new room goes at the end (after the channels too: channels and rooms share one order in a category).
     insertRoom: db.prepare(`INSERT INTO rooms (id, group_id, name, created_at, position)
       VALUES (?1, ?2, ?3, ?4, (SELECT COALESCE(MAX(p), -1) + 1 FROM (SELECT position AS p FROM rooms WHERE group_id = ?5

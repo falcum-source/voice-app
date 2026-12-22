@@ -10,7 +10,10 @@ export const partyLease = 12 * 3600_000;
 // Seen this recently: there to accept a match.
 const presence = 60_000;
 
-export function createParties({ db, now, fail, player, canInvite }) {
+// Each party's voice room is named after its chat, so it follows the party through leadership changes too.
+export const partyRoom = chatId => 'com-party-' + chatId;
+
+export function createParties({ db, now, fail, player, canInvite, addRoom, dropRoom }) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS com_party (
       group_id TEXT NOT NULL, leader TEXT NOT NULL, user_id TEXT PRIMARY KEY, seen INTEGER NOT NULL,
@@ -55,6 +58,11 @@ export function createParties({ db, now, fail, player, canInvite }) {
   for (const p of db.prepare('SELECT DISTINCT group_id,leader FROM com_party WHERE chat_id IS NULL').all()) {
     assignChat.run(newChat(p.group_id), p.leader);
   }
+  // Parties also end through expiry and foreign-key cascades, so rooms are matched to the parties there are.
+  const roomless = db.prepare(`SELECT DISTINCT group_id,chat_id FROM com_party p
+    WHERE NOT EXISTS (SELECT 1 FROM rooms WHERE id='com-party-'||p.chat_id)`);
+  const abandoned = db.prepare(`SELECT id FROM rooms WHERE group_id=? AND id LIKE 'com-party-%'
+    AND NOT EXISTS (SELECT 1 FROM com_party WHERE chat_id=substr(rooms.id,11))`);
   const membership = db.prepare('SELECT leader,chat_id,seen FROM com_party WHERE user_id=?');
   const members = db.prepare(`SELECT u.id, u.username FROM com_party p JOIN users u ON u.id=p.user_id
     WHERE p.leader=? ORDER BY p.user_id=p.leader DESC, p.rowid`);
@@ -135,6 +143,17 @@ export function createParties({ db, now, fail, player, canInvite }) {
   }
   return {
     chatId: id => membership.get(id)?.chat_id,
+    roomId(id) {
+      const chatId = membership.get(id)?.chat_id;
+      return chatId && partyRoom(chatId);
+    },
+    /** Gives every party its voice room. Returns the rooms of parties that ended, already deleted: close their calls. */
+    syncRooms(groupId) {
+      for (const p of roomless.all()) addRoom(partyRoom(p.chat_id), p.group_id);
+      const ended = abandoned.all(groupId).map(r => r.id);
+      for (const id of ended) dropRoom(id);
+      return ended;
+    },
     act, leader, acknowledge, members: id => members.all(id),
     status(id) {
       const lead = leader(id), at = now();

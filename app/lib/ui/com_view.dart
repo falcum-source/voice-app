@@ -303,6 +303,13 @@ class _ComViewState extends State<ComView> {
     if (mounted && state.voice.error != null) showError(context, state.voice.error!);
   }
 
+  Future<void> _depart() async {
+    // Hang up first: the server takes whoever leaves the party out of its voice, which reads as being removed.
+    final room = data?.partyVoiceId;
+    if (room != null && state.voice.roomId == room) await state.voice.leave();
+    await _act('depart');
+  }
+
   Future<void> _publish(ComMatch game) async {
     final name = TextEditingController(), pass = TextEditingController();
     final details = await showAppDialog<(String, String)>(
@@ -858,6 +865,8 @@ class _ComViewState extends State<ComView> {
                       ),
                     ),
                   ),
+                  if (wide && current.partyVoiceId != null)
+                    _PartyVoice(state, widget.groupId, current.partyVoiceId!, size: tall ? 18 : null),
                   if (canInvite)
                     TextButton.icon(
                       icon: Icon(Icons.add, size: tall ? 22 : 18),
@@ -868,7 +877,7 @@ class _ComViewState extends State<ComView> {
                     IconButton(
                       tooltip: lead ? strings.comDisband : strings.comLeave,
                       icon: const Icon(Icons.logout, size: 19),
-                      onPressed: busy ? null : () => _act('depart'),
+                      onPressed: busy ? null : _depart,
                     ),
                   if (searching) const SizedBox(height: 40),
                 ],
@@ -883,6 +892,12 @@ class _ComViewState extends State<ComView> {
               invite,
               manage: lead && !busy && !searching ? (action, other) => _act(action, other: other) : null,
             ),
+            // No space for it beside the other buttons on a phone.
+            if (!wide && current.partyVoiceId != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
+                child: _PartyVoice(state, widget.groupId, current.partyVoiceId!),
+              ),
             if ((!lead && !searching) || current.pending.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
