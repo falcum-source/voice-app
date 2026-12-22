@@ -367,11 +367,15 @@ class _WideLayout extends StatelessWidget {
                 color: panelColor,
                 boxShadow: over ? const [BoxShadow(color: Colors.black54, blurRadius: 16)] : null,
               ),
-              child: OverflowBox(
-                alignment: Alignment.centerLeft,
-                minWidth: membersWidth,
-                maxWidth: membersWidth,
-                child: _belowStatusBar(MembersView(state, group, showHeader: false, compact: true)),
+              // A Material of its own: the rows' hover and press would otherwise be drawn behind the panel's colour.
+              child: Material(
+                type: MaterialType.transparency,
+                child: OverflowBox(
+                  alignment: Alignment.centerLeft,
+                  minWidth: membersWidth,
+                  maxWidth: membersWidth,
+                  child: _belowStatusBar(MembersView(state, group, showHeader: false, compact: true)),
+                ),
               ),
             ),
           );
