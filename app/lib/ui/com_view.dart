@@ -262,6 +262,18 @@ class _ComViewState extends State<ComView> {
     if (error is! ApiException) return error.toString();
     final strings = context.l10n;
     if (error.connectionFailed) return strings.connectionError;
+    if (error.players.isNotEmpty) {
+      final count = error.players.length;
+      final names = error.players.map((p) => state.group?.nameOf(p) ?? shownName(p)).join(', ');
+      switch (error.message) {
+        case 'A party member is unavailable.':
+          return strings.comMembersUnavailable(count, names);
+        case 'Your party has a matchmaking timeout.':
+          return strings.comMembersTimeout(count, names);
+        case 'That Critical Ops player is already playing.':
+          return strings.comMemberPlaying(names);
+      }
+    }
     return switch (error.message) {
       'Choose a valid COM action.' => strings.comInvalid,
       'COM is unavailable here.' => strings.comUnavailable,

@@ -283,9 +283,11 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     (created<=? AND EXISTS (SELECT 1 FROM com_hosts h WHERE h.match_id=m.id AND started IS NULL AND m.lobby IS NULL)) OR
     (SELECT COUNT(*) FROM com_players WHERE match_id=m.id) != size*2`;
   const expired = db.prepare(`SELECT * FROM com_matches m WHERE ${staleMatch}`);
+  // One app going quiet (a phone in a game, a lost connection, an older app off its Play page) doesn't end the
+  // search for the whole party: it goes on while anyone in it still checks in.
   const dropStale = db.prepare(`DELETE FROM com_players WHERE match_id IS NULL AND leader IN (
     SELECT leader FROM com_players WHERE match_id IS NULL GROUP BY leader
-    HAVING min(seen)<=? OR min(started)<=? OR count(*)!=max(party_size))`);
+    HAVING max(seen)<=? OR min(started)<=? OR count(*)!=max(party_size))`);
   const dropMatch = db.prepare('DELETE FROM com_matches WHERE id=?');
   const dropChat = db.prepare("DELETE FROM channels WHERE id=? AND kind='com-chat-match'");
   const leave = db.prepare('DELETE FROM com_players WHERE leader=? AND match_id IS NULL');
@@ -348,7 +350,7 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     AND NOT EXISTS (SELECT 1 FROM com_ready WHERE match_id=m.id AND chosen IS NULL)`);
   const queued = db.prepare(`SELECT coalesce(sum(players),0) n FROM (
     SELECT count(*) players FROM com_players WHERE group_id=? AND match_id IS NULL GROUP BY leader
-    HAVING min(seen)>? AND min(started)>? AND count(*)=max(party_size))`);
+    HAVING max(seen)>? AND min(started)>? AND count(*)=max(party_size))`);
   const distribution = db.prepare(`SELECT r.size, (r.rating/100)*100 low, count(*) players
     FROM com_ratings r JOIN members m ON m.user_id=r.user_id
     WHERE m.group_id=? AND r.wins+r.losses>0 GROUP BY r.size, low ORDER BY low`);
@@ -405,7 +407,10 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
   // as phones freeze an app in the background: `seen` then lies ahead, for as long as a search can last.
   const reachable = new Set();
   const seenUntil = id => now() + (reachable.has(id) && canPush(id) ? searchLimit : 0);
-  const away = db.prepare('SELECT user_id id FROM com_players WHERE match_id=? AND seen>?');
+  // Also whoever's app has gone quiet while their party kept searching. An app that's open checks in every 20 seconds
+  // at the least, and shows the match itself.
+  const quiet = 30_000;
+  const away = db.prepare('SELECT user_id id FROM com_players WHERE match_id=? AND (seen>? OR seen<=?)');
   const found = [];
   // Once the match is saved: every player's app looks at once, and the phones get their push.
   function tellFound() {
@@ -413,7 +418,7 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       const people = roster.all(id).map(p => p.id);
       const { offer } = ready.status(match.get(id), people[0]);
       wake(people);
-      pushMatch(away.all(id, now()).map(p => p.id), { title: 'Match found',
+      pushMatch(away.all(id, now(), now() - quiet).map(p => p.id), { title: 'Match found',
         body: `${offer.size}v${offer.size} ${offer.mode}. Accept within ${offer.seconds} seconds.`, seconds: offer.seconds });
     }
   }
@@ -1109,13 +1114,17 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
           if (members.length > size) fail(400, 'Your party is too large for this queue.');
           const start = now();
           parties.pulse(id);
+          for (const member of members) chat.channelFor({ user: member }, config.channel_id, { send: true });
+          // Apps match the words and show their own, with the names in `players`.
+          const refuse = (reason, blocked) => {
+            const found = members.filter(m => blocked(m.id));
+            // Alone, there's no one to name.
+            if (found.length) fail(409, reason, { players: found.flatMap(m => m.username ?? []) });
+          };
+          refuse('A party member is unavailable.', m => mutedUntil(group.id, m) || player.get(m) || parties.away(m));
+          refuse('Your party has a matchmaking timeout.', cooldown);
           for (const member of members) {
-            chat.channelFor({ user: member }, config.channel_id, { send: true });
-            if (mutedUntil(group.id, member.id) || player.get(member.id) || parties.away(member.id)) {
-              fail(409, 'A party member is unavailable.');
-            }
-            if (cooldown(member.id)) fail(409, 'Your party has a matchmaking timeout.');
-            hosts.joining(member.id);
+            hosts.joining(member.id, member.username);
             parties.clear(member.id);
             add.run(group.id, member.id, size, seenUntil(member.id), id, members.length, start);
           }

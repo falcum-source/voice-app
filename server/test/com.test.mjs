@@ -599,8 +599,57 @@ test('a phone that gets a push keeps its search in the background and hears of t
   assert.equal(sent.length, 1);
 });
 
+test('a COM party keeps searching while one of them checks in, and whoever went quiet hears of the match', async t => {
+  const sent = [];
+  const apns = { send: async token => { sent.push(token); return { status: 200, reason: null }; } };
+  const { com, fill, api } = await fixture(t, true, undefined, ':memory:', { apns });
+  const [a,b,c,d] = await fill(4);
+  await com(a, { action:'invite', other:b.user.id });
+  await com(b, { action:'accept', other:a.user.id });
+  // An app that doesn't say it gets the push (`reach`), as the ones from before it don't.
+  await api(b, 'me/push', { token:'b'.repeat(64) });
+  await api(a, 'me/push', { token:'a'.repeat(64) });
+  const join = { action:'join', size:2 }, pulse = { action:'pulse' };
+  const search = async (ms, who) => {
+    for (let at = 0; at < ms; at += 20_000) {
+      t.mock.timers.tick(20_000);
+      await com(who, pulse);
+    }
+  };
+  await com(a, join);
+  await search(10 * 60_000, a);
+  assert.equal((await com(a)).queued, 2);
+  assert.equal((await com(b)).queued, 2);
+  assert.equal((await com(c)).queues.find(q => q.size === 2).waiting, 2);
+  // It doesn't matter which of them is there.
+  await search(5 * 60_000, b);
+  assert.equal((await com(a)).queued, 2);
+  await search(60_000, a);
+  await com(c, join);
+  const { offer } = await com(d, join);
+  assert.equal(offer.size, 2);
+  assert.equal((await com(b)).offer.id, offer.id);
+  assert.deepEqual(sent, ['b'.repeat(64)]);
+  await com(d, { action:'declineMatch', matchId:offer.id });
+
+  // It ends a minute after the last of them was there, and never lasts longer than a search does.
+  await com(a, join);
+  await search(60_000, a);
+  t.mock.timers.tick(59_999);
+  assert.equal((await com(a)).queued, 2);
+  t.mock.timers.tick(1);
+  assert.equal((await com(a)).queued, null);
+  await com(a, pulse);
+  await com(b, pulse);
+  await com(a, join);
+  await search(30 * 60_000 - 20_000, a);
+  assert.equal((await com(a)).queued, 2);
+  await search(20_000, a);
+  assert.equal((await com(a)).queued, null);
+});
+
 test('COM parties outlast members being away, a match and a restart, and only end once everyone is long gone', async t => {
-  const { com, fill, start } = await fixture(t);
+  const { db, com, fill, start } = await fixture(t);
   const [a,b,c,d] = await fill(4);
   for (const p of [b,c]) {
     await com(a, { action:'invite', other:p.user.id });
@@ -623,12 +672,25 @@ test('COM parties outlast members being away, a match and a restart, and only en
 
   // A search only starts with everyone there to accept the match. The leader is, by starting it.
   const join = { action:'join', size:5 };
+  // The leader hears who isn't.
+  const name = p => db.prepare('SELECT username FROM users WHERE id=?').get(p.user.id).username;
+  assert.deepEqual((await com(a, join, 409)).players, [b,c].map(name));
   await com(b, { action:'pulse' });
-  await com(a, join, 409);
+  const refused = await com(a, join, 409);
+  assert.equal(refused.error, 'A party member is unavailable.');
+  assert.deepEqual(refused.players, [name(c)]);
   await com(c, { action:'pulse' });
+  db.prepare('INSERT INTO com_penalties VALUES (?,?,1,?)').run(c.user.id, Date.now(), Date.now() + 60_000);
+  assert.deepEqual((await com(a, join, 409)).players, [name(c)]);
+  // Alone, there's no one to name.
+  db.prepare('UPDATE com_penalties SET user_id=?').run(d.user.id);
+  const alone = await com(d, join, 409);
+  assert.equal(alone.error, 'Your party has a matchmaking timeout.');
+  assert.deepEqual(alone.players, []);
+  db.exec('DELETE FROM com_penalties');
   t.mock.timers.tick(59_999);
   assert.equal((await com(a, join)).queued, 5);
-  // Someone going away ends the search, not the party.
+  // Everyone going away ends the search, not the party.
   t.mock.timers.tick(60_000);
   assert.equal((await com(a)).queued, null);
   await together();
@@ -642,6 +704,21 @@ test('COM parties outlast members being away, a match and a restart, and only en
   for (const p of [a,b,c]) assert.deepEqual((await com(p)).party, []);
   await com(d, { action:'invite', other:a.user.id });
   assert.equal((await com(a, { action:'accept', other:d.user.id })).party.length, 2);
+});
+
+test('COM names the party member whose Critical Ops player is already playing', async t => {
+  const cops = { routes() {}, lookUp: async name => ({ name, id: Number(name) }),
+    hosting: { createRoom: async () => ({}), poll: async () => [], close: async () => {}, addOwner: async () => {} } };
+  const { db, api, com, fill, path } = await fixture(t, true, cops);
+  const [a,b,c] = await fill(3);
+  for (const [p, name] of [[a,'1'],[b,'2'],[c,'2']]) await api(p, path + '/com/player', { name });
+  await com(a, { action:'invite', other:b.user.id });
+  await com(b, { action:'accept', other:a.user.id });
+  await com(c, { action:'join', size:5 });
+  const refused = await com(a, { action:'join', size:5 }, 409);
+  assert.equal(refused.error, 'That Critical Ops player is already playing.');
+  assert.deepEqual(refused.players, [db.prepare('SELECT username FROM users WHERE id=?').get(b.user.id).username]);
+  assert.equal((await com(b)).queued, null);
 });
 
 test('COM party stays together after a match ends while everyone is in another app', async t => {

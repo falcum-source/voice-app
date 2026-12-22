@@ -57,7 +57,7 @@ ConnectionIssue _connectionIssue(Object error) {
 }
 
 class ApiException implements Exception {
-  ApiException(this.status, this.message, {this.appeal, this.connectionFailed = false, this.issue});
+  ApiException(this.status, this.message, {this.appeal, this.players = const [], this.connectionFailed = false, this.issue});
   ApiException.unreachable([ConnectionIssue issue = ConnectionIssue.offline])
       : this(0, 'Can’t reach the server. Check your connection.', connectionFailed: true, issue: issue);
   ApiException.unexpectedResponse()
@@ -71,6 +71,9 @@ class ApiException implements Exception {
 
   /// A picture or video the check removed from a server: the id to appeal with ([Api.appeal]).
   final String? appeal;
+
+  /// Who in your COM party the error is about, by username.
+  final List<String> players;
   @override
   String toString() => message;
 }
@@ -3060,12 +3063,14 @@ class Api {
     if (response.statusCode >= 400) {
       var message = 'Something went wrong (${response.statusCode}).';
       String? appeal;
+      var players = const <String>[];
       try {
         final json = jsonDecode(response.body) as Map<String, dynamic>;
         message = json['error'] as String? ?? message;
         appeal = json['appeal'] as String?;
+        players = (json['players'] as List?)?.cast<String>().toList() ?? players;
       } catch (_) {}
-      throw ApiException(response.statusCode, message, appeal: appeal);
+      throw ApiException(response.statusCode, message, appeal: appeal, players: players);
     }
     readLayers?.call(response.headers['x-story-layers']);
     return response.bodyBytes;
