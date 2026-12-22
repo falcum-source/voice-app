@@ -239,13 +239,24 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     if (left) admin.hold(id, until, 'left');
     return until;
   }
+  // Take that back once the game someone left is reverted: the timeout it gave, and its strike towards the next one.
+  function forgive(id, matchId) {
+    db.prepare(`DELETE FROM com_timeouts WHERE user_id=?1 AND reason='left' AND until=(
+      SELECT json_extract(details,'$.until') FROM com_log WHERE match_id=?2 AND target=?1 AND kind='missed')`).run(id, matchId);
+    const missed = db.prepare(`SELECT ended FROM com_history WHERE user_id=? AND match_id!='legacy'
+      AND (json_extract(summary,'$.outcome')='missed' OR (json_extract(summary,'$.outcome')='loss' AND json_extract(summary,'$.left')))
+      ORDER BY ended DESC LIMIT 5`).all(id).map(row => row.ended);
+    if (!missed.length) return db.prepare('DELETE FROM com_penalties WHERE user_id=?').run(id);
+    const fresh = missed.findIndex((at, i) => i > 0 && missed[i - 1] - at >= 86400000);
+    db.prepare('UPDATE com_penalties SET missed=?,strikes=? WHERE user_id=?').run(missed[0], fresh < 0 ? missed.length : fresh, id);
+  }
   const history = db.prepare('SELECT match_id, ended, summary FROM com_history WHERE user_id=? ORDER BY ended DESC, rowid DESC LIMIT 50');
   // One indexed lookup per game. Older summaries only identify winners and
   // losers, so keep those groups distinct from actual Coalition/Breach sides.
   const teammates = db.prepare(`SELECT h.user_id id,u.username,h.summary FROM com_history h
     JOIN users u ON u.id=h.user_id WHERE h.match_id=? AND h.ended=? ORDER BY h.rowid`);
   function recap(row, game, viewer, groupId) {
-    if (row.match_id === 'legacy' || !['win','loss','void','missed','reverted'].includes(game.outcome)) return {};
+    if (row.match_id === 'legacy' || !['win','loss','void','missed'].includes(game.outcome)) return {};
     const teamOf = g => g.team ?? (g.outcome === 'win' ? 'W' : g.outcome === 'loss' ? 'L' : null);
     const team = teamOf(game);
     if (!team) return {};
@@ -341,7 +352,7 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     searchOn(id, why, by);
     dropMatch.run(id);
   } });
-  const admin = createComAdmin({ db, now, q, fail, ranks, protectedMember, interrupt(id, banned, closed) {
+  const admin = createComAdmin({ db, now, q, fail, transaction, ranks, protectedMember, forgive, interrupt(id, banned, closed) {
     const me = player.get(id);
     if (!me) return;
     if (!me.match_id) leave.run(me.leader);

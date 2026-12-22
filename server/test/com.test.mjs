@@ -1847,6 +1847,121 @@ test('COM admins review changes, reverse a single game once, ban with all remain
   assert.deepEqual((await api(d,path+'/com/ranks/2')).leaders,[]);
 });
 
+test('COM reverting a game leaves nothing of it: stats, scoreboard, Elo after later games, peak or an entry giving it back', async t => {
+  const { host, a, b, one, two, advance, com, join, api, path, db, start } = await startedGame(t);
+  const players = [one, two];
+  const finishGame = async (winner, kills) => {
+    host.results = [{ ended_at: 100, winning_team: winner, rounds_played: 6, scores: [4, 2],
+      players: players.map(p => ({ ...p, kills: p.user_id === 1 ? kills : 1 })) }];
+    await advance(5);
+    host.results = [];
+  };
+  const again = async () => { await join(); await advance(5); };
+  await finishGame(0, 30);
+  await again();
+  await finishGame(0, 7);
+  await again();
+  await finishGame(1, 3);
+  const history = async p => (await api(p, path + '/com/history')).history;
+  const missions = async p => Object.fromEntries((await api(p, path + '/com/missions?v=2')).missions.map(m => [m.id, m.value]));
+  const review = async body => {
+    const request = { target: b.user.id, reason: 'cheating', ...body };
+    const { version } = await api(a, path + '/com/admin', request);
+    await api(a, path + '/com/admin', { ...request, confirm: version });
+  };
+  const before = { [a.user.id]: await history(a), [b.user.id]: await history(b) };
+  assert.equal(before[a.user.id].at(-1).kills, 30);
+  assert.equal(before[a.user.id].at(-1).scoreboard.length, 2);
+  assert.equal((await missions(a)).best, 30);
+  const first = db.prepare('SELECT match_id FROM com_history WHERE user_id=? ORDER BY ended,rowid').get(a.user.id).match_id;
+  await review({ action: 'revert', matchId: first });
+  for (const p of [a, b]) {
+    const [third, second, reverted, ...more] = await history(p), old = before[p.user.id];
+    assert.equal(more.length, 0);
+    assert.deepEqual(Object.keys(reverted).sort(), ['ended', 'map', 'mode', 'outcome', 'size']);
+    assert.equal(reverted.outcome, 'reverted');
+    const gone = old[2].delta;
+    assert.notEqual(gone, 0);
+    for (const [now, was] of [[third, old[0]], [second, old[1]]]) assert.deepEqual(now, { ...was, rating: was.rating - gone });
+    // As if they had started with the second game.
+    assert.equal(second.rating - second.delta, 1000);
+    const queue = (await com(p)).queues[2];
+    assert.deepEqual([queue.rating, queue.wins, queue.losses], [third.rating, 1, 1]);
+  }
+  const progress = await missions(a);
+  assert.deepEqual([progress.games, progress.best, progress.kills], [2, 7, 10]);
+  assert.equal(progress.elo, (await history(a))[1].rating);
+  assert.equal((await api(b, path + '/com/profiles/' + a.user.id)).history.length, 2);
+  // Nothing left to do on a restart.
+  const rows = () => db.prepare('SELECT * FROM com_history ORDER BY rowid').all();
+  const kept = rows();
+  await start();
+  assert.deepEqual(rows(), kept);
+  await review({ action: 'ban', reverse: true });
+  assert.deepEqual((await history(a)).map(g => g.outcome), ['reverted', 'reverted', 'reverted']);
+  assert.equal((await com(a)).queues[2].rating, 1000);
+  assert.equal((await missions(a)).kills, 0);
+});
+
+test('COM reverting a walkout takes back its timeout and strike, but not a timeout staff gave', async t => {
+  const { host, a, b, one, two, advance, com, join, api, path, db } = await startedGame(t);
+  const walkOut = async () => {
+    host.players = [one];
+    await advance(130);
+    return db.prepare('SELECT match_id id FROM com_history WHERE user_id=? ORDER BY ended DESC,rowid DESC').get(b.user.id).id;
+  };
+  const again = async () => { host.players = [one, two]; await join(); await advance(5); };
+  const act = async body => {
+    const request = { target: b.user.id, reason: 'toxicity', ...body };
+    const { version } = await api(a, path + '/com/admin', request);
+    await api(a, path + '/com/admin', { ...request, confirm: version });
+  };
+  const strikes = () => db.prepare('SELECT strikes FROM com_penalties WHERE user_id=?').get(b.user.id)?.strikes;
+  const first = await walkOut();
+  assert.deepEqual([(await com(b)).cooldown > 0, strikes()], [true, 1]);
+  await act({ action: 'revert', matchId: first });
+  assert.deepEqual([(await com(b)).cooldown, strikes()], [0, undefined]);
+  assert.equal((await com(b)).queues[2].rating, 1000);
+  await again();
+  const second = await walkOut();
+  assert.equal(strikes(), 1);
+  await act({ action: 'lift' });
+  await again();
+  const third = await walkOut();
+  assert.equal(strikes(), 2);
+  // The earlier one goes: the timeout of the latest stays.
+  await act({ action: 'revert', matchId: second });
+  assert.equal(strikes(), 1);
+  assert.equal((await com(b)).timeoutReason, 'left');
+  await act({ action: 'timeout', minutes: 60 });
+  await act({ action: 'revert', matchId: third });
+  assert.equal(strikes(), undefined);
+  assert.deepEqual([(await com(b)).cooldown, (await com(b)).timeoutReason], [3600, 'toxicity']);
+});
+
+test('COM clears games reverted before their numbers went too, once, and keeps everything else', async t => {
+  const { db, api, com, fill, path, start } = await fixture(t);
+  const [a] = await fill(1);
+  const save = db.prepare('INSERT INTO com_history VALUES (?,?,?,?)');
+  const put = (id, ended, summary) => save.run(a.user.id, id, ended, JSON.stringify({ size: 1, map: 'Raid', ...summary }));
+  put('one', 1, { outcome: 'win', rating: 1016, delta: 16, kills: 5 });
+  put('two', 2, { outcome: 'reverted', rating: 1032, delta: 16, kills: 40, deaths: 1, damage: 4000, scores: [4, 0], team: 'A' });
+  put('other', 2, { size: 2, outcome: 'win', rating: 1200, delta: 16, kills: 9 });
+  put('three', 3, { outcome: 'loss', rating: 1017, delta: -15, kills: 6 });
+  put('undo-1', 4, { map: undefined, outcome: 'refund', rating: 1001, delta: -16 });
+  put('four', 5, { outcome: 'win', rating: 1017, delta: 16, kills: 7 });
+  db.prepare('INSERT INTO com_ratings VALUES (?,1,1017,2,1)').run(a.user.id);
+  for (let i = 0; i < 2; i++) {
+    await start();
+    const { history } = await api(a, path + '/com/history');
+    assert.deepEqual(history.map(g => [g.outcome, g.size, g.rating, g.delta, g.kills]), [
+      ['win', 1, 1017, 16, 7], ['loss', 1, 1001, -15, 6], ['win', 2, 1200, 16, 9], ['reverted', 1, undefined, undefined, undefined],
+      ['win', 1, 1016, 16, 5]]);
+    assert.deepEqual(Object.keys(history[3]).sort(), ['ended', 'map', 'outcome', 'size']);
+    assert.equal((await com(a)).queues[2].rating, 1017);
+  }
+});
+
 test('COM bans can preserve ratings and revoke access even during a ready check', async t => {
   const {owner,mod,other,com,review,apply,play} = await moderation(t);
   await play([mod,other]);
