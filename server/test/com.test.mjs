@@ -805,6 +805,67 @@ test('COM names the party member whose Critical Ops player is already playing', 
   assert.equal((await com(b)).queued, null);
 });
 
+test('COM needs a Critical Ops account at least a month old', async t => {
+  // Player 1 is old enough, 2 is too new. Each search that has to ask is counted.
+  const young = new Set([2]), asked = [];
+  let down = false;
+  const cops = { routes() {}, lookUp: async name => ({ name, id: Number(name), underAMonth: young.has(Number(name)) }),
+    hosting: { createRoom: async () => ({}), poll: async () => [], close: async () => {}, addOwner: async () => {},
+      underAMonth: async ids => {
+        if (down) throw new Error('down');
+        asked.push(ids);
+        return ids.filter(n => young.has(n));
+      } } };
+  const { db, api, com, fill, path } = await fixture(t, true, cops);
+  const [a,b,c] = await fill(3);
+  const link = (p, name, status) => api(p, path + '/com/player', { name }, status);
+  const tooNew = 'Critical Ops accounts have to be at least a month old to play COM.';
+  const solo = { action:'join', size:1 }, squad = { action:'join', size:5 };
+
+  // A new link is refused, and what was linked before stays.
+  assert.equal((await link(a, '2', 403)).error, tooNew);
+  assert.equal((await com(a)).gameName, null);
+  await link(a, '1');
+  await link(a, '2', 403);
+  assert.equal((await com(a)).gameName, '1');
+  assert.equal((await com(a, solo)).queued, 1);
+  await com(a, { action:'leave' });
+  assert.deepEqual(asked, []); // Known since it was linked.
+
+  // Linked before this rule: asked once when they search.
+  const before = db.prepare('INSERT OR REPLACE INTO com_accounts VALUES (?,?,?)');
+  before.run(a.user.id, 1, 'Old');
+  before.run(b.user.id, 2, 'New');
+  down = true;
+  await com(b, solo, 503);
+  down = false;
+  const alone = await com(b, solo, 409);
+  assert.equal(alone.error, tooNew);
+  assert.deepEqual(alone.players, []);
+  await com(b, solo, 409);
+  assert.deepEqual(asked, [[2]]);
+
+  // In a party, its leader hears who it is.
+  await com(a, { action:'invite', other:b.user.id });
+  await com(b, { action:'accept', other:a.user.id });
+  const refused = await com(a, squad, 409);
+  assert.equal(refused.error, tooNew);
+  assert.deepEqual(refused.players, [db.prepare('SELECT username FROM users WHERE id=?').get(b.user.id).username]);
+  assert.equal((await com(a)).queued, null);
+  assert.deepEqual(asked, [[2], [1]]);
+
+  // A month old by now: they can play, and it isn't asked again.
+  young.clear();
+  t.mock.timers.tick(3600_000);
+  await com(b, { action:'pulse' });
+  assert.equal((await com(a, squad)).queued, 5);
+  await com(a, { action:'leave' });
+  t.mock.timers.tick(3600_000);
+  await com(b, { action:'pulse' });
+  await com(a, squad);
+  assert.deepEqual(asked, [[2], [1], [2]]);
+});
+
 test('COM party stays together after a match ends while everyone is in another app', async t => {
   const { com, fill } = await fixture(t);
   const people = await fill(4), [a,b] = people;

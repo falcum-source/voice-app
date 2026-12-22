@@ -126,6 +126,17 @@ test('COM and profiles share the key limit, reserve room polls and respect Retry
   assert.equal(calls, 122);
 });
 
+test('an account is too new for COM while Critical Ops says it is under a month old', async () => {
+  const ages = ['1w', '1m', '3m', '1y', '5y+'];
+  const cops = createCops({ apiKey: 'cops_' + 'a'.repeat(48), fetchImpl: async url => {
+    const { searchParams } = new URL(url);
+    const ids = (searchParams.get('ids') ?? searchParams.get('usernames')).split(',').map(Number);
+    return Response.json(ids.map(n => ({ basic_info: { user_id: n, name: String(n) }, account_age: ages[n - 1] })));
+  } });
+  assert.deepEqual(await cops.hosting.underAMonth([1, 2, 3, 4, 5]), [1, 2]);
+  for (const [i] of ages.entries()) assert.equal((await cops.lookUp(String(i + 1))).underAMonth, i < 2);
+});
+
 test('COM hosts on online German servers only, including after the server cache expires', async () => {
   let time = 0, name = 'Frankfurt', online = true;
   const rooms = [];

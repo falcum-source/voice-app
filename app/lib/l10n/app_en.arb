@@ -1604,6 +1604,22 @@
       }
     }
   },
+  "comAccountTooNew": "Your Critical Ops account has to be at least a month old to play COM.",
+  "@comAccountTooNew": {
+    "x-pendingTranslation": true
+  },
+  "comMembersTooNew": "{count, plural, =1{{names} can’t play COM yet. Their Critical Ops account has to be at least a month old.} other{These players can’t play COM yet, their Critical Ops accounts have to be at least a month old: {names}}}",
+  "@comMembersTooNew": {
+    "x-pendingTranslation": true,
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "names": {
+        "type": "String"
+      }
+    }
+  },
   "comMemberPlaying": "{name} is already queued or playing.",
   "@comMemberPlaying": {
     "placeholders": {

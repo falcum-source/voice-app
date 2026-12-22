@@ -84,6 +84,9 @@ export function performanceElo(stats, base) {
 // gone when the time to join runs out without being a no-show.
 const togetherFor = 30_000, dropGrace = 60_000;
 
+// Critical Ops accounts under a month old can't play. Apps match these words and show their own.
+export const accountTooNew = 'Critical Ops accounts have to be at least a month old to play COM.';
+
 export function createHosts({ db, cops, now, fail, transaction, complete, canClose, onStart = () => {} }) {
   const api = cops.hosting;
   db.exec(`
@@ -92,6 +95,11 @@ export function createHosts({ db, cops, now, fail, transaction, complete, canClo
       game_id INTEGER NOT NULL, name TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS com_game_account ON com_accounts(game_id);
+    -- Whether that account was under a month old when last asked. Goes with it when another name is entered.
+    CREATE TABLE IF NOT EXISTS com_account_ages (
+      user_id TEXT PRIMARY KEY REFERENCES com_accounts(user_id) ON DELETE CASCADE,
+      checked INTEGER NOT NULL, young INTEGER NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS com_hosts (
       match_id TEXT PRIMARY KEY REFERENCES com_matches(id) ON DELETE CASCADE,
       host_id INTEGER UNIQUE, requested INTEGER, started INTEGER, last_poll INTEGER, scores TEXT
@@ -132,6 +140,11 @@ export function createHosts({ db, cops, now, fail, transaction, complete, canClo
     );
   `);
   const account = db.prepare('SELECT * FROM com_accounts WHERE user_id=?');
+  const saveAge = db.prepare('INSERT OR REPLACE INTO com_account_ages VALUES (?,?,?)');
+  const young = db.prepare('SELECT 1 FROM com_account_ages WHERE user_id=? AND young=1');
+  // Old enough stays old enough; too new is asked again after an hour.
+  const unsure = db.prepare(`SELECT a.user_id, a.game_id FROM com_accounts a LEFT JOIN com_account_ages g ON g.user_id=a.user_id
+    WHERE a.user_id=? AND (g.user_id IS NULL OR (g.young=1 AND g.checked<=?))`);
   const used = db.prepare('SELECT 1 FROM com_players p JOIN com_accounts a ON a.user_id=p.user_id WHERE a.game_id=?');
   const last = db.prepare('SELECT * FROM com_results WHERE user_id=?');
   const forget = db.prepare('DELETE FROM com_results WHERE user_id=?');
@@ -314,7 +327,29 @@ export function createHosts({ db, cops, now, fail, transaction, complete, canClo
     catch { fail(503, 'Critical Ops is unavailable. Try again shortly.'); }
     if (!validId(profile?.id) || !profile.name) fail(404, 'Critical Ops player not found.');
     check(); // Membership and queue state can change during the lookup.
-    db.prepare('INSERT OR REPLACE INTO com_accounts VALUES (?,?,?)').run(id, profile.id, profile.name);
+    if (profile.underAMonth) fail(403, accountTooNew);
+    transaction(() => {
+      db.prepare('INSERT OR REPLACE INTO com_accounts VALUES (?,?,?)').run(id, profile.id, profile.name);
+      saveAge.run(id, now(), 0);
+    });
+  }
+
+  // Before a search: asks Critical Ops about the accounts linked before their age mattered, and those that were too
+  // new. Returns whether it had to ask.
+  async function checkAges(ids) {
+    const rows = api?.underAMonth ? [...new Set(ids)].flatMap(id => unsure.get(id, now() - 3600_000) ?? []) : [];
+    if (!rows.length) return false;
+    let found;
+    try { found = await api.underAMonth([...new Set(rows.map(r => r.game_id))]); }
+    catch (e) {
+      if (e.status === 404) fail(404, 'Critical Ops player not found.');
+      fail(503, 'Critical Ops is unavailable. Try again shortly.');
+    }
+    for (const r of rows) {
+      // Someone may have entered another name meanwhile.
+      if (account.get(r.user_id)?.game_id === r.game_id) saveAge.run(r.user_id, now(), Number(found.includes(r.game_id)));
+    }
+    return true;
   }
 
   function joining(id, username) {
@@ -454,7 +489,9 @@ export function createHosts({ db, cops, now, fail, transaction, complete, canClo
     timer.unref();
   }
   return {
-    identify, joining, tick, attendance, walkedOut, tally, score, shorthanded, leavers,
+    identify, checkAges, joining, tick, attendance, walkedOut, tally, score, shorthanded, leavers,
+    // Linked to a Critical Ops account under a month old, as far as is known.
+    tooNew: id => Boolean(young.get(id)),
     // The team that's gone right now, and how long it has to come back.
     walkout(id) {
       const row = walkoutRow.get(id);

@@ -14,6 +14,7 @@ const CACHE_MS = 5 * 60e3;
 // The API gives an account's age as the most it can be ('1y' is under a year), so it's said that way.
 const AGES = { '1w': 'under a week', '1m': 'under a month', '3m': 'under 3 months', '1y': 'under a year',
   '2y': 'under 2 years', '3y': 'under 3 years', '4y': 'under 4 years', '5y+': '5+ years' };
+const underAMonth = age => age === '1w' || age === '1m';
 
 export function createCops({ apiKey = null, fetchImpl = fetch, now = Date.now, log = console } = {}) {
   // Tokens are cops_ and 48 hex digits; say so at start if the one in the settings looks cut short or mistyped.
@@ -41,6 +42,7 @@ export function createCops({ apiKey = null, fetchImpl = fetch, now = Date.now, l
       name: String(basic.name ?? ''),
       level: basic.player_level?.level ?? 0,
       accountAge: p.account_age == null ? null : AGES[p.account_age] ?? String(p.account_age),
+      underAMonth: underAMonth(p.account_age),
       banned: p.ban ? { permanent: p.ban.type === 0, daysLeft: p.ban.days_left ?? 0 } : null,
       clan: clan ? { name: String(clan.name ?? ''), tag: String(clan.tag ?? '') } : null,
       season: seasons.length ? seasons[seasons.length - 1].season : null,
@@ -74,8 +76,8 @@ export function createCops({ apiKey = null, fetchImpl = fetch, now = Date.now, l
     if (res.status === 429) retryAt = now() + 1000 * (Number(res.headers?.get?.('retry-after')) || 60);
     return res;
   }
-  async function hosted(path, body) {
-    const res = await request(path, body);
+  async function hosted(path, body, profile) {
+    const res = await request(path, body, profile);
     if (!res.ok) throw Object.assign(new Error(`Critical Ops answered ${res.status}`), { status: res.status });
     return res.json();
   }
@@ -104,6 +106,9 @@ export function createCops({ apiKey = null, fetchImpl = fetch, now = Date.now, l
     // Which of these players (up to 20) Critical Ops has banned for hacking (reason 2), and not for anything else.
     hackers: async ids => (await hosted('profile?ids=' + ids.join(',')))
       .filter(p => p.ban?.reason === 2).map(p => p.basic_info?.user_id),
+    // Which of these players (up to 20) have an account under a month old.
+    underAMonth: async ids => (await hosted('profile?ids=' + ids.join(','), null, true))
+      .filter(p => underAMonth(p.account_age)).map(p => p.basic_info?.user_id),
   } : null;
 
   async function lookUp(username) {
