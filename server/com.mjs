@@ -5,7 +5,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { setImmediate as yieldToLoop } from 'node:timers/promises';
 import { matchFill, matchTeams, nextWidening, searchLimit, spread } from './com-queue.mjs';
 import { createComPoll } from './com-poll.mjs';
-import { createHosts, performanceElo, readResult } from './com-host.mjs';
+import { accountTooNew, createHosts, performanceElo, readResult } from './com-host.mjs';
 import { createComAdmin, offences } from './com-admin.mjs';
 import { createReady } from './com-ready.mjs';
 import { createMissions, divisionOf, legend } from './com-missions.mjs';
@@ -1211,7 +1211,7 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       }
       return state(id, check(req));
     }));
-    app.post('/api/groups/:groupId/com', auth, limiter(60, 60e3, req => req.user.id), route(req => {
+    app.post('/api/groups/:groupId/com', auth, limiter(60, 60e3, req => req.user.id), route(async req => {
       const { size, matchId, vote } = req.body ?? {};
       // New clients send a distinct action that pre-ready-check servers cannot
       // interpret as an immediate room request. Older TEST clients still work.
@@ -1234,6 +1234,10 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
         });
         groupChanged(group.id);
         return state(id, group);
+      }
+      if (action === 'join' && !setup.get().paused && !player.get(id) && parties.leader(id) === id) {
+        // The party and their place in the server can change while Critical Ops answers.
+        while (await hosts.checkAges([id, ...parties.members(id).map(m => m.id)])) check(req, true);
       }
       clean();
       if (req.body?.reach === true) reachable.add(id);
@@ -1294,6 +1298,7 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
           };
           refuse('A party member is unavailable.', m => mutedUntil(group.id, m) || player.get(m) || parties.away(m));
           refuse('Your party has a matchmaking timeout.', cooldown);
+          refuse(accountTooNew, hosts.tooNew);
           for (const member of members) {
             hosts.joining(member.id, member.username);
             parties.clear(member.id);

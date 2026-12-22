@@ -1207,15 +1207,27 @@ void main() {
     final api = _Api()..fullParty = true;
     await _open(tester, api, const Size(1350, 900));
     const away = 'A party member is unavailable.', timeout = 'Your party has a matchmaking timeout.';
+    const tooNew = 'Critical Ops accounts have to be at least a month old to play COM.';
     for (final (message, players, shown) in [
       (away, ['Echo#1234'], 'Echo is unavailable.'),
       (away, ['Echo#1234', 'Nova#7729'], 'These players are unavailable: Echo, Nova'),
       (timeout, ['Nova#7729'], 'Nova has a matchmaking timeout.'),
       (timeout, ['Echo#1234', 'Nova#7729'], 'These players have a matchmaking timeout: Echo, Nova'),
       ('That Critical Ops player is already playing.', ['Ace#1477'], 'Ace is already queued or playing.'),
+      (
+        tooNew,
+        ['Nova#7729'],
+        'Nova can’t play COM yet. Their Critical Ops account has to be at least a month old.',
+      ),
+      (
+        tooNew,
+        ['Echo#1234', 'Nova#7729'],
+        'These players can’t play COM yet, their Critical Ops accounts have to be at least a month old: Echo, Nova',
+      ),
       // From a server that doesn't say who, or a search on your own.
       (away, <String>[], away),
       (timeout, <String>[], 'A party member has a matchmaking timeout.'),
+      (tooNew, <String>[], 'Your Critical Ops account has to be at least a month old to play COM.'),
     ]) {
       api.refusal = ApiException(409, message, players: players);
       await tester.tap(find.text('Find a match'));

@@ -303,6 +303,8 @@ class _ComViewState extends State<ComView> {
           return strings.comMembersUnavailable(count, names);
         case 'Your party has a matchmaking timeout.':
           return strings.comMembersTimeout(count, names);
+        case 'Critical Ops accounts have to be at least a month old to play COM.':
+          return strings.comMembersTooNew(count, names);
         case 'That Critical Ops player is already playing.':
           return strings.comMemberPlaying(names);
       }
@@ -336,6 +338,7 @@ class _ComViewState extends State<ComView> {
       'Every party member needs a Critical Ops name.' => strings.comNeedNames,
       'That Critical Ops player is already playing.' => strings.comGameTaken,
       'Your party has a matchmaking timeout.' => strings.comTimeoutError,
+      'Critical Ops accounts have to be at least a month old to play COM.' => strings.comAccountTooNew,
       'Critical Ops controls this match.' => strings.comAutomatic,
       _ => error.message,
     };
