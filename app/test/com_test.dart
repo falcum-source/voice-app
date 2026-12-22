@@ -2220,11 +2220,13 @@ void main() {
       await _open(tester, api, Size(width, 750));
       expect(find.text('Match found'), findsOneWidget);
       expect(find.text('0 of 2 accepted'), findsOneWidget);
+      expect(find.text('If you don’t accept, you can’t queue for 2 minutes.'), findsOneWidget);
       await tester.tap(find.text('Accept match'));
       await tester.pumpAndSettle();
       expect(api.calls.where((c) => c?['action'] == 'acceptMatch').single?['matchId'], 'offer42');
       expect(find.text('1 of 2 accepted'), findsOneWidget);
       expect(find.text('Accept match'), findsNothing);
+      expect(find.textContaining('you can’t queue'), findsNothing);
       api.offer = {..._offer, 'accepted': 2, 'ready': true, 'seconds': 15, 'maps': _maps};
       await tester.pump(const Duration(seconds: 1));
       await tester.pumpAndSettle();

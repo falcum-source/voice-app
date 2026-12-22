@@ -202,6 +202,8 @@ class _ReadyScreenState extends State<_ReadyScreen> {
                           onPressed: disabled ? null : () => widget.act('declineMatch', null),
                           child: Text(s.decline),
                         ),
+                        const SizedBox(height: 4),
+                        Text(s.comAcceptRule, textAlign: TextAlign.center, style: _ComViewState._hint),
                       ],
                       if (widget.error != null) Text(widget.error!, style: const TextStyle(color: danger)),
                     ],
