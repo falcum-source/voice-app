@@ -48,6 +48,8 @@ const upcomingComCardStyles = <CardStyle>[
     edge: FrameKind.sunburst,
     decor: CardDecor.comEclipse,
   ),
+  ...comTrackCardStyles,
+  ...comRankCardStyles,
 ];
 
 /// The reward picker shows one frame of the real scene and rim. No banner
@@ -76,13 +78,47 @@ class ComCardThumbnail extends CustomPainter {
   bool shouldRepaint(ComCardThumbnail old) => style != old.style;
 }
 
-void _paintCom(Canvas canvas, Size size, CardDecor decor, double time, Rect? banner) {
+/// The dark each scene fades into behind the text.
+Color _comShade(CardDecor decor) => Color(switch (decor) {
+  CardDecor.comAscent => 0xff210b15,
+  CardDecor.comEclipse => 0xff180f0c,
+  CardDecor.comNeon => 0xff100c25,
+  CardDecor.comDune => 0xff2c1229,
+  CardDecor.comTemple => 0xff06201d,
+  CardDecor.comStorm => 0xff0a1231,
+  CardDecor.comOrbit => 0xff150c33,
+  CardDecor.comGlass => 0xff150a1b,
+  CardDecor.comStriker => 0xff101216,
+  CardDecor.comVanguard => 0xff081a1f,
+  CardDecor.comAce => 0xff1a060d,
+  CardDecor.comElite => 0xff140b33,
+  CardDecor.comLegend => 0xff0b1433,
+  _ => 0xff06162b,
+});
+
+void _paintCom(Canvas canvas, Size size, CardDecor decor, double time, Rect? banner, bool clear) {
   final w = size.width, h = size.height;
   final paint = Paint()..strokeCap = StrokeCap.round;
   final phase = time * pi * 2;
-  final bounds = banner ?? Rect.fromLTWH(0, 0, w, min(h, w * .56));
+  // A banner that stays in view gets the scene underneath, behind the text.
+  final below = clear && banner != null;
+  final bounds = below
+      ? Rect.fromLTRB(0, min(banner.bottom, h), w, h)
+      : banner ?? Rect.fromLTWH(0, 0, w, min(h, w * .56));
   if (bounds.isEmpty) return;
   _ComArt(canvas, phase).draw(decor, bounds, size);
+  if (below) {
+    final shade = _comShade(decor);
+    canvas.drawRect(
+      bounds,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [shade.withValues(alpha: .4), shade.withValues(alpha: .74)],
+        ).createShader(bounds),
+    );
+  }
   for (int i = 0; i < 21; i++) {
     final t = (time + i * .618) % 1;
     final side = i.isEven ? 1 : -1;
@@ -135,12 +171,14 @@ void _paintCom(Canvas canvas, Size size, CardDecor decor, double time, Rect? ban
         paint.color = const Color(0xFFFFEF91).withValues(alpha: alpha);
         canvas.drawOval(Rect.fromCenter(center: p, width: r * 1.3, height: r * 2.8), paint);
       default:
-        break;
+        final mote = _comMotes(decor);
+        if (mote == null) break;
+        _paintComMote(canvas, paint, mote, Offset(x, h * (mote.$4 ? 1 - t : t)), r, alpha, phase + i, i % 3 == 0);
     }
   }
 }
 
-// All five illustrations use a 320-unit print grid. Tall party slots get more
+// The illustrations use a 320-unit print grid. Tall party slots get more
 // sky and foreground so circles stay round and the focal point stays in view.
 class _ComArt {
   _ComArt(this.c, this.phase);
@@ -229,19 +267,14 @@ class _ComArt {
       case CardDecor.comEclipse:
         orrery();
       default:
-        break;
+        drawRank(decor);
     }
     c.restore();
 
     if (size.height - rect.bottom < 14) return;
     // A soft transition into the text area, including on tall party cards.
     final seam = Rect.fromLTRB(0, rect.bottom - rect.height * .18, size.width, rect.bottom + size.width * .26);
-    final shade = Color(switch (decor) {
-      CardDecor.comAscent => 0xff210b15,
-      CardDecor.comEclipse => 0xff180f0c,
-      CardDecor.comNeon => 0xff100c25,
-      _ => 0xff06162b,
-    });
+    final shade = _comShade(decor);
     c.drawRect(
       seam,
       pen(0xffffffff)
@@ -292,7 +325,7 @@ class _ComArt {
           }
         }
       default:
-        break;
+        footRank(decor);
     }
     c.restore();
   }

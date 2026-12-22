@@ -1,4 +1,4 @@
-import 'dart:async' show unawaited;
+import 'dart:async' show Timer, unawaited;
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show listEquals, defaultTargetPlatform, TargetPlatform;
@@ -13,8 +13,10 @@ import '../state.dart';
 import '../sounds.dart';
 import '../visible_timer.dart';
 import 'chat_view.dart' show ChatView;
+import 'card_customiser.dart' show customiseCard;
 import 'card_styles.dart';
 import 'beta_cards_view.dart' show CardOnMyProfile;
+import 'com_emblem.dart';
 import 'com_lineup.dart';
 import 'cops_view.dart' show CopsPlayerDetails;
 import 'custom_emoji.dart' show ServerAvatar;
@@ -35,6 +37,7 @@ part 'com_profile.dart';
 part 'com_ready.dart';
 part 'com_recap.dart';
 part 'com_sidebar.dart';
+part 'com_staff.dart';
 
 // COM's internal team IDs describe the assigned starting side, even when
 // the game swaps factions at halftime.
@@ -384,6 +387,29 @@ class _ComViewState extends State<ComView> {
     final ranks = widget.kind == 'com-ranks';
     final tickets = widget.kind == 'com-ticket';
     final recap = current?.result;
+    // The staff log stays open during your own games and results.
+    if (widget.kind == 'com-log') {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (widget.showBack || controls != null)
+            Row(
+              children: [
+                if (widget.showBack) const BackButton(),
+                const Spacer(),
+                ?controls,
+              ],
+            ),
+          Expanded(
+            child: current == null && error == null
+                ? const Center(child: CircularProgressIndicator())
+                : current?.canReview == true
+                ? _ComStaff(state, widget.groupId)
+                : Center(child: Text(error == null ? strings.comUnavailable : _errorText(error!))),
+          ),
+        ],
+      );
+    }
     if (!past && !ranks && !tickets && match == null && current?.queued == null && recap != null && recap.showRecap) {
       return _ComRecap(
         state,
@@ -612,7 +638,7 @@ class _ComViewState extends State<ComView> {
       'loss' => strings.comDefeat,
       'failed' => strings.comAutoFail,
       'missed' => strings.comMissed,
-      'void' => strings.comVoid,
+      'void' => r.staff ? strings.comStaffClosed : strings.comVoid,
       _ => strings.comNoRating,
     };
     final locale = MaterialLocalizations.of(context);
@@ -1049,18 +1075,40 @@ class _ComViewState extends State<ComView> {
               ],
             ),
             const SizedBox(height: 9),
-            Text(
-              narrow ? strings.comEloValue('${q.rating}') : strings.comRating('${q.rating}', title),
-              style: TextStyle(
-                fontSize: narrow
-                    ? 11
-                    : tall
-                    ? 16
-                    : 13,
-                fontWeight: FontWeight.w600,
-              ),
+            Row(
+              children: [
+                ComEmblem.of(
+                  q,
+                  size: narrow
+                      ? 20
+                      : tall
+                      ? 34
+                      : 24,
+                ),
+                SizedBox(width: narrow ? 4 : 8),
+                Expanded(
+                  child: narrow
+                      ? FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: Alignment.centerLeft,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                strings.comEloValue('${q.rating}'),
+                                style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
+                              ),
+                              Text(title, style: const TextStyle(fontSize: 11, color: mutedText)),
+                            ],
+                          ),
+                        )
+                      : Text(
+                          strings.comRating('${q.rating}', title),
+                          style: TextStyle(fontSize: tall ? 16 : 13, fontWeight: FontWeight.w600),
+                        ),
+                ),
+              ],
             ),
-            if (narrow) Text(title, style: const TextStyle(fontSize: 11, color: mutedText)),
             const Spacer(),
             const SizedBox(height: 16),
             _meter(q, tone),

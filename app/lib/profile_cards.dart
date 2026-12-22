@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'api.dart';
 import 'banners.dart';
+import 'com.dart' show ComCard;
 
 typedef _CardKey = (String, String?);
 
@@ -21,6 +22,23 @@ class ProfileCards {
     _checkSession();
     return _myLook;
   }
+
+  ComCard? _myComCard;
+
+  /// Your separate player card in COM; null while COM shows your profile's card.
+  ComCard? get myComCard {
+    _checkSession();
+    return _myComCard;
+  }
+
+  set myComCard(ComCard? card) {
+    _checkSession();
+    _myComCard = card;
+    _invalidateMine();
+  }
+
+  /// How your own card looks in COM.
+  ProfileLook? get myComLook => myLook?.inCom(myComCard);
 
   // Settings sync includes the look even when only a notification or
   // layout setting changed. Keep the full card and any fetch in progress.
@@ -59,6 +77,7 @@ class ProfileCards {
 
   void clear() {
     _myLook = null;
+    _myComCard = null;
     _scope = null;
     invalidate();
   }
@@ -109,7 +128,10 @@ class ProfileCards {
         .then(
           (card) {
             if (_loading[key] == request && _scope == _session) {
-              if (id == _viewer().$1) _myLook = card.look;
+              if (id == _viewer().$1) {
+                _myLook = card.look;
+                _myComCard = card.comCard;
+              }
               _recent.remove(key);
               _recent[key] = (DateTime.now(), card);
               if (_recent.length > 32) _recent.remove(_recent.keys.first);
