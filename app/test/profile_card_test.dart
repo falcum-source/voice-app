@@ -10,7 +10,7 @@ import 'package:destinova/ui/profile_card.dart';
 import 'package:destinova/ui/theme.dart';
 import 'package:destinova/ui/stories.dart';
 import 'package:destinova/ui/window_active.dart' show WhileActive, windowShown;
-import 'package:flutter/gestures.dart' show PointerDeviceKind;
+import 'package:flutter/gestures.dart' show PointerDeviceKind, PointerScrollEvent;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -440,6 +440,93 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(TextField), findsNothing);
     expect(api.viewerRequests, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+    state.dispose();
+  });
+
+  testWidgets('the mouse wheel over the stories scrolls them sideways, then the list around them', (tester) async {
+    mockDevices(tester);
+    final state = _StoryState(await SharedPreferences.getInstance(), _Api())
+      ..user = User('me', 'me#0001')
+      ..stories = [
+        for (var i = 0; i < 12; i++)
+          Story({
+            'author': 'friend-$i',
+            'username': 'Friend$i#0001',
+            'id': 'story-$i',
+            'seen': 0,
+            'expires': DateTime.now().add(const Duration(hours: 1)).millisecondsSinceEpoch,
+          }),
+      ];
+    await tester.pumpWidget(AppScope(
+      state: state,
+      child: MaterialApp(
+        theme: buildTheme(),
+        home: Scaffold(
+          body: Align(
+            alignment: Alignment.topLeft,
+            child: SizedBox(
+              width: 300,
+              child: ListView(
+                key: const ValueKey('around'),
+                children: [StoryRow(state), const SizedBox(height: 3000)],
+              ),
+            ),
+          ),
+        ),
+      ),
+    ));
+    await tester.pump(const Duration(seconds: 1));
+    ScrollPosition position(Finder list) =>
+        tester.state<ScrollableState>(find.descendant(of: list, matching: find.byType(Scrollable)).first).position;
+    final row = position(find.byType(StoryRow));
+    final around = position(find.byKey(const ValueKey('around')));
+    final over = tester.getCenter(find.byType(StoryRow));
+    Future<void> wheel(double by, int ms, {PointerDeviceKind kind = PointerDeviceKind.mouse}) async {
+      await tester.sendEventToBinding(PointerScrollEvent(
+        kind: kind,
+        position: over,
+        scrollDelta: Offset(0, by),
+        timeStamp: Duration(milliseconds: ms),
+      ));
+      await tester.pump();
+    }
+
+    expect(row.maxScrollExtent, greaterThan(500));
+    await wheel(100, 1000);
+    expect((row.pixels, around.pixels), (100, 0));
+    await wheel(-40, 1100);
+    expect((row.pixels, around.pixels), (60, 0));
+    // A spin that reaches the last story stops there; the next one scrolls the list around the row.
+    await wheel(5000, 1200);
+    await wheel(100, 1300);
+    expect((row.pixels, around.pixels), (row.maxScrollExtent, 0));
+    await wheel(30, 3000);
+    expect((row.pixels, around.pixels), (row.maxScrollExtent, 30));
+    await wheel(-30, 5000);
+    expect((row.pixels, around.pixels), (row.maxScrollExtent - 30, 30));
+    // Up and down on a touchpad stays with the list around it.
+    await wheel(-30, 7000, kind: PointerDeviceKind.trackpad);
+    expect((row.pixels, around.pixels), (row.maxScrollExtent - 30, 0));
+
+    // With every story in view there's nothing to scroll: the wheel is the list's.
+    state.stories = [];
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpWidget(AppScope(
+      state: state,
+      child: MaterialApp(
+        theme: buildTheme(),
+        home: Scaffold(
+          body: ListView(
+            key: const ValueKey('around'),
+            children: [StoryRow(state), const SizedBox(height: 3000)],
+          ),
+        ),
+      ),
+    ));
+    await tester.pump(const Duration(seconds: 1));
+    await wheel(50, 9000);
+    expect(position(find.byKey(const ValueKey('around'))).pixels, 50);
     await tester.pumpWidget(const SizedBox.shrink());
     state.dispose();
   });
