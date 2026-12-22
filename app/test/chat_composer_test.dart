@@ -67,10 +67,29 @@ class _Api extends Api {
 
   @override
   Future<Uint8List?> attachment(String id, {String? chatId, int? enc}) async => Uint8List.fromList([7]);
+  Completer<void>? starting;
+  @override
+  Future<DmChat> startDm(List<String> userIds, {String? name, bool group = false}) async {
+    await starting?.future;
+    return DmChat(
+      id: 'dm',
+      isGroup: false,
+      title: 'Bea',
+      name: null,
+      ownerId: '',
+      isOwner: false,
+      members: const [],
+      channelId: 'dm chat',
+      unread: 0,
+    );
+  }
+
+  Group? server;
   int loads = 0;
   @override
   Future<(Group, String, String)> groupWhenChanged(String id, String mark) async {
     loads++;
+    if (server case final server?) return (server, '', '');
     throw ApiException(503, 'Server is offline.');
   }
 
@@ -922,6 +941,51 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Forward'), findsOneWidget);
     expect(find.text('Edit'), findsNothing);
+  });
+
+  check('an open list of reactions takes in one that arrives', (tester, view) async {
+    final chat = view.state.chat!;
+    // As a refresh does: a new object for the same message.
+    void arrives(List<String> users) {
+      chat.messages = [
+        ChatMessage.fromJson({
+          'id': 'm',
+          'seq': 1,
+          'userId': 'me',
+          'username': 'me#0001',
+          'mine': true,
+          'text': 'Original',
+          'at': DateTime.now().millisecondsSinceEpoch,
+          'reactions': [
+            {'emoji': '👍', 'users': users},
+          ],
+        }),
+      ];
+      chat.appealed(chat.messages.single); // shows the change
+    }
+
+    arrives(['ana#1234']);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('👍').last, buttons: kSecondaryButton);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('ana', findRichText: true), findsOneWidget);
+    arrives(['ana#1234', 'ben#1234']);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('ben', findRichText: true), findsOneWidget);
+  });
+
+  check('picking a friend to forward to twice leaves the chat open', (tester, view) async {
+    view.state.friends = Friends([User('bea', 'bea#1234', displayName: 'Bea')], [], []);
+    view.api.starting = Completer();
+    await view.action('Forward');
+    await tester.tap(find.text('Bea'));
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tap(find.text('Bea'));
+    view.api.starting!.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('Forward to…'), findsNothing);
+    expect(find.byType(ChatView), findsOneWidget);
+    expect(view.api.sent.single, ('dm chat', 'Original'));
   });
 
   check('answering a join line stops an edit first', (tester, view) async {

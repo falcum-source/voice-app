@@ -1951,7 +1951,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         : null;
     if (match == null) return false;
     final typed = match[1]!.toLowerCase();
-    final at = selection.baseOffset - typed.length - 1;
+    // By what's in the box: on the website a lower-case İ is a character longer.
+    final at = selection.baseOffset - match[1]!.length - 1;
     if (at != _mentionAt) picked = 0;
     _mentionAt = at;
     if (at == _dismissedAt) {
@@ -4510,7 +4511,7 @@ const _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 
 String _when(DateTime t) {
   final now = DateTime.now();
   if (sameChatDay(t, now)) return 'Today ${_clock(t)}';
-  if (sameChatDay(t, now.subtract(const Duration(days: 1)))) return 'Yesterday ${_clock(t)}';
+  if (ChannelChat.wasYesterday(t, now)) return 'Yesterday ${_clock(t)}';
   if (now.difference(t).inDays < 6) return '${_weekdays[t.weekday - 1]} ${_clock(t)}';
   return '${t.day} ${_months[t.month - 1]}${t.year == now.year ? '' : ' ${t.year}'}, ${_clock(t)}';
 }
@@ -4519,7 +4520,7 @@ String _when(DateTime t) {
 String _sentWhen(DateTime t) {
   final now = DateTime.now();
   if (sameChatDay(t, now)) return 'today at ${_clock(t)}';
-  if (sameChatDay(t, now.subtract(const Duration(days: 1)))) return 'yesterday at ${_clock(t)}';
+  if (ChannelChat.wasYesterday(t, now)) return 'yesterday at ${_clock(t)}';
   final day = '${t.day} ${_months[t.month - 1]}';
   if (t.year != now.year) return '$day ${t.year} at ${_clock(t)}';
   return '${_weekdays[t.weekday - 1]} $day at ${_clock(t)}';
@@ -4529,7 +4530,7 @@ String _sentWhen(DateTime t) {
 String _edited(DateTime t) {
   final now = DateTime.now();
   if (sameChatDay(t, now)) return 'edited at ${_clock(t)}';
-  if (sameChatDay(t, now.subtract(const Duration(days: 1)))) return 'edited yesterday at ${_clock(t)}';
+  if (ChannelChat.wasYesterday(t, now)) return 'edited yesterday at ${_clock(t)}';
   return 'edited ${_when(t)}';
 }
 
@@ -6739,7 +6740,13 @@ class _LinkTextState extends State<_LinkText> {
               ),
             ),
           );
-          final rest = url.substring(channel.name.length + 1);
+          // The name ends sooner here than it's long when it has an İ: on the website (and the server, which keeps
+          // the name) a lower-case one is two characters.
+          var end = math.min(channel.name.length + 1, url.length);
+          while (end > 1 && url.substring(1, end - 1).toLowerCase().length >= channel.name.length) {
+            end--;
+          }
+          final rest = url.substring(end);
           if (rest.isNotEmpty) spans.addAll(_words(rest));
         }
         at = match.end;
@@ -8060,7 +8067,11 @@ class _ForwardDialogState extends State<_ForwardDialog> {
           onTap: () async {
             try {
               final dm = await widget.state.api.startDm([friend.id]);
-              if (context.mounted) Navigator.pop(context, (dm.channelId, dm.title));
+              // Tapped twice, or something else picked while it started: this window is already closing, and a
+              // second pop would close the page under it.
+              if (context.mounted && (ModalRoute.of(context)?.isCurrent ?? true)) {
+                Navigator.pop(context, (dm.channelId, dm.title));
+              }
             } catch (e) {
               if (context.mounted) showError(context, e);
             }
@@ -8448,7 +8459,9 @@ class _ReactionsSheetState extends State<_ReactionsSheet> {
     return ListenableBuilder(
       listenable: widget.chat,
       builder: (context, _) {
-        final reactions = [...widget.message.reactions.where((r) => r.users.isNotEmpty)]
+        // A refresh replaces the message: someone's new reaction is on the one the chat has now.
+        final message = widget.chat.messageById(widget.message.id, widget.message.seq) ?? widget.message;
+        final reactions = [...message.reactions.where((r) => r.users.isNotEmpty)]
           ..sort((a, b) => b.users.length.compareTo(a.users.length));
         if (only != null && !reactions.any((r) => r.emoji == only)) only = null;
         final total = reactions.fold(0, (n, r) => n + r.users.length);

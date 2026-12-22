@@ -898,9 +898,13 @@ class ChannelChat extends ChangeNotifier {
     unawaited(api.setTyping(channelId, typingNow).catchError((Object _) {}));
   }
 
+  /// [message] as the chat has it now: a refresh while its menu, its reactions or an edit was open replaced it.
+  ChatMessage _shown(ChatMessage message) => messageById(message.id, message.seq) ?? message;
+
   /// Several reactions each: picking one you already have takes just that one off; your others stay.
   Future<void> react(ChatMessage message, String emoji) async {
     _lastPage = null; // the server's next answer is applied even if it looks the same as before
+    message = _shown(message);
     final before = message.reactions;
     final taking = message.myReactions.contains(emoji);
     final next = <Reaction>[];
@@ -928,6 +932,7 @@ class ChannelChat extends ChangeNotifier {
 
   Future<void> edit(ChatMessage message, String text) async {
     _lastPage = null; // the server's next answer is applied even if it looks the same as before
+    message = _shown(message);
     final before = (message.text, message.editedAt);
     final words = text.trim();
     // Only a message with a picture, video or file can be left without words (one with only words is deleted).
@@ -950,6 +955,7 @@ class ChannelChat extends ChangeNotifier {
   /// Pins or unpins [message]; shown at once, put back if it fails.
   Future<void> setPinned(ChatMessage message, bool pinned) async {
     _lastPage = null; // the server's next answer is applied even if it looks the same as before
+    message = _shown(message);
     message.pinned = pinned;
     notifyListeners();
     try {
@@ -1025,7 +1031,7 @@ class ChannelChat extends ChangeNotifier {
   Future<void> votePoll(ChatMessage message, int option) async {
     _lastPage = null; // the server's next answer is applied even if it looks the same as before
     final id = message.id;
-    final shown = messageById(id, message.seq) ?? message;
+    final shown = _shown(message);
     final poll = shown.poll;
     if (poll == null || poll.isOver) return;
     final mine = [for (final (i, o) in poll.options.indexed) if (o.mine) i];
@@ -1060,8 +1066,10 @@ class ChannelChat extends ChangeNotifier {
   /// Ends [message]'s poll now.
   Future<void> endPoll(ChatMessage message) async {
     _lastPage = null; // the server's next answer is applied even if it looks the same as before
-    message.poll = await api.endPoll(message.id) ?? message.poll;
-    if (!_closed) notifyListeners();
+    final ended = await api.endPoll(message.id);
+    if (_closed) return;
+    if (ended != null) _shown(message).poll = ended;
+    notifyListeners();
   }
 
   Future<void> delete(ChatMessage message, {required bool forEveryone}) async {
@@ -1103,6 +1111,13 @@ class ChannelChat extends ChangeNotifier {
     });
   }
 
+  /// Whether [at] was on the day before [now]'s. By the calendar, as a day is an hour longer or shorter when the clocks
+  /// change (24 hours back is then sometimes the same day, or two days before).
+  static bool wasYesterday(DateTime at, DateTime now) {
+    final day = DateTime(now.year, now.month, now.day - 1);
+    return at.year == day.year && at.month == day.month && at.day == day.day;
+  }
+
   /// "Read 22:15", "Read yesterday 22:15", "Read 3 Dec, 22:15" ("Read" without a time).
   static String readAtLabel(DateTime? at) {
     if (at == null) return 'Read';
@@ -1111,7 +1126,7 @@ class ChannelChat extends ChangeNotifier {
     final now = DateTime.now();
     bool sameDay(DateTime a, DateTime b) => a.year == b.year && a.month == b.month && a.day == b.day;
     if (sameDay(at, now)) return 'Read $clock';
-    if (sameDay(at, now.subtract(const Duration(days: 1)))) return 'Read yesterday $clock';
+    if (wasYesterday(at, now)) return 'Read yesterday $clock';
     const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
     return 'Read ${at.day} ${months[at.month - 1]}${at.year == now.year ? '' : ' ${at.year}'}, $clock';
   }
