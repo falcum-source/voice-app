@@ -506,10 +506,10 @@ class AppState extends ChangeNotifier {
       final clearing = clearLeftoverVoice();
       if (!kIsWeb) voice.startCleared = clearing;
       unawaited(clearing);
-      unawaited(loadBlocked().catchError((Object _) {}));
+      unawaited(_loadOnce(loadBlocked));
       unawaited(loadFriends().catchError((Object _) {}));
-      unawaited(loadRecentEmojis().catchError((Object _) {}));
-      unawaited(loadMyEmojis().catchError((Object _) {}));
+      unawaited(_loadOnce(loadRecentEmojis));
+      unawaited(_loadOnce(loadMyEmojis));
       final dmsLoaded = loadDms().catchError((Object _) {});
       _watchCalls();
       // Push notifications (iPhone); one tapped while the app was closed opens its chat once the chats are here.
@@ -648,7 +648,8 @@ class AppState extends ChangeNotifier {
       final json = await api.shopJson();
       if (session != api.token || _disposed) return;
       _takeShop(json);
-    } catch (_) {
+    } catch (error) {
+      if (session == api.token) _loadLater(loadShop, error);
       return;
     }
     // The owners' app tells the server which card styles it has, so a new batch is held back from everyone else
@@ -1273,10 +1274,10 @@ class AppState extends ChangeNotifier {
     // leave the others empty, and the servers are tried again until they come.
     await Future.wait([
       refreshGroups(openFirst: true).catchError((Object error) => _retryGroups(token, error)),
-      loadBlocked().catchError((Object _) {}),
+      _loadOnce(loadBlocked),
       loadFriends().catchError((Object _) {}),
-      loadRecentEmojis().catchError((Object _) {}),
-      loadMyEmojis().catchError((Object _) {}),
+      _loadOnce(loadRecentEmojis),
+      _loadOnce(loadMyEmojis),
       loadDms().catchError((Object _) {}),
     ]);
     if (token != api.token) return;
@@ -1426,7 +1427,38 @@ class AppState extends ChangeNotifier {
     if (_pollGroups) unawaited(refreshGroups(poll: true).catchError((Object _) {}));
   }
 
+  final _unloaded = <Future<void> Function()>{};
+  Timer? _loadAgain;
+
+  /// Runs [load], for what's only fetched as you sign in or open the app (no poll asks for it again): who you blocked,
+  /// your emojis, the shop. A dropped request would otherwise leave it out, a blocked person heard in calls again,
+  /// until the app is next opened.
+  Future<void> _loadOnce(Future<void> Function() load) async {
+    final session = api.token;
+    try {
+      await load();
+    } catch (error) {
+      if (session == api.token) _loadLater(load, error);
+    }
+  }
+
+  void _loadLater(Future<void> Function() load, Object error) {
+    if (_disposed || !signedIn || error is! ApiException || !error.temporary) return;
+    _unloaded.add(load);
+    _loadAgain ??= Timer(const Duration(seconds: 15), () {
+      _loadAgain = null;
+      final again = _unloaded.toList();
+      _unloaded.clear();
+      for (final load in again) {
+        unawaited(_loadOnce(load));
+      }
+    });
+  }
+
   void _stopPolls() {
+    _loadAgain?.cancel();
+    _loadAgain = null;
+    _unloaded.clear();
     _sessionRetry?.cancel();
     _sessionRetry = null;
     _groupRetry?.cancel();
@@ -2777,8 +2809,11 @@ class AppState extends ChangeNotifier {
 
   Future<void> loadBlocked() async {
     final session = api.token;
-    // A server from before restricting has no list of them: none.
-    final (loaded, restrictedNow) = await (api.blocked(), api.restricted().catchError((Object _) => <User>[])).wait;
+    final [loaded, restrictedNow] = await Future.wait([
+      api.blocked(),
+      // A server from before restricting has no list of them: none.
+      api.restricted().catchError((Object error) => error is ApiException && error.temporary ? throw error : <User>[]),
+    ]);
     if (api.token != session) return;
     blocked = loaded;
     restricted = restrictedNow;
@@ -2798,7 +2833,7 @@ class AppState extends ChangeNotifier {
       await api.unrestrict(id);
     }
     profileCards.invalidate();
-    await loadBlocked();
+    await _loadOnce(loadBlocked);
     await loadDms();
   }
 
@@ -2813,7 +2848,7 @@ class AppState extends ChangeNotifier {
       await api.unblock(id);
     }
     profileCards.invalidate();
-    await loadBlocked();
+    await _loadOnce(loadBlocked);
     await loadFriends();
   }
 

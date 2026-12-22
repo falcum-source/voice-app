@@ -161,6 +161,12 @@ class _Api extends Api {
   @override
   Future<void> leaveVoice() async {}
 
+  ApiException? blocksFailure, restrictsFailure;
+  @override
+  Future<List<User>> blocked() async => blocksFailure == null ? [User('bad', 'bad#0001')] : throw blocksFailure!;
+  @override
+  Future<List<User>> restricted() async => restrictsFailure == null ? [User('odd', 'odd#0001')] : throw restrictsFailure!;
+
   @override
   Future<VoicePass> voicePass(String roomId) async => throw ApiException(409, 'Room full.');
 
@@ -674,6 +680,34 @@ void main() {
     expect(api.dmLoads, 1);
     expect(state.chat?.channelId, 'private');
     await state.signOut();
+  });
+
+  testWidgets('who you blocked is asked for again when that request is dropped as the app opens', (tester) async {
+    final (state, api) = await _open(tester);
+    await state.prefs.setString('lastView', 'friends');
+    api.blocksFailure = ApiException.unreachable();
+    api.restrictsFailure = ApiException(404, 'An older server');
+    await state.resumeSession();
+    await tester.pump();
+    expect(state.reconnecting, isFalse);
+    expect(state.isBlocked('bad'), isFalse);
+    await tester.pump(const Duration(seconds: 15));
+    expect(state.isBlocked('bad'), isFalse, reason: 'still offline');
+    api.blocksFailure = null;
+    await tester.pump(const Duration(seconds: 15));
+    expect(state.isBlocked('bad'), isTrue);
+    expect(state.restricted, isEmpty);
+
+    // A list that's known isn't emptied by a dropped request.
+    api.restrictsFailure = null;
+    await state.loadBlocked();
+    api.restrictsFailure = ApiException(502, 'Restarting');
+    await expectLater(state.loadBlocked(), throwsA(api.restrictsFailure));
+    expect(state.isRestricted('odd'), isTrue);
+    api.blocksFailure = ApiException.unreachable();
+    await state.signOut();
+    await tester.pump(const Duration(minutes: 1));
+    expect(state.blocked, isEmpty);
   });
 
   testWidgets('retry interrupts the delay and an expired session stops all retries', (tester) async {
