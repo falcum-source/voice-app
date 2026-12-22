@@ -6,7 +6,7 @@ import { createHash, randomUUID } from 'node:crypto';
 const staffActions = ['inspect', 'timeout', 'lift'];
 const acceptTimeout = 2 * 60_000;
 
-export function createComAdmin({ db, now, q, fail, ranks, protectedMember, interrupt, onAction = () => {} }) {
+export function createComAdmin({ db, now, q, fail, transaction, ranks, protectedMember, interrupt, forgive, onAction = () => {} }) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS com_admins (
       group_id TEXT NOT NULL, user_id TEXT PRIMARY KEY,
@@ -54,6 +54,32 @@ export function createComAdmin({ db, now, q, fail, ranks, protectedMember, inter
   const change = db.prepare(`INSERT INTO com_ratings VALUES (?,?,?,0,0) ON CONFLICT(user_id,size) DO UPDATE SET
     rating=excluded.rating,wins=max(0,wins-?),losses=max(0,losses-?)`);
   const correction = db.prepare('INSERT INTO com_history VALUES (?,?,?,?)');
+  const queueGames = db.prepare(`SELECT rowid n,summary FROM com_history WHERE user_id=? AND match_id!='legacy'
+    AND json_extract(summary,'$.size')=? ORDER BY ended,rowid`);
+  const rewrite = db.prepare('UPDATE com_history SET summary=? WHERE rowid=?');
+  const drop = db.prepare('DELETE FROM com_history WHERE rowid=?');
+  // Nothing of a reverted game stays in someone's record: only that it was reverted. The Elo after every later
+  // game in that queue becomes what it would have been without it, so their chart and best Elo are right too.
+  function erase(id, size) {
+    let gone = 0;
+    for (const { n, summary } of queueGames.all(id, size)) {
+      const r = JSON.parse(summary);
+      if (r.outcome === 'refund') {
+        gone += r.delta;
+        drop.run(n);
+      } else if (r.outcome === 'reverted' && r.delta != null) {
+        gone += r.delta;
+        rewrite.run(JSON.stringify({ size: r.size, map: r.map, mode: r.mode, outcome: r.outcome }), n);
+      } else if (gone && Number.isInteger(r.rating)) {
+        rewrite.run(JSON.stringify({ ...r, rating: Math.max(0, r.rating - gone) }), n);
+      }
+    }
+  }
+  // Reverting used to keep the game's numbers and add a 'refund' entry that gave the Elo back. Clear those the same way.
+  transaction(() => {
+    for (const { user_id, size } of db.prepare(`SELECT DISTINCT user_id,json_extract(summary,'$.size') size FROM com_history
+      WHERE json_extract(summary,'$.outcome')='refund'`).all()) erase(user_id, size);
+  });
   const record = db.prepare('INSERT INTO com_actions VALUES (?,?,?,?,?,?,?)');
   const reasons = ['cheating','toxicity','griefing','abuse','correction','other'];
   const stale = () => fail(409, 'Review the updated COM action.');
@@ -120,7 +146,7 @@ export function createComAdmin({ db, now, q, fail, ranks, protectedMember, inter
 
     // Undo exactly the signed delta each participant actually received, including
     // floor-clamped losses. Independent games, adjustments and no-shows stay intact.
-    const affected = new Map(), games = new Set();
+    const affected = new Map(), games = new Set(), walkouts = [];
     function player(id, username, mode) {
       const key = JSON.stringify([id,mode]);
       if (!affected.has(key)) {
@@ -137,6 +163,7 @@ export function createComAdmin({ db, now, q, fail, ranks, protectedMember, inter
       p.after -= r.delta;
       if (r.outcome === 'win') p.wins++;
       else p.losses++;
+      if (r.left && r.outcome === 'loss') walkouts.push(row);
     }
     const user = q.userById.get(target);
     if (action === 'elo') player(target, user.username, size).after = rating;
@@ -158,10 +185,12 @@ export function createComAdmin({ db, now, q, fail, ranks, protectedMember, inter
     }
     for (const p of changes) {
       change.run(p.id,p.size,p.after,p.wins,p.losses);
-      correction.run(p.id, id + '-' + p.size, at, JSON.stringify({
-        outcome: action === 'elo' ? 'adjusted' : 'refund', size:p.size, rating:p.after, delta:p.after-p.before,
+      if (action === 'elo') correction.run(p.id, id + '-' + p.size, at, JSON.stringify({
+        outcome:'adjusted', size:p.size, rating:p.after, delta:p.after-p.before,
       }));
+      else erase(p.id, p.size);
     }
+    for (const r of walkouts) forgive(r.user_id, r.match_id);
     if (assigning) {
       // One role at a time: giving the other one replaces it.
       db.prepare('DELETE FROM com_admins WHERE user_id=?').run(target);
