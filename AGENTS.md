@@ -258,7 +258,14 @@ The user relies on it and it has broken before. When changing anything near it:
 - When the user asks for an update or a release, write the notes for everything since the last ones (plain, no
   emojis, not AI-sounding), **show them to the user in a copyable code block and let them edit. Commit them only
   once the user says they're good**, with a new id (e.g. the date and a word). Never push changed notes without that OK.
-- New notes cover only what's new since the last ones: never repeat anything already in earlier notes (check
+- **Editing a version's notes replaces its post** (the owner, Dec 22, 2026: "when I say edit I mean also remove the
+  previous one and change it to the new one"). When the owner asks to edit or add to notes that are already posted, or
+  another build keeps the version (`same_version`), write that version's **whole** notes again, earlier points
+  included, with a new id: a version only ever has one post per platform. The server takes the older post for the same
+  version away, also one already released to everyone (`replaceOlderPosts` in server/chat.mjs); while the new one is
+  held, people who can't see it yet keep the older one until the greenlight. So notes with only the new points would
+  lose the earlier ones. Test builds each have their own version number, so nothing is replaced on the test site.
+- Notes for a new version cover only what's new since the last ones: never repeat anything already in earlier notes (check
   `git log -p -- server/update-notes/` and, from before the split, `server/update-notes.md`).
 - An iPhone-only live build (`-f 'inputs[ios]=true' -F 'inputs[ios_live]=true'`) builds the newest release's Dart code
   with `app/ios` and `app/native` from `main`. When an iPhone change also needs Dart files that nothing else new
