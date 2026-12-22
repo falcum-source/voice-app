@@ -92,7 +92,7 @@ String _emojiName(String? title) {
 /// Adds the GIF [url] (a message's lone GIF link: GIPHY's, Tenor's, any .gif) to your favourite GIFs, from a message.
 Future<void> favouriteGifFrom(BuildContext context, Api api, String url) async {
   try {
-    _favourites.value = await api.favouriteGif(url);
+    await _keep(api.favouriteGif(url));
     if (context.mounted) showMessage(context, 'Added to your favourite GIFs');
   } catch (e) {
     if (context.mounted) showError(context, e);
@@ -111,7 +111,9 @@ Future<void> favouriteGifPicture(BuildContext context, Api api, Uint8List bytes,
 }
 
 Future<void> _favouritePicture(Api api, Uint8List bytes, String? pictureId) async {
+  final turn = _accountTurn;
   final (favourites, url) = await api.favouriteGifFile(bytes);
+  if (turn != _accountTurn) return;
   if (pictureId != null) _pictureLinks[pictureId] = url;
   _favourites.value = favourites;
 }
@@ -124,6 +126,24 @@ final _pictureLinks = <String, String>{};
 final _favourites = ValueNotifier(FavouriteGifs.empty);
 String? _lastTab;
 Future<void>? _favouritesLoad; // loaded once for the stars on GIFs in messages; the picker loads them each time
+int _accountTurn = 0; // counts sign-outs, so an answer for the account before isn't kept
+
+/// Signed out: the next account on this device has favourites of its own.
+void forgetFavouriteGifs() {
+  _accountTurn++;
+  _favouritesLoad = null;
+  _pictureLinks.clear();
+  _lastTab = null;
+  _favourites.value = FavouriteGifs.empty;
+}
+
+/// The favourites as the server answers them, kept for the stars and the picker.
+Future<FavouriteGifs> _keep(Future<FavouriteGifs> answer) async {
+  final turn = _accountTurn;
+  final value = await answer;
+  if (turn == _accountTurn) _favourites.value = value;
+  return value;
+}
 
 /// A GIF in a message ([url]: its link, any GIF's) with a star at its top right while the pointer is on it, to add it
 /// to your favourite GIFs or take it out. A GIF sent as a picture gives [picture] (its id and bytes) instead.
@@ -156,11 +176,11 @@ class _GifFavouriteStarState extends State<GifFavouriteStar> {
       final url = _url;
       final picture = widget.picture;
       if (starred && url != null) {
-        _favourites.value = await widget.api.unfavouriteGif(url);
+        await _keep(widget.api.unfavouriteGif(url));
       } else if (picture != null) {
         await _favouritePicture(widget.api, picture.$2, picture.$1);
       } else if (url != null) {
-        _favourites.value = await widget.api.favouriteGif(url);
+        await _keep(widget.api.favouriteGif(url));
       }
     } catch (e) {
       if (mounted) showError(context, e);
@@ -171,10 +191,11 @@ class _GifFavouriteStarState extends State<GifFavouriteStar> {
   String? get _url => widget.url ?? _pictureLinks[widget.picture?.$1];
 
   static Future<void> _loadOnce(Api api) async {
+    final turn = _accountTurn;
     try {
-      _favourites.value = await api.favouriteGifs();
+      await _keep(api.favouriteGifs());
     } catch (_) {
-      _favouritesLoad = null; // tried again on the next hover
+      if (turn == _accountTurn) _favouritesLoad = null; // tried again on the next hover
     }
   }
 
@@ -307,14 +328,13 @@ class _GifPickerState extends State<_GifPicker> {
 
   Future<void> _loadFavourites() async {
     try {
-      _show(await widget.api.favouriteGifs());
+      _show(await _keep(widget.api.favouriteGifs()));
     } catch (_) {
       // Shown as last loaded; GIPHY still works.
     }
   }
 
   void _show(FavouriteGifs value) {
-    _favourites.value = value;
     if (!mounted) return;
     setState(() {
       favourites = value;
@@ -324,7 +344,7 @@ class _GifPickerState extends State<_GifPicker> {
 
   Future<void> _change(Future<FavouriteGifs> Function() change) async {
     try {
-      _show(await change());
+      _show(await _keep(change()));
     } catch (e) {
       if (mounted) showError(context, e);
     }

@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:typed_data';
+import 'dart:ui' show PointerDeviceKind;
 
 import 'package:destinova/api.dart';
 import 'package:destinova/main.dart';
@@ -13,8 +14,13 @@ import 'pump_preview.dart';
 class _State extends Fake implements AppState {}
 
 class _Api extends Api {
-  _Api(this.bytes) : super('http://test');
+  _Api(this.bytes, {this.favourites = const []}) : super('http://test');
   final Uint8List? bytes;
+  final List<String> favourites;
+
+  @override
+  Future<FavouriteGifs> favouriteGifs() async =>
+      FavouriteGifs(const [], [for (final url in favourites) FavouriteGif(url, url, '', null)]);
 
   @override
   Future<LinkPreview?> linkPreview(String url) async =>
@@ -109,6 +115,28 @@ void main() {
     await _show(tester, gif.sublist(0, 13));
     expect(find.text(_url), findsOneWidget);
     expect(tester.getSize(find.text(_url)).width, greaterThan(37));
+  });
+
+  testWidgets('the next account on the device has its own favourite GIFs', (tester) async {
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    addTearDown(mouse.removePointer);
+    Future<void> hoverFor(Api api) async {
+      await mouse.moveTo(const Offset(700, 500));
+      await _showFrom(tester, api);
+      await mouse.moveTo(tester.getCenter(find.byType(RawImage)));
+      await tester.pumpAndSettle();
+    }
+
+    await mouse.addPointer(location: const Offset(700, 500));
+    await hoverFor(_Api(gif, favourites: [_url]));
+    expect(find.byIcon(Icons.star_rounded), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    LinkCards.instance.clear(); // signed out
+    await hoverFor(_Api(gif));
+    expect(find.byIcon(Icons.star_border_rounded), findsOneWidget);
+    LinkCards.instance.clear();
+    await hoverFor(_Api(gif, favourites: [_url]));
+    expect(find.byIcon(Icons.star_rounded), findsOneWidget);
   });
 
   test('addresses between marks get their card, hidden ones none', () {

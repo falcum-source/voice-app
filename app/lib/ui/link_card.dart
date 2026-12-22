@@ -14,7 +14,7 @@ import '../main.dart';
 import '../markdown.dart';
 import '../pictures.dart' show Pictures, pictureSizeOf;
 import 'app_links.dart';
-import 'gif_picker.dart' show GifFavouriteStar, isLoneGifLink;
+import 'gif_picker.dart' show GifFavouriteStar, forgetFavouriteGifs, isLoneGifLink;
 import 'picture_full.dart';
 import 'theme.dart';
 import 'chat_preview.dart';
@@ -42,6 +42,7 @@ class LinkCards {
 
   /// URLs, previews and image dimensions belong to the previous account.
   void clear() {
+    forgetFavouriteGifs(); // the stars on the GIFs here
     _cards.clear();
     _sizes.clear();
     forgetPictures();
