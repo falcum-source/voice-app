@@ -304,6 +304,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     notePing: db.prepare('INSERT OR IGNORE INTO message_pings (message_id, user_id) VALUES (?, ?)'),
     pingsOf: db.prepare('SELECT message_id FROM message_pings WHERE user_id = ? AND message_id IN (SELECT value FROM json_each(?))'),
     memberCount: db.prepare('SELECT COUNT(*) AS n FROM members WHERE group_id = ?'),
+    isMember: db.prepare('SELECT 1 FROM members WHERE group_id = ? AND user_id = ?'),
     firstChannel: db.prepare('SELECT id FROM channels WHERE group_id = ? ORDER BY created_at LIMIT 1'),
     // Seek the newest visible row per conversation using (channel_id, seq).
     // No window function over the entire history, even for long-lived DMs.
@@ -894,7 +895,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     for (const id of extra) tagged?.add(id);
     if (replyTo) {
       const original = q.message.get(replyTo);
-      if (original) ids.add(original.user_id);
+      // Not someone who has left (or was kicked) since: a public channel's words are for its members.
+      if (original && q.isMember.get(group.id, original.user_id)) ids.add(original.user_id);
     }
     const named = new Set([...String(words ?? '').matchAll(/(?<![\w@])@([A-Za-z0-9_.]+)/g)]
       .map(m => m[1].replace(/\.+$/, '').toLowerCase()));
