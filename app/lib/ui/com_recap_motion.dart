@@ -9,11 +9,21 @@ import 'theme.dart';
 /// What happens when on the results of a COM game, in seconds: the title lands with its sound, the Elo counts, and a
 /// new rank's badge replaces the old one. The times follow the sounds (assets/sounds/com_win.mp3, com_rankUp.mp3, ...).
 class RecapScene {
-  RecapScene({required this.from, required this.to, required this.outcome, this.before, this.after});
+  RecapScene({
+    required this.from,
+    required this.to,
+    required this.outcome,
+    this.cheater = false,
+    this.before,
+    this.after,
+  });
 
   /// Your Elo before and after the game.
   final int from, to;
   final String outcome;
+
+  /// It closed on a cheater's ban, which lands with the title ([RecapBan], com_cheater.mp3).
+  final bool cheater;
 
   /// The title of your rank before and after it. Null while you have none.
   final String? before, after;
@@ -23,6 +33,9 @@ class RecapScene {
   static const counting = 1.55;
 
   bool get won => outcome == 'win';
+
+  /// The title comes at you instead of dropping in.
+  bool get slams => won || cheater;
   bool get changed => before != after;
   bool get first => changed && before == null;
 
@@ -33,6 +46,7 @@ class RecapScene {
   double get land => switch (outcome) {
     'win' => .76,
     'missed' => .36,
+    _ when cheater => 1.35,
     _ => .62,
   };
   double get start => first ? 1.9 : rankAt;
@@ -365,7 +379,276 @@ class RecapBadge extends CustomPainter {
   }
 }
 
-/// Sparks from a victory's title, or embers rising behind a defeat's.
+/// A cheater being caught: a scan closes in on them, locks on, and the ban comes down and cuts them in two. The times
+/// are those of its sound (`cheater` in tool/make_com_sounds.py). Draws outside its own box, on a 48-unit grid.
+class RecapBan extends CustomPainter {
+  RecapBan(this.scene, this.time) : super(repaint: time);
+  final RecapScene scene;
+  final Animation<double> time;
+
+  static const _pings = [0.0, .3, .55, .75, .89];
+  static const _glitches = [(.18, .09), (.44, .1), (.68, .08), (.82, .12), (1.16, .17)];
+
+  /// The scan has them.
+  static const _lock = 1.0;
+
+  @override
+  bool shouldRepaint(RecapBan old) => old.scene != scene || old.time != time;
+
+  @override
+  void paint(Canvas canvas, Size box) {
+    canvas.save();
+    canvas.translate(box.width / 2, box.height / 2);
+    canvas.scale(box.width / 48);
+    final t = time.value, h = t - scene.land;
+    h < 0 ? _hunt(canvas, t) : _banned(canvas, h);
+    canvas.restore();
+  }
+
+  static Path _mirror(Path Function(double side) half) => half(1)..addPath(half(-1), Offset.zero);
+
+  /// Someone in a hood, with their eyes as bright as [eyes].
+  static void _figure(Canvas canvas, double eyes) {
+    final paint = Paint()..color = const Color(0xFF17181D);
+    final disc = Path()..addOval(Rect.fromCircle(center: Offset.zero, radius: 20));
+    canvas.save();
+    canvas.clipPath(disc);
+    canvas.drawPath(disc, paint);
+    canvas.drawPath(
+      Path()
+        ..moveTo(-21, 22)
+        ..quadraticBezierTo(-19, 10, -8, 8)
+        ..lineTo(8, 8)
+        ..quadraticBezierTo(19, 10, 21, 22)
+        ..close(),
+      paint..color = const Color(0xFF474D59),
+    );
+    canvas.drawPath(
+      _mirror(
+        (x) => Path()
+          ..moveTo(0, -17)
+          ..cubicTo(13 * x, -15, 13 * x, 1, 10 * x, 10)
+          ..quadraticBezierTo(6 * x, 14, 0, 15)
+          ..close(),
+      ),
+      paint..color = const Color(0xFF69707E),
+    );
+    canvas.drawPath(
+      _mirror(
+        (x) => Path()
+          ..moveTo(0, -11)
+          ..cubicTo(9 * x, -9, 9 * x, 3, 0, 10)
+          ..close(),
+      ),
+      paint..color = const Color(0xFF0B0C0F),
+    );
+    final slits = _mirror(
+      (x) => Path()
+        ..moveTo(6.2 * x, -3.4)
+        ..lineTo(1.5 * x, -.6)
+        ..lineTo(2.1 * x, 1.3)
+        ..lineTo(5.9 * x, -.3)
+        ..close(),
+    );
+    canvas.drawPath(slits, paint..color = Color.lerp(const Color(0xFF33363E), danger, eyes)!);
+    if (eyes > 0) {
+      for (final x in [-4.0, 4.0]) {
+        final glow = Rect.fromCircle(center: Offset(x, -.8), radius: 6);
+        canvas.drawRect(
+          glow,
+          Paint()
+            ..blendMode = BlendMode.plus
+            ..shader = RadialGradient(
+              colors: [
+                danger.withValues(alpha: .5 * eyes),
+                danger.withValues(alpha: 0),
+              ],
+            ).createShader(glow),
+        );
+      }
+    }
+    canvas.restore();
+  }
+
+  /// The corners of the sight around them.
+  static void _sight(Canvas canvas, double radius, double turn, double opacity, Color color, double width) {
+    if (opacity <= 0) return;
+    final paint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = width
+      ..strokeCap = StrokeCap.round
+      ..color = color.withValues(alpha: opacity);
+    final ring = Rect.fromCircle(center: Offset.zero, radius: radius);
+    for (int i = 0; i < 4; i++) {
+      final a = turn + i * pi / 2;
+      canvas.drawArc(ring, a + pi / 4 - .42, .84, false, paint);
+      canvas.drawLine(Offset.fromDirection(a, radius + 2.5), Offset.fromDirection(a, radius - 3.5), paint);
+    }
+  }
+
+  static void _sign(Canvas canvas, double scale, double opacity) {
+    if (opacity <= 0) return;
+    canvas.save();
+    canvas.scale(scale);
+    final end = Offset.fromDirection(pi / 4, 20.5);
+    for (final (width, color) in [(6.4, const Color(0xFF4B0F19)), (4.6, danger)]) {
+      final paint = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = width
+        ..color = color.withValues(alpha: opacity);
+      canvas.drawLine(-end, end, paint);
+      canvas.drawCircle(Offset.zero, 20.5, paint);
+    }
+    canvas.restore();
+  }
+
+  void _hunt(Canvas canvas, double t) {
+    final here = _part(t, 0, .2), closing = Curves.easeOutCubic.transform(_part(t, 0, _lock));
+    final locked = t >= _lock;
+    final glitch = _glitches.where((g) => t >= g.$1 && t < g.$1 + g.$2).firstOrNull;
+    canvas.saveLayer(Rect.fromCircle(center: Offset.zero, radius: 30), Paint()..color = Color.fromRGBO(0, 0, 0, here));
+    if (glitch == null) {
+      _figure(canvas, .75);
+    } else {
+      // The picture tears into strips that jump about.
+      final frame = (t * 40).floor();
+      for (int i = 0; i < 8; i++) {
+        canvas.save();
+        canvas.clipRect(Rect.fromLTWH(-30, -20 + i * 5, 60, 5));
+        canvas.translate((_random(frame * 9 + i) - .5) * 11, 0);
+        _figure(canvas, 1);
+        canvas.restore();
+      }
+    }
+    if (!locked) {
+      // Up and down, faster as it closes in.
+      final y = -20 * cos(t * t * 9 + t * 4);
+      canvas.clipPath(Path()..addOval(Rect.fromCircle(center: Offset.zero, radius: 20)));
+      final beam = Rect.fromLTWH(-20, y - 5, 40, 10);
+      canvas.drawRect(
+        beam,
+        Paint()
+          ..blendMode = BlendMode.plus
+          ..shader = LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [danger.withValues(alpha: 0), danger.withValues(alpha: .75), danger.withValues(alpha: 0)],
+          ).createShader(beam),
+      );
+    }
+    canvas.restore();
+    final ping = _pings.where((at) => t >= at).last;
+    final beat = locked ? 0.0 : 1 - _part(t, ping, .16);
+    final pulse = locked ? 1 - _part((t - _lock) % .08, 0, .08) : beat;
+    _sight(canvas, 46 - 21 * closing, (1 - closing) * 2.2, here, locked ? danger : Colors.white, 1.1 + .9 * pulse);
+    final caught = _part(t, _lock, .22);
+    if (caught > 0 && caught < 1) {
+      canvas.drawCircle(
+        Offset.zero,
+        25 + 9 * caught,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.6 * (1 - caught)
+          ..color = danger.withValues(alpha: 1 - caught),
+      );
+    }
+    final fall = _part(t, scene.land - .2, .2);
+    _sign(canvas, 1 + 2.8 * (1 - fall * fall * fall), fall);
+  }
+
+  void _banned(Canvas canvas, double h) {
+    final jolt = 2.2 * exp(-h * 9);
+    canvas.translate(sin(h * 92) * jolt, cos(h * 77) * jolt);
+    final flash = 1 - _part(h, 0, .4);
+    if (flash > 0) {
+      final circle = Rect.fromCircle(center: Offset.zero, radius: 62);
+      canvas.drawRect(
+        circle,
+        Paint()
+          ..shader = RadialGradient(
+            colors: [
+              Colors.white.withValues(alpha: .6 * flash),
+              danger.withValues(alpha: .35 * flash),
+              danger.withValues(alpha: 0),
+            ],
+          ).createShader(circle),
+      );
+    }
+    for (final (delay, reach, tint) in [(0.0, 52.0, danger), (.1, 34.0, Colors.white)]) {
+      final p = _part(h, delay, .7);
+      if (p <= 0 || p >= 1) continue;
+      canvas.drawCircle(
+        Offset.zero,
+        20 + reach * Curves.easeOutCubic.transform(p),
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 3 * (1 - p) + .2
+          ..color = tint.withValues(alpha: 1 - p),
+      );
+    }
+    final burst = _part(h, 0, .4);
+    _sight(canvas, 25 + 30 * Curves.easeOutCubic.transform(burst), burst * .8, 1 - burst, danger, 1.2);
+
+    // Cut along the sign's bar. The two halves slip past each other, and the eyes go out.
+    final slip = 2.1 * Curves.easeOutBack.transform(_part(h, .02, .3));
+    final eyes = h < .45 && _random((h * 30).floor()) > .45 ? 1 - h / .45 : 0.0;
+    for (final side in [-1.0, 1.0]) {
+      canvas.save();
+      canvas.translate(side * slip, side * slip);
+      canvas.clipPath(
+        Path()
+          ..moveTo(-60, -60)
+          ..lineTo(60, 60)
+          ..lineTo(60 * side, -60 * side)
+          ..close(),
+      );
+      _figure(canvas, eyes);
+      canvas.restore();
+    }
+    _sign(canvas, 1 - .1 * sin(_part(h, 0, .22) * pi), 1);
+    final shine = _part(h, .5, .5);
+    if (shine > 0 && shine < 1) {
+      canvas.save();
+      canvas.clipPath(Path()..addOval(Rect.fromCircle(center: Offset.zero, radius: 23.5)));
+      canvas.rotate(-pi / 5);
+      final streak = Rect.fromCenter(center: Offset(-36 + 72 * shine, 0), width: 11, height: 90);
+      canvas.drawRect(
+        streak,
+        Paint()
+          ..blendMode = BlendMode.plus
+          ..shader = const LinearGradient(colors: [Color(0x00FFFFFF), Color(0x77FFFFFF), Color(0x00FFFFFF)])
+              .createShader(streak),
+      );
+      canvas.restore();
+    }
+    if (h >= 1.25) return;
+    // Splinters.
+    final p = Curves.easeOutCubic.transform(h / 1.25), paint = Paint();
+    for (int i = 0; i < 40; i++) {
+      final way = Offset.fromDirection(_random(i + 400) * 2 * pi, 12 + (14 + _random(i + 450) * 50) * p);
+      final d = 1 + _random(i + 500) * 2.4;
+      canvas.save();
+      canvas.translate(way.dx, way.dy + 26 * h * h);
+      canvas.rotate((_random(i + 550) - .5) * 14 * p);
+      canvas.drawPath(
+        Path()
+          ..moveTo(-d, d * .6)
+          ..lineTo(d * .9, d * .3)
+          ..lineTo(-d * .2, -d)
+          ..close(),
+        paint
+          ..color = switch (i % 4) {
+            0 => Colors.white,
+            1 => const Color(0xFF69707E),
+            _ => danger,
+          }.withValues(alpha: 1 - h / 1.25),
+      );
+      canvas.restore();
+    }
+  }
+}
+
+/// Sparks from a victory's or a cheater's title, or embers rising behind a defeat's.
 class RecapSparks extends CustomPainter {
   RecapSparks(this.scene, this.time) : super(repaint: time);
   final RecapScene scene;
@@ -377,11 +660,16 @@ class RecapSparks extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final t = time.value - scene.land;
+    if (scene.cheater && t < 0) return _search(canvas, size);
     if (t <= 0 || time.value >= scene.end) return;
     final paint = Paint();
-    if (scene.won) {
+    if (scene.slams) {
+      final tone = scene.cheater ? danger : accent;
       final flash = 1 - _part(t, 0, .35);
-      if (flash > 0) canvas.drawRect(Offset.zero & size, paint..color = Colors.white.withValues(alpha: .28 * flash));
+      if (flash > 0) {
+        final light = scene.cheater ? danger : Colors.white;
+        canvas.drawRect(Offset.zero & size, paint..color = light.withValues(alpha: .28 * flash));
+      }
       if (t >= 1.1) return;
       final p = Curves.easeOutCubic.transform(t / 1.1);
       for (int i = 0; i < 46; i++) {
@@ -392,7 +680,7 @@ class RecapSparks extends CustomPainter {
         canvas.rotate(a + t * 4);
         canvas.drawRect(
           Rect.fromLTWH(-d, -d / 3, d * 2.4, d * .8),
-          paint..color = (i % 4 == 0 ? Colors.white : accent).withValues(alpha: (1 - t / 1.1) * .9),
+          paint..color = (i % 4 == 0 ? Colors.white : tone).withValues(alpha: (1 - t / 1.1) * .9),
         );
         canvas.restore();
       }
@@ -408,5 +696,20 @@ class RecapSparks extends CustomPainter {
         paint..color = danger.withValues(alpha: .6 * sin(p * pi) * fade),
       );
     }
+  }
+
+  /// The lights go down, and a beam passes over everything until the cheater is found.
+  void _search(Canvas canvas, Size size) {
+    final t = time.value, all = Offset.zero & size;
+    canvas.drawRect(all, Paint()..color = Colors.black.withValues(alpha: .4 * _part(t, 0, .3)));
+    final x = size.width * (.5 + .62 * sin(t * t * 3.4 + t * 2 - 1.4));
+    final beam = Rect.fromCenter(center: Offset(x, size.height / 2), width: size.width * .34, height: size.height);
+    canvas.drawRect(
+      beam.intersect(all),
+      Paint()
+        ..shader = LinearGradient(
+          colors: [danger.withValues(alpha: 0), danger.withValues(alpha: .22), danger.withValues(alpha: 0)],
+        ).createShader(beam),
+    );
   }
 }

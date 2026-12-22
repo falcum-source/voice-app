@@ -3,8 +3,6 @@
   "keepBannerEffect": "Garder l’effet de bannière visible",
   "keepBannerEffectHint": "Désactive pour que l’effet s’estompe et laisse voir ta bannière après quelques secondes.",
   "comStatsTitle": "Matchmaking COM",
-  "comStatsTotal": "Parties classées · depuis toujours",
-  "comStatsPeriod": "Parties classées · période choisie",
   "comStatsLive": "Parties en cours",
   "comStatsQueue": "Joueurs en file",
   "comStatsElo": "Joueurs par Elo · {size}v{size}",

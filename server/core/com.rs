@@ -9,7 +9,7 @@ thread_local! {
 #[no_mangle]
 pub extern "C" fn com_queue_buffer(count: usize) -> *mut f64 {
     QUEUE.with_borrow_mut(|data| {
-        data.resize(count * 3, 0.);
+        data.resize(count * 4, 0.);
         data.as_mut_ptr()
     })
 }
@@ -17,7 +17,8 @@ pub extern "C" fn com_queue_buffer(count: usize) -> *mut f64 {
 struct Ticket {
     players: usize,
     sum: f64,
-    average: f64,
+    // The highest Elo in the party, which it searches by.
+    top: f64,
     range: f64,
 }
 
@@ -72,7 +73,7 @@ fn select(size: usize, tickets: &[Ticket]) -> Option<Vec<usize>> {
         by_size[ticket.players][0].push(i);
     }
     for [up, down] in &mut by_size {
-        let rating = |&i: &usize| tickets[i].average;
+        let rating = |&i: &usize| tickets[i].top;
         down.extend_from_slice(up);
         up.sort_unstable_by(|a, b| rating(a).total_cmp(&rating(b)).then(a.cmp(b)));
         down.sort_unstable_by(|a, b| rating(b).total_cmp(&rating(a)).then(a.cmp(b)));
@@ -80,10 +81,10 @@ fn select(size: usize, tickets: &[Ticket]) -> Option<Vec<usize>> {
     let mut others = Vec::with_capacity(40);
     for (anchor, first) in tickets.iter().enumerate() {
         others.clear();
-        let distance = |&i: &usize| (tickets[i].average - first.average).abs();
+        let distance = |&i: &usize| (tickets[i].top - first.top).abs();
         for (n, [up, down]) in by_size.iter().enumerate().skip(1) {
-            let higher = up.partition_point(|&i| tickets[i].average < first.average);
-            let lower = down.partition_point(|&i| tickets[i].average >= first.average);
+            let higher = up.partition_point(|&i| tickets[i].top < first.top);
+            let lower = down.partition_point(|&i| tickets[i].top >= first.top);
             for side in [&up[higher..], &down[lower..]] {
                 others.extend(
                     side.iter()
@@ -135,21 +136,21 @@ pub extern "C" fn com_teams(size: usize) -> usize {
         return 0;
     }
     QUEUE.with_borrow_mut(|data| {
-        let mut tickets = Vec::with_capacity(data.len() / 3);
+        let mut tickets = Vec::with_capacity(data.len() / 4);
         // Bit n records whether whole parties could fill n seats even
         // without Elo limits. A queue of only trios cannot fill a 5v5.
         let mut reachable = 1u32;
-        for row in data.chunks_exact(3) {
+        for row in data.chunks_exact(4) {
             let players = row[0] as usize;
-            if players == 0 || players > size || !row[1].is_finite() {
+            if players == 0 || players > size || !row[1].is_finite() || !row[2].is_finite() {
                 return 0;
             }
             reachable |= reachable << players;
             tickets.push(Ticket {
                 players,
                 sum: row[1],
-                average: row[1] / players as f64,
-                range: row[2],
+                top: row[2],
+                range: row[3],
             });
         }
         if reachable & (1 << size) == 0 {

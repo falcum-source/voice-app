@@ -1,10 +1,10 @@
 part of 'com_view.dart';
 
 /// A finished game's result and scoreboard, as [member] (or you) had it.
-void _showGame(BuildContext context, AppState state, ComResult result, {User? member}) => showDialog<void>(
+void _showGame(BuildContext context, AppState state, ComResult result, {User? member}) => showAppDialog<void>(
   context: context,
   builder: (dialog) => Dialog(
-    backgroundColor: panelColor,
+    backgroundColor: pageDialogColor,
     insetPadding: const EdgeInsets.all(8),
     child: _ComRecap(state, result, () => Navigator.pop(dialog), historical: true, member: member),
   ),
@@ -105,6 +105,7 @@ class _ComRecapState extends State<_ComRecap> with SingleTickerProviderStateMixi
       from: rating - (result.delta ?? 0),
       to: rating,
       outcome: result.outcome,
+      cheater: result.cheater,
       before: before,
       after: after,
     );
@@ -197,7 +198,7 @@ class _ComRecapState extends State<_ComRecap> with SingleTickerProviderStateMixi
                           children: [
                             _header(s, wide),
                             SizedBox(height: gap),
-                            _enter(1.1, 40, _performance(s, wide)),
+                            _enter(scene.cheater ? scene.land + .5 : 1.1, 40, _performance(s, wide)),
                             if (result.scoreboard.isNotEmpty)
                               _enter(scene.done + .25, 12, _scoreboard(context, wide, gap)),
                           ],
@@ -276,10 +277,10 @@ class _ComRecapState extends State<_ComRecap> with SingleTickerProviderStateMixi
       'loss' => s.comDefeat,
       'missed' => s.comMissed,
       'reverted' => s.comReverted,
-      _ => result.staff ? s.comStaffClosed : s.comVoid,
+      _ => _closed(s, result),
     };
     final scores = result.firstTeam == 'B' ? result.scores.reversed : result.scores;
-    final lost = const ['loss', 'missed'].contains(result.outcome);
+    final lost = result.cheater || const ['loss', 'missed'].contains(result.outcome);
     return ClipRRect(
       borderRadius: BorderRadius.circular(18),
       child: Stack(
@@ -331,6 +332,13 @@ class _ComRecapState extends State<_ComRecap> with SingleTickerProviderStateMixi
                   style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700),
                 ),
                 const SizedBox(height: 8),
+                if (result.cheater)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                    child: RepaintBoundary(
+                      child: CustomPaint(size: Size.square(wide ? 176 : 136), painter: RecapBan(scene, clock)),
+                    ),
+                  ),
                 AnimatedBuilder(
                   animation: clock,
                   builder: (_, child) {
@@ -339,17 +347,35 @@ class _ComRecapState extends State<_ComRecap> with SingleTickerProviderStateMixi
                     return Opacity(
                       opacity: p,
                       child: Transform.translate(
-                        offset: Offset(scene.won ? shake : shake * .6, scene.won ? 0 : -34 * (1 - p)),
-                        child: Transform.scale(scale: scene.won ? 2.1 - 1.1 * p : 1, child: child),
+                        offset: Offset(scene.slams ? shake : shake * .6, scene.slams ? 0 : -34 * (1 - p)),
+                        child: Transform.scale(scale: scene.slams ? 2.1 - 1.1 * p : 1, child: child),
                       ),
                     );
                   },
                   child: Text(
                     title,
                     textAlign: TextAlign.center,
-                    style: TextStyle(color: _tone, fontSize: wide ? 60 : 38, height: 1.1, fontWeight: FontWeight.w900),
+                    style: TextStyle(
+                      color: result.cheater ? danger : _tone,
+                      fontSize: wide ? 60 : 38,
+                      height: 1.1,
+                      fontWeight: FontWeight.w900,
+                    ),
                   ),
                 ),
+                if (result.cheater)
+                  _enter(
+                    scene.land + .5,
+                    10,
+                    Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: Text(
+                        s.comCheaterHint,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                  ),
                 if (_walkout(s, result) case final why?)
                   Text(
                     why,
@@ -632,10 +658,12 @@ class _ComRecapState extends State<_ComRecap> with SingleTickerProviderStateMixi
             children: [
               if (result.performance case final adjustment?)
                 Text(
-                  s.comPerformanceElo(_signed(change - adjustment), _signed(adjustment)),
+                  s.comPerformanceElo(_signed(change - adjustment - result.boost), _signed(adjustment)),
                   textAlign: TextAlign.center,
                   style: _caption,
                 ),
+              if (result.boost > 0)
+                Text(s.comBoostElo(_signed(result.boost)), textAlign: TextAlign.center, style: _caption),
               Text('${rating - change}  →  $rating', style: _numbers.copyWith(color: mutedText, fontSize: 13)),
             ],
           ),

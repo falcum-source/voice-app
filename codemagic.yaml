@@ -1,4 +1,4 @@
-# Backup for iPhone builds on Codemagic (codemagic.io; free tier: about 500 Mac minutes a month), for when GitHub's
+# Backup for iPhone builds on Codemagic (codemagic.io; free tier: 250 Mac minutes a month), for when GitHub's
 # Macs won't take the job. Only started by hand (no triggers), so it never uses minutes on its own.
 # Builds like build.yml's "ios_live": the live server, the newest release's app code (newest v*.*.* tag) with the
 # iPhone project (app/ios) and its native code (app/native) from the branch you pick (main). Signed and uploaded to

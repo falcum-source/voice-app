@@ -86,6 +86,7 @@ enum ComCue {
   accepted,
   cancelled,
   closed,
+  cheater,
   win,
   loss,
   missed,
@@ -117,14 +118,14 @@ class ComCues {
   String? _announced, _result;
   final _invites = <(String, int)>{};
 
-  /// [action] is what you just pressed, when [next] is the answer to it.
-  ComCue? change(ComState? previous, ComState next, {String? action}) {
+  /// [action] is what you just pressed, when [next] is the answer to it. [play]: on Play, the page with the results.
+  ComCue? change(ComState? previous, ComState next, {String? action, bool play = true}) {
     final before = previous?.offer;
     final current = next.offer;
     final left = action == 'leave';
     final invited = _invited(next);
     if (current == null) {
-      if (_finished(previous, next) case final cue?) return cue;
+      if (_finished(previous, next, play) case final cue?) return cue;
       // Only a confirmed transition into a queue. Reopening Play mid-search
       // is silent, and an immediate match takes priority over the search cue.
       if (previous != null && previous.queued == null && next.queued != null) return ComCue.searching;
@@ -152,17 +153,18 @@ class ComCues {
   }
 
   // Once per game, also when COM opens on results you haven't seen yet.
-  ComCue? _finished(ComState? previous, ComState next) {
+  ComCue? _finished(ComState? previous, ComState next, bool play) {
     final result = next.result;
     final id = result?.matchId;
     if (result == null || id == null || id == _result) return null;
+    if (result.cheater && !play) return null; // kept for when you're back on Play
     _result = id;
     if (!result.showRecap && previous?.match == null) return null;
     return switch (result.outcome) {
       'win' => ComCue.win,
       'loss' => ComCue.loss,
       'missed' => ComCue.missed,
-      _ => ComCue.closed,
+      _ => result.cheater ? ComCue.cheater : ComCue.closed,
     };
   }
 
@@ -284,11 +286,13 @@ class ComResult {
       team = json['team'] as String?,
       firstTeam = json['firstTeam'] as String?,
       performance = json['performance'] as int?,
+      boost = json['boost'] as int? ?? 0,
       _rounds = json['rounds'] as int?,
       scoreboard = [for (final p in json['scoreboard'] as List? ?? const []) ComScoreRow.fromJson(p)],
       size = json['size'] as int,
       outcome = json['outcome'] as String,
       staff = json['staff'] == true,
+      cheater = json['cheater'] == true,
       left = json['left'] == true,
       ended = json['ended'] as int?,
       delta = json['delta'] as int?,
@@ -303,6 +307,9 @@ class ComResult {
   final String outcome;
   final String? matchId, map, mode, team, firstTeam;
   final int? performance, _rounds;
+
+  /// What this win gave on top, in their first games with the boost. Only right after the game.
+  final int boost;
   // Older matches saved only the score. Never divide by zero or invent
   // a round count for a host that supplied neither.
   int get rounds => _rounds ?? (scores.length == 2 ? scores.first + scores.last : 0);
@@ -322,6 +329,9 @@ class ComResult {
 
   /// COM's staff closed the game.
   final bool staff;
+
+  /// The room closed because someone else in it was banned for cheating.
+  final bool cheater;
 
   /// The losing team walked out before the end.
   final bool left;
@@ -358,10 +368,20 @@ class ComRoomNotice {
   String get mode => '${size}v$size';
 }
 
+/// A boost COM's staff turned on for everyone: [elo] more for a win, and mission XP times [xp], until [until].
+class ComBoost {
+  ComBoost.fromJson(Map<String, dynamic> json)
+    : elo = json['elo'] as int,
+      xp = json['xp'] as int,
+      until = json['until'] as int;
+  final int elo, xp, until;
+}
+
 class ComState {
   ComState.fromJson(Map<String, dynamic> json)
     : readyCheck = json['readyCheck'] == true,
       paused = json['paused'] == true,
+      boost = json['boost'] == null ? null : ComBoost.fromJson(json['boost']),
       canReview = json['canReview'] == true,
       isAdmin = json['isAdmin'] == true,
       isStaff = json['isStaff'] == true,
@@ -381,6 +401,7 @@ class ComState {
       appearanceVersions = Map<String, String>.from(json['appearanceVersions'] as Map? ?? const {}),
       partyChatId = json['partyChatId'] as String?,
       partyVoiceId = json['partyVoiceId'] as String?,
+      partyUnread = json['partyUnread'] as int? ?? 0,
       party = _people(json['party']),
       cooldown = json['cooldown'] as int? ?? 0,
       invites = [for (final row in json['invites'] as List? ?? const []) ComInvite.fromJson(row)],
@@ -400,6 +421,7 @@ class ComState {
   final List<ComRank> queues;
   final int? queued, secondsLeft, range;
   final int liveMatches;
+  final ComBoost? boost;
   final String? gameName;
   final bool autoHost, needsNames, canReview, isAdmin, isStaff, readyCheck, paused;
 
@@ -416,6 +438,9 @@ class ComState {
 
   /// Your party's own chat and voice room. No voice room from servers without one.
   final String? partyChatId, partyVoiceId;
+
+  /// How many messages in the party's chat are new to you.
+  final int partyUnread;
   final List<PartyMember> party, pending;
   final List<ComInvite> invites;
   final ComOffer? offer;
@@ -520,12 +545,16 @@ class ComFriend {
       member = json['member'] == true,
       activity = ComActivity.values.asNameMap()[json['activity']],
       size = json['size'] as int?,
-      party = json['party'] as int?;
+      party = json['party'] as int?,
+      score = List<int>.from(json['score'] ?? const []);
   final User user;
   final String status;
   final bool member;
   final ComActivity? activity;
   final int? size, party;
+
+  /// In a match everyone has joined: the rounds their team won, then the other team's. Empty until then.
+  final List<int> score;
   bool get online => status != 'offline';
 }
 

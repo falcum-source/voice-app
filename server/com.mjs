@@ -10,8 +10,9 @@ import { createComAdmin, offences } from './com-admin.mjs';
 import { createReady } from './com-ready.mjs';
 import { createMissions, divisionOf, legend } from './com-missions.mjs';
 import { createParties } from './com-party.mjs';
+import { createComBoost } from './com-boost.mjs';
 import { createComStaff } from './com-staff.mjs';
-import { createComResults, winValue } from './com-result.mjs';
+import { createComResults, eloChanges, eloBoost, winValue, withPerformance } from './com-result.mjs';
 
 // First TEST build with the complete ready check, map previews and party cards.
 const minimumBuild = 2255;
@@ -63,6 +64,15 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
   if (!db.prepare('PRAGMA table_info(com_setup)').all().some(c => c.name === 'paused')) {
     db.exec('ALTER TABLE com_setup ADD COLUMN paused INTEGER NOT NULL DEFAULT 0');
   }
+  // Everyone gets the Elo boost (eloBoost) for ten games, also whoever played before it existed: the games they had
+  // in each mode by then, taken once, don't count towards it. Nobody's Elo changes here.
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='com_boost_start'").get()) transaction(() => {
+    db.exec(`CREATE TABLE com_boost_start (
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, size INTEGER NOT NULL, games INTEGER NOT NULL,
+        PRIMARY KEY (user_id, size)
+      );
+      INSERT INTO com_boost_start SELECT user_id, size, wins + losses FROM com_ratings WHERE wins + losses > 0;`);
+  });
   const setup = db.prepare('SELECT * FROM com_setup');
   const setPaused = db.prepare('UPDATE com_setup SET paused=? WHERE singleton=1');
   let config = setup.get();
@@ -224,7 +234,8 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     const cardStyle = shownCardStyle(id, row.card_style, viewer);
     return { ...(cardStyle && { cardStyle }), ...(row.keep_banner_effect && { keepBannerEffect: true }) };
   }
-  const missions = createMissions({ db, q, fail, now, profileShape, comCard, setLook, lookOf });
+  const boosts = createComBoost({ db, now, fail });
+  const missions = createMissions({ db, q, fail, now, profileShape, comCard, setLook, lookOf, xpBoost: () => boosts.running()?.xp ?? 1 });
   const penalty = db.prepare('SELECT * FROM com_penalties WHERE user_id=?');
   const cooldown = (id, restriction = admin.active(id)) =>
     Math.max(0, Math.ceil((Math.max(penalty.get(id)?.until ?? 0, restriction?.until ?? 0) - now()) / 1000));
@@ -298,9 +309,11 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
   const waiting = db.prepare(`SELECT p.user_id, p.leader, p.started, coalesce(r.rating, 1000) rating FROM com_players p
     LEFT JOIN com_ratings r ON r.user_id=p.user_id AND r.size=p.size
     WHERE p.match_id IS NULL AND p.size=? ORDER BY p.started, p.rowid`);
-  const roster = db.prepare(`SELECT p.user_id id, p.team, p.captain, u.username, a.game_id, a.name game_name, coalesce(r.rating, 1000) rating
+  const roster = db.prepare(`SELECT p.user_id id, p.team, p.captain, u.username, a.game_id, a.name game_name, coalesce(r.rating, 1000) rating,
+      max(0, coalesce(r.wins + r.losses, 0) - coalesce(s.games, 0)) played, CASE WHEN p.party_size>1 THEN p.leader END party
     FROM com_players p JOIN users u ON u.id=p.user_id LEFT JOIN com_accounts a ON a.user_id=p.user_id
     LEFT JOIN com_ratings r ON r.user_id=p.user_id AND r.size=p.size
+    LEFT JOIN com_boost_start s ON s.user_id=p.user_id AND s.size=p.size
     WHERE p.match_id=? ORDER BY p.team, p.captain DESC, p.rowid`);
   const assigned = db.prepare(`SELECT 1 FROM com_players p JOIN com_matches m ON m.id=p.match_id
     WHERE p.user_id=? AND m.size>1 AND (CASE p.team WHEN 'A' THEN m.room_a ELSE m.room_b END)=? AND m.created>?`);
@@ -321,7 +334,11 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
   const assign = db.prepare('UPDATE com_players SET match_id=?,team=?,captain=? WHERE user_id=?');
   const counts = db.prepare('SELECT size, count(*) n FROM com_players WHERE match_id IS NULL GROUP BY size');
 
-  const brief = p => ({ id: p.id, team: p.team, rating: p.rating });
+  // `party`: who they searched with, by its leader. `boost`: what a win in this game is worth on top (eloBoost),
+  // whether they won it or not. A corrected result needs both too.
+  // Someone's own boost and staff's for everyone don't add up: the higher one counts.
+  const terms = p => ({ party: p.party ?? undefined, boost: Math.max(eloBoost(p.played), boosts.running()?.elo ?? 0) || undefined });
+  const brief = p => ({ id: p.id, team: p.team, rating: p.rating, ...terms(p) });
   // A game that never got a room: who turned it down, or who hadn't accepted.
   function logCancelled(id, why, by) {
     const game = match.get(id);
@@ -361,14 +378,14 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     searchOn(id, why, by);
     dropMatch.run(id);
   } });
-  const admin = createComAdmin({ db, now, q, fail, transaction, ranks, protectedMember, forgive, interrupt(id, banned, closed) {
+  const admin = createComAdmin({ db, now, q, fail, transaction, ranks, protectedMember, forgive, interrupt(id, banned, closed, reason) {
     const me = player.get(id);
     if (!me) return;
     if (!me.match_id) leave.run(me.leader);
     else if (ready.pending(me.match_id)) {
       logCancelled(me.match_id, 'restricted', id);
       dropMatch.run(me.match_id);
-    } else if (banned) finish(match.get(me.match_id), closed, { cause: 'banned' });
+    } else if (banned) finish(match.get(me.match_id), closed, { cause: 'banned', cheater: reason === 'cheating' ? id : null });
   }, onAction: (...a) => staff.action(...a) });
   const staff = createComStaff({ db, now });
   // A result waiting to be looked at, or a notice that the room failed, no longer says how the game ended.
@@ -393,6 +410,31 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
   db.exec(`CREATE INDEX IF NOT EXISTS com_dashboard_games ON com_history(match_id, ended) WHERE ${ratedGame}`);
   const played = db.prepare(`SELECT count(*) total, count(*) FILTER (WHERE ended>=?) period
     FROM (SELECT max(ended) ended FROM com_history WHERE ${ratedGame} GROUP BY match_id)`);
+  // Everyone who played a rated game: also those with only a legacy result, which has no time.
+  const ratedPlayer = `json_extract(summary,'$.outcome') IN ('win','loss')`;
+  db.exec(`CREATE INDEX IF NOT EXISTS com_dashboard_players ON com_history(user_id, ended) WHERE ${ratedPlayer}`);
+  const playedBy = db.prepare(`SELECT count(*) players, count(*) FILTER (WHERE ended>=?) playersPeriod
+    FROM (SELECT max(ended) ended FROM com_history WHERE ${ratedPlayer} GROUP BY user_id)`);
+  // Everyone who ever searched for a game, and when last. A search leaves nothing else behind when no game comes of it.
+  // A trigger, so nobody is missed while an older server still runs during an update.
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='com_searchers'").get()) transaction(() => {
+    // Known from before: whoever a match was found for (the staff log), had a game, or is searching now.
+    db.exec(`
+      CREATE TABLE com_searchers (
+        user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, last INTEGER NOT NULL
+      ) WITHOUT ROWID;
+      INSERT INTO com_searchers SELECT user_id, max(at) FROM (
+        SELECT p.user_id, l.at FROM com_log_people p JOIN com_log l ON l.id=p.log_id WHERE l.kind='found'
+        UNION ALL SELECT user_id, coalesce(ended, 0) FROM com_history
+          WHERE json_extract(summary,'$.outcome') NOT IN ('adjusted','refund')
+        UNION ALL SELECT user_id, started FROM com_players
+      ) GROUP BY user_id;
+      CREATE TRIGGER com_searched AFTER INSERT ON com_players BEGIN
+        INSERT INTO com_searchers VALUES (NEW.user_id, NEW.started)
+          ON CONFLICT(user_id) DO UPDATE SET last=max(last, excluded.last);
+      END;`);
+  });
+  const searchedBy = db.prepare('SELECT count(*) searchers, count(*) FILTER (WHERE last>=?) searchersPeriod FROM com_searchers');
   const ongoing = db.prepare(`SELECT count(*) n FROM com_matches m WHERE group_id=? AND NOT (${staleMatch})
     AND NOT EXISTS (SELECT 1 FROM com_ready WHERE match_id=m.id AND chosen IS NULL)`);
   const queued = db.prepare(`SELECT coalesce(sum(players),0) n FROM (
@@ -405,7 +447,8 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     const group = config.group_id;
     const at = now();
     const bands = poll.aggregate('bands', () => distribution.all(group));
-    return { ...poll.aggregate('games', () => played.get(from), from),
+    return { ...poll.aggregate('games', () => ({ ...played.get(from), ...playedBy.get(from) }), from),
+      ...searchedBy.get(from),
       ongoing: ongoing.get(group, at - gameLifetime, at - lobbyLifetime).n,
       queued: queued.get(group, at - queueLease, at - searchLimit).n,
       modes: sizes.map(size => ({ size, bands: bands.filter(b => b.size === size) })) };
@@ -520,7 +563,8 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     return true;
   }
 
-  function complete(id, final, failed = false, missing = null) {
+  // `cheater`: the Critical Ops id of the player the game banned for hacking, when that's what closed it.
+  function complete(id, final, failed = false, missing = null, cheater = null) {
     const closed = [];
     transaction(() => {
       const game = match.get(id);
@@ -531,6 +575,8 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       const result = inTime ? readResult(final, people) : null;
       const left = inTime ? hosts.walkedOut(id, final, people) : null;
       if (left) return finish(game, closed, { winner: left === 'A' ? 'B' : 'A', left, result: result ?? hosts.tally(id, people) });
+      const banned = people.find(p => p.game_id === cheater)?.id;
+      if (banned && !result) return finish(game, closed, { cause: 'hacking', cheater: banned });
       finish(game, closed, { winner: result?.winner, result, failed, missing: full ? missing : null });
     });
     notify(closed);
@@ -539,8 +585,9 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
   // `cause`: why it ended without a winner, when the rest doesn't tell (staff closed it, a ban, out of time).
   // `left`: the team that walked out before the end. It loses double what the defeat would have cost, and can't
   // queue for a while; the winners get what the win is worth. How well anyone played doesn't count then.
-  function finish(game, closed, { winner = 'void', result = null, failed = false, missing = null, left = null, cause = null } = {}) {
-    const people = roster.all(game.id);
+  // `cheater`: who was banned for cheating, which closed it. The others are told that it was a cheater, never who.
+  function finish(game, closed, { winner = 'void', result = null, failed = false, missing = null, left = null, cause = null, cheater = null } = {}) {
+    const people = roster.all(game.id).map(p => ({ ...p, ...terms(p) }));
     const why = winner !== 'void' ? 'won' : cause === 'expired' && people.length !== game.size * 2 ? 'left' : cause ?? (failed ? 'failed' : missing?.size ? 'missed'
       : closeVote(game).passed ? 'vote' : 'unrated');
     const hosted = hosts.host(game.id);
@@ -552,18 +599,19 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       delta = winValue(difference);
     }
     const adjustments = left ? null : result && performanceElo(result.stats, delta);
+    const changes = delta ? eloChanges(people, { winner, value: delta, left: Boolean(left) }) : people.map(() => 0);
     const ended = now();
     const { map, mode } = ready.status(game);
     const legendsBefore = legends(people, game.size);
     // Materialize the final roster before deleting the live match. Only a
     // participant's pending result needs the full board. History, missions
     // and public profiles keep their original, per-player summary.
-    const scoreboard = people.map(p => {
+    const scoreboard = people.map((p, index) => {
       const win = p.team === winner;
       const missed = missing?.has(p.game_id) === true;
       const walked = p.team === left;
-      const base = missed ? -100 : win ? delta : walked ? -2 * delta : -delta;
-      const rating = Math.max(0, p.rating + base + (adjustments?.get(p.game_id) ?? 0));
+      if (missed) changes[index] = -100;
+      const rating = Math.max(0, p.rating + withPerformance(changes[index], adjustments?.get(p.game_id)));
       if (missed || walked) {
         const until = suspend(p.id, ended, walked);
         staff.write('missed', { match: game.id, size: game.size, target: p.id, until, ...(walked && { left: true }) });
@@ -581,18 +629,19 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       const summary = { size: game.size, map, outcome, rating, delta: change,
         // Before and after it. The Elo doesn't tell, and the leaderboard moves on.
         ...((legendsBefore.has(p.id) || legendsAfter.has(p.id)) && { legend: [legendsBefore.has(p.id), legendsAfter.has(p.id)] }),
-        ...(why === 'staff' && { staff: true }), ...(left && { left: true }), scores: result?.scores ?? [], ...(result?.rounds && { rounds: result.rounds }), ...result?.stats.get(p.game_id) };
+        ...(why === 'staff' && { staff: true }), ...(cheater && cheater !== p.id && { cheater: true }), ...(left && { left: true }), scores: result?.scores ?? [], ...(result?.rounds && { rounds: result.rounds }), ...result?.stats.get(p.game_id) };
       if (!failed && (delta || game.lobby)) missions.record(p.id, game.id, ended,
         { ...summary, mode, team:p.team, firstTeam:result?.firstTeam });
       if (delta || hosted || game.lobby) {
         hosts.record(p.id, { ...summary, matchId: game.id, ended, mode, team: p.team,
-          ...(adjustments && { performance: rating - Math.max(0, p.rating + (p.team === winner ? delta : -delta)) }),
+          ...(adjustments && { performance: rating - Math.max(0, p.rating + changes[index]) }),
+          ...(outcome === 'win' && p.boost && { boost: p.boost }),
           ...(delta && { scoreboard, firstTeam: result?.firstTeam }) });
       }
     }
     staff.write('ended', { match: game.id, size: game.size, why, map, mode, since: game.created,
-      ...(winner !== 'void' && { winner }), ...(left && { left }), scores: result?.scores ?? [], firstTeam: result?.firstTeam, rounds: result?.rounds ?? undefined,
-      players: scoreboard.map(({ username, gameName, ...p }) => p) });
+      ...(winner !== 'void' && { winner }), ...(left && { left }), ...(cheater && { cheater }), scores: result?.scores ?? [], firstTeam: result?.firstTeam, rounds: result?.rounds ?? undefined,
+      players: scoreboard.map(({ username, gameName, ...p }, index) => ({ ...p, party: people[index].party, boost: people[index].boost })) });
     dropMatch.run(game.id);
     dropChat.run(game.id);
     const rooms = game.size === 1 ? [] : [game.room_a, game.room_b];
@@ -678,7 +727,8 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     // 2255 already disables search when readyCheck is false. Later builds
     // can also explain why, without treating a pause as a player timeout.
     const paused = Boolean(setup.get().paused);
-    const common = { partyChatId: parties.chatId(id), partyVoiceId: parties.roomId(id), queues, roomNotice, isAdmin: role === 'admin', isStaff: role === 'staff', canReview: reviewer(group, id), paused, readyCheck: !paused };
+    const partyChatId = parties.chatId(id);
+    const common = { partyChatId, partyUnread: partyChatId ? chat.unreadIn(partyChatId, id) : 0, partyVoiceId: parties.roomId(id), queues, roomNotice, isAdmin: role === 'admin', isStaff: role === 'staff', canReview: reviewer(group, id), paused, readyCheck: !paused, boost: boosts.running() };
     if (!me?.match_id) {
       const elapsed = me && now() - me.started;
       const status = parties.status(id);
@@ -823,7 +873,8 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
           ...(offer ? { accepted: ballots.has(p.id), vote: ballots.get(p.id) } : { joined: attendance.joined(p.game_id) }) })) };
     });
     return { games, queue: [...parties.values()], timeouts: restricted.all(now()), day: staff.day(), now: now(),
-      paused: Boolean(setup.get().paused), canClose: admin.role(group, id) === 'admin' };
+      paused: Boolean(setup.get().paused), canClose: admin.role(group, id) === 'admin',
+      boost: boosts.running(), canBoost: admin.role(group, id) != null };
   }
   // Staff in a match's chat or voice, only while they are still staff.
   const isStaff = id => {
@@ -865,7 +916,7 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
 
   // What your friends are doing in COM. Someone who looks offline to you (their own
   // choice, or because they blocked or restricted you) never shows a queue, party or match.
-  const doing = db.prepare(`SELECT p.size, p.match_id, (SELECT count(*) FROM com_party c WHERE c.leader=party.leader) party
+  const doing = db.prepare(`SELECT p.size, p.match_id, p.team, (SELECT count(*) FROM com_party c WHERE c.leader=party.leader) party
     FROM members m LEFT JOIN com_players p ON p.user_id=m.user_id LEFT JOIN com_party party ON party.user_id=m.user_id
     WHERE m.group_id=? AND m.user_id=?`);
   function friends(id) {
@@ -875,7 +926,10 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       const friend = { id: row.id, username, status, member: Boolean(com) };
       if (!com || status === 'offline') return friend;
       // Until everyone accepts and the map is chosen, a found match can still fall through.
-      if (com.match_id && !ready.pending(com.match_id)) return { ...friend, activity: 'match', size: com.size };
+      if (com.match_id && !ready.pending(com.match_id)) {
+        const score = hosts.score(com.match_id, com.team);
+        return { ...friend, activity: 'match', size: com.size, ...(score && { score }) };
+      }
       if (com.size) return { ...friend, activity: 'queue', size: com.size };
       return com.party ? { ...friend, activity: 'party', party: com.party } : friend;
     });
@@ -999,6 +1053,18 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     app.post('/api/groups/:groupId/com/staff', auth, limiter(45, 60e3, req => req.user.id), route(req => {
       const group = staffOnly(req), id = req.user.id;
       const { action, matchId, reason, note } = req.body ?? {};
+      if (action === 'boost' || action === 'endBoost') {
+        if (!admin.role(group, id)) fail(403, 'Staff only.');
+        transaction(() => {
+          if (action === 'boost') {
+            boosts.start(req.body);
+            const { elo, xp, minutes } = req.body;
+            staff.write('boost', { actor: id, elo, xp, minutes });
+          } else if (boosts.stop()) staff.write('endBoost', { actor: id });
+        });
+        groupChanged(group.id);
+        return overview(id, group);
+      }
       const game = typeof matchId === 'string' ? match.get(matchId) : null;
       if (!game) fail(409, 'This match has ended.');
       const playing = player.get(id)?.match_id === game.id;
