@@ -4,6 +4,16 @@ typedef _Json = Map<String, dynamic>;
 
 List<_Json> _rows(Object? value) => (value as List? ?? const []).cast<_Json>();
 
+String _dateTime(BuildContext context, int time) {
+  final local = MaterialLocalizations.of(context);
+  final d = DateTime.fromMillisecondsSinceEpoch(time);
+  return '${local.formatShortDate(d)} · ${local.formatTimeOfDay(TimeOfDay.fromDateTime(d))}';
+}
+
+/// "+10 Elo per win · 2× XP": what a boost for everyone gives.
+String _boostText(AppLocalizations s, int elo, int xp) =>
+    [if (elo > 0) s.comBoostWin('$elo'), if (xp > 1) s.comBoostXp('$xp')].join(' · ');
+
 /// COM's staff channel: the games being played now (with their chat, voice and a way to close them), who is in
 /// queue or on a timeout, and a log of everything that happened.
 class _ComStaff extends StatefulWidget {
@@ -188,6 +198,35 @@ class _ComStaffState extends State<_ComStaff> {
     await _act({'action': 'close', 'matchId': game['id'], 'reason': reason, 'note': note.text.trim()});
   }
 
+  Future<void> _boost() async {
+    final request = await showAppDialog<_Json>(context: context, builder: (_) => const _BoostDialog());
+    if (request != null && mounted) await _act(request);
+  }
+
+  Widget _boostBox(AppLocalizations s, _Json data) {
+    final boost = data['boost'] as _Json?;
+    return _box(
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (boost == null)
+            Text(s.comBoostHelp, style: _ComViewState._hint)
+          else ...[
+            Text(
+              _boostText(s, boost['elo'] as int, boost['xp'] as int),
+              style: TextStyle(color: accent, fontWeight: FontWeight.w700),
+            ),
+            Text(s.comBoostUntil(_date(boost['until'] as int)), style: _ComViewState._hint),
+          ],
+          const SizedBox(height: 10),
+          boost == null
+              ? FilledButton(onPressed: busy ? null : _boost, child: Text(s.comBoostStart))
+              : OutlinedButton(onPressed: busy ? null : () => _act({'action': 'endBoost'}), child: Text(s.comBoostStop)),
+        ],
+      ),
+    );
+  }
+
   Future<void> _correct(String matchId) async {
     final saved = await showAppDialog<bool>(
       context: context,
@@ -212,11 +251,7 @@ class _ComStaffState extends State<_ComStaff> {
     if (mounted && widget.state.voice.error != null) showError(context, widget.state.voice.error!);
   }
 
-  String _date(int time) {
-    final local = MaterialLocalizations.of(context);
-    final d = DateTime.fromMillisecondsSinceEpoch(time);
-    return '${local.formatShortDate(d)} · ${local.formatTimeOfDay(TimeOfDay.fromDateTime(d))}';
-  }
+  String _date(int time) => _dateTime(context, time);
 
   String _name(Object? person) => (person as _Json?)?['username'] as String? ?? context.l10n.comLogDeleted;
 
@@ -399,6 +434,7 @@ class _ComStaffState extends State<_ComStaff> {
         ),
         if (error != null) Text(s.connectionError, style: const TextStyle(color: danger)),
         if (data['paused'] == true) Text(s.comPaused, style: const TextStyle(color: danger)),
+        if (data['canBoost'] == true) ...[_title(s.comBoostTitle), _boostBox(s, data)],
         _title('${s.comStaffLive} · ${games.length}'),
         if (games.isEmpty) Text(s.comStaffNoGames, style: _ComViewState._hint),
         for (final g in games)
@@ -698,6 +734,8 @@ class _ComStaffState extends State<_ComStaff> {
       'close' => (Icons.cancel_outlined, danger, s.comLogClose),
       'pause' => (Icons.pause_circle_outline, danger, s.comLogPause),
       'resume' => (Icons.play_circle_outline, accent, s.comLogResume),
+      'boost' => (Icons.bolt_rounded, accent, s.comLogBoost(_boostText(s, e['elo'] as int, e['xp'] as int))),
+      'endBoost' => (Icons.bolt_outlined, mutedText, s.comLogBoostEnd),
       'report' => (Icons.flag_outlined, danger, s.comLogReport(target)),
       'reportClosed' => (Icons.flag_outlined, mutedText, s.comLogReportClosed(target)),
       'account' => (Icons.sports_esports_outlined, mutedText, s.comLogAccount(target, '${e['name']}')),
@@ -829,4 +867,81 @@ class _UnfoldState extends State<_Unfold> {
       if (open) Padding(padding: const EdgeInsets.only(top: 10), child: widget.child),
     ],
   );
+}
+
+/// What the boost for everyone gives and how long it lasts. Pops the request.
+class _BoostDialog extends StatefulWidget {
+  const _BoostDialog();
+  @override
+  State<_BoostDialog> createState() => _BoostDialogState();
+}
+
+class _BoostDialogState extends State<_BoostDialog> {
+  static const _presets = [60, 180, 1440, 2880, 10080], _longest = 30 * 1440;
+  int elo = 10, xp = 2;
+  final minutes = TextEditingController(text: '1440');
+
+  @override
+  void dispose() {
+    minutes.dispose();
+    super.dispose();
+  }
+
+  Widget _choices<T>(String title, List<T> values, String Function(T) label, bool Function(T) selected, void Function(T) pick) =>
+      Padding(
+        padding: const EdgeInsets.only(bottom: 14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(title, style: const TextStyle(fontWeight: FontWeight.bold)),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                for (final v in values)
+                  ChoiceChip(label: Text(label(v)), selected: selected(v), onSelected: (_) => setState(() => pick(v))),
+              ],
+            ),
+          ],
+        ),
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    final s = context.l10n;
+    final time = int.tryParse(minutes.text) ?? 0;
+    final valid = (elo > 0 || xp > 1) && time >= 1 && time <= _longest;
+    return AlertDialog(
+      scrollable: true,
+      title: Text(s.comBoostTitle),
+      content: SizedBox(
+        width: 420,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(s.comBoostHelp),
+            const SizedBox(height: 16),
+            _choices(s.comBoostEloTitle, const [0, 5, 10, 15], (n) => n == 0 ? s.comBoostNone : '+$n', (n) => n == elo, (n) => elo = n),
+            _choices(s.comBoostXpTitle, const [1, 2, 3], (n) => n == 1 ? s.comBoostNone : '$n×', (n) => n == xp, (n) => xp = n),
+            _choices(s.comBoostTime, _presets, (n) => _span(s, n), (n) => n == time, (n) => minutes.text = '$n'),
+            TextField(
+              controller: minutes,
+              keyboardType: TextInputType.number,
+              inputFormatters: [FilteringTextInputFormatter.digitsOnly, LengthLimitingTextInputFormatter(5)],
+              onChanged: (_) => setState(() {}),
+              decoration: InputDecoration(labelText: s.comMinutes, helperText: time > 0 ? _span(s, time) : null),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: Text(s.cancel)),
+        FilledButton(
+          onPressed: valid ? () => Navigator.pop(context, {'action': 'boost', 'elo': elo, 'xp': xp, 'minutes': time}) : null,
+          child: Text(s.comBoostStart),
+        ),
+      ],
+    );
+  }
 }

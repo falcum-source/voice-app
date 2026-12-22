@@ -368,10 +368,20 @@ class ComRoomNotice {
   String get mode => '${size}v$size';
 }
 
+/// A boost COM's staff turned on for everyone: [elo] more for a win, and mission XP times [xp], until [until].
+class ComBoost {
+  ComBoost.fromJson(Map<String, dynamic> json)
+    : elo = json['elo'] as int,
+      xp = json['xp'] as int,
+      until = json['until'] as int;
+  final int elo, xp, until;
+}
+
 class ComState {
   ComState.fromJson(Map<String, dynamic> json)
     : readyCheck = json['readyCheck'] == true,
       paused = json['paused'] == true,
+      boost = json['boost'] == null ? null : ComBoost.fromJson(json['boost']),
       canReview = json['canReview'] == true,
       isAdmin = json['isAdmin'] == true,
       isStaff = json['isStaff'] == true,
@@ -411,6 +421,7 @@ class ComState {
   final List<ComRank> queues;
   final int? queued, secondsLeft, range;
   final int liveMatches;
+  final ComBoost? boost;
   final String? gameName;
   final bool autoHost, needsNames, canReview, isAdmin, isStaff, readyCheck, paused;
 

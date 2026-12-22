@@ -1257,6 +1257,59 @@ test('everyone who played before the COM Elo boost gets all ten games of it, onc
   assert.deepEqual(boosts, [30, 27, 24]);
 });
 
+test('COM staff turn on an Elo and XP boost for everyone, for as long as they choose', async t => {
+  const { owner, mod, com, api, path, people, db, play, apply, start } = await moderation(t);
+  const [, , , c, d] = people, url = path + '/com/staff', track = path + '/com/missions?v=3';
+  const boost = { action: 'boost', elo: 10, xp: 2, minutes: 90 };
+  await api(mod, url, boost, 403);
+  await apply(owner, mod, { action: 'staff' });
+  for (const wrong of [{ elo: 0, xp: 1 }, { elo: 500 }, { elo: '10' }, { xp: 10 }, { minutes: 0 }, { minutes: 1.5 }, { minutes: 43201 }]) {
+    await api(mod, url, { ...boost, ...wrong }, 400);
+  }
+  assert.equal((await com(c)).boost, null);
+  const rate = db.prepare('INSERT INTO com_ratings VALUES (?,1,1000,6,6)');
+  for (const u of [c, d]) rate.run(u.user.id);
+  // Something to claim: ten games won, five of them today's.
+  const add = db.prepare('INSERT INTO com_history VALUES (?,?,?,?)');
+  for (let i = 0; i < 10; i++) add.run(c.user.id, 'old' + i, Date.now() - 1000 + i, JSON.stringify({ outcome: 'win', size: 1, rating: 1000, delta: 1, kills: 20, assists: 9, damage: 5000 }));
+  const read = () => api(c, track), before = await read();
+  const claim = body => api(c, track, { action: 'xp', ...body });
+  const [first, second] = before.daily;
+  assert.equal((await claim({ mission: first.id, day: first.day })).xp, first.xp);
+
+  const on = await api(mod, url, boost);
+  assert.deepEqual([on.boost.elo, on.boost.xp, on.boost.until, on.canBoost], [10, 2, Date.now() + 90 * 60_000, true]);
+  await start(); // It outlives a server update.
+  assert.deepEqual((await com(d)).boost, on.boost);
+  const now = await read();
+  assert.deepEqual(now.daily.slice(0, 2).map(m => m.xp), [first.xp, 2 * second.xp]); // Claimed ones stay as they were.
+  assert.equal(now.missions.find(m => m.id === 'games').xp, 200);
+  await claim({ mission: second.id, day: second.day });
+  const paid = first.xp + 2 * second.xp + 200;
+  assert.equal((await claim({ mission: 'games' })).xp, paid);
+  assert.equal((await claim({ mission: 'games' })).xp, paid); // Once.
+  // Not on top of their own boost: the higher one counts.
+  const boosts = async players => {
+    const game = await play(players), won = players.find(u => game.players.some(p => p.id === u.user.id && p.team === 'A'));
+    return (await com(won)).result.boost;
+  };
+  assert.equal(await boosts([c, d]), 10);
+  assert.equal(await boosts([owner, mod]), 30);
+
+  assert.equal((await api(mod, url, { action: 'endBoost' })).boost, null);
+  await api(mod, url, { action: 'endBoost' });
+  assert.equal(await boosts([c, d]), undefined);
+  // What was claimed during it stays.
+  assert.ok((await read()).xp >= paid);
+  await api(mod, url, { ...boost, elo: 0, minutes: 5 });
+  assert.equal((await com(c)).boost.xp, 2);
+  t.mock.timers.tick(5 * 60_000);
+  assert.equal((await com(c)).boost, null);
+  const log = (await api(mod, url + '/log?topic=staff')).events.filter(e => /oost/.test(e.kind));
+  assert.deepEqual(log.map(e => [e.kind, e.actor.id, e.elo, e.xp, e.minutes]), [['boost', mod.user.id, 0, 2, 5],
+    ['endBoost', mod.user.id, undefined, undefined, undefined], ['boost', mod.user.id, 10, 2, 90]]);
+});
+
 test('performance compares the entire lobby and preserves the Elo pool and result sign', () => {
   for (const size of [1,2,5]) {
     const stats = new Map(Array.from({ length: 2 * size }, (_, i) =>
