@@ -303,6 +303,9 @@ HRESULT WmfH265Decoder::SetUpGpu() {
   // The decoder uses the device from its own threads too.
   Microsoft::WRL::ComPtr<ID3D11Multithread> multithread;
   if (SUCCEEDED(device_.As(&multithread))) multithread->SetMultithreadProtected(TRUE);
+  // Someone watching a screen while they play: the picture's copy goes before the game's next frame, not after it.
+  Microsoft::WRL::ComPtr<IDXGIDevice> dxgi_device;
+  if (SUCCEEDED(device_.As(&dxgi_device))) dxgi_device->SetGPUThreadPriority(7);
   hr = MFCreateDXGIDeviceManager(&reset_token_, &device_manager_);
   if (FAILED(hr)) return hr;
   hr = device_manager_->ResetDevice(device_.Get(), reset_token_);
