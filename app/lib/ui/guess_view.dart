@@ -122,8 +122,11 @@ class _GuessViewState extends State<GuessView> {
   /// Clips still to guess: oldest first (so a busy channel is played in order), skipped ones last.
   List<GuessClip> get _toGuess {
     final open = (list?.clips ?? const <GuessClip>[]).where((c) => !c.mine && !c.revealed).toList().reversed.toList();
-    open.sort((a, b) => _skipped.indexOf(a.id).compareTo(_skipped.indexOf(b.id)));
-    return open;
+    // Not List.sort: it mixes up clips that compare the same once there are more than 32.
+    return [
+      ...open.where((c) => !_skipped.contains(c.id)),
+      for (final id in _skipped) ...open.where((c) => c.id == id),
+    ];
   }
 
   GuessClip? get _current {
