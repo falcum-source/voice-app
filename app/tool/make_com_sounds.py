@@ -3,7 +3,9 @@
 #   tactical  clicks, metal and radio beeps, like a shooter's menu
 #   arena     synth stabs, sweeps and hits, like an esports broadcast
 # Run: python3 app/tool/make_com_sounds.py <output folder> (needs numpy). Writes <event>_<style>.wav, 48 kHz stereo.
-import sys, wave, zlib
+# With --app it writes only the ones the owner picked (PICKED), as the app's com_<cue>.mp3 (needs ffmpeg):
+#   python3 app/tool/make_com_sounds.py --app app/assets/sounds
+import subprocess, sys, tempfile, wave, zlib
 from multiprocessing import Pool
 from pathlib import Path
 import numpy as np
@@ -138,6 +140,18 @@ def ir(rt, bright):
         out[c, pre:] = x / np.sqrt((x ** 2).sum())
     return out
 
+
+# The app's cue (ComCue in lib/com.dart): the moment and the style the owner chose, Dec 22, 2026. The moments not here
+# stay silent, the owner's choice too.
+PICKED = {
+    'mode': ('mode', 'arena'), 'searching': ('searching', 'arena'), 'leaving': ('leaving', 'arena'),
+    'queueEnded': ('queue_ended', 'arena'), 'found': ('found', 'arena'), 'youAccept': ('you_accept', 'arena'),
+    'playerAccept': ('player_accept', 'arena'), 'cancelled': ('cancelled', 'arena'), 'accepted': ('accepted', 'arena'),
+    'closed': ('closed', 'tactical'), 'win': ('win', 'arena'), 'loss': ('loss', 'arena'), 'missed': ('missed', 'arena'),
+    'rankUp': ('rank_up', 'arena'), 'rankDown': ('rank_down', 'arena'), 'invite': ('invite', 'arena'),
+    'partyJoin': ('party_join', 'arena'), 'partyLeave': ('party_leave', 'arena'), 'levelUp': ('level_up', 'arena'),
+    'rewardClaimed': ('reward_claimed', 'arena'), 'reportSent': ('report_sent', 'arena'),
+}
 
 LEVEL = {'tick': .06, 'small': .1, 'normal': .165, 'alert': .235, 'finale': .235}  # loudness of the loudest 60 ms
 LONGEST = {'tick': .35, 'small': .75, 'normal': 1.5, 'alert': 1.9, 'finale': 3}  # seconds, faded out over the last 40%
@@ -278,9 +292,9 @@ ARENA = {
  'missed':        ('normal', lambda: seq(S(.16, 3500), 'F4+B4 F4+B4', .17, .6) + seq(S(.6, 2200, close=.2), 'E4+Bb3', .1, .65, .36) + [(.36, hit(.25), .6)]),
  'rank_up':       ('finale', lambda: [(0, sweep(250, 7500, .62, .97), .6)] + seq(S(.13, 6500), 'D4 F#4 A4 D5 F#5 A5', .095, .5, 0, .1) + [(.62, hit(.45), 1)] + seq(S(1.0, 10000, close=.45, dur=2.5), 'D4+A4+D5+F#5+D6', .1, .45, .62)),
  'rank_down':     ('normal', lambda: seq(S(.2, 4500), 'A5 F#5 D5', .12, .6) + seq(S(.8, 2200, close=.3), 'B3+F#4', .1, .65, .38) + [(.36, sweep(2600, 170, .9, .06), .45)]),
- 'invite':        ('alert', lambda: seq(S(.14, 7000), 'F#5+D5 A5+D5', .11, .55) + seq(S(.45, 8000, close=.16), 'D5+F#5+A4', .1, .55, .27) + [(0, thump(200, 90, .08), .5), (.27, thump(200, 80, .14), .7)]),
+ 'invite':        ('small', lambda: seq(S(.1, 4200, voices=3), 'A4 D5', .09, .7)),
  'invite_sent':   ('small', lambda: [(0, stab('A4', .1, 6000), .7), (.02, sweep(700, 7000, .24, .55), .5), (.07, stab('E5', .13, 7000), .6)]),
- 'party_join':    ('normal', lambda: seq(S(.16, 7000), 'A4 D5', .075, .65) + seq(S(.35, 8000), 'F#5+A4', .1, .6, .15) + [(.15, thump(190, 80, .1), .6)]),
+ 'party_join':    ('small', lambda: seq(S(.09, 6500), 'A4 D5', .06, .65) + seq(S(.16, 7500), 'F#5+A4', .1, .6, .12) + [(.12, thump(190, 80, .06), .5)]),
  'party_leave':   ('small', lambda: seq(S(.16, 4500), 'F#5 D5 A4', .08, .7) + [(.1, sweep(2800, 400, .35, .15), .3)]),
  'mission_done':  ('normal', lambda: seq(S(.13, 7500), 'A4 E5', .08, .6) + seq(S(.5, 9000, close=.18), 'A5+C#5+E5', .1, .5, .17) + [(.17, hit(.22), .55)]),
  'reward_claimed':('normal', lambda: [(0, sweep(400, 7500, .3, .97), .55)] + seq(S(.6, 9500, close=.25), 'D5+F#5+A5+D4', .1, .5, .3) + [(.3, hit(.32), .85)] + seq(S(.1, 9000, voices=3), 'D6 A5 D6', .09, .2, .42)),
@@ -308,7 +322,13 @@ def write(job):
 
 
 if __name__ == '__main__':
-    out = Path(sys.argv[1]); out.mkdir(parents=True, exist_ok=True)
+    app = sys.argv[1] == '--app'
+    out = Path(sys.argv[-1]); out.mkdir(parents=True, exist_ok=True)
     assert SOFT.keys() == TACTICAL.keys() == ARENA.keys()
-    with Pool() as pool:
-        pool.map(write, [(out, event, style) for style in STYLES for event in SOFT])
+    with tempfile.TemporaryDirectory() as made, Pool() as pool:
+        to = Path(made) if app else out
+        pool.map(write, [(to, event, style) for event, style in PICKED.values()] if app else
+                 [(to, event, style) for style in STYLES for event in SOFT])
+        for cue, (event, style) in PICKED.items() if app else ():
+            subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', str(to / f'{event}_{style}.wav'), '-b:a', '192k',
+                            '-map_metadata', '-1', str(out / f'com_{cue}.mp3')], check=True)

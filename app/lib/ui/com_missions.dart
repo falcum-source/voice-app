@@ -35,6 +35,16 @@ class _MissionFeed extends ChangeNotifier {
 
   void refresh() => unawaited(_request());
 
+  // Remembered on the device, so a level reached in a game is heard the first time you see it here.
+  Future<void> _levelUp(int level) async {
+    final prefs = await SharedPreferences.getInstance();
+    final key = 'comLevel.${state.user?.id}';
+    final known = prefs.getInt(key);
+    if (known == level) return;
+    await prefs.setInt(key, level);
+    if (known != null && level > known && current) Sounds.instance.matchmaking(ComCue.levelUp);
+  }
+
   Future<void> _request([ComReward? reward]) async {
     if (_disposed || !current || busy) return;
     reading = reward == null;
@@ -52,12 +62,16 @@ class _MissionFeed extends ChangeNotifier {
           state.profileCards.myLook = ProfileLook.fromJson(profile);
           state.profileCards.myComCard = result.comCard;
         }
-        if (!reward.claimed) unawaited(state.loadShop());
+        if (!reward.claimed) {
+          Sounds.instance.matchmaking(ComCue.rewardClaimed);
+          unawaited(state.loadShop());
+        }
       }
       if (!_reload) {
         data = result;
         _updated = DateTime.now();
       }
+      await _levelUp(result.level);
     } catch (_) {
       if (reward != null) {
         _updated = null;

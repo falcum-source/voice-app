@@ -1,5 +1,6 @@
 import 'package:audioplayers/audioplayers.dart';
 import 'package:destinova/api.dart';
+import 'package:destinova/com.dart' show ComCue;
 import 'package:destinova/soundboard.dart';
 import 'package:destinova/sounds.dart';
 import 'package:flutter/foundation.dart';
@@ -12,6 +13,9 @@ class _Player extends Fake implements AudioPlayer {
   bool disposed = false;
   double? loudness;
   ReleaseMode? lastMode;
+
+  @override
+  PlayerState state = PlayerState.stopped;
 
   @override
   set positionUpdater(Object? value) => expect(value, isNull);
@@ -60,6 +64,26 @@ void main() {
   final api = Api('https://sounds.invalid');
   final sound = SoundboardSound('1', 'beep', '🎺', '/beep');
   setUp(players.clear);
+
+  testWidgets('a COM tick repeats freely but never cuts off a longer sound', (tester) async {
+    final sounds = Sounds.withPlayers(create);
+    await sounds.init();
+    sounds.matchmaking(ComCue.found);
+    await tester.pump();
+    players.single.state = PlayerState.playing;
+    sounds.matchmaking(ComCue.playerAccept);
+    await tester.pump();
+    expect(players.single.starts, 1);
+    sounds.matchmaking(ComCue.youAccept);
+    await tester.pump();
+    expect(players.single.starts, 2);
+    players.single.state = PlayerState.completed;
+    sounds
+      ..matchmaking(ComCue.playerAccept)
+      ..matchmaking(ComCue.playerAccept);
+    await tester.pump();
+    expect(players.single.starts, 4);
+  }, variant: TargetPlatformVariant.only(windows));
 
   testWidgets('Windows creates independent alerts, ringtone and chimes only on use', (tester) async {
     final sounds = Sounds.withPlayers(create);
