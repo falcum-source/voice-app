@@ -50,6 +50,8 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
   int? profileMode;
   String? _read, _dismissed;
   bool _reading = false;
+  // The state the party's chat was last on screen with: what it calls new has been read since.
+  ComState? _partySeen;
   final _readInvites = <(String, int)>{};
   ComRoomNotice? get _notice {
     final item = widget.data?.roomNotice;
@@ -253,6 +255,14 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
     }
   }
 
+  /// What a chat's red number counts: every new message in your party's, else only those for you (an @mention or a
+  /// reply), as the regional chats are always busy.
+  int _news(TextChannel c) => c.kind != 'com-chat-party'
+      ? c.mentions
+      : identical(widget.data, _partySeen)
+      ? 0
+      : widget.data?.partyUnread ?? 0;
+
   Widget _button(_Panel target, IconData icon, String label, int count) {
     final active = panel == target && !closing;
     return IconButton(
@@ -265,7 +275,7 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
       ),
       icon: target == _Panel.profile && widget.state.user != null && MediaQuery.sizeOf(context).width >= 820
           ? Avatar(widget.state.user!.username, size: 29)
-          : Badge.count(count: count, isLabelVisible: count > 0, backgroundColor: danger, child: Icon(icon, size: 22)),
+          : Badge.count(count: count, maxCount: 99, isLabelVisible: count > 0, backgroundColor: danger, child: Icon(icon, size: 22)),
     );
   }
 
@@ -494,8 +504,8 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
                               Expanded(child: Text(label(c))),
                               if (c.id == channel.id)
                                 Icon(Icons.check_rounded, color: accent, size: 18)
-                              else if (c.mentions > 0)
-                                Badge.count(count: c.mentions),
+                              else if (_news(c) > 0)
+                                Badge.count(count: _news(c), maxCount: 99, backgroundColor: danger),
                             ],
                           ),
                         ),
@@ -603,15 +613,13 @@ class _ComFrameState extends State<_ComFrame> with SingleTickerProviderStateMixi
       _unreadInvites.length + (_unreadRoom ? 1 : 0),
     );
     final friends = _button(_Panel.friends, Icons.people_outline_rounded, strings.friends, 0);
-    // Only messages for you (an @mention or a reply) count here: the regional chats are always busy.
+    final reading = panel == _Panel.chat ? selected ?? chats.firstOrNull?.id : null;
+    if (partyId != null && reading == partyId) _partySeen = widget.data;
     final chat = _button(
       _Panel.chat,
       Icons.chat_bubble_outline_rounded,
       strings.comChat,
-      chats.fold<int>(
-        0,
-        (n, c) => n + (panel == _Panel.chat && c.id == (selected ?? chats.firstOrNull?.id) ? 0 : c.mentions),
-      ),
+      chats.fold<int>(0, (n, c) => n + (c.id == reading ? 0 : _news(c))),
     );
     final desktop = MediaQuery.sizeOf(context).width >= 820;
     return LayoutBuilder(

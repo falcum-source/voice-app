@@ -2733,6 +2733,10 @@ test('COM party chat follows accepted members and ends on disband', async t => {
   const messages = 'channels/' + partyChatId + '/messages';
   await api(a, messages, { text: 'Ready?' });
   assert.equal((await api(b, messages)).messages[0].text, 'Ready?');
+  assert.equal((await com(b)).partyUnread, 1);
+  assert.equal((await com(a)).partyUnread, 0); // your own
+  await api(b, 'channels/' + partyChatId + '/read', {}, 200, 'POST');
+  assert.equal((await com(b)).partyUnread, 0);
   await act(a,'invite',c);
   await api(c, messages, null, 404);
   await api(c, messages, { text: 'No' }, 404);

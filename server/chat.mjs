@@ -264,6 +264,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       LEFT JOIN categories cat ON cat.id = c.category_id`),
     unread: db.prepare(`SELECT ${unreadColumns}
       FROM channels c WHERE c.group_id = @group`),
+    unreadIn: db.prepare(`SELECT ${unreadMessages} AS n FROM channels c WHERE c.id = @channel`),
     // Drive the range scan from each channel and its read cursor. Otherwise
     // ORDER BY seq can make SQLite walk history across unrelated servers.
     // Unread messages that might be for you: naming @you, or replying to one of yours with its ping on (checked exactly in `forMe`).
@@ -1053,15 +1054,19 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     if (!candidates.length) return { unread: false, mentions: 0, tags: 0 };
     const channels = listedChannels ?? visibleChannels(groupId, userId);
     const visible = new Set(channels.map(c => c.id));
-    const unread = candidates.some(row => visible.has(row.id));
+    const seen = candidates.filter(row => visible.has(row.id));
+    // COM's open and match chats are always busy: only your party's lights the server up. Messages for you still count.
+    const unread = seen.some(row => !row.kind?.startsWith('com-chat-') || row.kind === 'com-chat-party');
     let mentions = 0;
     const tags = { n: 0 };
-    if (unread) for (const n of mentionCounts(groupId, userId, visible, tags, viewerInfo).values()) mentions += n;
+    if (seen.length) for (const n of mentionCounts(groupId, userId, visible, tags, viewerInfo).values()) mentions += n;
     // Updates you follow: one per channel however many are unread, so the next notifies only once you've read it.
     const updates = unread && channels.some(c => c.kind === 'updates')
       ? q.newUpdates.all(userId, groupId, userId, userId).filter(c => visible.has(c.id)).length : 0;
     return { unread, mentions, tags: tags.n, ...(updates && { updates }), ...(tags.latest && { latest: tags.latest }) };
   }
+  // How many messages are new to them in one channel (up to 100). The caller checks that they can see it.
+  const unreadIn = (channelId, userId) => q.unreadIn.get({ channel: channelId, me: userId, cap: 100 })?.n ?? 0;
   const hasUnread = (groupId, userId) => unreadOf(groupId, userId).unread;
   // Marks every channel you can see in a server, DM or group chat read up to its newest message (a tickets channel: its
   // newest ticket). Returns how many channels it moved on.
@@ -2854,5 +2859,5 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     bump(id);
     live.delete(id);
   }
-  return { routes, channelFor, forgetChannel, canView, isPublic, seesPlace, prepareVisibility, joinsRoom, viewRolesIn, viewRolesOf, liveChannel, erase, postNotice, audit, importChannel, categoryOf, MAX_CHANNELS, shareUpdate, releaseHeldUpdates, updateNotice, channelsFor, hasUnread, markGroupRead, unreadOf, serverBadges, readAllIn, addFirstChannel, firstChannel, inboxPreviews, changed: id => id && bump(id), wakeAll: () => lives.wakeAll(), reactionEmojis, setTicketStatus, guessChannels };
+  return { routes, channelFor, forgetChannel, canView, isPublic, seesPlace, prepareVisibility, joinsRoom, viewRolesIn, viewRolesOf, liveChannel, erase, postNotice, audit, importChannel, categoryOf, MAX_CHANNELS, shareUpdate, releaseHeldUpdates, updateNotice, channelsFor, hasUnread, markGroupRead, unreadOf, unreadIn, serverBadges, readAllIn, addFirstChannel, firstChannel, inboxPreviews, changed: id => id && bump(id), wakeAll: () => lives.wakeAll(), reactionEmojis, setTicketStatus, guessChannels };
 }
