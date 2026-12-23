@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { copyFileSync, globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -91,4 +91,14 @@ test('only transient LiveKit downloads retry and repeated errors still fail', ()
   check('Failed to download ' + url + ': HTTP 404', 'no', 7, 1);
   check('Checksum mismatch for ' + url, 'no', 7, 1);
   check('Expected one matching widget', 'no', 7, 1);
+});
+
+test('every server test file runs once, those a busy machine can upset one at a time', () => {
+  const script = JSON.parse(readFileSync('server/package.json', 'utf8')).scripts.test;
+  const runs = [...script.matchAll(/node --test --test-concurrency=(\d+) "([^"]+)"/g)]
+    .map(([, atOnce, files]) => ({ atOnce, files: globSync(files, { cwd: 'server' }) }));
+  assert.deepEqual(runs.map(run => run.atOnce), ['4', '1']);
+  assert.deepEqual(runs.flatMap(run => run.files).sort(), globSync('test/*.test.mjs', { cwd: 'server' }).sort());
+  // Every name set apart is a real file (a renamed one would go back among the others unseen).
+  assert.equal(runs[1].files.length, script.match(/@\(([^)]+)\)/)[1].split('|').length);
 });
