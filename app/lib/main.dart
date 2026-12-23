@@ -220,6 +220,7 @@ Future<void> launch(AppState state) async {
     app.showUpdate,
     onOldApp: app.askToRemoveOldApp,
     openedFromNotification: () async => await state.alerts.openedFromNotification() || await state.push.openedFromNotification(),
+    loaded: canUpdateInBackground ? firstLoad(state, () => state.starting) : null,
   ));
   // The website opened with an invite or friend link on a Windows PC: offers it to the Windows app, like Discord.
   if (kIsWeb) offerStartLinkInApp();

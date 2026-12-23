@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math' as math;
 
 import 'package:crypto/crypto.dart';
@@ -28,7 +30,44 @@ Future<String> _sha256Of(File file) async => (await sha256.bind(file.openRead())
 /// after its window was closed, and two of them would write to the same file.
 Future<String?> download(Uri url, String sha256Expected, void Function(double progress) onProgress) =>
     shareDownload(sha256Expected, onProgress,
-        (onProgress) async => downloadTo(await _file(), url, sha256Expected, onProgress));
+        (onProgress) async => downloadApart(await _file(), url, sha256Expected, onProgress));
+
+/// [downloadTo] on a thread of its own: some 60 MB coming in and being checked held up the app's own, which on Android
+/// is loading the first chats then.
+/// Windows' temp folder is open to every program, so there the file is checked as it is on the disk, right before it's
+/// run. Android's is the app's own.
+@visibleForTesting
+Future<String> downloadApart(File file, Uri url, String sha256Expected, void Function(double) onProgress) async {
+  final reports = ReceivePort();
+  reports.listen((progress) => onProgress(progress as double));
+  try {
+    return await _apart(file.path, url, sha256Expected, reports.sendPort, readBack: Platform.isWindows);
+  } finally {
+    reports.close();
+  }
+}
+
+/// Apart from [downloadApart], so that nothing of the app's own is sent along.
+Future<String> _apart(String path, Uri url, String sha256Expected, SendPort reports, {required bool readBack}) =>
+    Isolate.run(
+      () => downloadTo(File(path), url, sha256Expected, spaced(reports.send), readBack: readBack),
+      debugName: 'update',
+    );
+
+/// Passes on each whole percent, and on a slow line what came in at least every second: the start's window takes a
+/// number that stays the same for a download that's stuck.
+@visibleForTesting
+void Function(double) spaced(void Function(double) report) {
+  final since = Stopwatch()..start();
+  int? percent;
+  return (progress) {
+    final now = (progress * 100).floor();
+    if (now == percent && since.elapsedMilliseconds < 1000) return;
+    percent = now;
+    since.reset();
+    report(progress);
+  };
+}
 
 final _running = <String, _Running>{};
 
@@ -65,17 +104,19 @@ const _waits = [Duration(seconds: 1), Duration(seconds: 2), Duration(seconds: 4)
 
 /// Keep the last complete installer until its replacement has been fully written and verified.
 /// What came in is kept beside it when the connection breaks or the app is closed, and the next try asks only for the
-/// rest. A file never gets the installer's name before all of it matched the fingerprint.
+/// rest. A file never gets the installer's name before all of it matched the fingerprint, which is worked out as it
+/// comes in, or with [readBack] from the file on the disk.
 Future<String> downloadTo(
   File file,
   Uri url,
   String sha256Expected,
   void Function(double) onProgress, {
   List<Duration> waits = _waits,
+  bool readBack = false,
 }) async {
   if (await file.exists() && await _sha256Of(file) == sha256Expected) return file.path;
   await file.parent.create(recursive: true);
-  final part = await _Part.open(file, sha256Expected);
+  final part = await _Part.open(file, sha256Expected, readBack: readBack);
   final client = http.Client();
   final elapsed = Stopwatch()..start();
   // The most there has been of it, and the tries in a row since that didn't add to it.
@@ -160,14 +201,19 @@ bool _startsAt(int start, http.StreamedResponse response) {
 /// What there is of an update that's still coming in, in a file beside it with its fingerprint in the name. Open from
 /// the first byte to the last, so no other program (a virus scanner) can come between two connections.
 class _Part {
-  _Part(this.file);
+  _Part(this.file, {required this.readBack});
   File file;
+  final bool readBack;
   RandomAccessFile? _out;
   int length = 0;
 
-  static Future<_Part> open(File update, String fingerprint) async {
+  /// The fingerprint as far as the file has come. None with [readBack], or when the first part was here already.
+  ByteConversionSink? _hash;
+  String? _hashed;
+
+  static Future<_Part> open(File update, String fingerprint, {required bool readBack}) async {
     final name = '${update.path}.${fingerprint.substring(0, 16)}';
-    final part = _Part(File('$name.part'));
+    final part = _Part(File('$name.part'), readBack: readBack);
     if (!await part.file.exists()) return part;
     try {
       part._out = await part.file.open(mode: FileMode.append);
@@ -184,6 +230,10 @@ class _Part {
     try {
       final out = _out ??= await file.open(mode: FileMode.write);
       await out.writeFrom(bytes);
+      if (length == 0 && !readBack) {
+        _hash = sha256.startChunkedConversion(ChunkedConversionSink.withCallback((all) => _hashed = '${all.single}'));
+      }
+      _hash?.add(bytes);
       length += bytes.length;
     } on FileSystemException {
       await delete(); // a full disk gets its room back
@@ -191,11 +241,18 @@ class _Part {
     }
   }
 
-  Future<bool> matches(String sha256Expected) async => await _sha256Of(file) == sha256Expected;
+  Future<bool> matches(String sha256Expected) async {
+    final hash = _hash;
+    if (hash == null) return await _sha256Of(file) == sha256Expected;
+    _hash = null;
+    hash.close();
+    return _hashed == sha256Expected;
+  }
 
   /// Back to nothing.
   Future<void> clear() async {
     length = 0;
+    _hash = null;
     await _out?.truncate(0);
     await _out?.setPosition(0);
   }

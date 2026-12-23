@@ -3,8 +3,9 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'package:destinova/android_update.dart' show firstLoad;
 import 'package:destinova/updater.dart';
-import 'package:destinova/updater_install_io.dart' show clearFor, downloadTo, shareDownload;
+import 'package:destinova/updater_install_io.dart' show clearFor, downloadApart, downloadTo, shareDownload, spaced;
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -86,6 +87,54 @@ class _Site {
     () => downloadTo(to, _setup, hash, onProgress ?? (_) {}, waits: _noWaits),
     () => MockClient.streaming((request, _) => _answer(request)),
   );
+}
+
+class _Loads extends ChangeNotifier {
+  bool starting = true;
+  bool get watched => hasListeners;
+  void changed() => notifyListeners();
+}
+
+/// Counts the files opened to read all of them, and names every file used.
+base class _Reads extends IOOverrides {
+  final files = <String>[];
+  int count = 0;
+
+  @override
+  File createFile(String path) {
+    files.add(path);
+    return _ReadFile(super.createFile(path), () => count++);
+  }
+}
+
+class _ReadFile implements File {
+  _ReadFile(this._file, this._read);
+  final File _file;
+  final void Function() _read;
+
+  @override
+  Stream<List<int>> openRead([int? start, int? end]) {
+    _read();
+    return _file.openRead(start, end);
+  }
+
+  @override
+  String get path => _file.path;
+  @override
+  Directory get parent => _file.parent;
+  @override
+  Future<bool> exists() => _file.exists();
+  @override
+  Future<int> length() => _file.length();
+  @override
+  Future<RandomAccessFile> open({FileMode mode = FileMode.read}) => _file.open(mode: mode);
+  @override
+  Future<File> rename(String newPath) => _file.rename(newPath);
+  @override
+  Future<FileSystemEntity> delete({bool recursive = false}) => _file.delete(recursive: recursive);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => throw UnsupportedError('${invocation.memberName}');
 }
 
 void main() {
@@ -292,6 +341,92 @@ void main() {
     expect(await saved.readAsBytes(), bytes);
   });
 
+  test('a download that came in whole is not read again, and a wrong one is still found out', () async {
+    final folder = await _folder();
+    final saved = File('${folder.path}/installer');
+    final bytes = List.generate(1000, (i) => i * 7 % 256);
+    final hash = sha256.convert(bytes).toString();
+    final reads = _Reads();
+    Future<String> download({bool readBack = false}) => IOOverrides.runWithIOOverrides(
+      () => http.runWithClient(
+        () => downloadTo(File(saved.path), _setup, hash, (_) {}, waits: _noWaits, readBack: readBack),
+        // Broken once on the way: both pieces count.
+        () => MockClient.streaming((request, _) => _Site(bytes, cut: 600)._answer(request)),
+      ),
+      reads,
+    );
+    expect(await download(), saved.path);
+    expect(await saved.readAsBytes(), bytes);
+    expect(reads.count, 0);
+    // The one saved already is always checked from the disk.
+    expect(await download(), saved.path);
+    expect(reads.count, 1);
+    // Windows: as it is on the disk, before it's run.
+    await saved.delete();
+    reads.count = 0;
+    expect(await download(readBack: true), saved.path);
+    expect(reads.count, 1);
+
+    await saved.delete();
+    reads.count = 0;
+    final other = _Site(List.filled(1000, 8));
+    await IOOverrides.runWithIOOverrides(
+      () => expectLater(other.download(File(saved.path), hash), throwsA(isA<FileSystemException>())),
+      reads,
+    );
+    expect(other.asked, [null]);
+    expect(reads.count, 0);
+    expect(await folder.list().isEmpty, isTrue);
+  });
+
+  test('the download runs on a thread of its own', () async {
+    final folder = await _folder();
+    final saved = File('${folder.path}/installer');
+    final bytes = List.generate(300000, (i) => i * 7 % 256);
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    server.listen((request) {
+      if (request.uri.path != '/setup') {
+        request.response.statusCode = 404;
+      } else {
+        request.response
+          ..contentLength = bytes.length
+          ..add(bytes);
+      }
+      unawaited(request.response.close());
+    });
+    final url = Uri.parse('http://127.0.0.1:${server.port}/setup');
+    final progress = <double>[];
+    final reads = _Reads();
+    final path = await IOOverrides.runWithIOOverrides(
+      () => downloadApart(saved, url, sha256.convert(bytes).toString(), progress.add),
+      reads,
+    );
+    expect(path, saved.path);
+    expect(await saved.readAsBytes(), bytes);
+    expect(reads.files, isEmpty, reason: 'nothing of it is done here');
+    expect(progress.last, 1);
+    expect(progress.length, lessThanOrEqualTo(101));
+    // What went wrong is told as before.
+    await expectLater(downloadApart(saved, url, _sha, (_) {}), throwsA(isA<FileSystemException>()));
+    await expectLater(downloadApart(saved, url.resolve('/gone'), _sha, (_) {}), throwsA(isA<HttpException>()));
+    expect(await saved.readAsBytes(), bytes);
+  });
+
+  test('progress comes by the percent, and on a slow line at least every second', () async {
+    final told = <double>[];
+    final report = spaced(told.add);
+    for (final progress in [.101, .102, .109, .11, .1101]) {
+      report(progress);
+    }
+    expect(told, [.101, .11]);
+    // The start's window says a download is stuck when the number is the same for 15 seconds.
+    await Future<void>.delayed(const Duration(milliseconds: 1050));
+    report(.1102);
+    report(.1103);
+    expect(told, [.101, .11, .1102]);
+  });
+
   test('a refused download is not asked for again and keeps what there is', () async {
     final folder = await _folder();
     final saved = File('${folder.path}/installer');
@@ -392,6 +527,36 @@ void main() {
     expect(await olderPart.exists(), isFalse, reason: 'part of an update nobody gets any more');
     expect(await running.exists(), isTrue);
     expect(await other.exists(), isTrue);
+  });
+
+  testWidgets('the Android update waits for the first chats, not for ever', (tester) async {
+    final state = _Loads();
+    var done = false;
+    unawaited(firstLoad(state, () => state.starting).then((_) => done = true));
+    await tester.pump(const Duration(seconds: 5));
+    state.changed();
+    await tester.pump();
+    expect(done, isFalse);
+    state
+      ..starting = false
+      ..changed();
+    await tester.pump();
+    expect(done, isTrue);
+    expect(state.watched, isFalse);
+    // Nothing to load, or already in.
+    done = false;
+    unawaited(firstLoad(state, () => state.starting).then((_) => done = true));
+    await tester.pump();
+    expect(done, isTrue);
+    // A connection that doesn't get there.
+    state.starting = true;
+    done = false;
+    unawaited(firstLoad(state, () => state.starting).then((_) => done = true));
+    await tester.pump(const Duration(seconds: 14));
+    expect(done, isFalse);
+    await tester.pump(const Duration(seconds: 1));
+    expect(done, isTrue);
+    expect(state.watched, isFalse);
   });
 
   test('Windows checks once per sign-in, allowing for small differences in the boot time', () async {

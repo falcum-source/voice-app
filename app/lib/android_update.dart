@@ -6,11 +6,14 @@ import 'package:material_ui/material_ui.dart';
 import 'ui/theme.dart';
 import 'updater.dart';
 
+/// [loaded]: the first chats and pictures are in (or it took too long). The update waits for them, as its 60 MB would
+/// come in over the same connection.
 Future<void> checkForAndroidUpdate(
   String server,
   void Function(AvailableUpdate, String) onReady, {
   required void Function() onOldApp,
   required Future<bool> Function() openedFromNotification,
+  Future<void>? loaded,
 }) async {
   // Android installed the new app alongside copies from before the package name changed.
   // Don't cover a chat or call opened from a notification. Ask on the next ordinary start.
@@ -19,6 +22,7 @@ Future<void> checkForAndroidUpdate(
     return;
   }
   if (!canUpdateInBackground) return;
+  await loaded;
   try {
     final update = await findUpdate(server);
     if (update == null) {
@@ -30,6 +34,22 @@ Future<void> checkForAndroidUpdate(
     if (path != null && !await openedFromNotification()) onReady(update, path);
   } catch (e) {
     debugPrint('Update failed: $e'); // tried again at the next start
+  }
+}
+
+/// When [state] is done with its first loads ([starting] is false), or after 15 seconds on a connection that doesn't
+/// get there.
+Future<void> firstLoad(Listenable state, bool Function() starting) async {
+  if (!starting()) return;
+  final done = Completer<void>();
+  void check() {
+    if (!starting() && !done.isCompleted) done.complete();
+  }
+  state.addListener(check);
+  try {
+    await done.future.timeout(const Duration(seconds: 15), onTimeout: () {});
+  } finally {
+    state.removeListener(check);
   }
 }
 
