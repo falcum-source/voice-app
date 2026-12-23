@@ -445,6 +445,10 @@
   "select": "Select",
   "report": "Report",
   "copy": "Copy",
+  "addOneClip": "Add one video clip.",
+  "@addOneClip": {
+    "x-pendingTranslation": true
+  },
   "copyFailed": "Couldn’t copy. Try again.",
   "@copyFailed": {"x-pendingTranslation": true},
   "copyLink": "Copy link",

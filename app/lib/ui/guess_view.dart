@@ -7,6 +7,7 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
+import '../l10n/language.dart';
 import '../chat.dart';
 import '../guess.dart';
 import '../state.dart';
@@ -1328,7 +1329,7 @@ class _PostClipDialogState extends State<_PostClipDialog> {
     final rest = draft.added.where((p) => p != clip).toList();
     if (rest.isEmpty) return;
     rest.forEach(draft.removeAdded);
-    if (rest.any((p) => p != old)) showMessage(context, 'Add one video clip.');
+    if (rest.any((p) => p != old)) showMessage(context, context.l10n.addOneClip);
   }
 
   /// The clip another is being picked for: it goes once there's a new one, and stays when none is picked.
@@ -1380,7 +1381,7 @@ class _PostClipDialogState extends State<_PostClipDialog> {
   Future<void> _send() async {
     if (sending) return;
     if (draft.adding) return showMessage(context, 'Wait a moment: the clip is still being added.');
-    if (draft.videoCount != 1 || draft.pictureCount > 0) return showMessage(context, 'Add one video clip.');
+    if (draft.videoCount != 1 || draft.pictureCount > 0) return showMessage(context, context.l10n.addOneClip);
     if (widget.settings.checkCops && player == null) return showMessage(context, 'Check your Critical Ops name first.');
     if (rank == null) return showMessage(context, 'Choose the rank you were.');
     setState(() => sending = true);
