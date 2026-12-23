@@ -37,7 +37,7 @@ import { canDrawCards, inviteCard } from './invite-card.mjs';
 import { createOutboundGuard } from './outbound.mjs';
 import { createModeration, userByName } from './moderation.mjs';
 import { handleFor, shownName } from './db.mjs';
-import { chatWaits, liveEntries } from './live.mjs';
+import { chatWaits, copyWrites, liveEntries, writeMark } from './live.mjs';
 import { createRoomSounds } from './room-sounds.mjs';
 import { audioLength, soundName, soundType, MAX_SOUNDS, MAX_SOUND_BYTES, MAX_SOUND_MS, SOUND_COOLDOWN_MS } from './soundboard.mjs';
 import { voiceState } from './livekit.mjs';
@@ -50,6 +50,7 @@ import { togetherWatch } from './together.mjs';
 import { createShop, createShopLaunch, BETA_FEATURE } from './shop.mjs';
 import { COM_FEATURE, createFeatures, FEATURES, STRIPE_CHECKOUT, SUPPORTER_SUBSCRIPTION } from './features.mjs';
 import { createReleases } from './releases.mjs';
+import { presenceNote } from './presence.mjs';
 import { createGrowth } from './growth.mjs';
 import { createGameActivity } from './game-activity.mjs';
 import { createDashboard, DASHBOARD_RANGES } from './dashboard.mjs';
@@ -57,6 +58,16 @@ import { createDashboard, DASHBOARD_RANGES } from './dashboard.mjs';
 const scrypt = promisify(scryptCb);
 const now = () => Date.now();
 const hashToken = token => createHash('sha256').update(token).digest('hex');
+// A picture or sound from the database, to send as it is (Buffer.from(blob) by itself makes another copy first).
+const asBuffer = blob => Buffer.from(blob.buffer, blob.byteOffset, blob.byteLength);
+// Puts a saved look's picture back (avatars or banners): run with who, the picture, its type, when the look was saved and
+// now. The apps know a picture by when it was set, so one that's up already is left as it is, and any other gets the
+// time that goes with its look: then nobody loads a picture again that they had before.
+const putBack = (db, table) => db.prepare(`INSERT INTO ${table} AS had (user_id, image, type, updated_at) VALUES (?1, ?2, ?3, ?4)
+  ON CONFLICT(user_id) DO UPDATE SET image = excluded.image, type = excluded.type,
+    updated_at = CASE WHEN had.updated_at = excluded.updated_at THEN ?5 ELSE excluded.updated_at END
+  -- CASE, as with AND both pictures are read even when their sizes differ.
+  WHERE CASE WHEN length(had.image) = length(excluded.image) THEN had.image != excluded.image OR had.type != excluded.type ELSE 1 END`);
 const sessionCutoff = () => now() - 90 * 864e5; // 90 days since last use
 const MAX_GROUPS_OWNED = 25;
 const MAX_GROUP_CHAT = 30; // people in a group chat, you included
@@ -156,7 +167,7 @@ function limiter(limit, windowMs, keyOf = req => addressKey(req.ip)) {
 const STREAMLABS_CLIENT_ID = '01a26ee6-5f48-73a1-a4f0-f5e54538bcba';
 
 export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey = randomBytes(32), securityAlert = () => {}, requireAdminFactor = false,
-  mail = { ready: false }, links = createLinks(), gifs = createGifs(), translator = createTranslate(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, discordRoleIcon = fetchRoleIcon, attemptsPerMinute = 10, messagesPer10s, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, reportEncryptionKey = null, previousReportKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, fcm = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = null, aloneMs = 5 * 60e3, aloneCheckMs = 60e3, togetherCheckMs = 60e3, streamMs = 5 * 60e3, liveChannels = createLiveChannels(), liveCheckMs = 2 * 60e3, liveTickMs = 20e3, lookCycleTickMs = 60e3, growthTickMs = 60e3, shop: shopOptions = {}, streamlabs = null, spotify = createSpotify(), spotifyCheckMs = 15e3, spotifyTickMs = 5e3, sizeAlerts = false, accountGraceMs = 7 * 24 * 3600e3, deletionCheckMs = 3600e3, features: featureList = FEATURES, heldApps = () => null }) {
+  mail = { ready: false }, links = createLinks(), gifs = createGifs(), translator = createTranslate(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, discordRoleIcon = fetchRoleIcon, attemptsPerMinute = 10, messagesPer10s, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, reportEncryptionKey = null, previousReportKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, fcm = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = null, aloneMs = 5 * 60e3, aloneCheckMs = 60e3, togetherCheckMs = 60e3, streamMs = 5 * 60e3, liveChannels = createLiveChannels(), liveCheckMs = 2 * 60e3, liveTickMs = 20e3, lookCycleTickMs = 60e3, growthTickMs = 60e3, shop: shopOptions = {}, streamlabs = null, spotify = createSpotify(), spotifyCheckMs = 15e3, spotifyTickMs = 5e3, sizeAlerts = false, accountGraceMs = 7 * 24 * 3600e3, deletionCheckMs = 3600e3, features: featureList = FEATURES, heldApps = () => null, cardBytes = 32 * 1024 * 1024 }) {
   // The app review accounts (see review-account.mjs): one, or a list (Apple's, Microsoft's and Google's).
   const stores = [reviewAccount].flat().filter(Boolean);
   const reviewAccounts = stores.filter(a => a.password);
@@ -423,6 +434,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     insertFriend: db.prepare('INSERT OR IGNORE INTO friends (user_id, friend_id, created_at) VALUES (?, ?, ?)'),
     dropFriends: db.prepare('DELETE FROM friends WHERE (user_id = ? AND friend_id = ?) OR (user_id = ? AND friend_id = ?)'),
     avatar: db.prepare('SELECT a.image, a.type, a.updated_at FROM avatars a JOIN users u ON u.id = a.user_id WHERE u.username = ?'),
+    avatarAt: db.prepare('SELECT a.updated_at FROM avatars a JOIN users u ON u.id = a.user_id WHERE u.username = ?'),
     hasAvatar: db.prepare('SELECT 1 AS yes FROM avatars a JOIN users u ON u.id = a.user_id WHERE u.username = ?'),
     putAvatar: db.prepare(`INSERT INTO avatars (user_id, image, type, updated_at) VALUES (?, ?, ?, ?)
       ON CONFLICT(user_id) DO UPDATE SET image = excluded.image, type = excluded.type, updated_at = excluded.updated_at`),
@@ -435,10 +447,16 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     profileSaves: db.prepare(`SELECT id, created_at, avatar IS NOT NULL AS has_avatar, banner IS NOT NULL AS has_banner, card_style
       FROM profile_saves WHERE user_id = ? ORDER BY created_at DESC`),
     profileSave: db.prepare('SELECT * FROM profile_saves WHERE id = ? AND user_id = ?'),
+    // One picture of a saved look, without reading the other.
+    profileSaveAvatar: db.prepare('SELECT avatar AS image, avatar_type AS type FROM profile_saves WHERE id = ? AND user_id = ?'),
+    profileSaveBanner: db.prepare('SELECT banner AS image, banner_type AS type FROM profile_saves WHERE id = ? AND user_id = ?'),
     profileSaveCount: db.prepare('SELECT COUNT(*) AS n FROM profile_saves WHERE user_id = ?'),
     addProfileSave: db.prepare(`INSERT INTO profile_saves (id, user_id, avatar, avatar_type, banner, banner_type, card_style, created_at)
       SELECT ?, u.id, a.image, a.type, b.image, b.type, COALESCE(u.card_style, 'plain'), ? FROM users u
       LEFT JOIN avatars a ON a.user_id = u.id LEFT JOIN banners b ON b.user_id = u.id WHERE u.id = ?`),
+    lookAt: db.prepare('SELECT 1 AS yes FROM profile_saves WHERE user_id = ? AND created_at = ?'),
+    putBackAvatar: putBack(db, 'avatars'),
+    putBackBanner: putBack(db, 'banners'),
     dropProfileSave: db.prepare('DELETE FROM profile_saves WHERE id = ? AND user_id = ?'),
     lookCycle: db.prepare('SELECT look_cycle_minutes, look_cycle_next, look_cycle_last FROM users WHERE id = ?'),
     setLookCycle: db.prepare('UPDATE users SET look_cycle_minutes = ?, look_cycle_next = ? WHERE id = ?'),
@@ -446,7 +464,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     setLookCycleLast: db.prepare('UPDATE users SET look_cycle_last = ? WHERE id = ?'),
     lookCyclesDue: db.prepare('SELECT id FROM users WHERE look_cycle_minutes IS NOT NULL AND look_cycle_next <= ? LIMIT 200'),
     profileSavesOldestFirst: db.prepare('SELECT id FROM profile_saves WHERE user_id = ? ORDER BY created_at, id'),
-    avatarOf: db.prepare('SELECT image FROM avatars WHERE user_id = ?'),
+    hasOwnAvatar: db.prepare('SELECT 1 AS yes FROM avatars WHERE user_id = ?'),
     profileOf: db.prepare('SELECT id, bio, banner_color, card_style, keep_banner_effect, email, site_admin, app_tester, supporter, developer, badges, created_at FROM users WHERE id = ?'),
     setBadges: db.prepare('UPDATE users SET badges = ? WHERE id = ?'),
     setCardStyle: db.prepare('UPDATE users SET card_style = ?, keep_banner_effect = COALESCE(?, keep_banner_effect) WHERE id = ?'),
@@ -486,7 +504,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   function refreshName(previous) {
     forgetName(previous.username);
     rememberName(nameOfUser.get(previous.id));
-    presenceChanged(previous.id);
+    presenceChanged(previous.id, { renamed: true });
   }
   // Large room updates include the whole directory. Copy only the paths where
   // a name or font changes, without editing data shared by multiple responses.
@@ -544,8 +562,9 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   const ONLINE_MS = onlineMs;
   const lastSeen = new Map(); // user id → when they last asked for anything
   // People whose app says they've stepped away (no mouse or keyboard for a while, or the app in the background). They
-  // show as idle while their chosen status is online; do not disturb and offline stay as they are. Kept only in
-  // memory: it ends when they come back, change their status, or their app goes quiet.
+  // show as idle while their chosen status is online; do not disturb and offline stay as they are. Kept in memory
+  // (and passed on when the server is updated, see `handover`): it ends when they come back, change their status, or
+  // their app goes quiet.
   const away = new Set();
   // Who each person blocked and restricted (user id → Set of user ids), read once at the start and kept up to date by
   // the routes below, so member and friend lists can leave out your status for them without another query.
@@ -593,7 +612,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     const custom = customStatusOf(userId);
     return custom ? { customStatus: custom } : {};
   };
-  const activities = createGameActivity({ db, now, onlineMs, transaction, changed: id => presenceChanged(id) });
+  const activities = createGameActivity({ db, now, onlineMs, transaction, changed: id => activityChanged(id) });
   function gameHistory(user, viewer) {
     const own = user.id === viewer;
     if (!own && (user.delete_at != null || user.status === 'offline' || hidesFrom(user.id, viewer) || hidesFrom(viewer, user.id))) return {};
@@ -683,7 +702,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
       state.live = found.live && typeof found.url === 'string'
         ? { url: found.url, ...(title && { title }), ...(game && { game }), ...(Number.isFinite(found.since) && { since: found.since }) } : null;
     }
-    if (JSON.stringify(state.live) !== before) presenceChanged(userId);
+    if (JSON.stringify(state.live) !== before) activityChanged(userId);
   }
   let checkingLive = false;
   setInterval(async () => {
@@ -751,7 +770,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     const had = spotifyLinked.get(userId);
     spotifyLinked.delete(userId);
     q.setSpotify.run(null, null, userId);
-    if (had?.playing && had.show) presenceChanged(userId);
+    if (had?.playing && had.show) activityChanged(userId);
   };
   async function checkSpotify(userId) {
     const linkedSpotify = spotifyLinked.get(userId);
@@ -785,7 +804,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     }
     // Only another song (or play and pause) is told to everyone at once; a jump within a song shows at their next look.
     const after = linkedSpotify.playing;
-    if (linkedSpotify.show && (before?.id !== after?.id || Boolean(before) !== Boolean(after))) presenceChanged(userId);
+    if (linkedSpotify.show && (before?.id !== after?.id || Boolean(before) !== Boolean(after))) activityChanged(userId);
   }
   let checkingSpotify = false;
   setInterval(async () => {
@@ -796,7 +815,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
       for (const [userId, linkedSpotify] of spotifyLinked) {
         if (!linkedSpotify.show || now() < linkedSpotify.notBefore) continue;
         if (now() - (lastSeen.get(userId) ?? 0) > ONLINE_MS || q.userById.get(userId)?.status === 'offline') {
-          if (linkedSpotify.playing) { linkedSpotify.playing = null; presenceChanged(userId); }
+          if (linkedSpotify.playing) { linkedSpotify.playing = null; activityChanged(userId); }
           continue;
         }
         if (now() - linkedSpotify.at >= SPOTIFY_CHECK_MS) due.push(userId);
@@ -848,9 +867,16 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     : { ...member, status: statusOf(member.id, status), ...withCustomStatus(member.id), ...withActivity(member.id, status, viewerId) };
   // Their servers show the change straight away (DM lists catch up at their next check, every few seconds).
   // Friends and the people you have DMs with hear at once too (their friends and DM lists reload).
-  const presenceChanged = userId => {
-    for (const g of q.presenceServers.all(userId)) groupChanged(g.id);
+  // [renamed]: they also have another place in the member lists.
+  const presenceChanged = (userId, { renamed = false } = {}) => {
+    for (const g of q.presenceServers.all(userId)) groupChanged(g.id, { person: renamed ? null : userId });
     for (const { id } of q.presencePeople.all({ me: userId })) dmsChanged(null, id);
+  };
+  // The same for what only shows while they do: their app coming and going, and what they play, listen to and stream.
+  // Nobody sees any of it from someone who chose to appear offline, so then nobody is told: the others would load
+  // everything again to find it all the same (and it would give away that they're there).
+  const activityChanged = userId => {
+    if (q.userById.get(userId)?.status !== 'offline') presenceChanged(userId);
   };
   // Sign-outs can affect one device, all devices, or all except the current one.
   function clearSignedOutActivity(id) {
@@ -858,8 +884,10 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     const stream = revoked(streams.get(id)) && streams.delete(id);
     const music = revoked(desktopListening.get(id)) && desktopListening.delete(id);
     if (revoked(activities.get(id))) activities.stop(id);
-    else if (stream || music) presenceChanged(id);
+    else if (stream || music) activityChanged(id);
   }
+  // Who's online, for the copy of the server that takes over from this one, and from the one before (see presence.mjs).
+  const handover = presenceNote({ db, now, onlineMs: ONLINE_MS, lastSeen, away });
   // Someone whose app stopped asking (closed, lost connection) shows as offline after a minute: tell the others then.
   const wentAway = new Set();
   setInterval(() => {
@@ -869,18 +897,21 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
       else if (!wentAway.has(userId)) {
         wentAway.add(userId); away.delete(userId); streams.delete(userId); desktopListening.delete(userId);
         for (const on of STREAM_SITES) liveState.delete(`${userId}:${on}`); // looked at afresh when they're back
-        presenceChanged(userId);
+        // (One from a note who chose to appear offline before ever coming here is still shown to the others as online.)
+        if (handover.changedSince(userId, q.userById.get(userId)?.status)) presenceChanged(userId);
+        else activityChanged(userId);
+        handover.forget(userId);
       }
       // Away for long and already told: forgotten (no entry reads the same, as offline), so the map doesn't grow forever.
       else if (now() - at > 10 * ONLINE_MS) { lastSeen.delete(userId); wentAway.delete(userId); }
     }
     // Songs their app stopped saying: over too.
     for (const [userId, music] of desktopListening) {
-      if (now() - music.at > LISTEN_MS) { desktopListening.delete(userId); presenceChanged(userId); }
+      if (now() - music.at > LISTEN_MS) { desktopListening.delete(userId); activityChanged(userId); }
     }
     // Streams their app stopped saying: over, and the people who see them told.
     for (const [userId, live] of streams) {
-      if (now() - live.at > STREAM_MS) { streams.delete(userId); presenceChanged(userId); }
+      if (now() - live.at > STREAM_MS) { streams.delete(userId); activityChanged(userId); }
     }
     // Custom statuses whose time is up: cleared, and the people who see them told.
     for (const [userId, set] of customStatuses) {
@@ -890,6 +921,8 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
         presenceChanged(userId);
       }
     }
+    for (const userId of handover.awayOver()) activityChanged(userId);
+    handover.save();
   }, 15e3).unref();
   // Online and voice over time, and who uses Destinova each day, for the growth charts in Statistics (see growth.mjs).
   const growth = createGrowth({ db, now, tickMs: growthTickMs,
@@ -897,11 +930,14 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     inVoice: async () => await liveKit?.inVoice?.(ourRoom) ?? null });
   // Each server's own dashboard: joins and leaves, moderation, messages and voice (see dashboard.mjs).
   const dashboard = createDashboard({ db, now });
-  function seen(userId) {
+  // Someone ([chosen]: the status they chose) asked for something.
+  function seen(userId, chosen) {
     growth.seen(userId);
+    if (!lastSeen.has(userId)) for (const id of handover.read()) activityChanged(id);
     const was = lastSeen.get(userId);
     lastSeen.set(userId, now());
-    if (was === undefined || now() - was > ONLINE_MS) presenceChanged(userId);
+    if (handover.changedSince(userId, chosen)) presenceChanged(userId);
+    else if (was === undefined || now() - was > ONLINE_MS) activityChanged(userId);
   }
 
   function startSession(userId) {
@@ -994,8 +1030,9 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     const piece = (method === 'GET' && Boolean(req.headers.range)) || path === '/api/uploads/:id';
     let refused = check(piece ? pieceBudget : everything);
     // (Away and back has its own limit: apps out there say it again at every key press once it's been refused, and
-    // that mustn't use up what's left for sending messages.)
-    if (!refused && !piece && method !== 'GET' && path !== '/api/me/away') refused = check(changes);
+    // that mustn't use up what's left for sending messages. Asking whose pictures changed changes nothing, and has a
+    // limit of its own too.)
+    if (!refused && !piece && method !== 'GET' && path !== '/api/me/away' && path !== '/api/avatars/versions') refused = check(changes);
     const own = !refused && path && budgets.get(`${method} ${path}`);
     if (own) refused = check(own);
     if (!refused && method === 'GET' && (req.query?.mark != null || path === '/api/live')) {
@@ -1050,7 +1087,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     if (over) return next(over);
     req.activityRun = req.get('x-activity-run')?.slice(0, 12); // absent on older desktops
     activities.seen(user.id, tokenHash, req.activityRun);
-    seen(user.id);
+    seen(user.id, user.status);
     notePlatform(user.id, platformOf(req), appBuildOf(req));
     next();
   }
@@ -1423,14 +1460,34 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   // How long the DM and server lists wait for LiveKit to say who's in voice before answering without it (see occupants).
   const LIST_VOICE_WAIT_MS = 400;
   const groupBoot = randomBytes(4).toString('hex');
-  const groupLives = liveEntries(now); // group id → { version, waiters }; ones nobody follows are dropped now and then
+  // group id → { version, waiters, content, people: Map(user id → version) }: `version` goes up with every change,
+  // `people` are the members only something about themself changed for since `content` (see groupChangesSince). Ones
+  // nobody follows are dropped now and then.
+  const groupLives = liveEntries(now, { fresh: () => ({ people: new Map() }) });
   const groupMark = id => `${groupBoot}.${groupLives.value(id)}`;
-  function groupChanged(id) {
+  const MAX_CHANGED = 200;
+  // Something in the group changed, or only how one [person] in it shows in the member list (online, playing, their
+  // status), or only who's in its [voice] rooms.
+  function groupChanged(id, { person = null, voice = false } = {}) {
     const entry = groupLives.entry(id);
     entry.version = groupLives.next();
+    if (person && (entry.people.size < MAX_CHANGED || entry.people.has(person))) entry.people.set(person, entry.version);
+    else if (person || !voice) {
+      entry.content = entry.version;
+      entry.people.clear();
+    }
     const batch = entry.waiters.size > 1 ? {} : null;
     for (const wake of entry.waiters) wake(batch);
     entry.waiters.clear();
+  }
+  // The members (ids) that changed since the mark an app's copy of the group came with, when the rest of its member list
+  // still holds. Null when it needs all of them.
+  const copyWrote = copyWrites(db, groupLives);
+  function groupChangesSince(id, mark) {
+    const [, boot, version] = /^([0-9a-f]+)\.(\d+)$/.exec(String(mark ?? '')) ?? [];
+    const since = Number(version);
+    if (boot !== groupBoot || since < Math.max(groupLives.value(id, 'content'), copyWrote())) return null;
+    return new Set([...(groupLives.map.get(id)?.people ?? [])].filter(([, at]) => at > since).map(([person]) => person));
   }
   function waitForGroup(id, mark, req) {
     if (!mark || mark !== groupMark(id)) return Promise.resolve();
@@ -1455,23 +1512,46 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     return pending;
   }
 
-  // When one change wakes many viewers, share the database rows only among those
+  // The people of a server and what goes with each (roles, levels, nicknames). Every app with the server open asks
+  // for them after each change in it, one after the other, and in a big server reading them again is most of the work:
+  // the rows are kept (read only) until anything is written to the database, for the last few servers and at most a
+  // minute after they were last asked for.
+  const KEPT_ROWS = 8;
+  const memberRows = new Map(); // server id → { mark, used, … }, the one asked for longest ago first
+  const written = writeMark(db);
+  function rowsOf(id) {
+    const mark = written();
+    let kept = memberRows.get(id);
+    memberRows.delete(id);
+    if (kept?.mark !== mark) {
+      const members = q.members.all(id);
+      const roleIdsOf = new Map();
+      for (const r of rq.memberRoles.all(id)) {
+        if (!roleIdsOf.has(r.user_id)) roleIdsOf.set(r.user_id, []);
+        roleIdsOf.get(r.user_id).push(r.role_id);
+      }
+      const settings = rq.settings.get(id);
+      const levelsOn = Boolean(settings?.levels_on);
+      kept = { mark, members, names: new Map(members.map(m => [m.id, m.username])), roleIdsOf, settings, levelsOn,
+        levelOfMember: levelsOn ? new Map(lq.levels.all(id).map(r => [r.user_id, r.level])) : null,
+        nicknameOf: new Map(q.nicknames.all(id).map(r => [r.user_id, r.nickname])) };
+      if (memberRows.size >= KEPT_ROWS) memberRows.delete(memberRows.keys().next().value);
+    }
+    kept.used = now();
+    memberRows.set(id, kept);
+    return kept;
+  }
+  setInterval(() => {
+    for (const [id, kept] of memberRows) if (now() - kept.used > 60e3) memberRows.delete(id);
+  }, 30e3).unref();
+
+  // When one change wakes many viewers, share how people look only among those
   // responses ready together. Drop them before another I/O turn (e.g. a slower
   // LiveKit lookup). Presence, permissions and stream visibility stay per viewer.
   function groupDirectory(id, batch) {
     if (batch?.directory) return batch.directory;
-    const members = q.members.all(id);
-    const names = new Map(members.map(m => [m.id, m.username]));
-    const roleIdsOf = new Map();
-    for (const r of rq.memberRoles.all(id)) {
-      if (!roleIdsOf.has(r.user_id)) roleIdsOf.set(r.user_id, []);
-      roleIdsOf.get(r.user_id).push(r.role_id);
-    }
-    const settings = rq.settings.get(id);
-    const levelsOn = Boolean(settings?.levels_on);
+    const { members, names, roleIdsOf, settings, levelsOn, levelOfMember, nicknameOf } = rowsOf(id);
     const mutes = new Map(mq.active.all(id, now()).map(m => [m.user_id, m.until]));
-    const levelOfMember = levelsOn ? new Map(lq.levels.all(id).map(r => [r.user_id, r.level])) : null;
-    const nicknameOf = new Map(q.nicknames.all(id).map(r => [r.user_id, r.nickname]));
     function memberFor(m, viewerId) {
       const until = mutes.get(m.id);
       return { ...withStatus(m, viewerId), roleIds: roleIdsOf.get(m.id) ?? [], ...(until != null && { mutedUntil: until }),
@@ -1485,7 +1565,8 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
       if (!common || blockedSets.has(m.id) || restrictedSets.has(m.id) || streams.has(m.id)) return memberFor(m, viewerId);
       return common[i] ??= memberFor(m, null);
     });
-    const directory = { membersFor, names, settings, levelsOn };
+    const someFor = (viewerId, ids) => members.filter(m => ids.has(m.id)).map(m => memberFor(m, viewerId));
+    const directory = { membersFor, someFor, names, settings, levelsOn };
     if (batch) {
       batch.directory = directory;
       queueMicrotask(() => { batch.directory = null; });
@@ -1494,12 +1575,12 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   }
 
   // [found]: for the app's own look at the group (GET): `voiceMoved` is set on it when voice isn't as everyone was
-  // last told (see voiceShown).
-  async function groupDetail(group, viewerId, found = null, batch = null) {
+  // last told (see voiceShown). [changed]: only these members (ids), for an app that has the others already.
+  async function groupDetail(group, viewerId, found = null, batch = null, changed = null) {
     // Private rooms and categories (and the rooms in them) only for those who can see them, with who's in them.
     const roomRows = visibleRooms(group, viewerId);
     const inRooms = await liveKit.occupants(roomRows.map(room => voiceRoom(room.id)));
-    const { membersFor, names, settings, levelsOn } = groupDirectory(group.id, batch);
+    const { membersFor, someFor, names, settings, levelsOn } = groupDirectory(group.id, batch);
     if (found && voiceSeen(group, roomRows, inRooms)) found.voiceMoved = true;
     // Someone just moved to another room shows there at once, before their app has left the old one and joined it.
     for (const [id, move] of pendingMoves(group.id, inRooms)) {
@@ -1535,7 +1616,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
       permissions: [...mine.perms],
       // Whether you can use @everyone and @here, and mention roles that don't let just anyone.
       ...((mine.perms.has('mention_everyone') || Boolean(settings?.everyone_mentions)) && { canMentionEveryone: true }),
-      members: membersFor(viewerId),
+      ...(changed ? { changedMembers: someFor(viewerId, changed), memberCount: names.size } : { members: membersFor(viewerId) }),
       ...(levelsOn && { levels: true }),
       roles: rq.roles.all(group.id).map(roleJson),
       channels: chat.channelsFor(group.id, viewerId),
@@ -1559,6 +1640,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
       WHERE r.group_id = ? ORDER BY r.position, r.created_at`),
     setIcon: db.prepare('UPDATE roles SET icon = ? WHERE id = ?'),
     roleIcon: db.prepare('SELECT image, type, updated_at FROM role_icons WHERE role_id = ?'),
+    roleIconAt: db.prepare('SELECT updated_at FROM role_icons WHERE role_id = ?'),
     putRoleIcon: db.prepare(`INSERT INTO role_icons (role_id, image, type, updated_at) VALUES (?, ?, ?, ?)
       ON CONFLICT(role_id) DO UPDATE SET image = excluded.image, type = excluded.type, updated_at = excluded.updated_at`),
     dropRoleIcon: db.prepare('DELETE FROM role_icons WHERE role_id = ?'),
@@ -2312,6 +2394,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     });
     lastSeen.delete(req.user.id);
     wentAway.delete(req.user.id);
+    handover.forget(req.user.id);
     activities.stop(req.user.id);
     streams.delete(req.user.id);
     desktopListening.delete(req.user.id);
@@ -2335,7 +2418,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
       console.error('Deleting a closed account failed:', error.message);
     }
   }
-  setTimeout(deleteDueAccounts, Math.min(60e3, deletionCheckMs)).unref();
+  setTimeout(() => { if (db.isOpen !== false) void deleteDueAccounts(); }, Math.min(60e3, deletionCheckMs)).unref();
   const deletionTimer = setInterval(deleteDueAccounts, deletionCheckMs).unref();
 
   async function deleteAccountNow(userId) {
@@ -2363,6 +2446,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     for (const c of chats) for (const id of c.people) if (id !== req.user.id) dmsChanged(null, id);
     lastSeen.delete(req.user.id);
     wentAway.delete(req.user.id);
+    handover.forget(req.user.id);
     activities.stop(req.user.id);
     streams.delete(req.user.id);
     linked.delete(req.user.id);
@@ -2540,6 +2624,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     q.setStatus.run(status, req.user.id);
     if (status !== req.user.status) activities.statusChanged(req.user.id, status);
     away.delete(req.user.id); // choosing a status means they're here
+    handover.awaySaid(req.user.id);
     if (!same) presenceChanged(req.user.id);
     return { status };
   }));
@@ -2549,6 +2634,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     const before = statusOf(req.user.id, req.user.status);
     if (req.body.away) away.add(req.user.id);
     else away.delete(req.user.id);
+    handover.awaySaid(req.user.id);
     const shown = statusOf(req.user.id, req.user.status);
     if (shown !== before) presenceChanged(req.user.id);
     return { away: req.body.away, status: shown };
@@ -2617,7 +2703,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     const roomId = typeof req.body?.room === 'string' ? req.body.room : null;
     const chatId = !roomId && typeof req.body?.call === 'string' ? req.body.call : null;
     if (!roomId && !chatId) {
-      if (before?.session === req.tokenHash && streams.delete(req.user.id)) presenceChanged(req.user.id);
+      if (before?.session === req.tokenHash && streams.delete(req.user.id)) activityChanged(req.user.id);
       return { streaming: null };
     }
     if (roomId) {
@@ -2631,7 +2717,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     const same = before?.session === req.tokenHash && before.roomId === roomId && before.chatId === chatId;
     const lapsed = before && now() - before.at > STREAM_MS;
     streams.set(req.user.id, { session: req.tokenHash, roomId, chatId, since: same && !lapsed ? before.since : now(), at: now() });
-    if (!same || lapsed) presenceChanged(req.user.id);
+    if (!same || lapsed) activityChanged(req.user.id);
     return { streaming: streamingOf(req.user.id, req.user.status, req.user.id) };
   }));
   const streamChat = createStreamChat();
@@ -2679,7 +2765,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
       return checkLive(id, on);
     }));
     const live = liveOf(id, req.user.status);
-    if (JSON.stringify(live) !== wasLive) presenceChanged(id);
+    if (JSON.stringify(live) !== wasLive) activityChanged(id);
     return { channels: channelsOf(id), show, live };
   }));
   // Your Spotify account, for "Listening on Spotify" (see spotify.mjs and `spotifyLinked`): { ready: whether this
@@ -2762,13 +2848,13 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     const cut = (t, max) => { const c = [...t.trim()]; return c.length > max ? c.slice(0, max - 1).join('') + '…' : c.join(''); };
     const title = at > 0 && [...text].length <= 300 ? cut(text.slice(at + 3), 120) : '';
     if (!title || !showsSpotifyFor(req.user.id)) {
-      if (before?.session === req.tokenHash && desktopListening.delete(req.user.id)) presenceChanged(req.user.id);
+      if (before?.session === req.tokenHash && desktopListening.delete(req.user.id)) activityChanged(req.user.id);
       return { listening: null };
     }
     const artist = cut(text.slice(0, at), 120);
     const same = before?.session === req.tokenHash && before.title === title && before.artist === artist && now() - before.at <= LISTEN_MS;
     desktopListening.set(req.user.id, { session: req.tokenHash, title, artist, started: same ? before.started : now(), at: now() });
-    if (!same) presenceChanged(req.user.id);
+    if (!same) activityChanged(req.user.id);
     return { listening: listeningOf(req.user.id, req.user.status) };
   }));
   // { show }: whether what you play on Spotify shows to others.
@@ -2782,8 +2868,8 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
       if (!req.body.show) linkedSpotify.playing = null;
       else linkedSpotify.at = 0; // looked at in the next few seconds
     }
-    if (!req.body.show && desktopListening.delete(req.user.id)) presenceChanged(req.user.id);
-    else if (was && !req.body.show) presenceChanged(req.user.id);
+    if (!req.body.show && desktopListening.delete(req.user.id)) activityChanged(req.user.id);
+    else if (was && !req.body.show) activityChanged(req.user.id);
     return mySpotify(req.user.id, req.user.status);
   }));
   app.delete('/api/me/spotify', auth, route(req => {
@@ -2844,15 +2930,28 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   }));
 
   // Anyone signed in can see anyone's picture, by username (the app shows people by name everywhere). The answer has
-  // an ETag, so the app's regular re-checks get a short "not modified" instead of the whole picture again.
+  // an ETag, so the app's regular re-checks get a short "not modified" instead of the whole picture again. Browsers may
+  // keep it too, but have to ask before each use: a picture that was changed, or taken down, doesn't show again.
+  const avatarVersion = avatar => (avatar ? `"${avatar.updated_at.toString(36)}"` : null);
   app.get('/api/avatars/:username', auth, (req, res, next) => {
-    const avatar = q.avatar.get(req.params.username);
+    const avatar = q.avatarAt.get(req.params.username); // the picture itself (up to 5 MB) is only read to send it
     if (!avatar) return next(new ApiError(404, 'No picture.'));
-    const etag = `"${avatar.updated_at.toString(36)}"`;
-    res.set({ etag, 'last-modified': new Date(avatar.updated_at).toUTCString() });
+    const etag = avatarVersion(avatar);
+    res.set({ etag, 'last-modified': new Date(avatar.updated_at).toUTCString(), 'cache-control': 'private, no-cache' });
     if (req.get('if-none-match') === etag) return res.status(304).end();
-    res.set('content-type', avatar.type).end(Buffer.from(avatar.image));
+    const { image, type } = q.avatar.get(req.params.username);
+    res.set('content-type', type).end(asBuffer(image));
   });
+
+  // Which of these people's pictures aren't the ones an app has any more: given { name: the ETag it has, null for none },
+  // only the ones that differ come back, with what they are now. The apps check everyone on screen with this at once.
+  app.post('/api/avatars/versions', auth, limiter(240, 60e3, req => req.user.id), route(req => {
+    const asked = Object.entries(req.body?.versions ?? {});
+    if (asked.length > 200) fail(400, 'Ask about 200 people at most.');
+    const versions = asked.map(([name, version]) => [name, version, avatarVersion(q.avatarAt.get(name))])
+      .filter(([, had, has]) => had !== has).map(([name, , has]) => [name, has]);
+    return { versions: Object.fromEntries(versions) };
+  }));
 
   // A profile picture for an iPhone push notification: the app's notification extension shows the sender's picture
   // with the app's logo in its corner (an iOS "communication notification"), but it has no sign-in of its own, so the
@@ -2872,7 +2971,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     if (!(until > now()) || sig.length !== want.length || !timingSafeEqual(sig, want)) return next(new ApiError(404, 'No picture.'));
     const avatar = q.avatar.get(req.params.username);
     if (!avatar) return next(new ApiError(404, 'No picture.'));
-    res.set({ 'cache-control': 'private, max-age=3600', 'content-type': avatar.type }).end(Buffer.from(avatar.image));
+    res.set({ 'cache-control': 'private, max-age=3600', 'content-type': avatar.type }).end(asBuffer(avatar.image));
   });
 
   // ---------- Bio and banner ----------
@@ -2958,12 +3057,19 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     return { profile: profileShape(req.user.id) };
   }));
   app.get('/api/banners/:userId', auth, (req, res, next) => {
-    const banner = q.banner.get(req.params.userId);
+    const banner = q.bannerAt.get(req.params.userId);
     if (!banner) return next(new ApiError(404, 'No banner.'));
-    const etag = `"${banner.updated_at.toString(36)}"`;
-    res.set({ etag, 'last-modified': new Date(banner.updated_at).toUTCString() });
+    const version = banner.updated_at.toString(36), etag = `"${version}"`;
+    // Asked for by its version (the apps do), it never changes: browsers needn't ask again. Else they ask each time.
+    res.set({ etag, 'last-modified': new Date(banner.updated_at).toUTCString(),
+      'cache-control': req.query.v === version ? 'private, max-age=31536000, immutable' : 'private, no-cache' });
     if (req.get('if-none-match') === etag) return res.status(304).end();
-    res.set('content-type', banner.type).end(Buffer.from(banner.image));
+    // The apps keep what they get as the version they asked for (?v=), for good. One that comes back with its saved look
+    // must not get the banner of a look that went up since: better none, until they load the profile again.
+    const asked = parseInt(req.query.v, 36);
+    if (asked && asked !== banner.updated_at && q.lookAt.get(req.params.userId, asked)) return next(new ApiError(404, 'No banner.'));
+    const { image, type } = q.banner.get(req.params.userId);
+    res.set('content-type', type).end(asBuffer(image));
   });
 
   // ---------- Saved profile looks ----------
@@ -2983,7 +3089,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   app.get('/api/me/profile-saves', auth, route(req =>
     ({ saves: q.profileSaves.all(req.user.id).map(saveShape), max: MAX_PROFILE_SAVES, cycle: cycleShape(req.user.id) })));
   app.post('/api/me/profile-saves', auth, limiter(60, 3600e3, req => req.user.id), route(req => {
-    if (!q.avatarOf.get(req.user.id) && !q.bannerAt.get(req.user.id) && !q.profileOf.get(req.user.id)?.card_style) {
+    if (!q.hasOwnAvatar.get(req.user.id) && !q.bannerAt.get(req.user.id) && !q.profileOf.get(req.user.id)?.card_style) {
       fail(400, 'Add a profile picture, banner or card style first.');
     }
     if (q.profileSaveCount.get(req.user.id).n >= MAX_PROFILE_SAVES) {
@@ -2994,10 +3100,11 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     return { save: saveShape(q.profileSaves.all(req.user.id).find(s => s.id === id)) };
   }));
   app.get('/api/me/profile-saves/:id/:part', auth, (req, res, next) => {
-    const save = q.profileSave.get(req.params.id, req.user.id);
-    const part = req.params.part === 'avatar' || req.params.part === 'banner' ? req.params.part : null;
-    if (!save || !part || !save[part]) return next(new ApiError(404, 'No picture.'));
-    res.set({ 'content-type': save[`${part}_type`], 'cache-control': 'private, max-age=86400' }).end(Buffer.from(save[part]));
+    const { id, part } = req.params;
+    const picture = part === 'avatar' ? q.profileSaveAvatar.get(id, req.user.id)
+      : part === 'banner' ? q.profileSaveBanner.get(id, req.user.id) : null;
+    if (!picture?.image) return next(new ApiError(404, 'No picture.'));
+    res.set({ 'content-type': picture.type, 'cache-control': 'private, max-age=86400' }).end(asBuffer(picture.image));
   });
   // Puts a saved look back (its pictures checked again: a picture Destinova's moderators blocked since it was saved
   // can't come back this way). A card style they may no longer use (a shop style that ran out) is left as it is.
@@ -3009,9 +3116,9 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     if (save.banner) await moderation.checkPicture(Buffer.from(save.banner), save.banner_type, user, { where: 'a profile banner', ...check });
     const style = save.card_style === 'plain' ? null : save.card_style;
     transaction(() => {
-      if (save.avatar) q.putAvatar.run(user.id, save.avatar, save.avatar_type, now());
+      if (save.avatar) q.putBackAvatar.run(user.id, save.avatar, save.avatar_type, save.created_at, now());
       else q.dropAvatar.run(user.id);
-      if (save.banner) q.putBanner.run(user.id, save.banner, save.banner_type, now());
+      if (save.banner) q.putBackBanner.run(user.id, save.banner, save.banner_type, save.created_at, now());
       else q.dropBanner.run(user.id);
       if (save.card_style && (style === null || shop.cardStyleAllowed(user, style))) q.setCardStyle.run(style, null, user.id);
       q.setLookCycleLast.run(save.id, user.id);
@@ -3296,7 +3403,9 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
       ...(iconAt && { icon: iconAt.toString(36) }), ...(bannerAt && { banner: bannerAt.toString(36) }) } };
   }));
 
-  // With `mark`, waits until the group has changed since then (see Live group marks).
+  // With `mark`, waits until the group has changed since then (see Live group marks). With `have`, the mark the app's
+  // copy came with: when only some of its members changed since, `changedMembers` and `memberCount` come in place of
+  // `members`, which in a big server are nearly all of it (older apps don't say it).
   app.get('/api/groups/:groupId', auth, route(async (req, res) => {
     const first = memberGroup(req);
     const batch = await waitForGroup(first.id, String(req.query.mark ?? ''), req);
@@ -3304,12 +3413,12 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     const group = memberGroup(req); // may have been deleted, or you removed, while waiting
     const mark = groupMark(group.id); // taken first, so a change during the lookup isn't missed
     const found = {};
-    const detail = await groupDetail(group, req.user.id, found, batch);
+    const detail = await groupDetail(group, req.user.id, found, batch, req.query.have ? groupChangesSince(group.id, req.query.have) : null);
     // Voice isn't as everyone was last told (someone's call ended by a crash, say), and this look is the first to
     // find out: everyone else with the group open is told now, instead of each at their own next look. This answer
     // already has it, so it gets the new mark.
     if (found.voiceMoved && groupMark(group.id) === mark) {
-      groupChanged(group.id);
+      groupChanged(group.id, { voice: true });
       return { group: detail, mark: groupMark(group.id) };
     }
     return { group: detail, mark };
@@ -4313,12 +4422,9 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   }));
   // Anyone signed in can see a role's picture (like profile pictures), with an ETag for cheap re-checks.
   app.get('/api/roles/:roleId/icon', auth, (req, res, next) => {
-    const icon = rq.roleIcon.get(req.params.roleId);
+    const icon = rq.roleIconAt.get(req.params.roleId);
     if (!icon) return next(new ApiError(404, 'No icon.'));
-    const etag = `"${icon.updated_at.toString(36)}"`;
-    res.set({ etag, 'cache-control': 'private, max-age=86400' });
-    if (req.get('if-none-match') === etag) return res.status(304).end();
-    res.set('content-type', icon.type).end(Buffer.from(icon.image));
+    sendPicture(req, res, icon.updated_at.toString(36), () => rq.roleIcon.get(req.params.roleId));
   });
 
   // ---------- Server emojis and icon ----------
@@ -4330,7 +4436,9 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     list: db.prepare('SELECT id, name FROM group_emojis WHERE group_id = ? ORDER BY created_at, id'),
     count: db.prepare('SELECT COUNT(*) AS n FROM group_emojis WHERE group_id = ?'),
     byName: db.prepare('SELECT id FROM group_emojis WHERE group_id = ? AND name = ?'),
-    one: db.prepare('SELECT * FROM group_emojis WHERE id = ?'),
+    // Without the picture, which only whoever sends or copies it needs to read (`whole`).
+    one: db.prepare('SELECT id, group_id, name FROM group_emojis WHERE id = ?'),
+    whole: db.prepare('SELECT * FROM group_emojis WHERE id = ?'),
     insert: db.prepare('INSERT INTO group_emojis (id, group_id, name, image, type, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'),
     rename: db.prepare('UPDATE group_emojis SET name = ? WHERE id = ?'),
     drop: db.prepare('DELETE FROM group_emojis WHERE id = ?'),
@@ -4373,11 +4481,13 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     }
     return picture;
   };
-  const sendPicture = (req, res, picture, version) => {
+  // Sends the picture [read] gives, unless whoever asks has this [version] of it already: then it isn't read at all.
+  const sendPicture = (req, res, version, read) => {
     const etag = `"${version}"`;
     res.set({ etag, 'cache-control': 'private, max-age=86400' });
     if (req.get('if-none-match') === etag) return res.status(304).end();
-    res.set('content-type', picture.type).end(Buffer.from(picture.image));
+    const { image, type } = read();
+    res.set('content-type', type).end(asBuffer(image));
   };
   function managedEmoji(req) {
     const emoji = eq.one.get(req.params.emojiId);
@@ -4421,9 +4531,9 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   // An emoji's picture (a server's or someone's own) never changes (a new picture is a new emoji), so it can be kept
   // for long.
   app.get('/api/emojis/:emojiId', auth, (req, res, next) => {
-    const emoji = eq.one.get(req.params.emojiId) ?? ueq.one.get(req.params.emojiId);
-    if (!emoji) return next(new ApiError(404, 'No emoji.'));
-    sendPicture(req, res, emoji, emoji.id);
+    const { emojiId } = req.params;
+    if (!eq.one.get(emojiId) && !ueq.one.get(emojiId)) return next(new ApiError(404, 'No emoji.'));
+    sendPicture(req, res, emojiId, () => eq.whole.get(emojiId) ?? ueq.whole.get(emojiId));
   });
 
   // ---------- Your own emojis ----------
@@ -4436,7 +4546,8 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     count: db.prepare('SELECT COUNT(*) AS n FROM user_emojis WHERE user_id = ?'),
     byName: db.prepare('SELECT id FROM user_emojis WHERE user_id = ? AND name = ?'),
     bySource: db.prepare('SELECT id FROM user_emojis WHERE user_id = ? AND (source_id = ? OR id = ?)'),
-    one: db.prepare('SELECT * FROM user_emojis WHERE id = ?'),
+    one: db.prepare('SELECT id, user_id, name FROM user_emojis WHERE id = ?'), // without the picture, as for a server's
+    whole: db.prepare('SELECT * FROM user_emojis WHERE id = ?'),
     insert: db.prepare('INSERT INTO user_emojis (id, user_id, name, image, type, source_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'),
     rename: db.prepare('UPDATE user_emojis SET name = ? WHERE id = ?'),
     drop: db.prepare('DELETE FROM user_emojis WHERE id = ?'),
@@ -4532,7 +4643,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   // Saves a copy of an emoji you saw ({ id }, a server's or someone's own) to yours, under its name (or { name }).
   app.post('/api/me/custom-emojis/save', auth, limiter(120, 3600e3, req => req.user.id), route(req => {
     const id = String(req.body?.id ?? '');
-    const from = eq.one.get(id) ?? ueq.one.get(id);
+    const from = eq.whole.get(id) ?? ueq.whole.get(id);
     if (!from) fail(404, 'That emoji was not found.');
     if (ueq.bySource.get(req.user.id, from.source_id ?? from.id, from.id)
       || (from.source_id && ueq.bySource.get(req.user.id, from.id, from.source_id))) {
@@ -4579,9 +4690,9 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   }));
   // Anyone signed in can see a server's icon (it shows on invites too).
   app.get('/api/groups/:groupId/icon', auth, (req, res, next) => {
-    const icon = eq.icon.get(req.params.groupId);
+    const icon = eq.iconAt.get(req.params.groupId);
     if (!icon) return next(new ApiError(404, 'No icon.'));
-    sendPicture(req, res, icon, icon.updated_at.toString(36));
+    sendPicture(req, res, icon.updated_at.toString(36), () => eq.icon.get(req.params.groupId));
   });
 
   // The server's banner: a wide picture (made 16:9 by the app; GIFs and moving WebPs go up as they are, so up to
@@ -4607,16 +4718,16 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   }));
   // Anyone signed in can see a server's banner (it shows on invites too).
   app.get('/api/groups/:groupId/banner', auth, (req, res, next) => {
-    const banner = eq.banner.get(req.params.groupId);
+    const banner = eq.bannerAt.get(req.params.groupId);
     if (!banner) return next(new ApiError(404, 'No banner.'));
-    sendPicture(req, res, banner, banner.updated_at.toString(36));
+    sendPicture(req, res, banner.updated_at.toString(36), () => eq.banner.get(req.params.groupId));
   });
   // And without signing in, to whoever has a working invite: the picture a shared invite link shows in other apps.
   app.get('/invite/:code/banner', (req, res, next) => {
     const group = q.groupByCode.get(codeOf(req.params.code));
     const banner = group && eq.banner.get(group.id);
     if (!banner) return next(new ApiError(404, 'No banner.'));
-    res.set({ 'cache-control': 'public, max-age=3600', 'content-type': banner.type }).end(Buffer.from(banner.image));
+    res.set({ 'cache-control': 'public, max-age=3600', 'content-type': banner.type }).end(asBuffer(banner.image));
   });
   // The invite as a picture of the app's invite card (invite-card.mjs), what the link shows in Discord and other apps.
   // Kept for the same server and look (the counts included), so a link shared in a busy chat is drawn once.
@@ -4638,6 +4749,15 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   const CARD_REDRAW_MS = 10 * 60e3;
   const CARD_REDRAWS = 6;
   let drawing = Promise.resolve();
+  // Moving ones are up to a few MB each: past [cardBytes] in all, the ones drawn longest ago go. Not one drawn in the last
+  // CARD_REDRAW_MS, or its server could have it drawn again and again after all.
+  const dropOldCards = () => {
+    let bytes = 0;
+    for (const [id, kept] of [...cards].reverse()) {
+      bytes += kept.bytes ?? 0;
+      if (bytes > cardBytes && now() - kept.draws.at(-1) >= CARD_REDRAW_MS) cards.delete(id);
+    }
+  };
   const drawCard = group => {
     const facts = inviteCardFacts(group);
     const version = cardVersion(facts);
@@ -4650,6 +4770,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
       const card = drawing.then(draw, draw);
       drawing = card.catch(() => {});
       entry = { version, draws: [...recent, now()], card };
+      card.then(made => { entry.bytes = made?.bytes.length ?? 0; dropOldCards(); }, () => {});
       // One that fails leaves the card from before (or none, to try again).
       card.catch(() => { if (cards.get(group.id) === entry) { if (previous) cards.set(group.id, previous); else cards.delete(group.id); } });
       cards.delete(group.id);
@@ -4672,7 +4793,8 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
 
   // A picture for one of your server folders (see db.mjs folder_pictures): yours alone, up to 100 folders.
   const fpq = {
-    one: db.prepare('SELECT image, type, updated_at FROM folder_pictures WHERE user_id = ? AND folder_id = ?'),
+    one: db.prepare('SELECT image, type FROM folder_pictures WHERE user_id = ? AND folder_id = ?'),
+    at: db.prepare('SELECT updated_at FROM folder_pictures WHERE user_id = ? AND folder_id = ?'),
     count: db.prepare('SELECT COUNT(*) AS n FROM folder_pictures WHERE user_id = ?'),
     put: db.prepare(`INSERT INTO folder_pictures (user_id, folder_id, image, type, updated_at) VALUES (?, ?, ?, ?, ?)
       ON CONFLICT(user_id, folder_id) DO UPDATE SET image = excluded.image, type = excluded.type, updated_at = excluded.updated_at`),
@@ -4686,7 +4808,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   app.put('/api/me/folders/:folderId/picture', auth, limiter(60, 3600e3, req => req.user.id), readServerPicture, route(async req => {
     const id = folderIdIn(req);
     const { bytes, type } = pictureIn(req);
-    if (!fpq.one.get(req.user.id, id) && fpq.count.get(req.user.id).n >= 100) fail(400, 'You have too many folder pictures.');
+    if (!fpq.at.get(req.user.id, id) && fpq.count.get(req.user.id).n >= 100) fail(400, 'You have too many folder pictures.');
     await moderation.checkPicture(bytes, type, req.user, { where: 'a folder picture' });
     const at = now();
     fpq.put.run(req.user.id, id, bytes, type, at);
@@ -4698,9 +4820,9 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   }));
   app.get('/api/me/folders/:folderId/picture', auth, (req, res, next) => {
     try {
-      const picture = fpq.one.get(req.user.id, folderIdIn(req));
+      const id = folderIdIn(req), picture = fpq.at.get(req.user.id, id);
       if (!picture) return next(new ApiError(404, 'No picture.'));
-      sendPicture(req, res, picture, picture.updated_at.toString(36));
+      sendPicture(req, res, picture.updated_at.toString(36), () => fpq.one.get(req.user.id, id));
     } catch (e) { next(e); }
   });
 
@@ -5273,7 +5395,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     const moved = rooms.some((room, i) => { const was = voiceShown.get(room.id); return was ? was.sig !== sigs[i] : unknown; });
     // LiveKit didn't answer (or isn't set up): nothing to compare, so they're told, as before, and look themselves.
     const sure = rooms.every(room => liveKit.known?.(voiceRoom(room.id)) ?? true);
-    if (moved || !sure) groupChanged(group.id);
+    if (moved || !sure) groupChanged(group.id, { voice: true });
     const version = groupLives.value(group.id);
     rooms.forEach((room, i) => voiceShown.set(room.id, { sig: sigs[i], version }));
   }
@@ -5342,7 +5464,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     for (const [userId, s] of sharing) {
       if (there.has(userId) || streams.get(userId) !== s) continue;
       streams.delete(userId);
-      presenceChanged(userId);
+      activityChanged(userId);
     }
   }
   // One whose app stopped saying it's still sharing lapses after STREAM_MS: told then too, not only when asked.
@@ -5350,7 +5472,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     for (const [userId, s] of streams) {
       if (now() - s.at <= STREAM_MS) continue;
       streams.delete(userId);
-      presenceChanged(userId);
+      activityChanged(userId);
     }
   }, Math.min(60e3, STREAM_MS)).unref();
 
@@ -5504,7 +5626,8 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   const sq = {
     list: db.prepare('SELECT id, name, emoji, key, duration FROM group_sounds WHERE group_id = ? ORDER BY created_at, id'),
     count: db.prepare('SELECT COUNT(*) AS n FROM group_sounds WHERE group_id = ?'),
-    one: db.prepare('SELECT * FROM group_sounds WHERE id = ?'),
+    one: db.prepare('SELECT id, group_id, name, emoji, key FROM group_sounds WHERE id = ?'), // without the audio
+    file: db.prepare('SELECT audio, type FROM group_sounds WHERE id = ? AND key = ?'),
     insert: db.prepare(`INSERT INTO group_sounds (id, group_id, name, emoji, audio, type, key, duration, created_by, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
     update: db.prepare('UPDATE group_sounds SET name = ?, emoji = ? WHERE id = ?'),
@@ -5571,9 +5694,9 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   }));
   // A sound's file. It never changes (a new file is a new sound), so players can keep it.
   app.get('/api/sounds/:soundId/:key', (req, res, next) => {
-    const sound = sq.one.get(req.params.soundId);
-    if (!sound || sound.key !== req.params.key) return next(new ApiError(404, 'That sound was not found.'));
-    res.set({ 'content-type': sound.type, 'cache-control': 'private, max-age=86400' }).end(Buffer.from(sound.audio));
+    const sound = sq.file.get(req.params.soundId, req.params.key);
+    if (!sound) return next(new ApiError(404, 'That sound was not found.'));
+    res.set({ 'content-type': sound.type, 'cache-control': 'private, max-age=86400' }).end(asBuffer(sound.audio));
   });
   // Plays one of the server's sounds for everyone in the room: { soundId }. Answers with the room's state (which
   // carries the play), so the app that played it hears it straight away too.
@@ -5949,6 +6072,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     updateNoticeAt = now();
     closeUntil = updateNoticeAt + 60e3;
     activities.sweep({ flush: true });
+    handover.handOver();
     groupLives.wakeAll();
     userLives.wakeAll();
     chat.wakeAll();
@@ -6076,7 +6200,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     const id = gifFileLink.exec(`/gif/${req.params.file}`)?.[1];
     const file = id && gfq.one.get(id);
     if (!file) return next(new ApiError(404, 'That GIF is gone.'));
-    res.set({ 'content-type': 'image/gif', 'cache-control': 'public, max-age=31536000, immutable' }).end(Buffer.from(file.image));
+    res.set({ 'content-type': 'image/gif', 'cache-control': 'public, max-age=31536000, immutable' }).end(asBuffer(file.image));
   });
   app.post('/api/me/gif-favourites/file', auth, gifLimit, gifFileLimit, readGifFile, route(async req => {
     const bytes = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
@@ -6168,6 +6292,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   // Both lists of DMs change, and the other person's friends list and servers show your status again (or not).
   function restrictChanged(me, other) {
     if (!q.userById.get(other)) return;
+    chat.viewChanged(me); // their messages go from your chats (or come back)
     dmsChanged(null, me);
     dmsChanged(null, other);
     friendsChanged(me, other);
@@ -6242,7 +6367,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
       if (!picture) fail(404, 'That picture is gone.');
       res.set({ 'content-type': picture.type, 'x-content-type-options': 'nosniff', 'cache-control': 'private, no-store' });
       if (picture.video) return media.send(req, res, next, picture); // a video (kept as a file), streamed in parts
-      res.end(Buffer.from(picture.image));
+      res.end(asBuffer(picture.image));
     } catch (error) {
       next(error);
     }
