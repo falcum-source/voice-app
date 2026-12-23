@@ -167,9 +167,63 @@ test('iOS reuses only matching audio outputs and keeps the Swift check on cache 
   assert.match(audio, /Compare broadcast PCM conversion with Swift\s+if: steps.claim.outputs.won == 'true'\s+run: bash native\/test\/run_broadcast.sh/);
   for (const file of ['libdestinova_dfn.a', 'broadcast/libdestinova_broadcast.a',
     'broadcast/module.modulemap', 'broadcast/broadcast_audio.h']) {
-    assert.ok(audio.split('native/dfn/build-ios.sh\n          fi')[1].includes('test -s native/dfn/out/ios/' + file));
+    assert.ok(ios.split('- name: DeepFilterNet for the iPhone\n')[1].split('- uses: actions/cache/save@v4')[0].includes('\n          test -s native/dfn/out/ios/' + file));
   }
   assert.doesNotMatch(ios, /key: .*github.run_id|^ +~\/ios-build$/m);
+});
+
+// A step that waits looks once a second. Here ten times as often, for as long, or these tests would mostly sleep.
+const oftener = script => script.replace(/s < (\d+)(.*); sleep 1; done/, (_, s, rest) => `s < ${s * 10}${rest}; sleep .1; done`);
+
+test('DeepFilterNet for the iPhone is built behind the Flutter steps, and the app waits for it or fails with it', t => {
+  const ios = job('ios');
+  const step = name => ios.split('      - name: ' + name + '\n')[1].split('\n      - ')[0];
+  const script = name => step(name).split('        run: |\n')[1].replace(/^ {10}/gm, '');
+  const [start, wait] = ['Start building DeepFilterNet in the background', 'DeepFilterNet for the iPhone'];
+  const waiting = hit => script(wait).replaceAll('${{ steps.ios-audio.outputs.cache-hit }}', hit);
+  // Its sources and packages are back before it starts; CocoaPods links it, in both ways to build the app.
+  const order = ['id: ios-audio', '            app/native/dfn/vendor\n', 'name: ' + start, 'name: Compare broadcast PCM', 'uses: subosito/flutter-action@',
+    'name: Fix flutter_webrtc closing crash', '            app/ios/Pods\n', 'name: ' + wait, 'uses: actions/cache/save@', 'name: Compile without signing', 'name: Prepare the iPhone project'];
+  const at = order.map(text => ios.indexOf(text));
+  assert.ok(at[0] > 0);
+  assert.deepEqual([...at].sort((a, b) => a - b), at);
+  assert.match(step(start), /^ +if: \$\{\{ steps\.claim\.outputs\.won == 'true' && \(steps\.ios-audio\.outputs\.cache-hit != 'true'\) \}\}$/m);
+  assert.match(step(wait), /^ +if: steps\.claim\.outputs\.won == 'true'$/m);
+  // It gives up by itself before the step's time is over: a step that ran out of time wouldn't show the build's output.
+  assert.ok(+step(wait).match(/s < (\d+)/)[1] < step(wait).match(/timeout-minutes: (\d+)/)[1] * 60);
+
+  // Both for real, with a build that isn't done until told (or after 20 s) and then works, fails or leaves a file out.
+  const outputs = ['libdestinova_dfn.a', 'broadcast/libdestinova_broadcast.a', 'broadcast/module.modulemap', 'broadcast/broadcast_audio.h'];
+  for (const { code = 0, made = outputs, hit = '', expected } of [{ expected: 0 }, { code: 101, expected: 101 },
+    { made: outputs.slice(1), expected: 1 }, { hit: 'true', expected: 0 }, { hit: 'true', made: [], expected: 1 }]) {
+    const dir = mkdtempSync(join(tmpdir(), 'ios-dfn-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const [bin, dfn] = ['bin', 'app/native/dfn'].map(name => { mkdirSync(join(dir, name), { recursive: true }); return join(dir, name); });
+    writeFileSync(join(bin, 'rustup'), '#!/bin/bash\necho "$*" >> "$RUNNER_TEMP/rustup"\n', { mode: 0o755 });
+    const make = `cd "$(dirname "$0")"; mkdir -p out/ios/broadcast; for f in ${made.join(' ')}; do echo x > "out/ios/$f"; done`;
+    writeFileSync(join(dfn, 'build-ios.sh'), `#!/bin/bash\necho compiling; for _ in {1..200}; do if [ -e "$RUNNER_TEMP/go" ]; then break; fi; sleep .1; done\n${make}; echo 'the last line' >&2; exit ${code}\n`, { mode: 0o755 });
+    const env = { ...process.env, PATH: bin + ':' + process.env.PATH, RUNNER_TEMP: dir };
+    const run = text => spawnSync('bash', ['-e', '-c', text], { cwd: join(dir, 'app'), env, encoding: 'utf8' });
+    if (hit) assert.equal(spawnSync('bash', ['-c', make, join(dfn, 'x')]).status, 0);
+    else {
+      const first = run(script(start));
+      assert.equal(first.status, 0, first.stderr);
+      assert.ok(!existsSync(join(dir, 'dfn.exit')), 'the first step must not wait for the build');
+      assert.equal(readFileSync(join(dir, 'rustup'), 'utf8'), 'target add aarch64-apple-ios\n');
+      writeFileSync(join(dir, 'go'), '');
+    }
+    const second = run(oftener(waiting(hit)));
+    assert.equal(second.status, expected, second.stderr);
+    if (!hit) assert.match(second.stdout, /compiling\nthe last line\n/);
+    assert.equal(second.stdout.includes('::error::'), code !== 0);
+  }
+  // A build that never says how it went is not a good one.
+  const dir = mkdtempSync(join(tmpdir(), 'ios-dfn-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, 'dfn.log'), 'compiling\n');
+  const late = spawnSync('bash', ['-e', '-c', waiting('').replace(/s < \d+/, 's < 1')], { cwd: dir, env: { ...process.env, RUNNER_TEMP: dir }, encoding: 'utf8' });
+  assert.equal(late.status, 1);
+  assert.match(late.stdout, /compiling\n::error::DeepFilterNet isn't built \(it is still busy\)/);
 });
 
 test('preparing cached DeepFilterNet sources preserves timestamps after the first patch', t => {

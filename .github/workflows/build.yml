@@ -1595,25 +1595,21 @@ jobs:
             app/native/dfn/target
             app/native/dfn/vendor
           key: dfn-ios-${{ runner.arch }}-${{ hashFiles('app/native/dfn/Cargo.lock', 'app/native/dfn/build-ios.sh') }}
+      # It takes 4 to 14 minutes when its sources or packages changed, and nothing up to the project's add-ons (CocoaPods)
+      # needs it. So it's built behind the next steps; "DeepFilterNet for the iPhone" waits for it and says how it went.
+      - name: Start building DeepFilterNet in the background
+        if: ${{ steps.claim.outputs.won == 'true' && (steps.ios-audio.outputs.cache-hit != 'true') }}
+        run: |
+          set -euo pipefail
+          # Not in the background: it changes the Rust that the next step compiles with. (build-ios.sh then has it already.)
+          rustup target add aarch64-apple-ios
+          nohup bash -c '
+            native/dfn/build-ios.sh
+            echo $? > "$RUNNER_TEMP/dfn.exit"
+          ' > "$RUNNER_TEMP/dfn.log" 2>&1 < /dev/null &
       - name: Compare broadcast PCM conversion with Swift
         if: steps.claim.outputs.won == 'true'
         run: bash native/test/run_broadcast.sh
-      - name: DeepFilterNet for the iPhone
-        if: steps.claim.outputs.won == 'true'
-        timeout-minutes: 30
-        run: |
-          if [[ "${{ steps.ios-audio.outputs.cache-hit }}" != true ]]; then
-            native/dfn/build-ios.sh
-          fi
-          test -s native/dfn/out/ios/libdestinova_dfn.a
-          test -s native/dfn/out/ios/broadcast/libdestinova_broadcast.a
-          test -s native/dfn/out/ios/broadcast/module.modulemap
-          test -s native/dfn/out/ios/broadcast/broadcast_audio.h
-      - uses: actions/cache/save@v4
-        if: ${{ steps.claim.outputs.won == 'true' && (steps.ios-audio.outputs.cache-hit != 'true' && steps.ios-audio.outputs.cache-primary-key != '') }}
-        with:
-          path: app/native/dfn/out/ios
-          key: ${{ steps.ios-audio.outputs.cache-primary-key }}
       - uses: subosito/flutter-action@v2
         if: steps.claim.outputs.won == 'true'
         with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true, cache-key: '${{ env.FLUTTER_SDK_KEY }}' }
@@ -1628,13 +1624,6 @@ jobs:
       - name: Fix flutter_webrtc closing crash
         if: steps.claim.outputs.won == 'true'
         run: flutter pub get && ../.github/ios-webrtc-detach-fix.sh
-      - name: Compile without signing for phone checks or when Apple keys are unavailable
-        if: ${{ steps.claim.outputs.won == 'true' && (env.ASC_KEY_ID == '') }}
-        run: flutter build ios --release --no-codesign --no-pub --dart-define=API_URL=${{ env.API_URL }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }}
-      # Signed with the team's certificate (made and kept by Apple, through the API key) and uploaded to
-      # App Store Connect, where it shows in TestFlight after Apple's processing (about 15 minutes). From there it
-      # can be sent to the App Store for review. In three steps, each with its full output as it goes, so a slow
-      # build shows where it is (in the run's page on GitHub: click the job, then the step).
       # Archive builds create fresh products. Keep dependencies and compiler
       # modules, without copying the entire DerivedData tree for each run.
       # Not CocoaPods' own store of downloads too: it holds what's in Pods once more.
@@ -1646,6 +1635,37 @@ jobs:
             app/build/ios/SourcePackages
             ~/ios-build/ModuleCache.noindex
           key: ios-deps-v2-${{ runner.arch }}-${{ steps.ios-native.outputs.toolchain }}-${{ env.FLUTTER_VERSION }}-${{ inputs.swift_packages }}-${{ hashFiles('app/pubspec.lock', 'app/ios/Podfile', 'app/ios/Podfile.lock', 'app/ios/**/Package.resolved', 'app/native/dfn/*.podspec') }}
+      - name: DeepFilterNet for the iPhone
+        if: steps.claim.outputs.won == 'true'
+        timeout-minutes: 30
+        run: |
+          set -euo pipefail
+          if [[ "${{ steps.ios-audio.outputs.cache-hit }}" != true ]]; then
+            # Started before the Flutter steps; this gives up just before the step's own time is over, to show what it did.
+            for ((s = 0; s < 1700; s++)); do if [ -s "$RUNNER_TEMP/dfn.exit" ]; then break; fi; sleep 1; done
+            cat "$RUNNER_TEMP/dfn.log"
+            code=$(cat "$RUNNER_TEMP/dfn.exit" 2>/dev/null || true)
+            if [ "$code" != 0 ]; then
+              echo "::error::DeepFilterNet isn't built (${code:-it is still busy})."
+              exit "${code:-1}"
+            fi
+          fi
+          test -s native/dfn/out/ios/libdestinova_dfn.a
+          test -s native/dfn/out/ios/broadcast/libdestinova_broadcast.a
+          test -s native/dfn/out/ios/broadcast/module.modulemap
+          test -s native/dfn/out/ios/broadcast/broadcast_audio.h
+      - uses: actions/cache/save@v4
+        if: ${{ steps.claim.outputs.won == 'true' && (steps.ios-audio.outputs.cache-hit != 'true' && steps.ios-audio.outputs.cache-primary-key != '') }}
+        with:
+          path: app/native/dfn/out/ios
+          key: ${{ steps.ios-audio.outputs.cache-primary-key }}
+      - name: Compile without signing for phone checks or when Apple keys are unavailable
+        if: ${{ steps.claim.outputs.won == 'true' && (env.ASC_KEY_ID == '') }}
+        run: flutter build ios --release --no-codesign --no-pub --dart-define=API_URL=${{ env.API_URL }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }}
+      # Signed with the team's certificate (made and kept by Apple, through the API key) and uploaded to
+      # App Store Connect, where it shows in TestFlight after Apple's processing (about 15 minutes). From there it
+      # can be sent to the App Store for review. In three steps, each with its full output as it goes, so a slow
+      # build shows where it is (in the run's page on GitHub: click the job, then the step).
       - name: Prepare the iPhone project
         if: ${{ steps.claim.outputs.won == 'true' && (env.ASC_KEY_ID != '') }}
         timeout-minutes: 20
