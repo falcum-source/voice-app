@@ -221,6 +221,7 @@ class MemberName extends StatelessWidget {
     this.fallback,
     this.suffix = '',
     this.fontOf,
+    this.strength = 1,
   });
   final String name;
 
@@ -237,6 +238,9 @@ class MemberName extends StatelessWidget {
   /// The colour without a role.
   final Color? fallback;
 
+  /// How strongly the letters show, below 1 for someone who isn't there. Not for a role with two colours or an icon.
+  final double strength;
+
   @override
   Widget build(BuildContext context) {
     final role = group?.topRoleOf(userId);
@@ -244,7 +248,16 @@ class MemberName extends StatelessWidget {
     // In a server, the nickname they go by there (if they set one) instead of their display name.
     final shown = group?.nameOf(name) ?? shownName(name);
     final style = nameStyleOf(fontOf ?? name, this.style); // in the font they picked for their name, if they did
-    final text = role == null
+    final text = strength < 1
+        ? Text(
+            shown + suffix,
+            overflow: overflow,
+            style: (style ?? const TextStyle()).copyWith(
+              color: (role == null ? fallback ?? DefaultTextStyle.of(context).style.color! : _rgb(role.color))
+                  .withValues(alpha: strength),
+            ),
+          )
+        : role == null
         ? Text(shown + suffix, overflow: overflow, style: fallback == null ? style : (style ?? const TextStyle()).copyWith(color: fallback))
         : RoleName.of(shown + suffix, role, style: style, overflow: overflow);
     if (iconRole == null) return text;

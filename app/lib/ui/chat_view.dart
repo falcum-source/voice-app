@@ -27,6 +27,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../l10n/language.dart';
 import '../desktop.dart';
 import '../api.dart';
+import '../avatars.dart';
 import '../markdown.dart';
 import '../browser_pictures.dart';
 import '../chat.dart';
@@ -67,7 +68,7 @@ import 'onboarding.dart' show showOnboarding;
 import 'message_search.dart' show showMessageSearch, isFindKey, DoubleTapReply;
 import 'report_dialog.dart';
 import 'server_settings.dart' show showMemberMenu;
-import 'home_screen.dart' show MembersButton, channelIcon, channelLabel, openChannel;
+import 'home_screen.dart' show ChatSurroundings, MembersButton, channelIcon, channelLabel, openChannel;
 import 'font_choices.dart' show nameStyleOf;
 import 'role_name.dart';
 import 'voice_view.dart' show DmCallPanel, ReturnToCallBar;
@@ -168,10 +169,25 @@ class _ChatScreenState extends State<ChatScreen> {
     });
   }
 
+  // Anything that opens over this page or closes again (a page, a dialog, a menu) builds it, for [_check]: in the very
+  // frame that starts to move. The page and the whole chat in it are only made again then when something they show from
+  // around them changed; the rest of what they show listens for itself.
+  Widget? _page;
+  Object? _madeOf;
+  final _around = ChatSurroundings();
+
   @override
   Widget build(BuildContext context) {
     final (state, chat) = (widget.state, this.chat);
     final com = chat.isServer && state.group?.channels.any((c) => c.id == chat.channelId && c.isCom) == true;
+    final madeOf = (state, chat, com);
+    final changed = _around.changed(state, chat);
+    if (_page case final page? when !changed && madeOf == _madeOf) return page;
+    _madeOf = madeOf;
+    return _page = _build(state, chat, com);
+  }
+
+  Widget _build(AppState state, ChannelChat chat, bool com) {
     final view = ChatView(state, chat, showHeader: false, key: ObjectKey(chat));
     final body = Column(
       children: [
@@ -640,7 +656,7 @@ class ChatView extends StatefulWidget {
   static bool openSearch() {
     final newest = _ChatViewState._newest;
     if (newest == null) return false;
-    if (newest.mounted && !newest._isTickets && (ModalRoute.of(newest.context)?.isCurrent ?? true)) {
+    if (newest.mounted && !newest._isTickets && newest._onTop) {
       unawaited(showMessageSearch(newest.context, newest.widget.state, newest.chat));
     }
     return true;
@@ -654,6 +670,33 @@ class ChatView extends StatefulWidget {
 
   @override
   State<ChatView> createState() => _ChatViewState();
+}
+
+/// Tells the chat it's in which page they are on, and each time something opened over that page or closed again. The
+/// chat mustn't ask itself ([ModalRoute.of] with its own context, also in a callback): all of it would be built again
+/// from then on whenever that happens, in the very frame something starts to move.
+class _OnPage extends StatefulWidget {
+  const _OnPage({required this.onPage, required this.onChange});
+  final ValueChanged<ModalRoute<Object?>?> onPage;
+  final VoidCallback onChange;
+
+  @override
+  State<_OnPage> createState() => _OnPageState();
+}
+
+class _OnPageState extends State<_OnPage> {
+  bool _known = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    widget.onPage(ModalRoute.of(context));
+    if (_known) widget.onChange();
+    _known = true;
+  }
+
+  @override
+  Widget build(BuildContext context) => const SizedBox.shrink();
 }
 
 /// The room the chat has for its message box: whether its buttons go in the + menu, how many lines it grows to, and how
@@ -983,7 +1026,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     HardwareKeyboard.instance.addHandler(_typedAnywhere);
     _open.add(this);
     _stopBrowserPictures = listenForBrowserPictures(
-      wanted: () => _newest == this && (ModalRoute.of(context)?.isCurrent ?? true),
+      wanted: () => _newest == this && _onTop,
       onPictures: (pictures, others) =>
           _addPictures([for (final bytes in pictures) () async => bytesToSend(await bytes())], others),
       onDrop: () => setState(() => dropping = false),
@@ -1129,6 +1172,23 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     }
   }
 
+  /// The page the chat is on, and whether nothing is open over it (see [_OnPage]).
+  ModalRoute<Object?>? _page;
+  bool get _onTop => _page?.isCurrent ?? true;
+  Timer? _pageRests;
+
+  /// Something opened over the chat (a page, a dialog, a menu), or closed again (see [_OnPage]): whose picture is on
+  /// screen is looked up again, once that is still. (One that's a few minutes old is only asked for again then.)
+  void _pageChanged() {
+    _pageRests?.cancel();
+    _pageRests = Timer(const Duration(milliseconds: 600), () {
+      if (!mounted || Motion.unseen(context)) return; // (covered: again when it's back)
+      for (final m in chat.messages) {
+        if (!m.mine && _rows.containsKey(m.id)) Avatars.instance.of(m.username);
+      }
+    });
+  }
+
   // With a keyboard (PC and website), a channel opens ready to type in. Not on phones, where it would pop the
   // keyboard up over the messages.
   static bool get _hasKeyboard =>
@@ -1137,7 +1197,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   void _focusSoon() {
     if (!_hasKeyboard) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && (ModalRoute.of(context)?.isCurrent ?? true)) focus.requestFocus();
+      if (mounted && _onTop) focus.requestFocus();
     });
   }
 
@@ -1150,7 +1210,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     if (_picking && event is KeyDownEvent && mounted && _newest == this) {
       final key = event.logicalKey;
       if ((key == LogicalKeyboardKey.escape || key == LogicalKeyboardKey.delete) &&
-          (ModalRoute.of(context)?.isCurrent ?? true) &&
+          _onTop &&
           !_anotherTextBox) {
         if (key == LogicalKeyboardKey.escape) {
           _clearLit();
@@ -1162,7 +1222,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     }
     if (isFindKey(event) && _hasKeyboard && mounted && !_isTickets) {
       // The search shortcut (Ctrl+F unless changed): the search (the newest chat on screen takes it).
-      if (_newest != this || !(ModalRoute.of(context)?.isCurrent ?? true)) return false;
+      if (_newest != this || !_onTop) return false;
       unawaited(showMessageSearch(context, widget.state, chat));
       return true;
     }
@@ -1171,7 +1231,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     if (context.getInheritedWidgetOfExactType<AppScope>()?.state.voice.isToggleShortcut(event) ?? false) return false;
     if (_isPaste(event)) {
       // Ctrl+V with nothing else taking the keys: a copied picture goes into the message box.
-      if (_newest == this && (ModalRoute.of(context)?.isCurrent ?? true) && !_anotherTextBox) {
+      if (_newest == this && _onTop && !_anotherTextBox) {
         unawaited(_pasteClipboard());
       }
       return false;
@@ -1182,7 +1242,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     }
     final keys = HardwareKeyboard.instance;
     if (keys.isControlPressed || keys.isAltPressed || keys.isMetaPressed) return false;
-    if (!(ModalRoute.of(context)?.isCurrent ?? true) || focus.context == null) return false;
+    if (!_onTop || focus.context == null) return false;
     if (_anotherTextBox) return false;
     focus.requestFocus();
     final at = input.selection.isValid ? input.selection : TextSelection.collapsed(offset: input.text.length);
@@ -1215,6 +1275,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     _dropAttached();
     _stopBrowserPictures?.call();
     _slowTick?.cancel();
+    _pageRests?.cancel();
     _dragScroll?.dispose();
     _open.remove(this);
     HardwareKeyboard.instance.removeHandler(_typedAnywhere);
@@ -3393,6 +3454,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       onDragDone: _dropped,
       child: Stack(
         children: [
+          _OnPage(onPage: (route) => _page = route, onChange: _pageChanged),
           _chat(),
           if (dropping) const Positioned.fill(child: IgnorePointer(child: MotionIn(child: _DropHere()))),
         ],
@@ -3441,7 +3503,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
               child: Row(
                 children: [
                   Expanded(child: _ChannelTitle(chat)),
-                  _ChatActions(widget.state, chat),
+                  RepaintBoundary(child: _ChatActions(widget.state, chat)),
                 ],
               ),
             ),
@@ -3474,7 +3536,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           else if (_isTickets && !chat.unavailable)
             Expanded(child: TicketsView(widget.state, chat, key: ValueKey('tickets:${chat.channelId}')))
           else
-            Expanded(child: LayoutBuilder(builder: (context, space) {
+            Expanded(child: ContainedLayout(builder: (context, space) {
               // The bar at the top goes by itself when the line is already on screen: a few new messages, or a taller
               // chat (the keyboard went away).
               if (chat.loaded && unread.first != null && !_newSeen) {
@@ -4703,6 +4765,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                                 ),
                                 decoration: InputDecoration(
                                   isDense: true,
+                                  // There's only a hint. A label still made its way up, unseen, each time the empty box
+                                  // got or lost the keys: just as a dialog opens or closes, laying the box out each frame.
+                                  floatingLabelBehavior: FloatingLabelBehavior.never,
                                   hintMaxLines: 1,
                                   hintText:
                                       _mutedHint ??
@@ -8042,6 +8107,7 @@ class _QuickEmojisState extends State<_QuickEmojis> {
                   style: const TextStyle(fontSize: 14),
                   decoration: InputDecoration(
                     isDense: true,
+                    floatingLabelBehavior: FloatingLabelBehavior.never,
                     hintText: 'Search emoji',
                     prefixIcon: const Icon(Icons.search, size: 20),
                     suffixIcon: query.isEmpty
@@ -8652,6 +8718,7 @@ class _ForwardDialogState extends State<_ForwardDialog> {
                 autofocus: true,
                 decoration: const InputDecoration(
                   prefixIcon: Icon(Icons.search),
+                  floatingLabelBehavior: FloatingLabelBehavior.never,
                   hintText: 'Search people, servers and channels',
                   isDense: true,
                 ),

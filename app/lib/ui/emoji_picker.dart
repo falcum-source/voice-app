@@ -362,6 +362,7 @@ class _EmojiPickerState extends State<_EmojiPicker> {
                 style: const TextStyle(fontSize: 14),
                 decoration: InputDecoration(
                   isDense: true,
+                  floatingLabelBehavior: FloatingLabelBehavior.never,
                   hintText: 'Search emoji',
                   prefixIcon: const Icon(Icons.search, size: 20),
                   suffixIcon: query.isEmpty

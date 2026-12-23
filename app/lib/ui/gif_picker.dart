@@ -650,6 +650,7 @@ class _GifPickerState extends State<_GifPicker> {
             onChanged: _changed,
             decoration: InputDecoration(
               prefixIcon: const Icon(Icons.search),
+              floatingLabelBehavior: FloatingLabelBehavior.never,
               hintText: onGiphy ? 'Search GIPHY' : 'Search your favourites',
               isDense: true,
             ),

@@ -15,6 +15,7 @@ import '../l10n/language.dart';
 import '../api.dart';
 import '../audio_mode.dart';
 import '../banners.dart' show bannerAspect;
+import '../chat.dart' show ChannelChat;
 import '../incoming_links.dart';
 import '../main.dart';
 import '../perf_context.dart';
@@ -31,7 +32,7 @@ import 'dms_view.dart';
 import 'friends_view.dart';
 import 'group_turn.dart';
 import 'inbox_view.dart';
-import 'font_choices.dart' show nameStyleOf;
+import 'font_choices.dart' show appFontFamily, nameStyleOf;
 import 'levels_view.dart';
 import 'loading.dart';
 import 'onboarding.dart' show offerOnboarding, showOnboarding;
@@ -305,19 +306,34 @@ class _HeldChat extends StatefulWidget {
 
 class _HeldChatState extends State<_HeldChat> {
   Widget? _kept;
-  List<Object?> _from = const [];
-  final _settled = GroupTurn();
+  final _around = ChatSurroundings();
 
   @override
   Widget build(BuildContext context) {
     final s = widget.state;
     final chat = s.chat;
     if (chat == null) return _kept ?? const SizedBox.shrink(); // on its way out
+    final kept = _kept;
+    if (!_around.changed(s, chat) && kept != null) return kept;
+    return _kept = ChatView(s, chat, key: ValueKey(chat.channelId));
+  }
+}
+
+/// What an open chat shows from the app's state, so from around its own messages, without listening to it. Whoever
+/// keeps a chat as it is has it built again once any of this changed. Something new a chat reads from there, when it
+/// doesn't listen to it itself, has to be added here.
+class ChatSurroundings {
+  final _settled = GroupTurn();
+  List<Object?> _last = const [];
+
+  /// Whether any of it is different from the last time this was asked.
+  bool changed(AppState s, ChannelChat chat) {
     final group = chat.isServer ? s.group : null;
     final settled = _settled.of(group);
     final kind = group?.channels.where((c) => c.id == chat.channelId).firstOrNull?.kind;
-    final from = <Object?>[
+    final now = <Object?>[
       chat,
+      chat.channelName,
       messagesOnly.contains(kind) ? settled : group,
       // Shown by the clock: that you're muted, and which messages are from today.
       group?.memberById(chat.myId)?.muted,
@@ -327,13 +343,14 @@ class _HeldChatState extends State<_HeldChat> {
       s.openRestricted,
       s.user,
       s.admin,
+      s.copsEnabled,
       s.myEmojis,
+      s.alerts.replyPing,
       namesTurn,
     ];
-    final kept = _kept;
-    if (kept != null && listEquals(from, _from)) return kept;
-    _from = from;
-    return _kept = ChatView(s, chat, key: ValueKey(chat.channelId));
+    if (listEquals(now, _last)) return false;
+    _last = now;
+    return true;
   }
 }
 
@@ -452,7 +469,8 @@ class _WideLayout extends StatelessWidget {
               ),
             ),
             MotionSize(child: state.voice.connected || state.voice.connecting ? VoiceStatusCard(state) : null),
-            UserBar(state),
+            // (a button that lights up in it, or in the chat's bar at the top, doesn't paint the other one again)
+            RepaintBoundary(child: UserBar(state)),
           ],
         ),
       ),
@@ -486,6 +504,8 @@ class _WideLayout extends StatelessWidget {
         ? reserveMembers
             ? SizedBox(width: membersWidth, child: ColoredBox(color: panelColor))
             : null
+        : !over
+        ? _MembersBeside(state, group, open: membersOpen, width: membersWidth)
         : ClipRect(
             child: AnimatedContainer(
               duration: Motion.time(context, 180),
@@ -493,7 +513,7 @@ class _WideLayout extends StatelessWidget {
               width: membersOpen ? membersWidth : 0,
               decoration: BoxDecoration(
                 color: panelColor,
-                boxShadow: over ? const [BoxShadow(color: Colors.black54, blurRadius: 16)] : null,
+                boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 16)],
               ),
               // A Material of its own: the rows' hover and press would otherwise be drawn behind the panel's colour.
               child: Material(
@@ -550,6 +570,70 @@ class _WideLayout extends StatelessWidget {
       ),
     );
   }
+}
+
+/// The member list beside the chat, which slides in from the window's edge and out again. Its place is all there from
+/// the start of that until it has gone: the chat takes its new width once, instead of laying out every message again
+/// for each step.
+class _MembersBeside extends StatefulWidget {
+  const _MembersBeside(this.state, this.group, {required this.open, required this.width});
+  final AppState state;
+  final Group group;
+  final bool open;
+  final double width;
+
+  @override
+  State<_MembersBeside> createState() => _MembersBesideState();
+}
+
+class _MembersBesideState extends State<_MembersBeside> with SingleTickerProviderStateMixin {
+  late final _shown = AnimationController(vsync: this, value: widget.open ? 1 : 0)
+    ..addStatusListener((status) {
+      if (status.isDismissed) setState(() {}); // gone: the chat gets its place
+    });
+  late final _place = _shown.drive(Tween(begin: const Offset(1, 0), end: Offset.zero));
+
+  @override
+  void didUpdateWidget(_MembersBeside old) {
+    super.didUpdateWidget(old);
+    if (old.open == widget.open) return;
+    // From where it is, also in the middle of the way.
+    final time = Motion.seen(context, 180);
+    widget.open
+        ? _shown.animateTo(1, duration: time, curve: Motion.enter)
+        : _shown.animateBack(0, duration: time, curve: Motion.enter);
+  }
+
+  @override
+  void dispose() {
+    _shown.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    width: widget.open || !_shown.isDismissed ? widget.width : 0,
+    child: ClipRect(
+      child: OverflowBox(
+        alignment: Alignment.centerLeft,
+        minWidth: widget.width,
+        maxWidth: widget.width,
+        child: SlideTransition(
+          position: _place,
+          child: RepaintBoundary(
+            child: ColoredBox(
+              color: panelColor,
+              // A Material of its own: the rows' hover and press would otherwise be drawn behind the panel's colour.
+              child: Material(
+                type: MaterialType.transparency,
+                child: _MembersPane(widget.state, widget.group, open: widget.open),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
 }
 
 /// The member list on the right (PC/tablet). Closed, nobody sees it, but it was still laid out behind the edge and
@@ -2294,7 +2378,11 @@ class _ChannelTreeState extends State<_ChannelTree> {
     if (!_managing) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [for (final entry in shown) _row(entry, (child) => child)],
+        // (each painted by itself: the mouse moving down the list lights up one after the other)
+        children: [
+          for (final entry in shown)
+            RepaintBoundary(key: ValueKey(entry.key), child: _row(entry, (child) => child)),
+        ],
       );
     }
     return Listener(
@@ -4311,6 +4399,11 @@ class _AddServerChoice extends StatelessWidget {
 /// The group's members; tap someone to block, report or (for owners) remove them.
 class MembersView extends StatefulWidget {
   const MembersView(this.state, this.group, {super.key, this.showHeader = true, this.compact = false});
+
+  /// Fades everyone offline as a whole row, to compare with.
+  @visibleForTesting
+  static bool wholeRows = false;
+
   final AppState state;
   final Group group;
   final bool showHeader;
@@ -4340,15 +4433,42 @@ class _MembersViewState extends State<MembersView> {
     final kept = _rows[m.id];
     // Their own words can end at a time: that shows whenever the list is built, so such a row isn't kept.
     if (kept != null && kept.$1 == shows && custom?.until == null) return kept.$2;
-    final tile = _MemberTile(this, m);
-    final row = m.status == 'offline' ? Opacity(opacity: .45, child: tile) : tile;
+    final away = m.status == 'offline', parts = away && _fadesInParts(m, custom);
+    final tile = _MemberTile(this, m, faded: parts);
+    final row = away && !parts ? Opacity(opacity: _awayStrength, child: tile) : tile;
     _rows[m.id] = (shows, row);
     return row;
   }
 
+  /// Whether the parts of an offline person's row can each be see-through, instead of the row as a whole. A whole row is
+  /// drawn on a surface of its own first, in every frame in which the list moves, and in a big server most rows are
+  /// those. In parts only the picture is (its ring and dot lie over it), and it looks the same, but not everywhere:
+  /// a name in two colours or with a picture beside it stays whole, and so do letters that touch, which would be
+  /// darker there. Which ones do was measured in the app's own font, not bold and not small ([_sharp]).
+  bool _fadesInParts(User m, CustomStatus? custom) {
+    if (!_sharp || MembersView.wholeRows || nameFontOf(m.username) != null) return false;
+    if (group.topRoleOf(m.id)?.color2 != null || group.iconRoleOf(m.id) != null) return false;
+    if (ActivityLine.has(m.activity, m.streaming != null, m.live.firstOrNull, m.listening)) return false;
+    final words = '${group.nameOf(m.username)}\n${custom?.label ?? ''}';
+    return _apart.hasMatch(words) && !_touching.hasMatch(words) && !words.contains('<:');
+  }
+
+  // Letters of which only the pairs in [_touching] touch (not î or _, say, and none that aren't in the app's font).
+  static final _apart = RegExp(r'^[\n -"$-[\]^`-~ÀÁÂÃÄÅÇÈÉÊËÑÒÓÔÕÖÙÚÛÜàáâãäåçèéêëñòóôõöùúûüğĞıİşŞ’…]*$');
+  static final _touching = RegExp(r'[ft]{2}|T[t7]|’7');
+
+  /// Whether it's the app's own font, not bold, with the smallest letters in a row (12) at least 24 pixels of the screen
+  /// high, as on every phone.
+  bool _sharp = false;
+
   @override
   Widget build(BuildContext context) {
-    final from = [state.rev, namesTurn, _settled.of(group), compact];
+    _sharp =
+        (kIsWeb || defaultTargetPlatform != TargetPlatform.windows) && // (there, [StillPanel] keeps the whole list)
+        appFontFamily == 'Inter' &&
+        !MediaQuery.boldTextOf(context) &&
+        MediaQuery.textScalerOf(context).scale(12) * MediaQuery.devicePixelRatioOf(context) >= 24;
+    final from = [state.rev, namesTurn, _settled.of(group), compact, _sharp];
     if (!listEquals(from, _from)) {
       _from = from;
       _rows.clear();
@@ -4475,11 +4595,17 @@ class _MembersViewState extends State<MembersView> {
   }
 }
 
+/// How strongly someone offline shows in the member list.
+const _awayStrength = .45;
+
 /// One person in the member list, kept while nothing it shows has changed (see [_MembersViewState._row]).
 class _MemberTile extends StatelessWidget {
-  const _MemberTile(this.list, this.m);
+  const _MemberTile(this.list, this.m, {this.faded = false});
   final _MembersViewState list;
   final User m;
+
+  /// Each part of it see-through by itself, for someone offline ([_MembersViewState._fadesInParts]).
+  final bool faded;
 
   // A member's custom status (yours as you just set it), if they have one now.
   CustomStatus? _customStatus(User m) {
@@ -4497,6 +4623,8 @@ class _MemberTile extends StatelessWidget {
     final state = list.state;
     final group = list.group;
     final compact = list.compact;
+    Color seen(Color color) => faded ? color.withValues(alpha: _awayStrength) : color;
+    final picture = Avatar(m.username, size: compact ? 30 : 36, status: m.status, statusRing: surfaceColor);
     return GestureDetector(
             onSecondaryTapDown: (d) => showMemberMenu(list.context, state, list.group, _now, d.globalPosition),
             child: PlayGifsOnHover(
@@ -4509,7 +4637,7 @@ class _MemberTile extends StatelessWidget {
                 leading: SnowLedge(
                   radius: compact ? 15 : 18,
                   inset: compact ? 3.75 : 4.5,
-                  child: Avatar(m.username, size: compact ? 30 : 36, status: m.status, statusRing: surfaceColor),
+                  child: faded ? Opacity(opacity: _awayStrength, child: picture) : picture,
                 ),
                 title: Row(
                   children: [
@@ -4521,6 +4649,7 @@ class _MemberTile extends StatelessWidget {
                         group: group,
                         userId: m.id,
                         overflow: TextOverflow.ellipsis,
+                        strength: faded ? _awayStrength : 1,
                       ),
                     ),
                     if (m.id == group.ownerId)
@@ -4528,7 +4657,7 @@ class _MemberTile extends StatelessWidget {
                         padding: EdgeInsets.only(left: 6),
                         child: Tooltip(
                           message: 'Server owner',
-                          child: Icon(Icons.star_rounded, color: accent, size: 18),
+                          child: Icon(Icons.star_rounded, color: seen(accent), size: 18),
                         ),
                       ),
                   ],
@@ -4536,7 +4665,7 @@ class _MemberTile extends StatelessWidget {
                 // Their roles show on their profile card (tap them), not here. What they're doing now does (streaming,
                 // a game, an app they added), as under their name in a DM; else their custom status.
                 subtitle: state.isBlocked(m.id)
-                    ? const Text('Blocked', style: TextStyle(color: danger))
+                    ? Text('Blocked', style: TextStyle(color: seen(danger)))
                     : ActivityLine.has(m.activity, m.streaming != null, m.live.firstOrNull, m.listening)
                     ? ActivityLine(
                         activity: m.activity,
@@ -4548,8 +4677,11 @@ class _MemberTile extends StatelessWidget {
                       )
                     : _customStatus(m) == null
                     ? null
-                    : CustomStatusLine(_customStatus(m)),
-                trailing: m.id == state.user?.id || compact ? null : const Icon(Icons.more_vert),
+                    : CustomStatusLine(
+                        _customStatus(m),
+                        style: faded ? TextStyle(color: seen(mutedText), fontSize: 12, height: 1.2) : null,
+                      ),
+                trailing: m.id == state.user?.id || compact ? null : Icon(Icons.more_vert, color: seen(mutedText)),
                 onTap: _open,
                 onLongPress: _open,
               ),
