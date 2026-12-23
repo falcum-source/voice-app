@@ -210,6 +210,14 @@ import UserNotifications
             "thermal": ProcessInfo.processInfo.thermalState.rawValue,
           ]
           if let memory = AppDelegate.memoryMb() { got["memoryMb"] = memory }
+          // Only while a performance report records.
+          if (call.arguments as? [String: Any])?["recording"] as? Bool == true {
+            let busy = BusyWatch.shared.take()
+            got["busyTimes"] = busy.times
+            got["busyLongestMs"] = busy.longestMs
+            got["maxHz"] = UIScreen.main.maximumFramesPerSecond
+            got["lowPower"] = ProcessInfo.processInfo.isLowPowerModeEnabled
+          }
           result(got)
         case "memory":
           result(AppDelegate.memoryParts())
@@ -998,5 +1006,56 @@ final class WebSnapshot: NSObject, WKNavigationDelegate {
     view.removeFromSuperview()
     done(png)
     WebSnapshot.running.removeAll { $0 === self }
+  }
+}
+
+/// How often and how long the app's main thread is busy at a stretch, for the performance report: Flutter's frames, but
+/// also touches, the keyboard and what plugins do there, which Flutter's own times leave out. iOS says when the thread
+/// wakes up and when it goes back to sleep, and only the time is looked at then. Asking starts it, and it ends by
+/// itself once nothing was asked for ten seconds.
+private final class BusyWatch {
+  static let shared = BusyWatch()
+  private var observer: CFRunLoopObserver?
+  private var asked: TimeInterval = 0
+  private var woke: TimeInterval?
+  private var times = 0
+  private var longest: TimeInterval = 0
+
+  /// How many stretches of more than 8 ms (one picture on a 120 Hz screen) there were since the last question, and the
+  /// longest in ms.
+  func take() -> (times: Int, longestMs: Double) {
+    asked = ProcessInfo.processInfo.systemUptime
+    let seen = (times: times, longestMs: longest * 1000)
+    times = 0
+    longest = 0
+    if observer == nil {
+      woke = nil
+      let events: CFRunLoopActivity = [.afterWaiting, .beforeWaiting]
+      // Last in line, so what iOS itself does before the thread sleeps (showing the picture) counts too.
+      observer = CFRunLoopObserverCreateWithHandler(kCFAllocatorDefault, events.rawValue, true, CFIndex.max) {
+        [weak self] _, event in self?.saw(event)
+      }
+      CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+    }
+    return seen
+  }
+
+  private func saw(_ event: CFRunLoopActivity) {
+    let now = ProcessInfo.processInfo.systemUptime
+    guard event.contains(.beforeWaiting) else {
+      woke = now
+      return
+    }
+    if let since = woke, now - since > 0.008 {
+      times += 1
+      longest = max(longest, now - since)
+    }
+    woke = nil
+    if now - asked > 10 {
+      CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, .commonModes)
+      observer = nil
+      times = 0
+      longest = 0
+    }
   }
 }

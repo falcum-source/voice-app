@@ -15,7 +15,7 @@ double? _number(Object? value) => value is num && value >= 0 ? value.toDouble() 
 
 String? usageProblem;
 
-Future<AppUsage?> readAppUsage() async {
+Future<AppUsage?> readAppUsage({bool recording = false}) async {
   if (Platform.isWindows) {
     Map<Object?, Object?>? got;
     try {
@@ -56,7 +56,7 @@ Future<AppUsage?> readAppUsage() async {
     );
   }
   if (Platform.isAndroid || Platform.isLinux) return _fromProc();
-  if (Platform.isIOS) return _fromIos();
+  if (Platform.isIOS) return _fromIos(recording);
   return null;
 }
 
@@ -87,8 +87,8 @@ Future<UsageDetail?> readUsageDetail({bool fresh = false}) async {
 // iPhone and iPad: the app's processor time from iOS (getrusage), since the reading before.
 ({double seconds, DateTime at})? _lastIos;
 
-Future<AppUsage?> _fromIos() async {
-  final got = await DeviceHeat.usage();
+Future<AppUsage?> _fromIos(bool recording) async {
+  final got = await DeviceHeat.usage(recording: recording);
   if (got == null) {
     usageProblem = 'iOS gave no reading';
     return null;
@@ -106,6 +106,7 @@ Future<AppUsage?> _fromIos() async {
     cores: cores,
     memoryMb: got.memoryMb,
     heat: got.thermal,
+    main: got.main,
   );
 }
 

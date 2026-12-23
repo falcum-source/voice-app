@@ -5,8 +5,8 @@ import 'package:flutter/painting.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// A screen that refreshes [hz] times a second in fake time, for tests of what the app's own bindings ask for: the
-/// real engine's part of a frame. Make one in a test file's main, make the binding with [platformDispatcher] as its own
-/// inside [run], and move the time with [pass].
+/// real engine's part of a frame, and what it says about each afterwards. Make one in a test file's main, make the
+/// binding with [platformDispatcher] as its own inside [run], and move the time with [pass].
 class FakeScreen {
   FakeScreen({this._hz = 60});
 
@@ -20,6 +20,16 @@ class FakeScreen {
 
   /// How long after a refresh the app gets to draw its frame.
   Duration late = Duration.zero;
+
+  /// The time a frame is given when the app was busy at the refresh it's for (elapse the time with elapseBlocking for
+  /// that): the newest refresh, as on Android, or with this the one it was due at. Which of the two an iPhone does
+  /// isn't known.
+  bool stampsDue = false;
+
+  /// How long the screen's own thread takes to draw a frame the app has made. Two at most are on their way there: the
+  /// app gets to make the next at the first refresh after one is done.
+  Duration Function() drawing = () => Duration.zero;
+  final _onWay = <Duration>[]; // when each is done
   final time = FakeAsync();
   late final TestPlatformDispatcher platformDispatcher = _Engine(this);
 
@@ -55,6 +65,10 @@ class _Engine extends TestPlatformDispatcher {
   }
   final FakeScreen screen;
 
+  int _frame = 0;
+  @override
+  ui.FrameData get frameData => _FrameData(_frame);
+
   @override
   Iterable<TestFlutterView> get views => List.filled(screen.windows, implicitView!);
 
@@ -62,17 +76,46 @@ class _Engine extends TestPlatformDispatcher {
   void scheduleFrame() {
     if (screen._asked) return;
     screen._asked = true;
+    _nextRefresh();
+  }
+
+  void _nextRefresh() {
     final time = screen.time;
     final refresh = 1000000 ~/ screen.hz;
     final next = time.elapsed + Duration(microseconds: refresh - time.elapsed.inMicroseconds % refresh);
     time.run((_) => Future<void>.delayed(next - time.elapsed + screen.late, () {
+      final now = time.elapsed;
+      screen._onWay.removeWhere((done) => done <= now);
+      if (screen._onWay.length > 1) return _nextRefresh();
       screen._asked = false;
-      screen.drawn.add(time.elapsed);
-      onBeginFrame?.call(next);
+      screen.drawn.add(now);
+      _frame++;
+      final stamp = screen.stampsDue ? next : now - Duration(microseconds: now.inMicroseconds % refresh);
+      onBeginFrame?.call(stamp);
       time.flushMicrotasks();
       onDrawFrame?.call();
+      final made = time.elapsed, before = screen._onWay.lastOrNull ?? Duration.zero;
+      final start = before > made ? before : made, done = start + screen.drawing();
+      if (done > made) screen._onWay.add(done);
+      onReportTimings?.call([
+        ui.FrameTiming(
+          vsyncStart: stamp.inMicroseconds,
+          buildStart: now.inMicroseconds,
+          buildFinish: made.inMicroseconds,
+          rasterStart: start.inMicroseconds,
+          rasterFinish: done.inMicroseconds,
+          rasterFinishWallTime: done.inMicroseconds,
+          frameNumber: _frame,
+        ),
+      ]);
     }));
   }
+}
+
+class _FrameData implements ui.FrameData {
+  const _FrameData(this.frameNumber);
+  @override
+  final int frameNumber;
 }
 
 class _Frame implements ui.FrameInfo {

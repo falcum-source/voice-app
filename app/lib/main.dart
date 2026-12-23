@@ -20,6 +20,7 @@ import 'incoming_links.dart';
 import 'idle.dart';
 import 'l10n/flutter_texts.dart';
 import 'l10n/language.dart';
+import 'perf_context.dart' show OpeningsObserver;
 import 'picked_files.dart';
 import 'quiet_update.dart';
 import 'sound_files.dart';
@@ -466,6 +467,7 @@ class DestinovaApp extends StatelessWidget {
   }
   final AppState state;
   final _navigator = GlobalKey<NavigatorState>();
+  final _observers = <NavigatorObserver>[OpeningsObserver()];
 
   /// Opens a popup after the next frame, and asks for that frame: nothing else may be drawing one.
   void _popUp(Future<void> Function(BuildContext context) show) {
@@ -568,6 +570,7 @@ class DestinovaApp extends StatelessWidget {
       child: _Restyle(builder: (context) => MaterialApp(
         title: appName,
         navigatorKey: _navigator,
+        navigatorObservers: _observers,
         locale: AppLanguage.instance.value,
         supportedLocales: AppLanguage.names.keys,
         localizationsDelegates: localizationsDelegates,

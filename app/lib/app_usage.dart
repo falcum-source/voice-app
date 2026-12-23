@@ -25,10 +25,14 @@ class AppUsage {
     this.gpuMemoryMb,
     this.gpu = const [],
     this.heat,
+    this.main,
   });
 
   /// Phone or tablet thermal state (0 normal, 1 warm, 2 hot, 3 very hot; DeviceHeat.nameOf).
   final int? heat;
+
+  /// iPhone and iPad, while a report records.
+  final MainThread? main;
 
   /// The app's processor use, of the whole processor (every core busy = 100). Task Manager shows the same.
   final double? cpu;
@@ -71,6 +75,33 @@ class AppUsage {
       if (top == null || g.percent > top) top = g.percent;
     }
     return top;
+  }
+}
+
+/// The iPhone app's main thread since the reading before (it makes Flutter's frames, but also does the touches, the
+/// keyboard and much of what plugins ask of iOS), and how fast the screen is let to be.
+class MainThread {
+  const MainThread({required this.times, required this.longestMs, this.maxHz, this.lowPower = false});
+
+  /// How many times it was busy for more than 8 ms at a stretch (one picture on a 120 Hz screen), and the longest.
+  final int times;
+  final double longestMs;
+
+  /// The most pictures a second the screen can show, and whether Low Power Mode is on (which halves 120). Flutter
+  /// hears how fast the screen is only when the app starts.
+  final int? maxHz;
+  final bool lowPower;
+
+  /// From what the app's own iOS part answers (AppDelegate.swift); null from one that doesn't know it.
+  static MainThread? of(Map<String, Object?> got) {
+    final times = got['busyTimes'], longest = got['busyLongestMs'], hz = got['maxHz'];
+    if (times is! int || longest is! num) return null;
+    return MainThread(
+      times: times,
+      longestMs: longest.toDouble(),
+      maxHz: hz is int ? hz : null,
+      lowPower: got['lowPower'] == true,
+    );
   }
 }
 
@@ -121,8 +152,9 @@ class MachineInfo {
   final List<String> graphicsCards;
 }
 
-/// The app's use since the reading before; null where it can't be read (or on the first reading).
-Future<AppUsage?> readAppUsage() => impl.readAppUsage();
+/// The app's use since the reading before; null where it can't be read (or on the first reading). [recording]: with
+/// what's only read for a report.
+Future<AppUsage?> readAppUsage({bool recording = false}) => impl.readAppUsage(recording: recording);
 
 /// Why the last reading had nothing (Windows only); null when it had something, or on other devices.
 String? get usageProblem => impl.usageProblem;

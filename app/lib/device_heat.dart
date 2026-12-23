@@ -11,6 +11,7 @@ import 'package:flutter/scheduler.dart' show SchedulerBinding;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart' show AppLifecycleListener, AppLifecycleState;
 
+import 'app_usage.dart' show MainThread;
 import 'audio_mode.dart' show isAndroid, isIOS;
 
 /// -1 outside a mobile call. Phone browsers have only the inactivity
@@ -177,12 +178,14 @@ class DeviceHeat {
   }
 
   /// The app's processor time so far in seconds (user + system), its memory in MB and the thermal state; null where
-  /// it can't be read.
-  static Future<({double cpuSeconds, double? memoryMb, int thermal})?> usage() async {
+  /// it can't be read. While a report is [recording] also [MainThread], which iOS only watches as long as it's asked.
+  static Future<({double cpuSeconds, double? memoryMb, int thermal, MainThread? main})?> usage({
+    bool recording = false,
+  }) async {
     if (!isIOS) return null;
     try {
       final revision = _revision;
-      final got = await _channel.invokeMapMethod<String, Object?>('usage');
+      final got = await _channel.invokeMapMethod<String, Object?>('usage', recording ? {'recording': true} : null);
       final cpu = got?['cpuSeconds'];
       if (got == null || cpu is! num) return null;
       final thermal = got['thermal'];
@@ -192,6 +195,7 @@ class DeviceHeat {
         cpuSeconds: cpu.toDouble(),
         memoryMb: memory is num ? memory.toDouble() : null,
         thermal: thermal is int ? thermal : state.value,
+        main: MainThread.of(got),
       );
     } catch (e) {
       debugPrint('Device usage: $e');
