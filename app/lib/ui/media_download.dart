@@ -51,12 +51,22 @@ Future<void> downloadMedia(BuildContext context, Api api, List<ChatPicture> part
 }
 
 /// The type of [video] once it's in a file on this device, to be copied from there: it was played or sent here, or it can
-/// be downloaded to one. Null where it has to be held in memory (an encrypted one, the website, or a network that cuts
-/// connections).
+/// be downloaded to one. Null where it has to be held in memory (the website, or a network that cuts connections).
 Future<String?> keptVideoType(Api api, ChatPicture video) async {
   String? found;
   Future<bool> look() => withKeptVideo(video.id, (_, type) async => found = type).catchError((Object _) => false);
-  if (await look() || kIsWeb || video.enc != null) return found;
+  if (await look() || kIsWeb) return found;
+  if (video.enc != null) {
+    final sealed = api.sealedVideo(video);
+    if (sealed == null) return null;
+    try {
+      await fetchSealed(video.id, () => api.picture(video), sealed);
+    } catch (_) {
+      return null; // what's wrong is said when its bytes are asked for
+    }
+    await look();
+    return found;
+  }
   final link = await api.videoLink(video.id);
   if (link != null && await fetchVideo(video.id, link)) await look();
   return found;

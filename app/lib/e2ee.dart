@@ -625,7 +625,8 @@ class E2ee extends ChangeNotifier {
 
   final _lookedUp = <String, DateTime>{};
 
-  Future<List<int>?> _decrypt(String chatId, int version, List<int> bytes) async {
+  /// The key of [version] of a conversation, when this device has it or can get it.
+  Future<SecretKey?> _keyOf(String chatId, int version) async {
     var key = _chatKeys['$chatId:$version'];
     final last = _lookedUp['$chatId:$version'];
     // A version made since the keys were loaded. Looked up at most every half a minute: one that can't be opened
@@ -639,6 +640,11 @@ class E2ee extends ChangeNotifier {
       if (epoch != _epoch) return null;
       key = _chatKeys['$chatId:$version'];
     }
+    return key;
+  }
+
+  Future<List<int>?> _decrypt(String chatId, int version, List<int> bytes) async {
+    final key = await _keyOf(chatId, version);
     if (key == null || bytes.length < 28) return null;
     if (_offThread(bytes.length)) return _openOffThread(key, _bound(chatId), bytes);
     try {
@@ -658,6 +664,17 @@ class E2ee extends ChangeNotifier {
     final opened = await _decrypt(chatId, version, bytes);
     if (epoch != _epoch || opened == null) return null;
     return opened is Uint8List ? opened : Uint8List.fromList(opened);
+  }
+
+  /// What [openPicture] gives, from the file [from] into the file [to], which is only written once its check has passed.
+  /// False when it can't be opened; null when it couldn't be done with files, with nothing left at [to]. [stop] ends the
+  /// wait for a key that has to come from the server: signing out takes the files away only once this is done.
+  Future<bool?> openFile(String chatId, int version, String from, String to, Future<void> stop) async {
+    final epoch = _epoch;
+    final key = await Future.any([_keyOf(chatId, version), stop.then((_) => null)]);
+    if (key == null || epoch != _epoch) return false;
+    final secret = Uint8List.fromList(await key.extractBytes());
+    return _file(secret, Uint8List.fromList(_bound(chatId)), from, to, seal: false);
   }
 
   /// The conversation a channel belongs to, when it's a DM or group chat (learned from its pages and the DM list).

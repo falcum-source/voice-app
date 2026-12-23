@@ -3,6 +3,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
+import 'dart:typed_data' show BytesBuilder;
 
 import 'package:cryptography/cryptography.dart' show SecretKey;
 import 'package:flutter/foundation.dart';
@@ -2386,6 +2387,14 @@ const maxVideoBytes = 250 * 1024 * 1024;
 /// How long a story's video can be.
 const storyVideoLength = Duration(seconds: 30);
 
+/// An encrypted video on its way to a file, by way of one with it still scrambled: [download] gives each part of it to
+/// `write` until `stop` (false: it's gone), [open] opens the file `from` into `to` (false: it can't be, or `stop` came
+/// before it had the key). Null from either: it has to go through memory.
+typedef SealedVideo = ({
+  Future<bool?> Function(Future<void> Function(Uint8List part) write, Future<void> stop) download,
+  Future<bool?> Function(String from, String to, Future<void> stop) open,
+});
+
 /// What kind of video some bytes are (MP4, MOV or WebM), from their first bytes; null for anything else.
 String? videoTypeOf(Uint8List bytes) {
   if (bytes.length < 12) return null;
@@ -3202,7 +3211,39 @@ class Api {
       ..followRedirects = kIsWeb
       ..headers.addAll(headers);
     if (body != null) request.bodyBytes = body;
-    return _pictureClient.send(request).then(http.Response.fromStream).timeout(timeout);
+    return _pictureClient.send(request).then(_whole).timeout(timeout);
+  }
+
+  /// [response] with its bytes, put straight in their place when it says how many there are: http.Response.fromStream
+  /// grows and copies them on the way, which takes a big file four times over.
+  static Future<http.Response> _whole(http.StreamedResponse response) async {
+    final length = response.contentLength;
+    if (kIsWeb || length == null || length < 64 << 10 || length > 300 << 20) return http.Response.fromStream(response);
+    var bytes = Uint8List(length), got = 0;
+    BytesBuilder? longer; // than it said
+    await for (final part in response.stream) {
+      if (longer == null && got + part.length > length) longer = BytesBuilder()..add(Uint8List.sublistView(bytes, 0, got));
+      if (longer == null) {
+        bytes.setAll(got, part);
+      } else {
+        longer.add(part);
+      }
+      got += part.length;
+    }
+    if (longer != null) {
+      bytes = longer.takeBytes();
+    } else if (got < length) {
+      bytes = bytes.sublist(0, got);
+    }
+    return http.Response.bytes(
+      bytes,
+      response.statusCode,
+      request: response.request,
+      headers: response.headers,
+      isRedirect: response.isRedirect,
+      persistentConnection: response.persistentConnection,
+      reasonPhrase: response.reasonPhrase,
+    );
   }
 
   /// One client kept for pictures and uploads, so they reuse their connections to the server: a new connection for
@@ -3303,13 +3344,7 @@ class Api {
       throw ApiException(0, 'Your sign-in changed. Try again.');
     }
     final uri = Uri.parse(baseUrl.replaceAll(RegExp(r'/$'), '') + path);
-    final headers = {
-      if (token != null) 'authorization': 'Bearer $token',
-      'content-type': ?type,
-      'x-e2ee': '1',
-      'x-app-build': '${const int.fromEnvironment('APP_BUILD')}',
-      'x-story-layers': ?storyLayers,
-    };
+    final headers = {..._byteHeaders, 'content-type': ?type, 'x-story-layers': ?storyLayers};
     late http.Response response;
     try {
       response = await _fetch(method, uri, headers, body, timeout, file);
@@ -3319,20 +3354,93 @@ class Api {
       throw ApiException(0, 'Can’t reach the server. Check your connection.');
     }
     if (response.statusCode == 404 && method == 'GET') return null;
-    if (response.statusCode >= 400) {
-      var message = 'Something went wrong (${response.statusCode}).';
-      String? appeal;
-      var players = const <String>[];
-      try {
-        final json = jsonDecode(response.body) as Map<String, dynamic>;
-        message = json['error'] as String? ?? message;
-        appeal = json['appeal'] as String?;
-        players = (json['players'] as List?)?.cast<String>().toList() ?? players;
-      } catch (_) {}
-      throw ApiException(response.statusCode, message, appeal: appeal, players: players);
-    }
+    if (response.statusCode >= 400) throw _refusal(response);
     readLayers?.call(response.headers['x-story-layers']);
     return response.bodyBytes;
+  }
+
+  Map<String, String> get _byteHeaders => {
+    if (token != null) 'authorization': 'Bearer $token',
+    'x-e2ee': '1',
+    'x-app-build': '${const int.fromEnvironment('APP_BUILD')}',
+  };
+
+  static ApiException _refusal(http.Response response) {
+    var message = 'Something went wrong (${response.statusCode}).';
+    String? appeal;
+    var players = const <String>[];
+    try {
+      final json = jsonDecode(response.body) as Map<String, dynamic>;
+      message = json['error'] as String? ?? message;
+      appeal = json['appeal'] as String?;
+      players = (json['players'] as List?)?.cast<String>().toList() ?? players;
+    } catch (_) {}
+    return ApiException(response.statusCode, message, appeal: appeal, players: players);
+  }
+
+  /// Downloads encrypted video [id] as the server has it, giving each part to [write] as it comes in, so it's never whole
+  /// in memory. False when it's gone; null on a network that cuts connections, where [picture] puts it together from
+  /// pieces. [stop] ends it at once (signing out).
+  Future<bool?> scrambledVideo(String id, Future<void> Function(Uint8List part) write, Future<void> stop) async {
+    final took = Stopwatch()..start();
+    final session = token, base = _base;
+    void check() {
+      _checkSession(session);
+      if (base != _base) throw ApiException(0, 'The server has changed. Please try again.');
+    }
+
+    final cut = await _inPieces;
+    check();
+    if (cut) return null;
+    const unreachable = 'Can’t reach the server. Check your connection.';
+    final path = '/api/pictures/$id';
+    StreamIterator<List<int>>? parts;
+    var stopped = false, got = 0;
+    unawaited(stop.then((_) {
+      stopped = true;
+      unawaited(parts?.cancel());
+    }));
+    try {
+      return await () async {
+        final request = http.Request('GET', Uri.parse('$base$path'))
+          ..followRedirects = false
+          ..headers.addAll(_byteHeaders);
+        final response = await Future.any([
+          _pictureClient.send(request).then((response) {
+            if (stopped) unawaited(response.stream.listen(null).cancel());
+            return response;
+          }),
+          stop.then<http.StreamedResponse>((_) => throw ApiException(0, unreachable)),
+        ]);
+        final stream = parts = StreamIterator(response.stream);
+        if (response.statusCode == 404) return false;
+        if (response.statusCode >= 400) {
+          final body = BytesBuilder(copy: false);
+          while (body.length < 64 << 10 && await stream.moveNext()) {
+            body.add(stream.current);
+          }
+          throw _refusal(http.Response.bytes(body.takeBytes(), response.statusCode, headers: response.headers));
+        }
+        while (!stopped && await stream.moveNext()) {
+          check();
+          final part = stream.current;
+          await write(part is Uint8List ? part : Uint8List.fromList(part));
+          got += part.length;
+        }
+        check();
+        final all = response.headers.containsKey('content-encoding') ? null : response.contentLength;
+        if (stopped || (all != null && all != got)) throw ApiException(0, unreachable);
+        return true;
+      }().timeout(const Duration(minutes: 10));
+    } on ApiException {
+      rethrow;
+    } catch (_) {
+      throw ApiException(0, unreachable);
+    } finally {
+      stopped = true;
+      unawaited(parts?.cancel());
+      PerfContextCollector.instance.request(path, took.elapsedMilliseconds, got);
+    }
   }
 
   /// Someone's profile picture: (bytes or null if they have none, its version). Given the [version] you already
@@ -5246,6 +5354,17 @@ class Api {
   /// scrambled on disk. A picture never changes once sent, so a kept one is always right. Videos have their own
   /// (video_source.dart).
   static const _keptPictureBytes = 8 << 20;
+
+  /// Encrypted [video] by way of files, so it's never whole in memory; null for one that isn't encrypted, and on the
+  /// website: [picture] has its bytes.
+  SealedVideo? sealedVideo(ChatPicture video) {
+    final (chatId, enc) = (video.chatId, video.enc);
+    if (kIsWeb || !video.video || chatId == null || enc == null) return null;
+    return (
+      download: (write, stop) => scrambledVideo(video.id, write, stop),
+      open: (from, to, stop) => e2ee.openFile(chatId, enc, from, to, stop),
+    );
+  }
 
   Future<Uint8List?> picture(ChatPicture picture) async {
     final server = baseUrl, key = 'chat:${picture.id}';

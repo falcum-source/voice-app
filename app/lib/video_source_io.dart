@@ -6,12 +6,13 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path_provider/path_provider.dart';
 import 'package:video_player/video_player.dart';
 
-import 'api.dart' show videoTypeOf;
+import 'api.dart' show ApiException, SealedVideo, videoTypeOf;
 import 'playback_files.dart';
 import 'sending_video.dart';
 
-final _cache = PlaybackFiles(_folder, RegExp(r'^[A-Za-z0-9_-]+\.(mp4|mov|webm)(\.part)?$'));
+final _cache = PlaybackFiles(_folder, RegExp(r'^[A-Za-z0-9_-]+\.(mp4|mov|webm|sealed)(\.part)?$'));
 final _clients = <HttpClient>{};
+final _stops = <Completer<void>>{};
 
 Future<void> clearPlaybackVideos() {
   _pending.clear();
@@ -19,6 +20,10 @@ Future<void> clearPlaybackVideos() {
   for (final client in _clients) {
     client.close(force: true);
   }
+  for (final stop in _stops) {
+    stop.complete();
+  }
+  _stops.clear();
   return _cache.clear().whenComplete(() => _kept = 0);
 }
 
@@ -95,12 +100,14 @@ Future<void> _played(File file) async {
 
 String _name(String id) => id.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
 
+String _ending(Uint8List bytes) => switch (videoTypeOf(bytes)) {
+  'video/quicktime' => 'mov',
+  'video/webm' => 'webm',
+  _ => 'mp4',
+};
+
 Future<File> _write(String id, Uint8List bytes) async {
-  final extension = switch (videoTypeOf(bytes)) {
-    'video/quicktime' => 'mov',
-    'video/webm' => 'webm',
-    _ => 'mp4',
-  };
+  final extension = _ending(bytes);
   final file = File('${(await _folder()).path}${Platform.pathSeparator}${_name(id)}.$extension');
   // Publish only a complete file. A tap during a send waits for the same
   // write instead of opening a truncated MP4 or downloading another copy.
@@ -126,17 +133,65 @@ Future<File?> _cached(String id) async {
   return null;
 }
 
-Future<File?> _obtain(String id, Future<Uint8List?> Function() load) => _pending[id] ??= () async {
+Future<File?> _obtain(String id, Future<Uint8List?> Function() load, [SealedVideo? sealed]) => _pending[id] ??= () async {
   final session = _cache.session;
   try {
     final file = await _cache.access(session, () => _cached(id));
     if (file != null || session != _cache.session) return file;
+    if (sealed != null) {
+      final came = await _cache.access(session, () => _unseal(id, sealed));
+      if (came == null || came.done) return came?.file;
+    }
     final bytes = await load();
     return bytes == null ? null : await _cache.access(session, () => _write(id, bytes));
   } finally {
     if (session == _cache.session) _pending.remove(id);
   }
 }();
+
+/// Encrypted video [id] by way of a file with it still scrambled. Its file, null when it's gone or can't be opened; not
+/// done when it has to go through memory: a network that cuts connections, or no room for both files.
+Future<({bool done, File? file})> _unseal(String id, SealedVideo video) async {
+  final stop = Completer<void>();
+  _stops.add(stop);
+  File? sealed, partial;
+  var unwritten = false;
+  try {
+    final path = '${(await _folder()).path}${Platform.pathSeparator}${_name(id)}';
+    sealed = File('$path.sealed.part');
+    partial = File('$path.mp4.part');
+    final out = await sealed.open(mode: FileMode.write);
+    final bool? came;
+    try {
+      came = await video.download((part) async {
+        try {
+          await out.writeFrom(part);
+        } catch (_) {
+          unwritten = true;
+          rethrow;
+        }
+      }, stop.future);
+    } finally {
+      await out.close();
+    }
+    if (came == null) return (done: false, file: null);
+    if (!came || stop.isCompleted) return (done: true, file: null);
+    // The plain file is only there once it has passed its check.
+    final opened = await video.open(sealed.path, partial.path, stop.future);
+    if (opened == null) return (done: false, file: null);
+    if (!opened || stop.isCompleted) return (done: true, file: null);
+    final head = await partial.openRead(0, 12).fold(BytesBuilder(), (all, part) => all..add(part));
+    return (done: true, file: await _publish(partial, '$path.${_ending(head.takeBytes())}'));
+  } catch (e) {
+    if (e is ApiException && !unwritten) rethrow;
+    return (done: false, file: null);
+  } finally {
+    _stops.remove(stop);
+    for (final left in [?sealed, ?partial]) {
+      await left.delete().catchError((Object _) => left);
+    }
+  }
+}
 
 Future<bool> hasKeptVideo(String id) async {
   try {
@@ -174,9 +229,17 @@ Future<bool> withKeptVideo(String id, Future<void> Function(String path, String 
 /// couldn't be.
 Future<bool> fetchVideo(String id, String link) async => await _downloaded(id, link, null) != null;
 
-/// Players share file preparation, never a playback controller.
-Future<VideoPlayerController?> videoController(String id, Future<Uint8List?> Function() load) async {
-  final file = await _obtain(id, load);
+/// Gets encrypted video [id] to where the played ones are kept, unless it's there already.
+Future<void> fetchSealed(String id, Future<Uint8List?> Function() load, SealedVideo sealed) =>
+    _obtain(id, load, sealed);
+
+/// Players share file preparation, never a playback controller. An encrypted one comes by way of [sealed] where it can.
+Future<VideoPlayerController?> videoController(
+  String id,
+  Future<Uint8List?> Function() load, {
+  SealedVideo? sealed,
+}) async {
+  final file = await _obtain(id, load, sealed);
   if (file == null) return null;
   await _played(file);
   return VideoPlayerController.file(file);
@@ -287,14 +350,19 @@ Future<SendingVideo?> keptToSend(String id) async {
 }
 
 // Downloads ahead, one at a time, newest asked first.
-final _ahead = <(String, Future<Uint8List?> Function(), bool Function())>[];
+final _ahead = <(String, Future<Uint8List?> Function(), SealedVideo?, bool Function())>[];
 var _aheadBusy = false;
 
 /// Downloads video [id] ahead (an encrypted one, which can't stream), so it plays at once when it's tapped.
-void prefetchVideo(String id, Future<Uint8List?> Function() load, {required bool Function() stillWanted}) {
+void prefetchVideo(
+  String id,
+  Future<Uint8List?> Function() load, {
+  SealedVideo? sealed,
+  required bool Function() stillWanted,
+}) {
   if (_pending.containsKey(id)) return;
   _ahead.removeWhere((a) => a.$1 == id);
-  _ahead.add((id, load, stillWanted));
+  _ahead.add((id, load, sealed, stillWanted));
   if (_ahead.length > 4) _ahead.removeAt(0); // scrolled past: the oldest asks are dropped
   if (!_aheadBusy) unawaited(_nextAhead());
 }
@@ -303,12 +371,12 @@ Future<void> _nextAhead() async {
   _aheadBusy = true;
   try {
     while (_ahead.isNotEmpty) {
-      final (id, load, stillWanted) = _ahead.removeLast();
+      final (id, load, sealed, stillWanted) = _ahead.removeLast();
       try {
         // Check before joining the shared file request. A tap can still
         // start its own download even when a queued preview is obsolete.
         if (!stillWanted()) continue;
-        await _obtain(id, load);
+        await _obtain(id, load, sealed);
       } catch (_) {}
     }
   } finally {

@@ -144,6 +144,7 @@ Future<VideoPlayerController?> readyVideo(
   String id, {
   required bool Function() wanted,
   required Future<Uint8List?> Function() load,
+  SealedVideo? sealed,
   Future<String?> Function()? link,
   VoidCallback? starting,
   void Function(double?)? progress,
@@ -179,7 +180,7 @@ Future<VideoPlayerController?> readyVideo(
     }
     if (!wanted()) return null;
     if (made == null) {
-      made = await videoController(id, load);
+      made = await videoController(id, load, sealed: sealed);
       if (made == null || !wanted()) return null;
       await made.initialize();
     }
@@ -290,7 +291,7 @@ class _ChatVideoState extends State<ChatVideo> with AutomaticKeepAliveClientMixi
       if (!wanted() || await hasKeptVideo(sent.id) || !wanted()) return;
       final bytes = await api.videoBytes(sent.id);
       if (bytes == null || bytes <= 0 || bytes > _aheadBytes || !wanted()) return;
-      prefetchVideo(sent.id, () => api.picture(sent), stillWanted: wanted);
+      prefetchVideo(sent.id, () => api.picture(sent), sealed: api.sealedVideo(sent), stillWanted: wanted);
     });
   }
 
@@ -339,6 +340,7 @@ class _ChatVideoState extends State<ChatVideo> with AutomaticKeepAliveClientMixi
         wanted: current,
         link: sent.enc == null ? () => api.videoLink(sent.id) : null,
         load: () => api.picture(sent),
+        sealed: api.sealedVideo(sent),
         starting: () => _progress.value = null,
         progress: (done) => _progress.value = done,
       );
