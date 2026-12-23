@@ -65,8 +65,6 @@ Future<void> showProfile(
   Rect? above,
 }) async {
   final wide = MediaQuery.sizeOf(context).width >= 820;
-  final deferEffects = defaultTargetPlatform == TargetPlatform.android ||
-      (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows);
   // Begin before the route transition, including when opened from a menu.
   state.profileCards.prepare(person.id, server?.id);
   final card = _ProfileCard(
@@ -74,7 +72,6 @@ Future<void> showProfile(
     person: person,
     server: server,
     groupChat: groupChat,
-    deferEffects: deferEffects,
     sheet: !wide,
   );
   final next = wide && above != null
@@ -264,9 +261,7 @@ class _PullToCloseState extends State<_PullToClose> with SingleTickerProviderSta
     onNotification: _scrolled,
     child: Transform.translate(
       offset: Offset(0, pulled),
-      child: defaultTargetPlatform == TargetPlatform.android
-          ? TickerMode(enabled: pulled == 0, child: widget.child)
-          : widget.child,
+      child: TickerMode(enabled: pulled == 0, child: widget.child),
     ),
   );
 }
@@ -519,6 +514,7 @@ bool canMoveIn(Group server, String me, String personId) =>
 ///
 /// A sheet that grows is drawn once at its full height and only slides up further from under the edge of the screen.
 /// Anywhere else (and to shrink) the card is laid out again at each height on the way, so its bottom edge always shows.
+/// That waits until the card has come in: nothing in it is drawn again for every frame of its way in.
 class _CardGrowth extends StatefulWidget {
   const _CardGrowth({required this.sheet, required this.child});
   final bool sheet;
@@ -562,10 +558,18 @@ class _GrowingCard extends SingleChildRenderObjectWidget {
 }
 
 class _RenderGrowingCard extends RenderProxyBox {
-  _RenderGrowingCard(this.growth, this.opening, this.sheet);
+  _RenderGrowingCard(this.growth, this._opening, this.sheet);
   final AnimationController growth;
-  Animation<double>? opening;
   final bool sheet;
+
+  Animation<double>? get opening => _opening;
+  Animation<double>? _opening;
+  set opening(Animation<double>? to) {
+    if (to == _opening) return;
+    if (attached) _opening?.removeStatusListener(_opened);
+    _opening = to;
+    if (attached) to?.addStatusListener(_opened);
+  }
 
   /// The height the card wants, and the one it had when that last changed.
   double? _full;
@@ -577,6 +581,9 @@ class _RenderGrowingCard extends RenderProxyBox {
   BoxConstraints? _room;
   bool _layingOut = false;
 
+  /// A new height that came while the card was still coming in.
+  bool _waiting = false;
+
   double get _shown => _full! + (_from - _full!) * (1 - Curves.easeOutCubic.transform(growth.value));
 
   void _grown() {
@@ -584,6 +591,12 @@ class _RenderGrowingCard extends RenderProxyBox {
     if (_layingOut) return;
     if (growth.value == 1) _ask = true;
     super.markNeedsLayout();
+  }
+
+  void _opened(AnimationStatus status) {
+    if (!_waiting || status != AnimationStatus.completed) return;
+    _waiting = false;
+    growth.forward(from: 0);
   }
 
   @override
@@ -596,19 +609,14 @@ class _RenderGrowingCard extends RenderProxyBox {
   void attach(PipelineOwner owner) {
     super.attach(owner);
     growth.addListener(_grown);
+    _opening?.addStatusListener(_opened);
   }
 
   @override
   void detach() {
     growth.removeListener(_grown);
+    _opening?.removeStatusListener(_opened);
     super.detach();
-  }
-
-  /// Whether a new height is eased to now. A dialog that's still coming in takes it at once: it hardly shows there, and
-  /// drawing the card at every height on top of that would.
-  bool get _eases {
-    final opening = this.opening;
-    return opening != null && opening.value > (sheet ? 0 : .5);
   }
 
   void _changeTo(double height, {required bool sameRoom}) {
@@ -622,13 +630,21 @@ class _RenderGrowingCard extends RenderProxyBox {
     // A list in the card that opens or closes has a movement of its own: a new height every frame, followed as it is.
     final alongside = now - _changedAt < const Duration(milliseconds: 40) && (before - _shown).abs() < 8;
     _changedAt = now;
-    if (!_eases || !sameRoom || alongside) {
+    _waiting = false;
+    final opening = _opening;
+    // As the card sets off it takes a new height at once: it moves too fast there for it to show.
+    if (opening == null || opening.value < .2 || !sameRoom || alongside) {
       _full = _from = height;
       growth.value = 1;
-    } else {
-      _from = _shown;
-      _full = height;
+      return;
+    }
+    _from = _shown;
+    _full = height;
+    if (opening.isCompleted || (sheet && height > _from)) {
       growth.forward(from: 0);
+    } else {
+      _waiting = true;
+      growth.value = 0;
     }
   }
 
@@ -659,10 +675,8 @@ class _ProfileCard extends StatefulWidget {
     required this.person,
     this.server,
     this.groupChat,
-    required this.deferEffects,
     required this.sheet,
   });
-  final bool deferEffects;
 
   /// It lies against the bottom of a phone's screen.
   final bool sheet;
@@ -1363,11 +1377,11 @@ class _ProfileCardState extends State<_ProfileCard> {
       // Around the card, not in it: another frame or effect arriving with the rest makes a new card inside.
       child: _CardGrowth(
         sheet: widget.sheet,
-        child: widget.deferEffects
-            ? Builder(
-                builder: (context) => AnimateAfterTransition(animation: ModalRoute.of(context)!.animation!, child: card),
-              )
-            : card,
+        // Its frame, effect and GIFs wait while it slides in or out: drawing the whole scene again for every frame of
+        // the slide could cost it frames.
+        child: Builder(
+          builder: (context) => AnimateAfterTransition(animation: ModalRoute.of(context)!.animation!, child: card),
+        ),
       ),
     );
   }

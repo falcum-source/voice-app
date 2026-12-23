@@ -9,6 +9,7 @@ import 'package:destinova/state.dart';
 import 'package:destinova/ui/card_styles.dart';
 import 'package:destinova/ui/profile_card.dart';
 import 'package:destinova/ui/theme.dart';
+import 'package:flutter/rendering.dart' show RenderCustomPaint, debugOnProfilePaint;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -181,6 +182,49 @@ void main() {
     expect(_biggest([before, ...tops]), lessThan((before - tops.last) * .25));
     await _close(tester);
   }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
+
+  for (final (where, size, taller) in [('a sheet', phone, false), ('a dialog', pc, true), ('a dialog', pc, false)]) {
+    testWidgets('$where still coming in gets ${taller ? 'taller' : 'shorter'} once it’s there', (tester) async {
+      final (api, state, context) = await _app(tester, size);
+      unawaited(showProfile(context, state, _friend));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      final before = tester.getSize(_card).height;
+      api.requests.single.complete(
+        taller ? _profile('mix_plain_neon_fire') : _profile('mix_plain_neon_fire', lines: 0, servers: 0),
+      );
+      await _arrive(tester);
+      var drawn = 0;
+      debugOnProfilePaint = (object) {
+        if (object is RenderCustomPaint && '${object.painter.runtimeType}' == '_LiveFrame') drawn++;
+      };
+      final opening = ModalRoute.of(tester.element(_card))!.animation!;
+      final heights = [before];
+      try {
+        while (!opening.isCompleted) {
+          await tester.pump(_refresh);
+          heights.add(tester.getSize(_card).height);
+        }
+        // Nothing on it is drawn again while it moves.
+        expect(heights.length, greaterThan(8));
+        expect(drawn, lessThanOrEqualTo(1));
+      } finally {
+        debugOnProfilePaint = null;
+      }
+      expect(heights.last, before);
+      for (var i = 0; i < 24; i++) {
+        await tester.pump(_refresh);
+        heights.add(tester.getSize(_card).height);
+      }
+      final all = (heights.last - before).abs();
+      expect(all, greaterThan(20));
+      expect(heights.last, taller ? greaterThan(before) : lessThan(before));
+      expect(_biggest(heights), lessThan(all * .2));
+      await _close(tester);
+    }, variant: size == phone
+        ? const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android})
+        : const TargetPlatformVariant({TargetPlatform.windows, TargetPlatform.iOS}));
+  }
 
   testWidgets('a list opening in the card takes the card along with it', (tester) async {
     for (final size in [phone, pc]) {
