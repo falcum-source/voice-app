@@ -19,6 +19,11 @@ export function openDatabase(dataDir) {
   // such a write to end instead of failing. Put back at the end, so requests never hold everyone up waiting.
   const wait = db.prepare('PRAGMA busy_timeout').get().timeout;
   db.exec('PRAGMA busy_timeout = 3000');
+  // The first gigabyte of the file is read through the system's own file cache (a memory map) instead of being copied
+  // into SQLite's 2 MB cache again for almost every request. That memory shows up as the server's, but it's the file
+  // cache's: the system takes it back when something else needs it. In exchange, a disk that fails to read ends the
+  // server (systemd starts it again) rather than one request.
+  if (file !== ':memory:') db.exec('PRAGMA mmap_size = 1073741824');
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA foreign_keys = ON;

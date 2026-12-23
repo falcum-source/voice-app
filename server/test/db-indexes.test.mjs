@@ -1,5 +1,5 @@
-// The database's indexes: deleting something must not read whole tables to find what points to it, and opening the
-// database waits for a server that is still writing to it (a live update runs two next to each other for a moment).
+// How the database is opened, and its indexes: deleting something must not read whole tables to find what points to it,
+// and opening waits for a server that is still writing to it (a live update runs two next to each other for a moment).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
@@ -59,6 +59,8 @@ test('opening the database waits for another server that is writing to it', asyn
     assert.ok(db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'messages_by_reply'").get());
     // Once open, a request never waits for another process.
     assert.equal(db.prepare('PRAGMA busy_timeout').get().timeout, 0);
+    // The file is read through the system's file cache.
+    assert.equal(db.prepare('PRAGMA mmap_size').get().mmap_size, 1073741824);
     db.close();
   } finally {
     await writer?.terminate();
