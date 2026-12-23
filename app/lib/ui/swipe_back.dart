@@ -1,5 +1,6 @@
 // Swiping in and out of chats on a phone from anywhere on the screen, not just from its very edge.
 
+import 'dart:async';
 import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/foundation.dart';
@@ -188,6 +189,37 @@ class PhonePageRoute<T> extends MaterialPageRoute<T> {
   final VoidCallback? onWide;
   bool _closingForWide = false;
 
+  bool _arrived = false;
+  Timer? _resting;
+
+  @override
+  void install() {
+    super.install();
+    // (Not [animation]: that one says the page is there already while its first frame is built out of sight.)
+    controller!
+      ..addListener(_stepped)
+      ..addStatusListener((_) => _stepped());
+  }
+
+  /// Every step of its slide, by itself or under a finger.
+  void _stepped() {
+    final status = controller!.status;
+    if (status.isCompleted) _arrived = true;
+    _resting?.cancel();
+    _resting = status.isAnimating && (navigator?.userGestureInProgress ?? false)
+        ? Timer(const Duration(milliseconds: 200), () => phonePages._set(this, false))
+        : null;
+    phonePages._set(this, status.isAnimating);
+  }
+
+  @override
+  void dispose() {
+    _resting?.cancel();
+    phonePages._pages.remove(this);
+    phonePages._set(this, false); // taken away in the middle of its slide
+    super.dispose();
+  }
+
   @override
   Widget buildContent(BuildContext context) {
     final page = super.buildContent(context);
@@ -202,6 +234,45 @@ class PhonePageRoute<T> extends MaterialPageRoute<T> {
       });
     }
     return page;
+  }
+}
+
+/// Whether one of the phone layout's pages ([PhonePageRoute]) is on the move: sliding in or away by itself, or under a
+/// finger (one that holds it still doesn't move it). A frame that takes long shows as a jump then, so what is a lot of
+/// work and can wait does: listen to it, and look at [moving] before doing it.
+final phonePages = PhonePages._();
+
+class PhonePages extends ChangeNotifier {
+  PhonePages._();
+  final _on = <PhonePageRoute<dynamic>>{};
+
+  bool get moving => _moving;
+  bool _moving = false;
+
+  /// There is one that slides (in the glass look some just appear), whether it moves now or not.
+  bool get open => _pages.isNotEmpty;
+  final _pages = <PhonePageRoute<dynamic>>{};
+
+  /// One of them is sliding in, over what is there.
+  bool get covering => _on.any((page) => !page._arrived && page.isActive);
+
+  void _set(PhonePageRoute<dynamic> page, bool moves) {
+    if (!(moves ? _on.add(page) : _on.remove(page))) return;
+    if (moves) {
+      _pages.add(page);
+      if (_moving) return;
+      _moving = true;
+      notifyListeners();
+      return;
+    }
+    // Said after the frame that shows the page in its place, so what waited for it doesn't hold up that one.
+    WidgetsBinding.instance
+      ..addPostFrameCallback((_) {
+        if (_on.isNotEmpty || !_moving) return;
+        _moving = false;
+        notifyListeners();
+      })
+      ..ensureVisualUpdate();
   }
 }
 

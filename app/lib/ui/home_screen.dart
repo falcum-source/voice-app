@@ -7,6 +7,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart' show RenderProxyBox;
+import 'package:flutter/scheduler.dart' show SchedulerBinding;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -50,6 +51,7 @@ import 'tutorial.dart';
 import 'swipe_back.dart';
 import 'unsaved_work.dart';
 import 'voice_view.dart';
+import 'window_active.dart' show chatScrolling;
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -65,6 +67,7 @@ class _HomeScreenState extends State<HomeScreen> {
   void initState() {
     super.initState();
     HardwareKeyboard.instance.addHandler(_find);
+    phonePages.addListener(_pageMoved);
     _swipe.start();
     unawaited(SearchShortcut.load());
     unawaited(SearchResults.load());
@@ -140,6 +143,9 @@ class _HomeScreenState extends State<HomeScreen> {
     if (_state?.comWatch.onMatch == _openMatch) _state?.comWatch.onMatch = null;
     if (_state?.voice.onMicError == _micError) _state?.voice.onMicError = null;
     HardwareKeyboard.instance.removeHandler(_find);
+    phonePages.removeListener(_pageMoved);
+    _hearing?.removeListener(_heard);
+    _catchUp?.cancel();
     _swipe.stop();
     IncomingLinks.instance.stopListening(_openIncoming);
     super.dispose();
@@ -164,6 +170,44 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Widget? _layout;
   bool _layoutWide = false;
+  Object? _layoutPlace;
+
+  /// The app or the call said something that isn't in [_layout].
+  bool _behind = false;
+  Listenable? _hearing;
+  void _heard() => _behind = true;
+
+  // Under a page of the phone layout, [_layout] is still brought up to date now and then, when nothing moves. So going
+  // back finds it as it should be, instead of building all of it while that page slides away.
+  Timer? _catchUp;
+  int _waited = 0;
+  bool _afresh = false;
+
+  /// One of those pages starts to move, or stands still now: in its place, gone, or halfway under a finger that rests.
+  void _pageMoved() {
+    _catchUp?.cancel();
+    _catchUp = null;
+    _afresh = false;
+    if (phonePages.moving || _layoutWide) return;
+    if (!Motion.unseen(context)) {
+      if (_behind || !Navigator.of(context).userGestureInProgress) setState(() {});
+    } else if (_behind) {
+      // What opening it changed here (a chat that's read, its row marked).
+      _catchUp = Timer(const Duration(milliseconds: 400), _bringUpToDate);
+    }
+  }
+
+  void _bringUpToDate() {
+    _catchUp = null;
+    if (!mounted || !Motion.unseen(context)) return;
+    // The page over it is moving: in a moment. (Not for ever: a picture or a name in it may never stop.)
+    final frames = SchedulerBinding.instance;
+    if (chatScrolling.value || (frames.transientCallbackCount > 0 || frames.hasScheduledFrame) && _waited++ < 8) {
+      _catchUp = Timer(const Duration(milliseconds: 400), _bringUpToDate);
+      return;
+    }
+    setState(() => _afresh = true);
+  }
 
   /// Where you are, for the performance report: only the kind of place, no names.
   static String _place(AppState state) {
@@ -177,13 +221,18 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final state = _state = AppScope.of(context);
+    final state = AppScope.of(context);
+    if (!identical(state, _state)) {
+      _hearing?.removeListener(_heard);
+      _hearing = Listenable.merge([state, state.voice])..addListener(_heard);
+      _state = state;
+    }
     state.showFromNotification = _openFromNotification;
     state.comWatch.onMatch = _openMatch;
     state.voice.onMicError = _micError;
     PerfContextCollector.where = () => _place(state);
     return ListenableBuilder(
-      listenable: Listenable.merge([state, state.voice]),
+      listenable: _hearing!,
       builder: (context, _) {
         final wide = MediaQuery.sizeOf(context).width >= wideLayoutWidth;
         state.wideLayout = wide;
@@ -192,9 +241,29 @@ class _HomeScreenState extends State<HomeScreen> {
         // Under another page (an open chat on a phone, settings, a stream watched full screen) nobody sees this one:
         // it's kept as it was instead of being built again for everything the app hears. Flutter turns [TickerMode]
         // off under a page and back on the moment this one shows (also while swiping back), which builds it afresh.
-        final kept = _layout;
-        if (kept != null && _layoutWide == wide && !TickerMode.valuesOf(context).enabled) return kept;
+        // But not while a page of the phone layout slides over it or away again, or follows a finger: it's far more to
+        // build than anything that moves then, so the page stood still for it and jumped. It's kept until that's over,
+        // unless you're going back to another place than it shows (a chat opened from elsewhere and left at once), or
+        // the call isn't as it shows: just joined or left, or your microphone or sound turned on or off.
+        final voice = state.voice;
+        final call = (voice.connected || voice.connecting, voice.micLive, voice.deafened);
+        final place = (state.showFriends, state.group?.id, state.starting, call);
+        final sliding = !wide && phonePages.moving && (place == _layoutPlace || phonePages.covering);
+        final kept = _layout, covered = !TickerMode.valuesOf(context).enabled;
+        if (kept != null && _layoutWide == wide && (sliding || covered && !_afresh)) {
+          // (Less often in a call, where something is said all the time. And not under Settings and the like, which
+          // slide over it without any of this: that would only take a frame from those now and then.)
+          if (!wide && !sliding && _behind && phonePages.open) {
+            _catchUp ??= Timer(Duration(seconds: voice.connected ? 15 : 3), _bringUpToDate);
+          }
+          return kept;
+        }
         _layoutWide = wide;
+        _layoutPlace = place;
+        _behind = _afresh = false;
+        _catchUp?.cancel();
+        _catchUp = null;
+        _waited = 0;
         return _layout = Column(
           children: [
             if (state.reconnecting)
@@ -782,7 +851,7 @@ class _RailServer extends StatelessWidget {
           children: [
             // Like Discord: a tall marker for the open group, a dot for one with unread messages.
             AnimatedContainer(
-              duration: Motion.time(context, 150),
+              duration: Motion.seen(context, 150),
               curve: Motion.enter,
               width: 4,
               height: state.group?.id == g.id && !state.showFriends
@@ -1209,7 +1278,7 @@ class _RailFolder extends StatelessWidget {
           child: Row(
             children: [
               AnimatedContainer(
-                duration: Motion.time(context, 150),
+                duration: Motion.seen(context, 150),
                 curve: Motion.enter,
                 width: 4,
                 height: folder.open
@@ -1492,9 +1561,16 @@ class _UnreadDmsState extends State<_UnreadDms> with TickerProviderStateMixin {
       for (final dm in pinned.followedBy(rest))
         if (dm.unread > 0 && !state.readingNow(dm.channelId)) dm.id: dm,
     };
+    final moving = animate && !Motion.unseen(context);
     final byId = {for (final s in _shown) s.dm.id: s};
-    for (final s in _shown) {
-      if (now.containsKey(s.dm.id) || s.leaving) continue;
+    for (final s in [..._shown]) {
+      if (now.containsKey(s.dm.id)) continue;
+      if (!moving) {
+        _shown.remove(s);
+        s.dispose();
+        continue;
+      }
+      if (s.leaving) continue;
       s.leaving = true;
       s.controller.reverse().whenComplete(() {
         if (!mounted || !s.leaving) return;
@@ -1516,12 +1592,12 @@ class _UnreadDmsState extends State<_UnreadDms> with TickerProviderStateMixin {
         vsync: this,
         duration: const Duration(milliseconds: 320),
         reverseDuration: const Duration(milliseconds: 220),
-        value: animate ? 0 : 1,
+        value: moving ? 0 : 1,
       );
       final added = _ShownDm(dm, controller);
       byId[dm.id] = added;
       _shown.add(added);
-      if (animate) controller.forward();
+      if (moving) controller.forward();
     }
 
     // Reorder even when only the latest message changed. Keep shrinking bubbles
@@ -1612,7 +1688,7 @@ class _RailItem extends StatelessWidget {
           child: Row(
             children: [
               AnimatedContainer(
-                duration: Motion.time(context, 150),
+                duration: Motion.seen(context, 150),
                 curve: Motion.enter,
                 width: 4,
                 height: selected ? 36 : 0,

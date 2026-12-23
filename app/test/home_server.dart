@@ -60,6 +60,12 @@ class HomeServer {
   ];
   final int messages;
 
+  /// How far you have read, where that isn't all of it.
+  int? readSeq;
+
+  /// How long an answer takes, by path.
+  final takes = <String, Duration Function()>{};
+
   /// What it answers to anything else, by path.
   final also = <String, Object Function()>{};
 
@@ -92,6 +98,7 @@ class HomeServer {
 
   Future<http.Response> _answer(http.Request request) async {
     final path = request.url.path;
+    if (takes[path] case final wait?) await Future<void>.delayed(wait());
     if (path == '/api/live') {
       final marks = jsonDecode(request.url.queryParameters['w']!) as Json;
       if (!marks.containsKey('group:team') || marks['group:team'] == '$_mark') await _changed.future;
@@ -111,7 +118,7 @@ class HomeServer {
       return _json({
         'channel': {'id': 'c0', 'name': 'channel0', 'kind': 'server', 'groupId': 'team'},
         'more': false,
-        'readSeq': messages,
+        'readSeq': readSeq ?? messages,
         'members': (group['members'] as List).length,
         'typing': <String>[],
         'reads': <Json>[],
