@@ -375,7 +375,7 @@ void main() {
     expect(find.text('Replying to yourself'), findsOneWidget);
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
-  testWidgets('holding a message: Android grows the two panels as pictures while they move, never the message', (tester) async {
+  testWidgets('holding a message: phones grow the two panels as pictures while they move, never the message', (tester) async {
     final (state, context) = await _app(tester);
     tester.view.physicalSize = const Size(400, 840);
     final chat = ChannelChat(state.api, 'test', channelName: 'Test', myId: 'me', myName: 'Me', live: state.live)
@@ -401,16 +401,30 @@ void main() {
     final panels = [panel(find.byTooltip('More emoji')), panel(find.text('Reply'))];
     final message = find.ancestor(of: find.text('Hold this').last, matching: find.byType(MatrixTransition)).first;
     expect(tester.widget<MatrixTransition>(message), isNot(isA<ScaleTransition>()));
-    final android = defaultTargetPlatform == TargetPlatform.android;
+    final phone = defaultTargetPlatform != TargetPlatform.windows;
     for (final moving in panels) {
       expect(tester.widget<ScaleTransition>(moving).scale.value, inExclusiveRange(.88, 1));
-      expect(drawn(moving), android ? FilterQuality.medium : isNull);
+      expect(drawn(moving), phone ? FilterQuality.medium : isNull);
       // The fade is right around it, or the picture would take a second layer.
       final fade = find.ancestor(of: moving, matching: find.byType(FadeTransition)).first;
       expect(tester.widget<FadeTransition>(fade).child, same(tester.widget(moving)));
     }
     expect(drawn(message), isNull);
+    // The chat is blurred once, for the whole screen (never on Android). The panels lie over that: a blur of their own
+    // cost as much again at every frame, and only came when they had faded in, so the menu changed its look then.
+    void blursOnce() {
+      expect(
+        tester.widgetList<BackdropFilter>(find.byType(BackdropFilter)).where((f) => f.enabled),
+        hasLength(defaultTargetPlatform == TargetPlatform.android ? 0 : 1),
+      );
+      for (final moving in panels) {
+        expect(find.descendant(of: moving, matching: find.byType(BackdropFilter)), findsNothing);
+      }
+    }
+
+    blursOnce();
     await _frames(tester, 7);
+    blursOnce();
     for (final moving in panels) {
       expect(tester.widget<ScaleTransition>(moving).scale.value, 1);
       expect(drawn(moving), isNull);
@@ -420,7 +434,7 @@ void main() {
     expect(find.text('Reply'), findsNothing);
     Navigator.pop(context);
     await _frames(tester, 14);
-  }, variant: const TargetPlatformVariant({TargetPlatform.android, TargetPlatform.iOS}));
+  }, variant: const TargetPlatformVariant({TargetPlatform.android, TargetPlatform.iOS, TargetPlatform.windows}));
 
   testWidgets('a day picked after leaving the app closed the search does nothing', (tester) async {
     final (state, context) = await _app(tester);

@@ -87,11 +87,14 @@ const _categories = <(String, IconData, String)>[
 
 /// A frosted-glass panel: whatever is behind shows through, blurred, under a light tint and a thin bright edge.
 class Glass extends StatelessWidget {
-  const Glass({super.key, required this.child, this.radius = 16, this.padding, this.blur = true});
+  const Glass({super.key, required this.child, this.radius = 16, this.padding, this.blur = true, this.over = false});
   final Widget child;
   final double radius;
   final EdgeInsetsGeometry? padding;
   final bool blur;
+
+  /// What's behind is blurred already: the same see-through panel, without a blur of its own.
+  final bool over;
 
   @override
   Widget build(BuildContext context) {
@@ -120,7 +123,7 @@ class Glass extends StatelessWidget {
       ),
       child: ClipRRect(
         borderRadius: shape,
-        child: blur ? BackdropFilter(filter: popupBlur(context, mobileSigma: 22), child: panel) : panel,
+        child: blur && !over ? BackdropFilter(filter: popupBlur(context, mobileSigma: 22), child: panel) : panel,
       ),
     );
   }

@@ -7288,11 +7288,11 @@ class _HoldLayer extends StatelessWidget {
     final springy = Tween<double>(begin: .88, end: 1).animate(pop);
     // Avoid sampling the entire chat and then blurring it again under each moving panel on Android.
     final android = defaultTargetPlatform == TargetPlatform.android;
-    // Android draws the letters and emojis of a panel from their fonts again at every size it passes through, so there
+    // Phones draw the letters and emojis of a panel from their fonts again at every size it passes through, so there
     // the panel is drawn at its own size and that picture grows. (Inside the fade, which then costs no layer of its
-    // own.) Not on the iPhone, where the panels blur what's behind them, and not for the message: a tall one would need
-    // a picture larger than the screen.
-    final asPicture = android && !kIsWeb ? FilterQuality.medium : null;
+    // own.) Not the message: a tall one would need a picture larger than the screen.
+    final phone = !kIsWeb && (android || defaultTargetPlatform == TargetPlatform.iOS);
+    final asPicture = phone ? FilterQuality.medium : null;
     final barWidth = (emojis.length + 1) * 44.0 + 12;
 
     return Material(
@@ -7300,7 +7300,9 @@ class _HoldLayer extends StatelessWidget {
       child: Stack(
         children: [
           // The chat behind, blurred and lightly dimmed. A tap here puts the message back. Its colours are made a
-          // little richer (as on an iPhone): a heavy black wash over the blur turned it grey and muddy.
+          // little richer (as on an iPhone): a heavy black wash over the blur turned it grey and muddy. It's the only
+          // blur here: the panels lie over it, and one of their own would only blur the same chat once more, at every
+          // frame, and not until they've faded in, so they changed their look in the last frame.
           Positioned.fill(
             child: GestureDetector(
               onTap: () => Navigator.pop(context),
@@ -7312,8 +7314,8 @@ class _HoldLayer extends StatelessWidget {
                       filter: ImageFilter.compose(
                         outer: saturate(1 + .6 * pop.value),
                         inner: ImageFilter.blur(
-                          sigmaX: 10 * pop.value,
-                          sigmaY: 10 * pop.value,
+                          sigmaX: 12 * pop.value,
+                          sigmaY: 12 * pop.value,
                           tileMode: TileMode.mirror,
                         ),
                       ),
@@ -7359,6 +7361,7 @@ class _HoldLayer extends StatelessWidget {
                   filterQuality: asPicture,
                   child: Glass(
                     blur: !android,
+                    over: true,
                     radius: 26,
                     child: Container(
                       height: _barHeight,
@@ -7395,6 +7398,7 @@ class _HoldLayer extends StatelessWidget {
                   filterQuality: asPicture,
                   child: Glass(
                     blur: !android,
+                    over: true,
                     radius: 16,
                     padding: const EdgeInsets.symmetric(vertical: 6),
                     child: ListView(
