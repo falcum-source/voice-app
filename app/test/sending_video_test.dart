@@ -480,7 +480,8 @@ void main() {
       ];
       await Future.wait(sends);
       expect(server.videos.values, [movie, movie]);
-      await until(() => waiting().isEmpty);
+      // Each is moved among the played ones first, and gets its own name there a moment later.
+      await until(() => waiting().isEmpty && !namesIn('destinova-videos').any((name) => name.endsWith('.part')));
       expect(namesIn('destinova-videos')..sort(), ['video-0.mp4', 'video-1.mp4']);
       server.stopsAfter = 0;
       await chat.send('', picture: await fileToSend(picked), morePictures: [await fileToSend(picked)]);
