@@ -1311,8 +1311,8 @@ class AppState extends ChangeNotifier {
     await DeviceSecrets.save('token', token);
     if (token != api.token) return;
     unawaited(settingsSync.start());
-    await api.e2ee.start(password: password).catchError((Object _) {});
-    if (token != api.token) return;
+    // Working out your key from the password takes about a second: your servers don't wait for it, only your DMs do.
+    _openKeys(api.e2ee.start(password: password));
     final confirmed = await api.isAdmin().catchError((Object _) => false);
     if (api.token != token) return;
     admin = confirmed;
@@ -1323,6 +1323,7 @@ class AppState extends ChangeNotifier {
     final clearing = clearLeftoverVoice();
     if (!kIsWeb) voice.startCleared = clearing;
     unawaited(clearing);
+    final dmsLoaded = loadDms().catchError((Object _) {});
     // Each list loads on its own: one that fails (a slow or dropped connection right after signing in) mustn't
     // leave the others empty, and the servers are tried again until they come.
     await Future.wait([
@@ -1331,15 +1332,17 @@ class AppState extends ChangeNotifier {
       loadFriends().catchError((Object _) {}),
       loadRecentEmojis().catchError((Object _) {}),
       loadMyEmojis().catchError((Object _) {}),
-      loadDms().catchError((Object _) {}),
     ]);
     if (token != api.token) return;
     starting = false;
     notifyListeners();
     _watchCalls();
-    _deliverNotification();
-    // Push notifications (iPhone): gives the server this phone's token.
+    // Push notifications (iPhone): gives the server this phone's token. One tapped opens its chat once the chats are
+    // here.
     unawaited(_syncPhoneNotifications(token, first: true));
+    await dmsLoaded;
+    if (token != api.token) return;
+    _deliverNotification();
     unawaited(push.ready());
   }
 
@@ -2434,6 +2437,9 @@ class AppState extends ChangeNotifier {
     }
     notifyListeners();
   }
+
+  /// Your DMs' first list hasn't come yet: not the moment to say you have none.
+  bool get dmsComing => signedIn && _dmsAnswer?.$1 != api.token;
 
   // ---------- Calls in DMs and group chats ----------
 

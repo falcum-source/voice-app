@@ -261,7 +261,7 @@ class DmList extends StatelessWidget {
                 ],
               ),
             ),
-          if (dms.isEmpty)
+          if (dms.isEmpty && !state.dmsComing)
             Padding(
               padding: const EdgeInsets.all(8),
               child: Text(

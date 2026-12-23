@@ -124,7 +124,9 @@ class _Server {
         http.Response(jsonEncode(json), status, headers: {'content-type': 'application/json; charset=utf-8'});
     if (failOnce.remove(path) ?? refused[path] case final status?) return answer({'error': 'Refused.'}, status);
     if (path == '/api/login') {
-      final account = accounts['token-${(jsonDecode(request.body) as Map)['login']}']!;
+      final form = jsonDecode(request.body) as Map<String, dynamic>;
+      final account = accounts['token-${form['login']}']!;
+      if (form['password'] != _password) return answer({'error': 'Wrong password.'}, 401);
       return answer({'token': account.token, 'user': account.user});
     }
     final me = accounts[token];
@@ -532,5 +534,87 @@ void main() {
     await until(() => !app.starting);
     expect(app.groups.map((g) => g.id), ['g', 'h', 'n']);
     expect(app.group?.id, 'g');
+  });
+
+  run('signing in opens the servers while the password still opens the keys, then the DMs come in readable', () async {
+    server.hold('GET /api/me/keys');
+    final app = await open();
+    await until(() => !app.starting);
+    expect(app.dmsComing, isFalse);
+    var done = false;
+    final signingIn = app.signIn('ana', _password).then((_) => done = true);
+    await until(() => app.group != null && !app.starting);
+    expect(app.group?.id, 'g');
+    expect(app.chat?.channelId, 'g-main');
+    app.openFriends();
+    await settle();
+    expect(app.dms, isEmpty);
+    expect(app.dmsComing, isTrue);
+    expect(done, isFalse);
+    expect(server.count('GET /api/dms'), 0);
+    server.release('GET /api/me/keys');
+    await signingIn;
+    expect(app.dms.single.lastText, 'Hello ana');
+    expect(app.dmsComing, isFalse);
+    expect(server.count('GET /api/dms'), 1);
+    expect(await const FlutterSecureStorage().read(key: 'e2ee.key'), isNotNull);
+  });
+
+  run('the DM list never says there are none before the first answer', () async {
+    for (final request in ['GET /api/me', 'GET /api/me/keys', 'GET /api/dms']) {
+      server.hold(request);
+    }
+    final app = await open(account: ana, lastView: 'home');
+    final empty = <bool>[app.dms.isEmpty && !app.dmsComing];
+    app.addListener(() => empty.add(app.dms.isEmpty && !app.dmsComing));
+    for (final request in ['GET /api/me', 'GET /api/me/keys', 'GET /api/dms']) {
+      await settle();
+      expect(app.dms, isEmpty);
+      empty.add(!app.dmsComing);
+      server.release(request);
+    }
+    await until(() => app.dms.isNotEmpty);
+    expect(empty, isNot(contains(true)));
+    expect(app.dmsComing, isFalse);
+  });
+
+  run('signing out while the password opens the keys keeps none of them', () async {
+    server.hold('GET /api/me/keys');
+    final app = await open();
+    await until(() => !app.starting);
+    for (final late in [false, true]) {
+      final signingIn = app.signIn('ana', _password);
+      await until(() => app.group != null && !app.starting);
+      if (late) {
+        // The server has answered, the password is at work.
+        server.release('GET /api/me/keys');
+        await Future<void>.delayed(const Duration(milliseconds: 1));
+      }
+      await app.signOut();
+      if (!late) {
+        server
+          ..release('GET /api/me/keys')
+          ..hold('GET /api/me/keys');
+      }
+      await signingIn;
+      await settle();
+      expect(app.signedIn, isFalse);
+      expect(app.group, isNull);
+      expect(app.dms, isEmpty);
+      expect(app.dmsComing, isFalse);
+      expect(app.api.e2ee.unlocked, isFalse);
+      expect(await const FlutterSecureStorage().read(key: 'e2ee.key'), isNull);
+      expect(await const FlutterSecureStorage().read(key: 'token'), isNull);
+    }
+    expect(server.count('GET /api/dms'), 0);
+  });
+
+  run('a wrong password signs nobody in and asks for nothing', () async {
+    final app = await open();
+    await until(() => !app.starting);
+    server.asked.clear();
+    await expectLater(app.signIn('ana', 'not the password'), throwsA(isA<ApiException>()));
+    expect(app.signedIn, isFalse);
+    expect(server.asked, ['nobody POST /api/login']);
   });
 }
