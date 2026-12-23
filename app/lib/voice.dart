@@ -1867,8 +1867,25 @@ class VoiceController extends ChangeNotifier {
   // The room you just left and when: your name is hidden there at once, before the server catches up.
   String? _leftRoom;
   DateTime? _leftAt;
-  bool justLeft(String roomId) =>
-      _leftRoom == roomId && _leftAt != null && DateTime.now().difference(_leftAt!) < const Duration(seconds: 15);
+  bool justLeft(String roomId) => _leftRoom == roomId && leftEnds != null;
+
+  /// When [justLeft] is over; null if you didn't just leave a room.
+  DateTime? get leftEnds {
+    final end = _leftRoom == null ? null : _leftAt?.add(leftShown);
+    return end != null && end.isAfter(DateTime.now()) ? end : null;
+  }
+
+  @visibleForTesting
+  static Duration leftShown = const Duration(seconds: 15);
+
+  /// Goes up each time this says something changed, like [AppState.rev].
+  int rev = 0;
+
+  @override
+  void notifyListeners() {
+    rev++;
+    super.notifyListeners();
+  }
 
   // Made ahead of time so joining is quicker: a voice pass for each room of the open group, and a connection to the
   // voice service that's already been looked up.

@@ -1634,11 +1634,21 @@ class Group {
     this.onboardingPending = false,
     this.onboardingAnswers = const {},
     this.rest,
+    this.lists,
   });
 
   /// Everything the server said about it but its members, rooms and channels, as it was sent; null when it came
   /// another way (a change made here). Only to tell whether any of that changed, also what this app doesn't know yet.
   final String? rest;
+
+  /// Its rooms and channels as they were sent, in the same way and for the same reason. Whoever changes one of those
+  /// in place takes this away: it's then no longer what the server said.
+  String? lists;
+
+  /// Whether this and [other] are the same server as the channel list shows it: its channels and rooms, who's in them,
+  /// and how the members are called there.
+  bool sameInList(Group other) =>
+      identical(this, other) || lists != null && lists == other.lists && sameInChat(other);
 
   /// Whether this and [other] are the same server as an ordinary channel's messages show it: only what comes and goes
   /// differs (who's online and what they're doing, who's in the rooms, what's unread). Something new about a channel
@@ -1810,8 +1820,9 @@ class Group {
 
   factory Group.fromJson(Map<String, dynamic> json) => Group._fromJson(json, _members(json));
 
-  factory Group._fromJson(Map<String, dynamic> json, List<User> members, {String? rest}) => Group(
+  factory Group._fromJson(Map<String, dynamic> json, List<User> members, {String? rest, String? lists}) => Group(
     rest: rest,
+    lists: lists,
     id: json['id'] as String,
     name: json['name'] as String,
     isOwner: json['isOwner'] == true,
@@ -2685,8 +2696,10 @@ class _GroupPage {
     for (final e in group.entries)
       if (e.key != 'rooms' && e.key != 'channels') e.key: e.value,
   });
+  late final _lists = jsonEncode([group['rooms'], group['channels']]);
 
-  (Group, String, String) open() => (Group._fromJson(group, List.of(members), rest: _rest), mark, raw);
+  (Group, String, String) open() =>
+      (Group._fromJson(group, List.of(members), rest: _rest, lists: _lists), mark, raw);
 }
 
 typedef DmInbox = (List<DmChat>, List<DmChat>, String, List<DmChat>, List<Story>);

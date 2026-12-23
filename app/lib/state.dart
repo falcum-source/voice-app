@@ -2626,7 +2626,9 @@ class AppState extends ChangeNotifier {
     open.dispose();
     for (final g in {group, ..._seen.values}.nonNulls) {
       final i = g.channels.indexWhere((c) => c.id == open.channelId);
-      if (i >= 0) g.channels[i] = g.channels[i].read();
+      if (i < 0) continue;
+      g.channels[i] = g.channels[i].read();
+      g.lists = null;
     }
   }
 
@@ -2675,9 +2677,23 @@ class AppState extends ChangeNotifier {
   String? movedTo(String userId) {
     final move = _moved[userId];
     if (move == null) return null;
-    if (DateTime.now().difference(move.at) < const Duration(seconds: 15)) return move.roomId;
+    if (DateTime.now().difference(move.at) < moveShown) return move.roomId;
     _moved.remove(userId);
     return null;
+  }
+
+  @visibleForTesting
+  static Duration moveShown = const Duration(seconds: 15);
+
+  /// When [movedTo] next changes by itself; null if nobody was just moved.
+  DateTime? get moveEnds {
+    final now = DateTime.now();
+    DateTime? first;
+    for (final move in _moved.values) {
+      final end = move.at.add(moveShown);
+      if (end.isAfter(now) && (first == null || end.isBefore(first))) first = end;
+    }
+    return first;
   }
 
   /// Someone was just moved to another voice room: shows them there at once, before the server has them in it (their
@@ -2691,6 +2707,7 @@ class AppState extends ChangeNotifier {
       room.inVoice.removeWhere((u) => u.id == person.id);
       if (room.id == roomId) room.inVoice.add(person);
     }
+    shown.lists = null;
     notifyListeners();
   }
 

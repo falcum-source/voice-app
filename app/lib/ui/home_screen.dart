@@ -258,16 +258,21 @@ class _HeldChatState extends State<_HeldChat> {
   }
 }
 
-/// The open server for a part that shows nothing of what comes and goes in it ([Group.sameInChat]): the same object
-/// for as long as only that changes.
+/// For a part that shows nothing of what comes and goes in the open server ([Group.sameInChat], or for the channel list
+/// [Group.sameInList]): a number that stays the same for as long as only that changes.
 class _Settled {
-  Group? _last, _kept;
+  _Settled([this._same = _sameInChat]);
+  final bool Function(Group, Group) _same;
+  static bool _sameInChat(Group a, Group b) => a.sameInChat(b);
+  Group? _last;
+  int _turn = 0;
 
-  Group? of(Group? now) {
-    if (identical(now, _last)) return _kept;
+  int of(Group? now) {
+    final last = _last;
+    // (compared with the one before it, not with the first of them: that one may have been changed in place since)
+    if (!identical(now, last) && (now == null || last == null || !_same(now, last))) _turn++;
     _last = now;
-    final kept = _kept;
-    return kept != null && now != null && now.sameInChat(kept) ? kept : _kept = now;
+    return _turn;
   }
 }
 
@@ -1883,7 +1888,7 @@ class RoomsPanel extends StatelessWidget {
                 padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
                 children: [
                   // Channels and rooms in no category first, then each category with its own (see _ChannelTree).
-                  _ChannelTree(state, group),
+                  _HeldTree(state, group),
                   const SizedBox(height: 16),
                 ],
               ),
@@ -1892,6 +1897,49 @@ class RoomsPanel extends StatelessWidget {
         ),
       ],
     );
+  }
+}
+
+/// The channel list ([_ChannelTree]), kept as it is while everything in it is the same: someone's status or game isn't
+/// in it. It has the call you're in, so what happens there builds it again.
+class _HeldTree extends StatefulWidget {
+  const _HeldTree(this.state, this.group);
+  final AppState state;
+  final Group group;
+
+  @override
+  State<_HeldTree> createState() => _HeldTreeState();
+}
+
+class _HeldTreeState extends State<_HeldTree> {
+  final _settled = _Settled((a, b) => a.sameInList(b));
+
+  // Someone you just moved, and a room you just left, show as they will be for a few seconds. Then the server's word
+  // counts again, also when nothing else happens.
+  Timer? _again;
+  int _turn = 0;
+
+  @override
+  void dispose() {
+    _again?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final state = widget.state;
+    _again?.cancel();
+    final ends = [?state.moveEnds, ?state.voice.leftEnds]..sort();
+    _again = ends.isEmpty
+        ? null
+        : Timer(ends.first.difference(DateTime.now()), () => setState(() => _turn++));
+    return _Held([
+      state.rev,
+      state.voice.rev,
+      namesTurn,
+      _settled.of(widget.group),
+      _turn,
+    ], () => _ChannelTree(state, widget.group));
   }
 }
 

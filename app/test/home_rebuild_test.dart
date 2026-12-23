@@ -6,6 +6,7 @@ import 'package:destinova/ui/chat_view.dart' show ChatView;
 import 'package:destinova/ui/dms_view.dart' show HomeSidebar;
 import 'package:destinova/ui/home_screen.dart';
 import 'package:destinova/ui/theme.dart' show Appearance, Avatar, defaultAccent;
+import 'package:destinova/voice.dart' show VoiceController;
 import 'package:flutter/gestures.dart' show kSecondaryButton;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -393,6 +394,158 @@ void main() {
       await frames(tester);
       tester.takeException(); // the test's letters are wider than the menu
       expect(find.text('Disconnect from voice'), findsOneWidget);
+    });
+  }, variant: windows);
+
+  /// Inside the channel list.
+  Finder inTree(Finder what) => find.descendant(of: find.byType(RoomsPanel), matching: what);
+  Finder said(String text) => inTree(find.textContaining(text, findRichText: true));
+
+  testWidgets('someone’s status leaves the channels and rooms alone, and everything they show reaches them', (
+    tester,
+  ) async {
+    final server = HomeServer();
+    await withHome(tester, server, (state) async {
+      Future<int> builds(Future<void> Function() act) async {
+        final counts = await built({'_ChannelTree'}, () async {
+          await act();
+          await frames(tester, 3);
+        });
+        return counts['_ChannelTree'] ?? 0;
+      }
+
+      Future<int> after(void Function() edit) => builds(() async => server.change(edit));
+      final person = {'id': 'u3', 'username': 'person3#1003'};
+
+      for (final (what, edit) in <(String, void Function())>[
+        ('a status', () => server.member('u3')['status'] = 'dnd'),
+        ('a game', () => server.member('u3')['activity'] = {'kind': 'playing', 'name': 'Chess', 'since': 1700000000000}),
+        ('own words', () => server.member('u3')['customStatus'] = {'text': 'Back soon'}),
+      ]) {
+        expect(await after(edit), 0, reason: what);
+      }
+
+      expect(await after(() => server.room('r0')['inVoice'] = [person]), 1, reason: 'someone in a room');
+      expect(said('person3'), findsOneWidget);
+      expect(await after(() => server.member('u3')['status'] = 'online'), 0);
+      expect(await after(() => server.room('r0')['inVoice'] = [{...person, 'muted': true}]), 1, reason: 'muted');
+      expect(inTree(find.byIcon(Icons.mic_off)), findsOneWidget);
+      expect(await after(() => server.room('r0')['inVoice'] = [{...person, 'deafened': true}]), 1, reason: 'deafened');
+      expect(inTree(find.byIcon(Icons.headset_off)), findsOneWidget);
+      expect(await after(() => server.room('r0')['userLimit'] = 5), 1, reason: 'a limit');
+      expect(said('1/5'), findsOneWidget);
+      expect(await after(() => server.room('r0')['canJoin'] = false), 1, reason: 'not for you');
+      expect(inTree(find.byIcon(Icons.lock_outline)), findsOneWidget);
+      expect(await after(() => server.room('r0')['name'] = 'Den'), 1, reason: 'another name');
+      expect(said('Den'), findsOneWidget);
+      expect(await after(() => server.channel('c2')['mentions'] = 7), 1, reason: 'something for you');
+      expect(said('7'), findsOneWidget);
+      expect(await after(() => server.channel('c1')['name'] = 'lounge'), 1, reason: 'a channel’s name');
+      expect(said('lounge'), findsOneWidget);
+      expect(
+        await after(() => (server.group['categories'] as List).cast<Json>().first['name'] = 'Chatter'),
+        1,
+        reason: 'a category’s name',
+      );
+      expect(said('CHATTER'), findsOneWidget);
+      expect(await after(() => server.member('u3')['nickname'] = 'Captain'), 1, reason: 'a nickname');
+      expect(said('Captain'), findsOneWidget);
+      expect(await after(() => server.member('u3')['roleIds'] = ['red']), 1, reason: 'a role');
+      expect(
+        tester.widget<RichText>(said('Captain')).text.style?.color,
+        const Color(0xffff0000),
+      );
+      expect(inTree(find.byIcon(Icons.more_horiz)), findsNothing);
+      expect(await after(() => server.group['permissions'] = ['manage_channels']), 1, reason: 'you may change them');
+      expect(inTree(find.byIcon(Icons.more_horiz)), findsWidgets);
+      expect(await after(() => server.room('r0')['inVoice'] = <Json>[]), 1, reason: 'they left');
+      expect(said('Captain'), findsNothing);
+
+      expect(await builds(() async => ofTheCall(state)), 1, reason: 'the call you’re in shows here');
+      expect(await builds(() async => ofTheApp(state)), 1);
+      namesTurn++;
+      expect(await after(() => server.member('u4')['status'] = 'dnd'), 1, reason: 'a name learned elsewhere');
+
+      // Folding a category away is its own business, and stays so.
+      await tester.tap(said('CHATTER'));
+      await frames(tester);
+      expect(said('Den'), findsNothing);
+      expect(await after(() => server.member('u4')['status'] = 'idle'), 0);
+      expect(said('Den'), findsNothing);
+      await tester.tap(said('CHATTER'));
+      await frames(tester);
+      expect(said('Den'), findsOneWidget);
+    });
+  }, variant: windows);
+
+  testWidgets('what the channel list showed ahead of the server gives way to what the server says', (tester) async {
+    addTearDown(() {
+      AppState.moveShown = const Duration(seconds: 15);
+      VoiceController.leftShown = const Duration(seconds: 15);
+    });
+    final server = HomeServer();
+    server.room('r0')['inVoice'] = [{'id': 'u3', 'username': 'person3#1003'}, {'id': 'u0', 'username': 'person0#1000'}];
+    server.channel('c3')['unread'] = 4;
+    await withHome(tester, server, (state) async {
+      double top(String text) => tester.getTopLeft(said(text)).dy;
+      Finder dot() => inTree(
+        find.byWidgetPredicate(
+          (w) => w is Container && w.decoration == const BoxDecoration(color: Colors.white, shape: BoxShape.circle),
+        ),
+      );
+
+      // Moved to a room they never went to.
+      Future<void> elsewhere(String status) async {
+        server.change(() => server.member('u5')['status'] = status);
+        await frames(tester);
+      }
+
+      await elsewhere('dnd');
+      expect(top('person3'), lessThan(top('Room 1')));
+      state.showMoved('team', User('u3', 'person3#1003'), 'r1');
+      await frames(tester, 3);
+      expect(top('person3'), greaterThan(top('Room 1')));
+      server.change();
+      await frames(tester);
+      expect(top('person3'), lessThan(top('Room 1')));
+
+      // Read here, but the server still counts it.
+      expect(dot(), findsOneWidget);
+      await elsewhere('idle');
+      state.openChannel(state.group!.channels[3]);
+      await frames(tester);
+      state.openChannel(state.group!.channels[1]);
+      await frames(tester);
+      expect(dot(), findsNothing);
+      await elsewhere('dnd');
+      expect(dot(), findsOneWidget);
+
+      // You left, and the server still has you in the room (another device) once those seconds are over.
+      Future<int> onItsOwn() async {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 350)));
+        final counts = await built({'_ChannelTree', 'HomeScreen'}, () => frames(tester, 10));
+        expect(counts['HomeScreen'], isNull);
+        return counts['_ChannelTree'] ?? 0;
+      }
+
+      expect(said('person0'), findsOneWidget);
+      VoiceController.leftShown = const Duration(milliseconds: 300);
+      state.voice.roomId = 'r0';
+      await state.voice.leave();
+      ofTheCall(state);
+      await tester.pump();
+      expect(said('person0'), findsNothing);
+      expect(await onItsOwn(), greaterThan(0));
+      expect(said('person0'), findsOneWidget);
+      expect(await onItsOwn(), 0, reason: 'once is enough');
+
+      AppState.moveShown = const Duration(milliseconds: 300);
+      state.showMoved('team', User('u3', 'person3#1003'), 'r1');
+      await tester.pump();
+      expect(state.movedTo('u3'), 'r1');
+      expect(await onItsOwn(), greaterThan(0));
+      expect(state.movedTo('u3'), isNull);
+      expect(await onItsOwn(), 0);
     });
   }, variant: windows);
 }
