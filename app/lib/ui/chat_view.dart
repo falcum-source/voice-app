@@ -5759,13 +5759,33 @@ class _MessageRowState extends State<_MessageRow> {
     press.dispose();
     hovering.dispose();
     leaving?.cancel();
+    _wait(false);
     if (_shown == this) _shown = null;
     if (identical(widget.rows[widget.message.id], context)) widget.rows.remove(widget.message.id);
     super.dispose();
   }
 
+  // The messages were scrolled under the pointer, which is over this one now: its actions wait until they stand still.
+  // Without this, every message that passed built a bar, only for it to be gone a frame or two later.
+  bool _waiting = false;
+
+  void _wait(bool on) {
+    if (on == _waiting) return;
+    _waiting = on;
+    on ? chatScrolling.addListener(_scrollChanged) : chatScrolling.removeListener(_scrollChanged);
+  }
+
+  void _scrollChanged() {
+    if (!chatScrolling.value && mounted) _hover(true);
+  }
+
   void _hover(bool on) {
     leaving?.cancel();
+    _wait(on && !widget.picking && chatScrolling.value && !toolsShown.isShowing);
+    if (_waiting) {
+      _shown?._unhover();
+      return;
+    }
     if (on && widget.picking) return;
     if (on) {
       if (_shown != this) {
@@ -5776,12 +5796,14 @@ class _MessageRowState extends State<_MessageRow> {
       if (!toolsShown.isShowing) toolsShown.show();
       return;
     }
+    if (!hovering.value) return;
     // A moment's grace, so moving from the message up onto its actions doesn't hide them.
     leaving = Timer(const Duration(milliseconds: 120), _unhover);
   }
 
   void _unhover() {
     leaving?.cancel();
+    _wait(false);
     if (_shown == this) _shown = null;
     if (!mounted) return;
     hovering.value = false;

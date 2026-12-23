@@ -1208,4 +1208,106 @@ void main() {
       expect(await room.frames(30, () => wide(tester, glyph(39))), everyElement(whole));
     });
   });
+
+  group('with a mouse, the actions over a message', () {
+    const pc = Size(1100, 900);
+    const away = Offset(1095, 895); // under the messages
+    final reply = find.byIcon(Icons.undo_rounded);
+
+    // The message the bar floats over: the one the pointer is on.
+    int under(WidgetTester tester, _Room room, Offset at) =>
+        room.rows.keys.firstWhere((i) => _row(i).evaluate().isNotEmpty && tester.getRect(_row(i)).contains(at));
+
+    for (final platform in [TargetPlatform.windows, TargetPlatform.macOS]) {
+      _roomTest('wait until the messages stand still, ${platform.name}', platform: platform, size: pc, messages: 50, (
+        tester,
+        room,
+      ) async {
+        const at = Offset(300, 420);
+        final mouse = TestPointer(7, PointerDeviceKind.mouse);
+        await tester.sendEventToBinding(mouse.addPointer(location: away));
+        await tester.sendEventToBinding(mouse.hover(at));
+        await tester.pump();
+        expect(reply, findsOneWidget, reason: 'the mouse moved onto it');
+        var bars = 0, over = 0;
+        final passed = <int>{};
+        for (var i = 0; i < 90; i++) {
+          final before = room.scroll.pixels;
+          await tester.sendEventToBinding(mouse.scroll(const Offset(0, -14)));
+          await tester.pump(const Duration(microseconds: 6944));
+          expect(room.scroll.pixels, before + 14);
+          passed.add(under(tester, room, at));
+          if (reply.evaluate().isEmpty) continue;
+          bars++;
+          if (passed.length > 2) over++;
+        }
+        expect(passed.length, greaterThan(15));
+        expect(over, 0, reason: 'only the first message keeps its actions until it has passed');
+        expect(bars, lessThan(10));
+        // A quarter of a second after the last step there's one, over the message the pointer is on.
+        await tester.pump(const Duration(milliseconds: 240));
+        expect(reply, findsNothing);
+        await tester.pump(const Duration(milliseconds: 10));
+        await tester.pump(const Duration(milliseconds: 250));
+        expect(reply, findsOneWidget);
+        final row = tester.getRect(_row(under(tester, room, at)));
+        expect((tester.getCenter(reply).dy - row.top).abs(), lessThan(30));
+
+        // On to the next one by moving the mouse: at once, in one place.
+        final next = Offset(300, row.bottom + 5);
+        await tester.sendEventToBinding(mouse.hover(next));
+        await tester.pump();
+        expect(reply, findsOneWidget);
+        await tester.pump(const Duration(milliseconds: 250));
+        expect((tester.getCenter(reply).dy - row.bottom).abs(), lessThan(30));
+
+        // Off the message, it stays for a moment, and long enough to move onto it.
+        await tester.sendEventToBinding(mouse.hover(away));
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(reply, findsOneWidget);
+        await tester.sendEventToBinding(mouse.hover(tester.getCenter(reply)));
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(reply, findsOneWidget);
+
+        // The wheel over the actions scrolls the messages.
+        final before = room.scroll.pixels;
+        await tester.sendEventToBinding(mouse.scroll(const Offset(0, -20)));
+        await tester.pump();
+        expect(room.scroll.pixels, before + 20);
+        await tester.sendEventToBinding(mouse.hover(away));
+        await tester.pump(const Duration(milliseconds: 121));
+        await tester.pump();
+        expect(reply, findsNothing);
+        expect(tester.takeException(), isNull);
+      });
+    }
+
+    _roomTest('do not come when the pointer has left before', platform: TargetPlatform.windows, size: pc, messages: 50, (
+      tester,
+      room,
+    ) async {
+      const at = Offset(300, 420);
+      final mouse = TestPointer(7, PointerDeviceKind.mouse);
+      await tester.sendEventToBinding(mouse.addPointer(location: away));
+      room.scroll.jumpTo(5);
+      await tester.pump();
+      await tester.sendEventToBinding(mouse.hover(at));
+      await tester.pump();
+      expect(reply, findsNothing, reason: 'it is scrolling');
+      await tester.sendEventToBinding(mouse.hover(away));
+      await tester.pump(_second);
+      expect(reply, findsNothing);
+      // Nor for a message that is gone by then.
+      room.scroll.jumpTo(10);
+      await tester.pump();
+      await tester.sendEventToBinding(mouse.hover(at));
+      await tester.pump();
+      await tester.sendEventToBinding(mouse.removePointer(location: at));
+      room.scroll.jumpTo(room.scroll.maxScrollExtent);
+      await tester.pump();
+      await tester.pump(_second);
+      expect(reply, findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+  });
 }
