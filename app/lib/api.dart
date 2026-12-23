@@ -6020,6 +6020,8 @@ class Profile {
     this.comRanks = const [],
     this.comCard,
     this.comBanner,
+    this.comBannerAuto,
+    this.comBanners = const {},
     this.canManageHistory = false,
     this.gameHistory,
     this.callTimeTogether,
@@ -6036,8 +6038,15 @@ class Profile {
   /// Their separate player card in COM; null when COM shows [look].
   final ComCard? comCard;
 
-  /// The banner they picked for their COM profile (ui/com_banners.dart); null leaves it to the app.
+  /// The banner they picked for their COM profile (ui/com_banners.dart); null: [comBannerAuto].
   final String? comBanner;
+
+  /// The one that shows without a pick: of the card they wear in COM, if it's theirs. Null: the plain one.
+  final String? comBannerAuto;
+
+  /// Those you can put up, on your own profile: of the cards that are yours, and those you collected. The owners and
+  /// Destinova's admins have them all ([CardAccess.all]).
+  final Set<String> comBanners;
   final bool canManageHistory;
   final List<GameTime>? gameHistory;
 
@@ -6073,6 +6082,8 @@ class Profile {
       comRanks: ComRank.list(json['comRanks']),
       comCard: ComCard.maybe(json['comCard']),
       comBanner: json['comBanner'] as String?,
+      comBannerAuto: json['comBannerAuto'] as String?,
+      comBanners: {...?(json['comBanners'] as List?)?.whereType<String>()},
       canManageHistory: json.containsKey('gameHistory'),
       gameHistory: (json['gameHistory'] as List?)
           ?.map((game) => GameTime.fromJson(game as Map<String, dynamic>))

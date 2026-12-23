@@ -75,22 +75,8 @@ final _comBanners = {
   for (final banner in [...newComBanners, ...moreComBanners, ...cardComBanners, ...styleComBanners]) banner.id: banner,
 };
 
-/// The banner a COM profile shows: the one they picked, else the one that goes with the card they wear in COM, else the
-/// plain one.
-ComBanner comBannerOf(String? picked, {String? cardStyle}) =>
-    _comBanners[picked] ?? _cardBanner(cardStyle) ?? plainComBanner;
-
-/// The banner that goes with a card: its own, for one of batch claude-2 the scene it's made of, and for one put together
-/// in the Customise menu its colours' or its frame's.
-ComBanner? _cardBanner(String? id) {
-  if (id == null || id == 'plain' || id == 'banner') return null;
-  if (id.startsWith('claude2-')) return _comBanners[id.substring('claude2-'.length)];
-  if (id.startsWith('mix_')) {
-    final parts = CardParts.of(id);
-    return _cardBanner(parts.custom ? 'custom' : parts.colours) ?? _comBanners[parts.frame];
-  }
-  return _comBanners[id] ?? (customCardColors(id) == null ? null : _comBanners['custom']);
-}
+/// The banner with id [picked], else the one with id [or], else the plain one. The app may be too old to know one.
+ComBanner comBannerOf(String? picked, {String? or}) => _comBanners[picked] ?? _comBanners[or] ?? plainComBanner;
 
 /// Draws [banner] over the whole of its box. It moves with the cards' clock while it's in sight, unless [still].
 class ComBannerView extends StatefulWidget {

@@ -9,7 +9,7 @@ import { accountTooNew, createHosts, performanceElo, readResult } from './com-ho
 import { createComAdmin, offences } from './com-admin.mjs';
 import { createReady } from './com-ready.mjs';
 import { createMissions, divisionOf, isComCard, legend } from './com-missions.mjs';
-import { bannerCard, christmasBanners, comBanners } from './com-banners.mjs';
+import { bannerCard, christmasBanners, comBanners, wornBanner } from './com-banners.mjs';
 import { createChristmas } from './com-christmas.mjs';
 import { createParties } from './com-party.mjs';
 import { createComBoost } from './com-boost.mjs';
@@ -34,7 +34,7 @@ function rank(row, place) {
 
 export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, text, q, chat, dashboard, inviteCode,
   groupChanged, closeRoom, leaveRooms, nameOf, maxRooms, mutedUntil, canBan, protectedMember, onComBan, profileShape, cardChoice, shownCardStyle,
-  knownCardStyle, seesAllCards, hidesFrom, withStatus,
+  knownCardStyle, seesAllCards, ownedCardStyles, hidesFrom, withStatus,
   wake = () => {}, canPush = () => false, pushMatch = () => {} }) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS com_setup (
@@ -246,14 +246,19 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     ON CONFLICT(user_id) DO UPDATE SET banner=excluded.banner`);
   const clearBanner = db.prepare('DELETE FROM com_banners WHERE user_id=?');
   const christmas = createChristmas({ db, now });
-  /** Whether they have [banner], and [viewer] may see it: collected, or its card is one they may use. A card the owner
-   * hides hides its banner too, except from the owners and Destinova's admins. */
+  /** Whether they have [banner], and [viewer] may see it: collected, or its card is really theirs. A card the owner hides
+   * hides its banner too, except from the owners and Destinova's admins, who have them all. */
   function bannerShown(id, banner, viewer = null) {
     if (christmas.has(id, banner)) return true;
-    const card = bannerCard(banner);
+    const card = bannerCard(banner), all = seesAllCards(id);
     // One the owner's app hasn't told the server about yet is hidden as well.
-    if (!isComCard(card) && !knownCardStyle(card)) return seesAllCards(id) && (!viewer || seesAllCards(viewer.id));
-    return Boolean(shownCardStyle(id, card, viewer));
+    if (!isComCard(card) && !knownCardStyle(card)) return all && (!viewer || seesAllCards(viewer.id));
+    return (all || ownedCardStyles(id).has(card)) && Boolean(shownCardStyle(id, card, viewer));
+  }
+  /** The banners they can put up, for their own app; the owners' and admins' apps know they have them all. */
+  function bannersOf(id) {
+    const cards = ownedCardStyles(id), collected = christmas.status(id)?.banners ?? [];
+    return [...new Set([...collected, ...comBanners.filter(banner => cards.has(bannerCard(banner))), ...cards])];
   }
   /** The banner they picked for their COM profile, as [viewer] may see it. Null leaves the choice to the app. */
   function comBanner(id, viewer = null) {
@@ -518,8 +523,11 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     if (!config || !q.member.get(config.group_id, viewer) || !q.member.get(config.group_id, id)
         || !chat.canView(config.channel_id, config.group_id, viewer)) return {};
     const card = comCard(id, person), banner = comBanner(id, person);
+    // Without a pick it's the banner of the card they wear in COM, if that's theirs too. The app draws what it's told.
+    const worn = wornBanner((card ?? profileShape(id, person)).cardStyle);
     return { ...(server === config.group_id && { comRanks: ranks(id) }), ...(card && { comCard: card }),
-      ...(banner && { comBanner: banner }) };
+      ...(banner && { comBanner: banner }), ...(worn && bannerShown(id, worn, person) && { comBannerAuto: worn }),
+      ...(viewer === id && !seesAllCards(id) && { comBanners: bannersOf(id) }) };
   }
 
   // Use the random match id as its private channel id. No server role, including owner, confers access to
@@ -1175,7 +1183,7 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       else setLook.run(req.user.id, ...cardChoice(req));
       return { comCard: comCard(req.user.id) };
     }));
-    // The banner over your COM profile: one you collected, or the one of a card style you may use. Null leaves it to the
+    // The banner over your COM profile: one you collected, or the one of a card that's yours. Null leaves it to the
     // app, which goes by the card you wear.
     app.put('/api/groups/:groupId/com/banner', auth, limiter(120, 3600e3, req => req.user.id), route(req => {
       check(req);

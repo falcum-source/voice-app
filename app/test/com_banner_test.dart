@@ -226,19 +226,15 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
-  test('a profile shows the banner picked, else its card’s, else the plain one', () {
-    expect(comBannerOf('sigil', cardStyle: 'com-tide').id, 'sigil');
-    expect(comBannerOf('gas-station', cardStyle: 'com-tide').id, 'gas-station');
-    expect(comBannerOf(null, cardStyle: 'com-tide').id, 'com-tide');
-    expect(comBannerOf('from-a-newer-app', cardStyle: 'com-tide').id, 'com-tide');
-    expect(comBannerOf(null, cardStyle: 'ocean').id, 'ocean');
-    // One of batch claude-2 goes with the banner it's made of, a mix with its colours' or its frame's.
-    expect(comBannerOf(null, cardStyle: 'claude2-gas-station').id, 'gas-station');
-    expect(comBannerOf(null, cardStyle: 'mix_ocean_gold_none').id, 'ocean');
-    expect(comBannerOf(null, cardStyle: 'mix_plain_gold_none').id, 'gold');
-    expect(comBannerOf(null, cardStyle: 'custom-102030-405060').id, 'custom');
-    for (final style in [null, 'plain', 'banner', 'from-a-newer-app']) {
-      expect(comBannerOf(null, cardStyle: style), same(plainComBanner));
+  test('a profile shows the banner picked, else the one the server gives, else the plain one', () {
+    expect(comBannerOf('sigil', or: 'com-tide').id, 'sigil');
+    expect(comBannerOf(null, or: 'com-tide').id, 'com-tide');
+    expect(comBannerOf('from-a-newer-app', or: 'ocean').id, 'ocean');
+    expect(comBannerOf('from-a-newer-app', or: 'another'), same(plainComBanner));
+    expect(comBannerOf(null), same(plainComBanner));
+    // Every one the server can name is drawn.
+    for (final id in ['gas-station', 'gold', 'custom', 'christmas-village']) {
+      expect(comBannerOf(id).id, id);
     }
     expect(scenes, isNot(contains(plainComBanner)));
   });
