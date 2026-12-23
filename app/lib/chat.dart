@@ -8,6 +8,7 @@ import 'dart:typed_data' show Uint32List;
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'chat_files.dart';
 import 'chat_places.dart';
 import 'core/core.dart';
 import 'api.dart';
@@ -1149,6 +1150,9 @@ class ChannelChat extends ChangeNotifier {
 /// starts (the server's newest arrive a moment later and replace them).
 class ChatCache {
   static SharedPreferences? prefs;
+
+  /// Where the apps keep them. The website, which has none, keeps them in [prefs].
+  static ChatFiles? files;
   static const _chats = 20; // how many chats are kept
   static const _messages = 40; // how many messages of each
   static final _timers = <String, Timer>{};
@@ -1172,7 +1176,8 @@ class ChatCache {
       if (!_pending.containsKey(channelId)) _remember(channelId, cached);
       return cached;
     }
-    final text = prefs?.getString('chatCache.$channelId');
+    // In the apps too, until [moveOld] has moved it.
+    final text = files?.read(channelId) ?? prefs?.getString('chatCache.$channelId');
     if (text == null) return null;
     try {
       final page = jsonDecode(text) as Map<String, dynamic>;
@@ -1187,7 +1192,9 @@ class ChatCache {
     _timers.remove(channelId)?.cancel();
     _pending.remove(channelId);
     _recent.remove(channelId);
-    unawaited(prefs?.remove('chatCache.$channelId'));
+    files?.forget(channelId);
+    final p = prefs;
+    if (p != null && p.containsKey('chatCache.$channelId')) unawaited(p.remove('chatCache.$channelId'));
   }
 
   /// Keeps [page]; written a few seconds later, and once for a burst of changes.
@@ -1207,6 +1214,11 @@ class ChatCache {
       _timers.remove(channelId);
       final kept = _pending.remove(channelId)!;
       _remember(channelId, kept);
+      final store = files;
+      if (store != null) {
+        unawaited(store.write(channelId, jsonEncode(kept), keep: _chats));
+        return;
+      }
       final before = p.getStringList('chatCache.order') ?? const <String>[];
       final order = [for (final id in before) if (id != channelId) id, channelId];
       while (order.length > _chats) {
@@ -1220,6 +1232,33 @@ class ChatCache {
     });
   }
 
+  static Timer? _moving;
+
+  /// Moves the chats an older version of the app kept in the settings to files. One at a time with a pause between
+  /// them, as on Windows each one taken out writes the whole settings file again. An app closed halfway goes on
+  /// next time.
+  static void moveOld({Duration wait = const Duration(seconds: 10)}) {
+    final p = prefs, store = files;
+    if (p == null || store == null) return;
+    _moving?.cancel();
+    if (!p.getKeys().any((key) => key.startsWith('chatCache.'))) return;
+    late final Timer turn;
+    turn = _moving = Timer(wait, () async {
+      final order = p.getStringList('chatCache.order') ?? const <String>[];
+      final key = p.getKeys().where((key) => key.startsWith('chatCache.') && key != 'chatCache.order').firstOrNull;
+      final text = key == null ? null : p.getString(key);
+      if (text != null) {
+        final id = key!.substring('chatCache.'.length);
+        // Dated long ago, in the order they were in, so they go before the ones written since.
+        final at = DateTime(2020).add(Duration(minutes: order.indexOf(id) + 1));
+        if (!_pending.containsKey(id) && !store.has(id)) await store.write(id, text, keep: _chats, at: at);
+      }
+      if (_moving != turn) return; // signed out meanwhile
+      await p.remove(key ?? 'chatCache.order');
+      if (_moving == turn) moveOld(wait: const Duration(seconds: 2));
+    });
+  }
+
   /// Forgets every kept chat (signing out).
   static void clear() {
     // A write still waiting would put a chat back after it was cleared (after signing out, the last account's).
@@ -1229,13 +1268,15 @@ class ChatCache {
     _timers.clear();
     _pending.clear();
     _recent.clear();
+    _moving?.cancel();
+    _moving = null;
+    files?.clear();
     final p = prefs;
     if (p == null) return;
     MessageOutbox.clear(p);
     ChatPlaces.instance.clear(p);
-    for (final id in p.getStringList('chatCache.order') ?? const <String>[]) {
-      unawaited(p.remove('chatCache.$id'));
+    for (final key in p.getKeys().where((key) => key.startsWith('chatCache.')).toList()) {
+      unawaited(p.remove(key));
     }
-    unawaited(p.remove('chatCache.order'));
   }
 }

@@ -23,6 +23,7 @@ import 'settings_sync.dart';
 import 'avatars.dart';
 import 'banners.dart';
 import 'chat.dart';
+import 'chat_files.dart';
 import 'chat_places.dart';
 import 'com_watch.dart';
 import 'desktop.dart';
@@ -324,6 +325,7 @@ class AppState extends ChangeNotifier {
   }
 
   static Future<AppState> load() async {
+    final chats = ChatFiles.open();
     final prefs = await SharedPreferences.getInstance();
     final server = kIsWeb ? Uri.base.origin : (prefs.getString('server') ?? builtInServer);
     final migrated = await DeviceSecrets.migrate(prefs);
@@ -337,6 +339,11 @@ class AppState extends ChangeNotifier {
     if (!kIsWeb && onPhone) unawaited(state._pendingLogout.retry());
     unawaited(state.alerts.start());
     ChatCache.prefs = prefs;
+    ChatCache.files = await chats;
+    // Signed out: a file Windows couldn't delete then (a virus scanner had it open) goes now. Not on phones, where the
+    // sign-in can't be read either while the phone is locked.
+    if (token == null && defaultTargetPlatform == TargetPlatform.windows) ChatCache.files?.clear();
+    ChatCache.moveOld();
     MemoryTrim.trimRequests.addListener(state._trimInactive);
     state.gameAudio = prefs.getBool('gameAudio') ?? true;
     // Hidden for now (showIphoneFixes): none is used, and the saved ones stay saved.
