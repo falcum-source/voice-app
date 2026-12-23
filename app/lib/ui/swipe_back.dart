@@ -287,6 +287,10 @@ class PhonePages extends ChangeNotifier {
 class RowsAhead extends StatefulWidget {
   const RowsAhead({super.key, required this.builder});
 
+  /// A list of [children]: those on screen stay as they are when the others are made.
+  RowsAhead.list({super.key, EdgeInsetsGeometry? padding, required List<Widget> children})
+    : builder = ((_, ahead) => ListView(padding: padding, scrollCacheExtent: ahead, children: children));
+
   /// `ahead`: for the list's `scrollCacheExtent`.
   final Widget Function(BuildContext context, ScrollCacheExtent? ahead) builder;
 

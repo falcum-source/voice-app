@@ -71,7 +71,7 @@ class _FriendsViewState extends State<FriendsView> {
     final f = state.friends;
     return RefreshIndicator(
       onRefresh: state.loadFriends,
-      child: ListView(
+      child: RowsAhead.list(
         padding: const EdgeInsets.all(16),
         children: [
           if (widget.showHeader) ...[

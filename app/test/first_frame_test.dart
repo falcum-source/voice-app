@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:destinova/state.dart' show AppState;
 import 'package:destinova/ui/chat_timeline.dart' show ChatTimeline;
 import 'package:destinova/ui/chat_view.dart' show ChatScreen;
+import 'package:destinova/ui/friends_view.dart' show FriendsScreen;
 import 'package:destinova/ui/home_screen.dart';
 import 'package:destinova/ui/swipe_back.dart' show phonePages;
 import 'package:flutter_test/flutter_test.dart';
@@ -152,4 +153,81 @@ void main() {
       expect(messages(tester).where((r) => r.bottom < area.top), isNotEmpty);
     });
   }, variant: phones);
+
+  // Members and Friends: the rows of the page on top, and where its list is.
+  for (final (name, open) in <(String, void Function(BuildContext, AppState))>[
+    ('the members', openMembersPage),
+    ('Friends', openFriendsScreen),
+  ]) {
+    Finder list() => find.descendant(
+      of: find.byWidgetPredicate((w) => w is MembersView || w is FriendsScreen),
+      matching: find.byType(ListView),
+    );
+    Map<String, Rect> people(WidgetTester tester) => {
+      for (final row in find.descendant(of: list(), matching: find.byType(ListTile, skipOffstage: false), skipOffstage: false).evaluate())
+        '${row.widget.hashCode}': tester.getRect(find.byElementPredicate((e) => e == row, skipOffstage: false)),
+    };
+
+    HomeServer crowd() => HomeServer(members: 40)
+      ..also['/api/friends'] = () => {
+        'friends': [
+          for (var i = 1; i < 40; i++) {'id': 'u$i', 'username': 'person$i#100$i', 'status': 'online'},
+        ],
+        'incoming': <Object>[],
+        'outgoing': <Object>[],
+      };
+
+    /// Opened once before, so the app knows who to show.
+    Future<void> openAgain(WidgetTester tester, AppState state) async {
+      await frames(tester, 40);
+      open(home(tester), state);
+      await frames(tester, 40);
+      Navigator.of(home(tester)).pop();
+      await frames(tester, 40);
+      open(home(tester), state);
+    }
+
+    testWidgets('$name: the people on screen first, and the ones below them once the page stands still', (tester) async {
+      await withHome(tester, crowd(), size: _phone, whole: true, (state) async {
+        await openAgain(tester, state);
+        await refresh(tester);
+        final area = tester.getRect(list());
+        final shown = people(tester);
+        expect(shown.length, greaterThan(5));
+        double end(Map<String, Rect> rows) => rows.values.map((r) => r.bottom).reduce(math.max);
+        expect(end(shown), greaterThanOrEqualTo(area.bottom), reason: 'all of the screen is filled');
+        expect(shown.values.where((r) => r.top >= area.bottom), isEmpty, reason: 'none beyond it');
+        final tops = {for (final r in shown.values) r.top};
+        while (phonePages.moving) {
+          await refresh(tester);
+          expect({for (final r in people(tester).values) r.top}, tops);
+        }
+        final again = await built({'ListTile'}, tester.pump);
+        final all = people(tester);
+        expect(all.values.where((r) => r.top >= area.bottom), isNotEmpty);
+        expect(again['ListTile'] ?? 0, lessThanOrEqualTo(all.length - shown.length), reason: 'only the ones below');
+        expect({for (final r in all.values) r.top}, containsAll(tops), reason: 'nothing moved');
+      });
+    }, variant: phones);
+
+    testWidgets('$name: a finger that scrolls while the page slides in finds people', (tester) async {
+      await withHome(tester, crowd(), size: _phone, whole: true, (state) async {
+        await openAgain(tester, state);
+        for (var i = 0; i < 5; i++) {
+          await refresh(tester);
+        }
+        expect(phonePages.moving, isTrue);
+        final area = tester.getRect(list());
+        final finger = await tester.startGesture(Offset(area.left + 60, 700));
+        for (var i = 0; i < 40; i++) {
+          await finger.moveBy(const Offset(0, -16));
+          await refresh(tester);
+          expect(people(tester).values.map((r) => r.bottom).reduce(math.max), greaterThanOrEqualTo(area.bottom), reason: 'step $i');
+        }
+        await finger.up();
+        await frames(tester);
+        expect(phonePages.moving, isFalse);
+      });
+    }, variant: phones);
+  }
 }
