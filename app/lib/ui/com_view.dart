@@ -190,12 +190,39 @@ class _ComViewState extends State<ComView> {
     try {
       final active = data?.queued != null || data?.party.isNotEmpty == true;
       final status = await state.comWatch.send(widget.groupId, active ? {'action': 'pulse'} : null);
-      if (mounted && version == revision && (error != null || !identical(status, data))) _apply(status);
+      if (!mounted || version != revision || (error == null && identical(status, data))) return;
+      if (_sameAsShown(status)) {
+        // The search goes on elsewhere too, with the newest countdown.
+        state.comWatch.follow(widget.groupId, status, target: _playTarget());
+        queueMotion = null;
+        _syncVisibility();
+      } else {
+        _apply(status);
+      }
     } catch (e) {
       if (mounted && version == revision) setState(() => error = e);
     } finally {
       polling = false;
     }
+  }
+
+  // What the page shows that isn't in COM's own answers (who's online, names, new messages in the chats) and whose it
+  // is, as it was when it was last drawn. On a phone nothing else draws the page again for those.
+  List<Object?> _drawnWith = const [];
+  List<Object?> get _around => [state.rev, state.group, namesTurn, state.api.token];
+
+  /// Whether drawing the page again for [next] would show the same: in a search, a party or a game each check gives a
+  /// new answer, mostly with only the time that's left changed, and the countdowns run by themselves.
+  bool _sameAsShown(ComState next) {
+    final now = DateTime.now();
+    bool same(DateTime? shown, int? seconds) =>
+        shown == null || seconds == null || (shown.difference(now).inMilliseconds - seconds * 1000).abs() < 1500;
+    return error == null &&
+        data?.sameBut(next) == true &&
+        same(deadline, next.secondsLeft) &&
+        same(joinDeadline, next.match?.joinSeconds) &&
+        same(walkoutDeadline, next.match?.walkoutSeconds) &&
+        listEquals(_drawnWith, _around);
   }
 
   void _apply(ComState next, {String? action}) {
@@ -495,6 +522,7 @@ class _ComViewState extends State<ComView> {
 
   @override
   Widget build(BuildContext context) {
+    _drawnWith = _around;
     final offer = data?.offer;
     if (offer != null) {
       return SafeArea(

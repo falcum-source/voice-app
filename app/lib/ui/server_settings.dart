@@ -94,9 +94,12 @@ class ServerSettingsScreen extends StatelessWidget {
 /// A server settings page: shown to the owner, and to people whose roles let them manage [permission] (with none given,
 /// any part of the server).
 class _ManagePage extends StatelessWidget {
-  const _ManagePage({required this.title, required this.sections, this.permission, this.anyOf});
+  const _ManagePage({required this.title, required this.sections, this.list, this.permission, this.anyOf});
   final String title;
   final List<Widget> Function(AppState state, Group group) sections;
+
+  /// See [SettingsPage.list].
+  final SettingsListSection Function(AppState state, Group group)? list;
   final String? permission;
 
   /// Instead of [permission]: any one of these is enough.
@@ -105,20 +108,32 @@ class _ManagePage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final state = AppScope.of(context);
+    // The server, if you may change this in it.
+    Group? allowed() {
+      final group = state.group;
+      final permission = this.permission;
+      final anyOf = this.anyOf;
+      if (group == null) return null;
+      final can = anyOf != null
+          ? anyOf.any(group.can)
+          : permission == null
+          ? group.canManage
+          : group.can(permission);
+      return can ? group : null;
+    }
+
+    final list = this.list;
     return SettingsPage(
       title: title,
+      list: list == null
+          ? null
+          : () {
+              final group = allowed();
+              return group == null ? null : list(state, group);
+            },
       builder: () {
-        final group = state.group;
-        final permission = this.permission;
-        final anyOf = this.anyOf;
-        final allowed = group == null
-            ? false
-            : anyOf != null
-            ? anyOf.any(group.can)
-            : permission == null
-            ? group.canManage
-            : group.can(permission);
-        if (group == null || !allowed) {
+        final group = allowed();
+        if (group == null) {
           return const [
             Padding(
               padding: EdgeInsets.all(32),
@@ -743,7 +758,27 @@ class _MemberSettingsState extends State<_MemberSettings> {
   Widget build(BuildContext context) => _ManagePage(
     title: 'Members',
     anyOf: _MemberSettings.permissions,
-    sections: (state, group) {
+    sections: (state, group) => [
+      Padding(
+        padding: const EdgeInsets.only(bottom: 16),
+        child: TextField(
+          controller: search,
+          onChanged: (_) => setState(() {}),
+          decoration: InputDecoration(
+            prefixIcon: const Icon(Icons.search),
+            hintText: 'Search members',
+            suffixIcon: search.text.isEmpty
+                ? null
+                : IconButton(
+                    tooltip: 'Clear',
+                    icon: const Icon(Icons.close),
+                    onPressed: () => setState(search.clear),
+                  ),
+          ),
+        ),
+      ),
+    ],
+    list: (state, group) {
       final words = search.text.trim().toLowerCase();
       final shown = words.isEmpty
           ? group.members
@@ -755,39 +790,16 @@ class _MemberSettingsState extends State<_MemberSettings> {
                       (group.nicknameOf(m.username)?.toLowerCase().contains(words) ?? false),
                 )
                 .toList();
-      return [
-        Padding(
-          padding: const EdgeInsets.only(bottom: 16),
-          child: TextField(
-            controller: search,
-            onChanged: (_) => setState(() {}),
-            decoration: InputDecoration(
-              prefixIcon: const Icon(Icons.search),
-              hintText: 'Search members',
-              suffixIcon: search.text.isEmpty
-                  ? null
-                  : IconButton(
-                      tooltip: 'Clear',
-                      icon: const Icon(Icons.close),
-                      onPressed: () => setState(search.clear),
-                    ),
-            ),
-          ),
+      return SettingsListSection(
+        words.isEmpty
+            ? 'Members — ${group.members.length} · tap someone to manage them'
+            : 'Found ${shown.length} of ${group.members.length}',
+        ids: [for (final m in shown) m.id],
+        row: (i) => _MemberRow(state, group, shown[i], page: context),
+        empty: const ListTile(
+          title: Text('Nobody matches', style: TextStyle(color: mutedText)),
         ),
-        SettingsSection(
-          words.isEmpty
-              ? 'Members — ${group.members.length} · tap someone to manage them'
-              : 'Found ${shown.length} of ${group.members.length}',
-          [
-            if (shown.isEmpty)
-              const ListTile(
-                title: Text('Nobody matches', style: TextStyle(color: mutedText)),
-              )
-            else
-              for (final m in shown) _MemberRow(state, group, m),
-          ],
-        ),
-      ];
+      );
     },
   );
 }
@@ -894,32 +906,33 @@ class _BanSettingsState extends State<_BanSettings> {
   Widget build(BuildContext context) => _ManagePage(
     title: 'Bans',
     permission: ServerPermission.ban,
-    sections: (state, group) => [
-      SettingsSection('Banned — ${bans?.length ?? '…'}', [
-        if (error != null)
-          ListTile(
-            title: Text(error!, style: const TextStyle(color: danger)),
-          )
-        else if (bans == null)
-          const Padding(
-            padding: EdgeInsets.all(20),
-            child: Center(child: CircularProgressIndicator()),
-          )
-        else if (bans!.isEmpty)
-          const ListTile(
-            leading: Icon(Icons.check_circle_outline),
-            title: Text('Nobody is banned'),
-            subtitle: Text('Ban someone from their profile card, or with /ban @name in a channel. Unban them here or with /unban @name.'),
-          )
-        else
-          for (final u in bans!)
-            ListTile(
-              leading: Avatar(u.username, size: 36),
-              title: Text(u.name, style: const TextStyle(fontWeight: FontWeight.w600)),
-              trailing: TextButton(onPressed: () => _unban(state, group, u), child: const Text('Unban')),
-            ),
-      ]),
-    ],
+    sections: (state, group) => const [],
+    list: (state, group) {
+      final banned = bans ?? const <User>[];
+      return SettingsListSection(
+        'Banned — ${bans?.length ?? '…'}',
+        ids: [for (final u in banned) u.id],
+        row: (i) => ListTile(
+          leading: Avatar(banned[i].username, size: 36),
+          title: Text(banned[i].name, style: const TextStyle(fontWeight: FontWeight.w600)),
+          trailing: TextButton(onPressed: () => _unban(state, group, banned[i]), child: const Text('Unban')),
+        ),
+        empty: error != null
+            ? ListTile(
+                title: Text(error!, style: const TextStyle(color: danger)),
+              )
+            : bans == null
+            ? const Padding(
+                padding: EdgeInsets.all(20),
+                child: Center(child: CircularProgressIndicator()),
+              )
+            : const ListTile(
+                leading: Icon(Icons.check_circle_outline),
+                title: Text('Nobody is banned'),
+                subtitle: Text('Ban someone from their profile card, or with /ban @name in a channel. Unban them here or with /unban @name.'),
+              ),
+      );
+    },
   );
 }
 
@@ -2615,10 +2628,13 @@ Future<int?> pickColor(BuildContext context, int start) {
 /// A member, their name in their highest role's colour, and their roles. Tapping lets you pick their roles, if they're
 /// below you (or you).
 class _MemberRow extends StatelessWidget {
-  const _MemberRow(this.state, this.group, this.member);
+  const _MemberRow(this.state, this.group, this.member, {required this.page});
   final AppState state;
   final Group group;
   final User member;
+
+  /// What's opened for them opens from here: the row itself goes when it's scrolled away or they leave.
+  final BuildContext page;
 
   @override
   Widget build(BuildContext context) {
@@ -2650,7 +2666,7 @@ class _MemberRow extends StatelessWidget {
               ),
             ),
       trailing: !canPick && actions.isEmpty ? null : const Icon(Icons.more_horiz, color: mutedText),
-      onTap: !canPick && actions.isEmpty ? null : () => _manage(context),
+      onTap: !canPick && actions.isEmpty ? null : () => _manage(page),
     );
   }
 

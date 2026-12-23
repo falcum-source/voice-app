@@ -383,6 +383,13 @@ void main() {
     api.preview = 'Message opened';
     await state.loadDms(poll: true);
     expect(state.dms.single.lastText, 'Message opened');
+    // The same for one that opens while you go Home.
+    api.preview = unreadableText;
+    await state.loadDms();
+    api.preview = 'Opened meanwhile';
+    state.openHome();
+    await tester.pump();
+    expect(state.dms.single.lastText, 'Opened meanwhile');
     await state.signOut();
   });
 

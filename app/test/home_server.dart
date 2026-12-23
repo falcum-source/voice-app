@@ -1,5 +1,5 @@
 // The home screen in front of a server that changes: what happens there reaches the app as it does for real (the open
-// server's answer again, once the one waiting request says it changed). For home_rebuild_test.dart.
+// server's answer again, once the one waiting request says it changed). For home_rebuild_test.dart and others.
 import 'dart:async';
 import 'dart:convert';
 
@@ -59,6 +59,9 @@ class HomeServer {
   ];
   final int messages;
 
+  /// What it answers to anything else, by path.
+  final also = <String, Object Function()>{};
+
   /// What the newest message in the channel says.
   String newest = 'the last words here';
   int _mark = 1;
@@ -115,6 +118,7 @@ class HomeServer {
         ],
       });
     }
+    if (also[path] case final answer?) return _json(answer());
     return http.Response('{"error":"Not here"}', 404, headers: {'content-type': 'application/json'});
   }
 

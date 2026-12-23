@@ -1063,6 +1063,13 @@ class GroupSummary {
 
   /// The usernames of the first few of [voice], for their pictures when you hover the server.
   final List<String> voicePeople;
+
+  /// Whether nothing at all differs between this and [other].
+  bool sameAs(GroupSummary other) => listEquals(_told, other._told) && listEquals(voicePeople, other.voicePeople);
+  List<Object?> get _told => [
+    id, name, isOwner, unread, mentions, tags, updates, voice, icon, //
+    latestFrom, latestFromName, latestText, latestChannel, latestChannelId, latestMessageId,
+  ];
   factory GroupSummary.fromJson(Map<String, dynamic> json) => GroupSummary(
     json['id'] as String,
     json['name'] as String,
@@ -1129,6 +1136,13 @@ class MyEmojis {
 
   /// Every one of them: yours first.
   Iterable<CustomEmoji> get all => [...mine, for (final s in servers) ...s.emojis];
+
+  /// Whether [other] has the same emojis and servers, in the same order.
+  bool sameAs(MyEmojis other) => listEquals(_told, other._told);
+  List<Object> get _told => [
+    for (final e in mine) (e.id, e.name, e.savedFrom),
+    for (final s in servers) ...[(s.id, s.name, s.icon, null), for (final e in s.emojis) (e.id, e.name, e.savedFrom)],
+  ];
 
   /// Whether [emoji] (or the one it's a copy of) is already one of yours.
   bool has(CustomEmoji emoji) =>
@@ -1647,6 +1661,20 @@ class Group {
   /// Its rooms and channels as they were sent, in the same way and for the same reason. Whoever changes one of those
   /// in place takes this away: it's then no longer what the server said.
   String? lists;
+
+  // Which of the server's answers this is, to tell the same one from another without keeping its text (for every server
+  // you have been in, up to hundreds of kilobytes each).
+  (int, int)? _answer;
+  static (int, int) _key(String text) => (text.length, text.hashCode);
+
+  /// It just came from the server, as [text].
+  void cameAs(String text) => _answer = _key(text);
+
+  /// Whether this is exactly what the server says when it answers with [text]: applying that would change nothing.
+  bool isStill(String text) => _answer == _key(text);
+
+  /// Something in it was changed here, before the server said so: its next answer is then applied, whatever it is.
+  void changedHere() => lists = _answer = null;
 
   /// Whether this and [other] are the same server as the channel list shows it: its channels and rooms, who's in them,
   /// and how the members are called there.
