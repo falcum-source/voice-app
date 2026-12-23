@@ -535,7 +535,11 @@ class _StoryReplyPreviewState extends State<StoryReplyPreview> {
                 else
                   StoryCanvas(
                     radius: 10,
-                    image: StoryPicture(bytes, cacheWidth: (81 * MediaQuery.devicePixelRatioOf(context)).round()),
+                    image: StoryPicture(
+                      bytes,
+                      cacheWidth: (81 * MediaQuery.devicePixelRatioOf(context)).round(),
+                      keep: true,
+                    ),
                     layers: result.data!.$2,
                   ),
                 if (story.video) const Center(child: Icon(Icons.play_circle_fill_rounded, color: Colors.white70, size: 30)),
@@ -965,6 +969,14 @@ class _ViewerState extends State<_Viewer> with TickerProviderStateMixin {
     }
   }
 
+  /// How wide to decode a story: twice the widest it can be here (as sharp as whole), not a photo's 2560 pixels in a
+  /// window where it shows 400. In steps, so dragging the window's edge doesn't decode it at every pixel.
+  int get _width {
+    final screen = MediaQuery.sizeOf(context);
+    final widest = math.min(screen.width, screen.height * 9 / 16) * MediaQuery.devicePixelRatioOf(context);
+    return math.max(1, (widest * 2 / 64).ceil()) * 64;
+  }
+
   /// A video's first frame is there: enough when it can't be played.
   void _posterDisplayed() {
     posterShown = true;
@@ -1099,8 +1111,8 @@ class _ViewerState extends State<_Viewer> with TickerProviderStateMixin {
                       return StoryCanvas(
                         radius: 14,
                         image: current.video
-                            ? StoryVideo(clip, poster: bytes, onDisplayed: _posterDisplayed)
-                            : StoryPicture(bytes!, onDisplayed: () => _displayed(current)),
+                            ? StoryVideo(clip, poster: bytes, cacheWidth: _width, onDisplayed: _posterDisplayed)
+                            : StoryPicture(bytes!, cacheWidth: _width, onDisplayed: () => _displayed(current)),
                         layers: layers,
                         onLink: (url) async {
                           sheetOpen = true;
