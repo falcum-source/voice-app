@@ -169,7 +169,8 @@ void main() {
     );
     await keepVideo('played', video);
     await expectLater(withKeptVideo('played', (path, _) => File(path).copy('${chosen.path}/no/copy')), throwsA(isA<FileSystemException>()));
-    expect(await keptVideo('played'), video);
+    expect(await (await keptToSend('played'))!.read(), video);
+    expect(await keptToSend('gone'), isNull);
   });
 }
 

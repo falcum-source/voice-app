@@ -56,6 +56,50 @@ bool get _androidPlayback => isPhone && defaultTargetPlatform == TargetPlatform.
   return (start, end);
 }
 
+/// [videoSizeOf] for a video that isn't in memory: [read] gives part of its [length] bytes, and only its header is
+/// asked for.
+Future<(int, int)?> videoSizeIn(int length, Future<Uint8List> Function(int from, int to) read) async {
+  final header = await _headerOf(length, read);
+  return header == null ? null : videoSizeOf(header);
+}
+
+/// The part of an MP4 or MOV that [_movieBox] finds, as a video of its own: its first bytes say what it is.
+Future<Uint8List?> _headerOf(int length, Future<Uint8List> Function(int from, int to) read) async {
+  const most = 32 << 20;
+  if (length < 12) return null;
+  final head = await read(0, 12);
+  final type = videoTypeOf(head);
+  if (type == null || type == 'video/webm') return null;
+  Uint8List after(Uint8List rest) => Uint8List(12 + rest.length)
+    ..setAll(0, head)
+    ..setAll(12, rest)
+    ..buffer.asByteData().setUint32(0, 12);
+  var start = 0; // of what's left once the encoded media has gone by
+  for (var at = 0; at + 8 <= length;) {
+    final box = ByteData.sublistView(await read(at, math.min(at + 16, length)));
+    final kind = box.getUint32(4);
+    var size = box.getUint32(0), header = 8;
+    if (size == 1) {
+      if (box.lengthInBytes < 16 || box.getUint32(8) != 0) break;
+      size = box.getUint32(12);
+      header = 16;
+    } else if (size == 0) {
+      size = length - at;
+    }
+    if (size < header || at + size > length) break;
+    if (kind == 0x6d6f6f76) {
+      // moov
+      return size > most ? null : after(await read(at, at + size));
+    }
+    if (kind == 0x6d646174) start = at + size; // mdat
+    at += size;
+  }
+  // An unusual or incomplete one: looked through, as when it's in memory.
+  if (length - start > most) return null;
+  final rest = await read(start, length);
+  return start == 0 ? rest : after(rest);
+}
+
 /// How long a video is, from its own header (MP4 and MOV); null when it can't tell.
 Duration? videoLengthOf(Uint8List bytes) {
   final type = videoTypeOf(bytes);

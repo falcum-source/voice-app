@@ -13,6 +13,7 @@ import '../api.dart';
 import '../browser_pictures.dart';
 import '../picked_files.dart';
 import '../pictures.dart';
+import 'media_to_send.dart';
 import 'picture_full.dart';
 import 'small_picture.dart';
 import 'theme.dart';
@@ -43,7 +44,21 @@ class TicketPictureDraft extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _drop();
     super.dispose();
+  }
+
+  int _uploads = 0;
+  final _removed = <OutgoingPicture>[];
+
+  /// The files of new videos that aren't wanted any more go (all of them once it's closed), but not while they may still
+  /// be going up.
+  void _drop() {
+    if (_uploads > 0) return;
+    for (final p in [..._removed, if (_disposed) ...added]) {
+      p.discard();
+    }
+    _removed.clear();
   }
 
   int get count => kept.length + added.length;
@@ -62,12 +77,16 @@ class TicketPictureDraft extends ChangeNotifier {
   void removeAdded(OutgoingPicture picture) {
     added.remove(picture);
     _uploaded.remove(picture);
+    _removed.add(picture);
+    _drop();
     notifyListeners();
   }
 
   void clear() {
     kept.clear();
+    _removed.addAll(added);
     added.clear();
+    _drop();
     _uploaded.clear();
     notifyListeners();
   }
@@ -78,12 +97,17 @@ class TicketPictureDraft extends ChangeNotifier {
       added.remove(p);
       _uploaded.remove(p);
     }
+    _removed.addAll(pictures);
+    _drop();
     notifyListeners();
   }
 
   /// Picked, pasted or dropped pictures (big photos made smaller) and videos (as they are), made ready to send, up to
   /// [maxTicketPictures] pictures and [maxTicketVideos] videos.
-  Future<void> add(BuildContext context, List<Future<Uint8List> Function()> pictures, {int others = 0}) async {
+  Future<void> add(BuildContext context, List<Future<Uint8List> Function()> pictures, {int others = 0}) =>
+      _add(context, [for (final bytes in pictures) () async => bytesToSend(await bytes())], others: others);
+
+  Future<void> _add(BuildContext context, List<Future<OutgoingPicture> Function()> pictures, {int others = 0}) async {
     if (pictures.isEmpty) {
       if (others > 0) {
         showMessage(
@@ -97,37 +121,20 @@ class TicketPictureDraft extends ChangeNotifier {
     _pending++;
     notifyListeners();
     var tooMany = false;
-    for (final bytes in pictures) {
+    for (final ready in pictures) {
       if (full) {
         tooMany = true;
         break;
       }
       try {
-        final read = await bytes();
-        if (_disposed) return;
-        final videoType = videoTypeOf(read);
-        if (videoType != null) {
-          if (videoCount >= maxTicketVideos) {
-            tooMany = true;
-            continue;
-          }
-          if (read.length > maxVideoBytes) throw ApiException(413, 'Videos can be up to 250 MB.');
-          // Its size from its own header (else wide, as most are).
-          final (width, height) = videoSizeOf(read) ?? (1280, 720);
-          added.add(OutgoingPicture(read, videoType, width, height));
-        } else {
-          if (pictureCount >= maxTicketPictures) {
-            tooMany = true;
-            continue;
-          }
-          final picture = await preparePicture(read);
+        final picture = await ready();
+        if (_disposed || (picture.video ? videoCount >= maxTicketVideos : pictureCount >= maxTicketPictures)) {
+          picture.discard();
           if (_disposed) return;
-          if (pictureCount >= maxTicketPictures) {
-            tooMany = true;
-            continue;
-          }
-          added.add(picture);
+          tooMany = true;
+          continue;
         }
+        added.add(picture);
         notifyListeners();
       } catch (e) {
         if (_disposed) return;
@@ -163,17 +170,10 @@ class TicketPictureDraft extends ChangeNotifier {
     }
     try {
       if (files.isEmpty || !context.mounted) return;
-      await add(context, [for (final file in files) () => _read(file)]);
+      await _add(context, [for (final file in files) () => fileToSend(file)]);
     } finally {
       unawaited(dropPicked([for (final file in files) file.path]));
     }
-  }
-
-  /// A picked or pasted file's bytes; refused straight away when it's bigger than any video can be (so a long video
-  /// isn't read into memory first).
-  static Future<Uint8List> _read(XFile file) async {
-    if (await file.length() > maxVideoBytes) throw ApiException(413, 'Videos can be up to 250 MB.');
-    return file.readAsBytes();
   }
 
   /// Ctrl+V in the apps: a copied picture (a screenshot), or copied picture files on a computer. Copied words win:
@@ -188,7 +188,7 @@ class TicketPictureDraft extends ChangeNotifier {
       final files = desktop ? await Pasteboard.files() : const <String>[];
       final pictureFiles = files.where(_pictureFile.hasMatch).toList();
       if (pictureFiles.isNotEmpty) {
-        if (context.mounted) await add(context, [for (final path in pictureFiles) () => _read(XFile(path))]);
+        if (context.mounted) await _add(context, [for (final path in pictureFiles) () => fileToSend(XFile(path))]);
         return;
       }
       final words = (await Clipboard.getData(Clipboard.kTextPlain))?.text ?? '';
@@ -210,8 +210,14 @@ class TicketPictureDraft extends ChangeNotifier {
   }) async {
     Iterable<OutgoingPicture> wanted() => added.where((p) => only == null || only.contains(p));
     OutgoingPicture? next() => wanted().where((p) => !_uploaded.containsKey(p)).firstOrNull;
-    for (var p = next(); p != null; p = next()) {
-      _uploaded[p] = (await api.uploadPicture(channelId, p)).id;
+    _uploads++;
+    try {
+      for (var p = next(); p != null; p = next()) {
+        _uploaded[p] = (await api.uploadPicture(channelId, p)).id;
+      }
+    } finally {
+      _uploads--;
+      _drop();
     }
     final pictures = <String>[], videos = <String>[];
     for (final p in kept) {

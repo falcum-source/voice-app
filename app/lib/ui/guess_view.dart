@@ -1549,7 +1549,7 @@ class _PostClipDialogState extends State<_PostClipDialog> {
         ),
       );
     }
-    final mb = added.bytes.length / (1024 * 1024);
+    final mb = added.length / (1024 * 1024);
     final actions = [
       _Ghost(
         'Replace',

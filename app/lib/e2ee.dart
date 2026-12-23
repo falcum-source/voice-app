@@ -532,6 +532,28 @@ class E2ee extends ChangeNotifier {
     return box.concatenation();
   }
 
+  /// What [encryptBytes] gives, from the file [from] into the file [to]: neither is held whole in the app's own memory.
+  /// False when it can't be done here, with nothing left at [to].
+  Future<bool> encryptFile(String chatId, (SecretKey, int) key, String from, String to) async {
+    final secret = Uint8List.fromList(await key.$1.extractBytes());
+    return await _file(secret, Uint8List.fromList(_bound(chatId)), from, to, seal: true) ?? false;
+  }
+
+  /// True when [to] was written, false when [from] can't be opened with this key; null when neither could be done.
+  static Future<bool?> _file(Uint8List key, Uint8List aad, String from, String to, {required bool seal}) async {
+    try {
+      if (_nativeAes) {
+        return await _aesChannel.invokeMethod<bool>(
+          seal ? 'sealFile' : 'openFile',
+          {'key': key, 'aad': aad, 'from': from, 'to': to},
+        );
+      }
+      return await compute(attachmentAesFile, (key, aad, from, to, seal));
+    } catch (_) {
+      return null; // a full disk, or a phone without the memory for it
+    }
+  }
+
   /// Keep large attachments off the UI thread. iOS uses CryptoKit, Windows
   /// and Android ARM64 use RustCrypto on the worker, and Dart remains the
   /// fallback. Browsers already have Web Crypto.

@@ -18,7 +18,6 @@ import '../api.dart';
 import '../browser_pictures.dart';
 import '../desktop.dart';
 import '../l10n/language.dart';
-import '../pictures.dart';
 import '../profile_cards.dart';
 import '../state.dart';
 import '../visible_timer.dart';
@@ -32,6 +31,7 @@ import 'profile_banner.dart';
 import 'report_dialog.dart';
 import 'font_choices.dart' show nameStyleOf;
 import 'link_card.dart' show LinkPicture;
+import 'media_to_send.dart';
 import 'role_name.dart' show RoleName;
 import 'screen_share.dart' show LiveBadge;
 import 'server_settings.dart' show RoleChip, canAssignRole, canPickMemberRoles, pickMemberRoles;
@@ -39,7 +39,6 @@ import 'small_picture.dart';
 import 'theme.dart';
 import 'stories.dart';
 import 'window_active.dart' show windowShown;
-import 'video_view.dart' show videoSizeOf;
 import 'voice_view.dart' show PersonVoiceControls;
 import 'swipe_back.dart';
 
@@ -556,7 +555,8 @@ class _ProfileCardState extends State<_ProfileCard> {
     // The website gets pastes from the browser; the chat under the card leaves them while the card is open.
     _stopBrowserPictures = listenForBrowserPictures(
       wanted: () => _canQuickMessage && !_sending && (ModalRoute.of(context)?.isCurrent ?? true),
-      onPictures: _addPictures,
+      onPictures: (pictures, others) =>
+          _addPictures([for (final bytes in pictures) () async => bytesToSend(await bytes())], others),
       onDrop: () {},
     );
   }
@@ -567,6 +567,9 @@ class _ProfileCardState extends State<_ProfileCard> {
     state.removeListener(_changed);
     HardwareKeyboard.instance.removeHandler(_pasteKey);
     _stopBrowserPictures?.call();
+    for (final picture in _attached) {
+      picture.discard();
+    }
     _message.dispose();
     _messageFocus.dispose();
     super.dispose();
@@ -1290,7 +1293,7 @@ class _ProfileCardState extends State<_ProfileCard> {
                     top: -6,
                     right: -6,
                     child: GestureDetector(
-                      onTap: () => setState(() => _attached.removeAt(i)),
+                      onTap: () => setState(() => _attached.removeAt(i).discard()),
                       child: Tooltip(
                         message: 'Remove',
                         child: Container(
@@ -1388,7 +1391,9 @@ class _ProfileCardState extends State<_ProfileCard> {
     final text = _message.text.trim();
     if (_sending || _preparing) return;
     if (_attached.isNotEmpty) {
-      Navigator.pop(context, _OpenDm(text: text, pictures: [..._attached]));
+      final pictures = [..._attached];
+      _attached.clear(); // the DM's now
+      Navigator.pop(context, _OpenDm(text: text, pictures: pictures));
       return;
     }
     if (text.isEmpty) return;
@@ -1433,45 +1438,35 @@ class _ProfileCardState extends State<_ProfileCard> {
       final files = desktop ? await Pasteboard.files() : const <String>[];
       if (files.isNotEmpty) {
         final pictures = files.where(_pictureFile.hasMatch).toList();
-        return await _addPictures([for (final path in pictures) () => _read(XFile(path))], files.length - pictures.length);
+        return await _addPictures([for (final path in pictures) () => fileToSend(XFile(path))], files.length - pictures.length);
       }
       final words = (await Clipboard.getData(Clipboard.kTextPlain))?.text ?? '';
       if (words.trim().isNotEmpty) return;
       final image = await Pasteboard.image;
-      if (image != null && image.isNotEmpty) await _addPictures([() async => image], 0);
+      if (image != null && image.isNotEmpty) await _addPictures([() => bytesToSend(image)], 0);
     } catch (_) {
       // Nothing that can be read as a picture: the paste stays what it was.
     }
   }
 
-  /// A pasted file's bytes; refused straight away when it's bigger than anything that can be sent.
-  static Future<Uint8List> _read(XFile file) async {
-    if (await file.length() > maxVideoBytes) throw ApiException(413, 'Videos can be up to 250 MB.');
-    return file.readAsBytes();
-  }
-
   /// Pasted pictures and videos, added to the message (up to [_maxAttached]); [others] is how many other files came.
-  Future<void> _addPictures(List<Future<Uint8List> Function()> pictures, int others) async {
+  Future<void> _addPictures(List<Future<OutgoingPicture> Function()> pictures, int others) async {
     if (!mounted || (pictures.isEmpty && others == 0)) return;
     if (pictures.isEmpty) {
       return showMessage(context, 'Only pictures, GIFs and videos can be sent from here. Open the DM for other files.');
     }
     setState(() => _preparations++);
     var tooMany = false;
-    for (final bytes in pictures) {
+    for (final ready in pictures) {
       if (_attached.length >= _maxAttached) {
         tooMany = true;
         break;
       }
       try {
-        final read = await bytes();
-        if (!mounted) return;
-        final videoType = videoTypeOf(read);
-        if (videoType != null && read.length > maxVideoBytes) throw ApiException(413, 'Videos can be up to 250 MB.');
-        final (w, h) = videoType == null ? (0, 0) : videoSizeOf(read) ?? (1280, 720);
-        final picture = videoType != null ? OutgoingPicture(read, videoType, w, h) : await preparePicture(read);
-        if (!mounted) return;
+        final picture = await ready();
+        if (!mounted) return picture.discard();
         if (_attached.length >= _maxAttached) {
+          picture.discard();
           tooMany = true;
           break;
         }

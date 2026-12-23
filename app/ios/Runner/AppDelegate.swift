@@ -52,6 +52,27 @@ import UserNotifications
     }
   }
 
+  /// A video scrambled ([seal]) or opened from one file into another, in the format of the "destinova/aes" channel's
+  /// seal and open. The file is mapped rather than read, so it isn't in the app's memory besides what comes out. True once
+  /// that's written, false when it can't be opened with this key: nothing is written then.
+  static func aesFile(key: SymmetricKey, aad: Data, from: URL, to: URL, seal: Bool) throws -> Bool {
+    let input = try Data(contentsOf: from, options: .alwaysMapped)
+    let out: Data?
+    if seal {
+      out = try AES.GCM.seal(input, using: key, authenticating: aad).combined
+    } else {
+      out = (try? AES.GCM.SealedBox(combined: input)).flatMap { try? AES.GCM.open($0, using: key, authenticating: aad) }
+    }
+    guard let out else { return false }
+    do {
+      try out.write(to: to)
+    } catch {
+      try? FileManager.default.removeItem(at: to)
+      throw error
+    }
+    return true
+  }
+
   /// A video's first frame, turned the way it's shown, at most [size] on its long side, as a JPEG.
   static func videoFrame(path: String, size: Int, done: @escaping (Data?) -> Void) {
     let generator = AVAssetImageGenerator(asset: AVURLAsset(url: URL(fileURLWithPath: path)))
@@ -231,6 +252,26 @@ import UserNotifications
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "DestinovaAes") {
       let channel = FlutterMethodChannel(name: "destinova/aes", binaryMessenger: registrar.messenger())
       channel.setMethodCallHandler { call, result in
+        if call.method == "sealFile" || call.method == "openFile" {
+          guard let args = call.arguments as? [String: Any],
+            let key = (args["key"] as? FlutterStandardTypedData)?.data,
+            let aad = (args["aad"] as? FlutterStandardTypedData)?.data,
+            let from = args["from"] as? String, let to = args["to"] as? String
+          else { return result(FlutterMethodNotImplemented) }
+          let seal = call.method == "sealFile"
+          DispatchQueue.global(qos: .userInitiated).async {
+            let done: Any?
+            do {
+              done = try AppDelegate.aesFile(
+                key: SymmetricKey(data: key), aad: aad, from: URL(fileURLWithPath: from), to: URL(fileURLWithPath: to),
+                seal: seal)
+            } catch {
+              done = FlutterError(code: "file", message: error.localizedDescription, details: nil)
+            }
+            DispatchQueue.main.async { result(done) }
+          }
+          return
+        }
         guard let args = call.arguments as? [String: Any],
           let key = (args["key"] as? FlutterStandardTypedData)?.data,
           let aad = (args["aad"] as? FlutterStandardTypedData)?.data,

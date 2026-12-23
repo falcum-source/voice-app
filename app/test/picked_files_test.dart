@@ -73,6 +73,8 @@ void main() {
       file(at('first-frame-1765000000000000.mov'), old: true),
       file(at('saving/Destinova 2026-12-01.mp4'), old: true),
     ];
+    // One being sent when the app was closed: nothing else on a phone can be using it.
+    final cut = file(at('destinova-sending/0123456789abcdef-0.mp4'));
     final folder = Directory(at(_uuid));
     file('${folder.path}/clip.mp4');
     final stay = [
@@ -91,6 +93,7 @@ void main() {
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
     await sweepTemporaryFiles();
     expect(left.map((f) => f.existsSync()), everyElement(isFalse));
+    expect(cut.existsSync(), isFalse);
     expect(folder.existsSync(), isTrue); // chosen just now
     await Process.run('touch', ['-d', '2 days ago', folder.path]);
     await sweepTemporaryFiles();
@@ -117,9 +120,14 @@ void main() {
       picked = [for (var i = 0; i < 3; i++) file('${temporary.path}/${_uuid.replaceFirst('0', '$i')}/clip.mp4')];
       await draft.pick(context);
       expect(draft.added, hasLength(2)); // the most videos there can be
-      expect(draft.added.first.bytes, video);
+      expect(await draft.added.first.file!.read(), video);
       await gone();
+      final sending = Directory('${temporary.path}/destinova-sending');
+      expect(sending.listSync(), hasLength(2));
       draft.dispose();
+      while (sending.listSync().isNotEmpty) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
 
       picked = [file('${temporary.path}/$_uuid/story.mp4')];
       expect(await pickStoryPicture(context), video);

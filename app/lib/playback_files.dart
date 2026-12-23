@@ -67,4 +67,23 @@ Future<File> writeInParts(File file, Uint8List bytes, {bool flush = false}) asyn
   return file;
 }
 
+/// Copies [from] into [to] a part at a time. Not File.copy: on Windows a copy of a read-only file is read-only too, so it
+/// could never be deleted, and it has another name until it's whole, by which nothing finds it if the app is closed then.
+Future<void> copyInParts(File from, File to) async {
+  final input = await from.open();
+  try {
+    final out = await to.open(mode: FileMode.write);
+    try {
+      final part = Uint8List(_part);
+      for (var got = await input.readInto(part); got > 0; got = await input.readInto(part)) {
+        await out.writeFrom(Uint8List.sublistView(part, 0, got));
+      }
+    } finally {
+      await out.close();
+    }
+  } finally {
+    await input.close();
+  }
+}
+
 const _part = 1 << 20;

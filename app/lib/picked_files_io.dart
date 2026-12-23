@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform;
 import 'package:path_provider/path_provider.dart';
 
+import 'sending_video_io.dart' show sweepSendingVideos;
+
 const _uuid = r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 final _pickedFolder = RegExp('^$_uuid\$');
 
@@ -17,22 +19,28 @@ bool get _phone => _android || defaultTargetPlatform == TargetPlatform.iOS;
 
 String _nameOf(FileSystemEntity entry) => entry.path.split(Platform.pathSeparator).last;
 
-/// Deletes the copies the phone's picker or camera made ([paths]), once they've been read. On a computer they're the
-/// files you chose themselves: never touched.
-Future<void> dropPicked(Iterable<String> paths) async {
-  if (!_phone) return;
-  final own = <String>[];
+/// Whether [path] is a copy the phone's picker or camera made for the app, in its own temporary files. On a computer
+/// it's the file you chose yourself: never.
+Future<bool> isPickedCopy(String path) async {
+  if (!_phone) return false;
+  final folder = '${await File(path).parent.resolveSymbolicLinks()}${Platform.pathSeparator}';
   // An iPhone's are in its other temporary folder.
-  for (final folder in [getTemporaryDirectory, if (!_android) () async => Directory.systemTemp]) {
+  for (final own in [getTemporaryDirectory, if (!_android) () async => Directory.systemTemp]) {
     try {
-      own.add('${await (await folder()).resolveSymbolicLinks()}${Platform.pathSeparator}');
+      if (folder.startsWith('${await (await own()).resolveSymbolicLinks()}${Platform.pathSeparator}')) return true;
     } catch (_) {}
   }
+  return false;
+}
+
+/// Deletes the copies the phone's picker or camera made ([paths]), once they've been read. A file of your own is never
+/// touched.
+Future<void> dropPicked(Iterable<String> paths) async {
   for (final path in paths) {
     try {
-      final file = File(await File(path).resolveSymbolicLinks());
-      if (!own.any(file.path.startsWith)) continue;
-      await file.delete();
+      if (!await isPickedCopy(path)) continue;
+      final file = File(path);
+      await file.delete().catchError((Object _) => file); // a video being sent has been moved already
       // Android's are each in a folder of their own.
       if (_pickedFolder.hasMatch(_nameOf(file.parent))) await file.parent.delete();
     } catch (_) {
@@ -65,6 +73,7 @@ Future<void> sweepTemporaryFiles() async {
     // On their way to the phone's photos (file_saver_io.dart).
     final saving = Directory('${folder.path}${Platform.pathSeparator}saving');
     if (_phone && await saving.exists()) await sweep(saving, (entry, _) => entry is File);
+    await sweepSendingVideos();
   } catch (_) {
     // Tried again the next time the app runs.
   }

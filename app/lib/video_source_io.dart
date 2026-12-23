@@ -8,6 +8,7 @@ import 'package:video_player/video_player.dart';
 
 import 'api.dart' show videoTypeOf;
 import 'playback_files.dart';
+import 'sending_video.dart';
 
 final _cache = PlaybackFiles(_folder, RegExp(r'^[A-Za-z0-9_-]+\.(mp4|mov|webm)(\.part)?$'));
 final _clients = <HttpClient>{};
@@ -169,15 +170,6 @@ Future<bool> withKeptVideo(String id, Future<void> Function(String path, String 
       false;
 }
 
-/// The whole of video [id], when it's on this device already.
-Future<Uint8List?> keptVideo(String id) async {
-  Uint8List? bytes;
-  try {
-    await withKeptVideo(id, (path, _) async => bytes = await File(path).readAsBytes());
-  } catch (_) {}
-  return bytes;
-}
-
 /// Downloads video [id] from its [link] to where the played ones are kept, unless it's there already. False when it
 /// couldn't be.
 Future<bool> fetchVideo(String id, String link) async => await _downloaded(id, link, null) != null;
@@ -260,6 +252,38 @@ Future<void> keepVideo(String id, Uint8List bytes) async {
   try {
     await _obtain(id, () async => bytes);
   } catch (_) {}
+}
+
+/// Keeps a video you just sent from a file: the file itself, moved here.
+Future<void> keepSent(String id, SendingVideo video) async {
+  final session = _cache.session;
+  try {
+    await (_pending[id] ??= () async {
+      try {
+        return await _cache.access(session, () async {
+          final ending = _types.entries.firstWhere((t) => t.value == video.type).key;
+          final file = File('${(await _folder()).path}${Platform.pathSeparator}${_name(id)}.$ending');
+          return await _cached(id) ?? await _publish(await video.moveTo('${file.path}.part'), file.path);
+        });
+      } finally {
+        if (session == _cache.session) _pending.remove(id);
+      }
+    }());
+  } catch (_) {
+    // It's downloaded again if it's played.
+  }
+  video.discard();
+}
+
+/// A video on this device already, to send again from its file; null when it isn't here.
+Future<SendingVideo?> keptToSend(String id) async {
+  SendingVideo? video;
+  await withKeptVideo(id, (path, type) async {
+    final file = File(path);
+    await _played(file); // the last to be let go
+    video = SendingVideo.kept(file, type, await file.length(), _cache);
+  }).catchError((Object _) => false);
+  return video;
 }
 
 // Downloads ahead, one at a time, newest asked first.

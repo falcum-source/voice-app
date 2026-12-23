@@ -17,6 +17,7 @@ import 'message_outbox.dart';
 import 'perf_context.dart';
 import 'picture_cache.dart';
 import 'pictures.dart';
+import 'sending_video.dart';
 import 'system_client_stub.dart' if (dart.library.io) 'system_client_io.dart';
 import 'upload_session.dart';
 import 'video_poster.dart';
@@ -2352,8 +2353,19 @@ class ChatPicture {
 
 /// A picture you're about to send, made ready by preparePicture.
 class OutgoingPicture {
-  OutgoingPicture(this.bytes, this.type, this.width, this.height, {this.poster});
-  final Uint8List bytes;
+  OutgoingPicture(Uint8List this._bytes, this.type, this.width, this.height, {this.poster}) : file = null;
+
+  /// A video in a file of the app's own, never whole in memory (sending_video.dart).
+  OutgoingPicture.file(SendingVideo this.file, this.width, this.height, {this.poster})
+    : _bytes = null,
+      type = file.type;
+
+  final Uint8List? _bytes;
+  final SendingVideo? file;
+
+  /// A picture's bytes, or a video's that isn't in a [file].
+  Uint8List get bytes => _bytes ?? (throw StateError('This video is in a file'));
+  int get length => file?.length ?? bytes.length;
   final String type;
   final int width;
   final int height;
@@ -2363,6 +2375,9 @@ class OutgoingPicture {
 
   /// A video (video/mp4, video/quicktime or video/webm), not a picture.
   bool get video => type.startsWith('video/');
+
+  /// It isn't going to be sent (any more): its file goes.
+  void discard() => file?.discard();
 }
 
 /// The most a video sent in a chat can be.
@@ -3141,8 +3156,9 @@ class Api {
     Uri uri,
     Map<String, String> headers,
     Uint8List? body,
-    Duration timeout,
-  ) async {
+    Duration timeout, [
+    SendingVideo? file,
+  ]) async {
     final took = Stopwatch()..start();
     final session = token;
     final base = _base;
@@ -3155,7 +3171,7 @@ class Api {
     // and stop before sending anything else if the account or server changes.
     final cut = await _inPieces;
     check();
-    final response = await _fetchAnyway(method, uri, headers, body, timeout, cut, check);
+    final response = await _fetchAnyway(method, uri, headers, body, file, timeout, cut, check);
     check();
     PerfContextCollector.instance.request(uri.path, took.elapsedMilliseconds, response.bodyBytes.length);
     return response;
@@ -3166,15 +3182,18 @@ class Api {
     Uri uri,
     Map<String, String> headers,
     Uint8List? body,
+    SendingVideo? file,
     Duration timeout,
     bool cut,
     void Function() check,
   ) async {
     final attachment = method == 'POST' && RegExp(r'/api/(channels/[^/]+/(pictures|videos|files|voice)|(destinova/)?stories/videos)$').hasMatch(uri.path);
-    if (body != null && headers.containsKey('authorization') &&
-        ((cut && body.length > _piece) || (attachment && body.length >= 2 << 20))) {
-      return _upInPieces(method, uri, headers, body, timeout, cut);
+    final size = file?.length ?? body?.length;
+    if (size != null && headers.containsKey('authorization') &&
+        ((cut && size > _piece) || (attachment && size >= 2 << 20))) {
+      return _upInPieces(method, uri, headers, body, file, timeout, cut);
     }
+    body ??= await file?.read();
     if (cut) {
       if (method == 'GET') return _downInPieces(uri, headers, check);
       return _fresh(method, uri, headers, body, timeout: timeout, tries: 1);
@@ -3237,7 +3256,8 @@ class Api {
     String method,
     Uri uri,
     Map<String, String> headers,
-    Uint8List body,
+    Uint8List? body,
+    SendingVideo? file,
     Duration timeout,
     bool cut,
   ) {
@@ -3246,6 +3266,8 @@ class Api {
     if (!uri.toString().startsWith('$base/')) throw StateError('Server changed during upload');
     return _uploads.send(
       body: body,
+      length: file?.length,
+      read: file?.read,
       base: base,
       path: uri.path,
       authorization: auth,
@@ -3259,7 +3281,8 @@ class Api {
           ..bodyBytes = data;
         return _pictureClient.send(request).then(http.Response.fromStream).timeout(const Duration(seconds: 60));
       },
-      finish: (id) => _fresh(method, uri, {...headers, 'x-upload': ?id}, id == null ? body : null,
+      finish: (id) async => _fresh(method, uri, {...headers, 'x-upload': ?id},
+          id == null ? body ?? await file!.read() : null,
           timeout: timeout, tries: 1),
     );
   }
@@ -3271,6 +3294,7 @@ class Api {
     String? storyLayers,
     void Function(String?)? readLayers,
     Uint8List? body,
+    SendingVideo? file,
     String? type,
     (String, String?)? session,
     Duration timeout = const Duration(seconds: 30),
@@ -3288,7 +3312,7 @@ class Api {
     };
     late http.Response response;
     try {
-      response = await _fetch(method, uri, headers, body, timeout);
+      response = await _fetch(method, uri, headers, body, timeout, file);
     } on ApiException {
       rethrow;
     } catch (_) {
@@ -3360,7 +3384,7 @@ class Api {
 
   Future<void> postStory(OutgoingPicture picture, {String? layers, bool official = false}) =>
       _bytes('POST', '/api/${official ? 'destinova/' : ''}stories${picture.video ? '/videos' : ''}',
-          body: picture.bytes, type: picture.type, storyLayers: layers,
+          body: picture.file == null ? picture.bytes : null, file: picture.file, type: picture.type, storyLayers: layers,
           timeout: picture.video ? const Duration(minutes: 30) : const Duration(seconds: 30));
   Future<Uint8List?> storyImage(String id, {void Function(String?)? readLayers}) =>
       _bytes('GET', '/api/stories/$id', readLayers: readLayers);
@@ -5041,19 +5065,37 @@ class Api {
     final session = (baseUrl, token);
     final lock = await _lockFor(channelId);
     final what = picture.video ? 'video' : 'picture';
+    final video = picture.file;
     // In an encrypted chat the server can't read a video, so its first frame (shown before it's played) is made here,
     // while it uploads.
     final poster = lock != null && picture.video
-        ? (picture.poster != null ? Future.value(picture.poster) : videoPoster(picture.bytes, picture.type).catchError((Object _) => null))
+        ? (picture.poster != null
+              ? Future.value(picture.poster)
+              : (video == null ? videoPoster(picture.bytes, picture.type) : videoPosterOf(video.path)).catchError((Object _) => null))
         : null;
-    final body = await _bytes(
-      'POST',
-      '/api/channels/$channelId/${what}s?width=${picture.width}&height=${picture.height}${lock == null ? '' : '&enc=${lock.$2.$2}'}',
-      session: session,
-      body: lock == null ? picture.bytes : await e2ee.encryptBytes(lock.$1, lock.$2, picture.bytes),
-      type: lock == null ? picture.type : 'application/octet-stream',
-      timeout: Duration(minutes: picture.video ? 30 : 2),
-    );
+    // A video in a file is scrambled into another one; where that can't be, in memory like the rest.
+    final sealed = lock == null
+        ? null
+        : await video?.sealed((from, to) => e2ee.encryptFile(lock.$1, lock.$2, from, to));
+    final file = lock == null ? video : sealed;
+    late final Uint8List? body;
+    try {
+      body = await _bytes(
+        'POST',
+        '/api/channels/$channelId/${what}s?width=${picture.width}&height=${picture.height}${lock == null ? '' : '&enc=${lock.$2.$2}'}',
+        session: session,
+        body: file != null
+            ? null
+            : lock == null
+            ? picture.bytes
+            : await e2ee.encryptBytes(lock.$1, lock.$2, await video?.read() ?? picture.bytes),
+        file: file,
+        type: lock == null ? picture.type : 'application/octet-stream',
+        timeout: Duration(minutes: picture.video ? 30 : 2),
+      );
+    } finally {
+      sealed?.discard();
+    }
     final json = (jsonDecode(utf8.decode(body!)) as Map<String, dynamic>)[what] as Map<String, dynamic>;
     if (lock != null) json['chat'] = lock.$1;
     if (lock != null && poster != null && json['poster'] != true) {

@@ -18,8 +18,10 @@ const posterSide = 640;
 const _files = MethodChannel('destinova/files');
 const _desktop = MethodChannel('destinova/desktop');
 
+bool get _makesPosters => Platform.isAndroid || Platform.isIOS || Platform.isWindows;
+
 Future<Uint8List?> videoPoster(Uint8List video, String type) async {
-  if (!Platform.isAndroid && !Platform.isIOS && !Platform.isWindows) return null;
+  if (!_makesPosters) return null;
   File? file;
   try {
     // Each platform reads the video from a file (with an ending that says what it is).
@@ -30,7 +32,19 @@ Future<Uint8List?> videoPoster(Uint8List video, String type) async {
     };
     file = File('${(await getTemporaryDirectory()).path}/first-frame-${DateTime.now().microsecondsSinceEpoch}.$ending');
     await writeInParts(file, video);
-    final args = {'path': file.path, 'size': posterSide};
+    return await videoPosterOf(file.path);
+  } catch (_) {
+    return null;
+  } finally {
+    file?.delete().ignore();
+  }
+}
+
+/// The first frame of the video in the file at [path] (its ending says what kind it is).
+Future<Uint8List?> videoPosterOf(String path) async {
+  if (!_makesPosters) return null;
+  try {
+    final args = {'path': path, 'size': posterSide};
     final got = await (Platform.isWindows ? _desktop : _files)
         .invokeMethod<Object?>('videoFrame', args)
         .timeout(const Duration(seconds: 20));
@@ -47,8 +61,6 @@ Future<Uint8List?> videoPoster(Uint8List video, String type) async {
     return null;
   } catch (_) {
     return null;
-  } finally {
-    file?.delete().ignore();
   }
 }
 

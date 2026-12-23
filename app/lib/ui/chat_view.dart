@@ -38,7 +38,7 @@ import '../picked_files.dart';
 import '../picture_clipboard.dart';
 import '../pictures.dart';
 import '../state.dart';
-import '../video_source.dart' show keptVideo;
+import '../video_source.dart' show keptToSend;
 import '../voice_messages.dart';
 import 'app_links.dart';
 import 'attachments_view.dart';
@@ -57,6 +57,7 @@ import 'crosshair_card.dart';
 import 'custom_status.dart';
 import 'levels_view.dart';
 import 'link_card.dart';
+import 'media_to_send.dart';
 import 'poll_view.dart';
 import 'mention_suggestions.dart';
 import 'onboarding.dart' show showOnboarding;
@@ -718,6 +719,15 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
 
   /// Pictures picked to send with the next message (up to 10), and whether more are being got ready.
   final attached = <OutgoingPicture>[];
+
+  /// They were never sent.
+  void _dropAttached() {
+    for (final picture in attached) {
+      picture.discard();
+    }
+    attached.clear();
+  }
+
   int _preparingCount = 0;
   bool get preparing => _preparingCount > 0;
 
@@ -947,7 +957,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     _open.add(this);
     _stopBrowserPictures = listenForBrowserPictures(
       wanted: () => _newest == this && (ModalRoute.of(context)?.isCurrent ?? true),
-      onPictures: _addPictures,
+      onPictures: (pictures, others) =>
+          _addPictures([for (final bytes in pictures) () async => bytesToSend(await bytes())], others),
       onDrop: () => setState(() => dropping = false),
       onFiles: (files) => unawaited(_addFiles(files)),
     );
@@ -1052,7 +1063,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       _dragEnd();
       editing = null;
       _savingEdit = false;
-      attached.clear();
+      _dropAttached();
       attachedFiles.clear();
       _preparingCount = 0;
       _recordWanted = false;
@@ -1154,6 +1165,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     _places.flush(ChatCache.prefs);
     _keepDraft(chat);
     _draftTimer?.cancel();
+    _dropAttached();
     _stopBrowserPictures?.call();
     _slowTick?.cancel();
     _dragScroll?.dispose();
@@ -1728,13 +1740,6 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   // MKV (OBS's recordings) is WebM's container: it goes as a video too, and the server turns it into MP4 like WebM.
   static final _pictureFile = RegExp(r'\.(png|jpe?g|gif|webp|bmp|mp4|m4v|mov|webm|mkv)$', caseSensitive: false);
 
-  /// A picked, pasted or dropped file's bytes; refused straight away when it's bigger than anything that can be sent
-  /// (so a long video isn't read into memory first).
-  static Future<Uint8List> _read(XFile file) async {
-    if (await file.length() > maxVideoBytes) throw ApiException(413, 'Videos can be up to 250 MB.');
-    return file.readAsBytes();
-  }
-
   Future<void> _pickPictures() async {
     final target = chat;
     final room = _maxAttached - attached.length;
@@ -1752,7 +1757,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     }
     try {
       if (files.isEmpty || !mounted || chat != target) return;
-      await _addPictures([for (final file in files) () => _read(file)], 0);
+      await _addPictures([for (final file in files) () => fileToSend(file)], 0);
     } finally {
       unawaited(dropPicked([for (final file in files) file.path]));
     }
@@ -1779,7 +1784,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     final taken = file;
     try {
       if (!mounted || chat != target) return;
-      await _addPictures([() => _read(taken)], 0);
+      await _addPictures([() => fileToSend(taken)], 0);
     } finally {
       unawaited(dropPicked([taken.path]));
     }
@@ -1799,7 +1804,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
 
   /// Picked, pasted or dropped pictures, added to the message (up to [_maxAttached]); [others] is how many files that
   /// weren't pictures came with them.
-  Future<void> _addPictures(List<Future<Uint8List> Function()> pictures, int others) async {
+  Future<void> _addPictures(List<Future<OutgoingPicture> Function()> pictures, int others) async {
     if (!mounted || (pictures.isEmpty && others == 0) || !_canAttach()) return;
     if (pictures.isEmpty) {
       return showMessage(context, 'Only pictures and videos can be sent here (PNG, JPEG, WebP, GIF, BMP, MP4, MOV or WebM).');
@@ -1810,24 +1815,16 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     final target = chat;
     setState(() => _preparingCount++);
     var tooMany = false;
-    for (final bytes in pictures) {
+    for (final ready in pictures) {
       if (attached.length >= _maxAttached) {
         tooMany = true;
         break;
       }
       try {
-        final read = await bytes();
-        if (!mounted || chat != target) return;
-        // A video goes as it is (up to 250 MB; the server makes it smaller), with its size from its own header (else
-        // wide, as most are).
-        final videoType = videoTypeOf(read);
-        if (videoType != null && read.length > maxVideoBytes) throw ApiException(413, 'Videos can be up to 250 MB.');
-        final (videoWidth, videoHeight) = videoType == null ? (0, 0) : videoSizeOf(read) ?? (1280, 720);
-        final picture = videoType != null
-            ? OutgoingPicture(read, videoType, videoWidth, videoHeight)
-            : await preparePicture(read);
-        if (!mounted || chat != target) return;
+        final picture = await ready();
+        if (!mounted || chat != target) return picture.discard();
         if (attached.length >= _maxAttached) {
+          picture.discard();
           tooMany = true;
           break;
         }
@@ -1864,7 +1861,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       final pictureFiles = files.where(_pictureFile.hasMatch).toList();
       final otherFiles = files.where((path) => !_pictureFile.hasMatch(path)).toList();
       if (pictureFiles.isNotEmpty || otherFiles.isNotEmpty) {
-        if (pictureFiles.isNotEmpty) await _addPictures([for (final path in pictureFiles) () => _read(XFile(path))], 0);
+        if (pictureFiles.isNotEmpty) await _addPictures([for (final path in pictureFiles) () => fileToSend(XFile(path))], 0);
         if (!current()) return;
         await _addFiles([
           for (final path in otherFiles) (name: XFile(path).name, size: null, read: () => _readFile(XFile(path))),
@@ -1874,7 +1871,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       final words = (await Clipboard.getData(Clipboard.kTextPlain))?.text ?? '';
       if (!current() || words.trim().isNotEmpty) return;
       final image = await Pasteboard.image;
-      if (current() && image != null && image.isNotEmpty) await _addPictures([() => Future.value(image)], 0);
+      if (current() && image != null && image.isNotEmpty) await _addPictures([() => bytesToSend(image)], 0);
     } catch (_) {
       // Nothing that can be read as a picture: the paste stays what it was.
     }
@@ -1907,7 +1904,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       (media ? pictures : others).add(file);
     }
     if (pictures.isNotEmpty || skipped > 0) {
-      unawaited(_addPictures([for (final file in pictures) () => _read(file)], skipped));
+      unawaited(_addPictures([for (final file in pictures) () => fileToSend(file)], skipped));
     }
     unawaited(_addFiles([for (final file in others) (name: file.name, size: null, read: () => _readFile(file))]));
     // Not from the in-game chat's own window: the main window would cover the game.
@@ -1919,7 +1916,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   /// A Gboard-style keyboard sending a picture or GIF (from its clipboard strip or its GIFs) on a phone.
   void _keyboardInserted(KeyboardInsertedContent content) {
     final bytes = content.data;
-    if (bytes != null && bytes.isNotEmpty) unawaited(_addPictures([() async => bytes], 0));
+    if (bytes != null && bytes.isNotEmpty) unawaited(_addPictures([() => bytesToSend(bytes)], 0));
   }
 
   // ---------- @mentions ----------
@@ -3136,21 +3133,25 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     // Its pictures and videos (all of an album) are downloaded and sent up again there.
     Future<ChatPicture> resend(ChatPicture sent) async {
       check();
-      final bytes = sent.video
-          ? await keptVideo(sent.id) ?? await api.picture(sent)
-          : await Pictures.instance.load(api, sent);
+      // A video goes from the file it plays from; else it's in memory like a picture.
+      final kept = sent.video && await keptVideoType(api, sent) != null ? await keptToSend(sent.id) : null;
+      final bytes = kept != null
+          ? null
+          : await (sent.video ? api.picture(sent) : Pictures.instance.load(api, sent));
       check();
-      if (bytes == null) throw ApiException(404, 'That ${sent.video ? 'video' : 'picture'} couldn’t be loaded.');
+      if (bytes == null && kept == null) throw ApiException(404, 'That ${sent.video ? 'video' : 'picture'} couldn’t be loaded.');
       // A video keeps the first frame it already has, rather than one made again (which can fail).
       final frame = sent.posterPicture;
       final poster = frame == null ? null : await Pictures.instance.load(api, frame).catchError((Object _) => null);
-      final picture = OutgoingPicture(
-        bytes,
-        sent.video ? videoTypeOf(bytes) ?? 'video/mp4' : pictureType(bytes) ?? 'image/png',
-        sent.width,
-        sent.height,
-        poster: poster,
-      );
+      final picture = kept != null
+          ? OutgoingPicture.file(kept, sent.width, sent.height, poster: poster)
+          : OutgoingPicture(
+              bytes!,
+              sent.video ? videoTypeOf(bytes) ?? 'video/mp4' : pictureType(bytes) ?? 'image/png',
+              sent.width,
+              sent.height,
+              poster: poster,
+            );
       return api.uploadPicture(channelId, picture);
     }
 
@@ -4172,7 +4173,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                               const Icon(Icons.play_circle_outline, color: Colors.white, size: 28),
                               const SizedBox(height: 2),
                               Text(
-                                '${(picture.bytes.length / (1024 * 1024)).toStringAsFixed(1)} MB',
+                                '${(picture.length / (1024 * 1024)).toStringAsFixed(1)} MB',
                                 style: const TextStyle(color: Colors.white70, fontSize: 11),
                               ),
                             ],
@@ -4189,7 +4190,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                   top: -6,
                   right: -6,
                   child: GestureDetector(
-                    onTap: () => setState(() => attached.removeAt(i)),
+                    onTap: () => setState(() => attached.removeAt(i).discard()),
                     child: Tooltip(
                       message: 'Remove',
                       child: Container(

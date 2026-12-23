@@ -31,7 +31,7 @@ Future<void> downloadMedia(BuildContext context, Api api, List<ChatPicture> part
       Future<Uint8List> fetch() async =>
           await (part.video ? api.picture(part) : Pictures.instance.load(api, part)) ??
           (throw ApiException(404, 'That ${part.video ? 'video' : 'picture'} is gone.'));
-      final kept = part.video ? await _keptVideo(api, part) : null;
+      final kept = part.video ? await keptVideoType(api, part) : null;
       final bytes = kept == null ? await fetch() : null;
       final type = kept ?? (part.video ? videoTypeOf(bytes!) ?? 'video/mp4' : pictureType(bytes!)) ?? 'image/png';
       final name = parts.length == 1 ? 'Destinova $stamp' : 'Destinova $stamp-${i + 1}';
@@ -53,7 +53,7 @@ Future<void> downloadMedia(BuildContext context, Api api, List<ChatPicture> part
 /// The type of [video] once it's in a file on this device, to be copied from there: it was played or sent here, or it can
 /// be downloaded to one. Null where it has to be held in memory (an encrypted one, the website, or a network that cuts
 /// connections).
-Future<String?> _keptVideo(Api api, ChatPicture video) async {
+Future<String?> keptVideoType(Api api, ChatPicture video) async {
   String? found;
   Future<bool> look() => withKeptVideo(video.id, (_, type) async => found = type).catchError((Object _) => false);
   if (await look() || kIsWeb || video.enc != null) return found;
