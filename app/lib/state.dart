@@ -493,12 +493,12 @@ class AppState extends ChangeNotifier {
       // And your servers, with the one you had open: nothing of them is used until the answer about you says this
       // sign-in still stands.
       final early = _askEarly();
-      final (me, isAdmin) = await api.meAndAdmin();
+      final (me, isAdmin, look) = await api.meAndAdmin();
       if (api.token != session) return;
       user = me;
       admin = isAdmin;
       voice.setScreenAdmin(admin);
-      unawaited(settingsSync.start());
+      unawaited(settingsSync.start(look));
       unawaited(loadShop());
       if (starting) notifyListeners();
       // On the website each page load is a new device (see _deviceId), so it has no call to clear: the app doesn't
@@ -1310,11 +1310,15 @@ class AppState extends ChangeNotifier {
     if (token != api.token) return;
     await DeviceSecrets.save('token', token);
     if (token != api.token) return;
-    unawaited(settingsSync.start());
     // Working out your key from the password takes about a second: your servers don't wait for it, only your DMs do.
     _openKeys(api.e2ee.start(password: password));
-    final confirmed = await api.isAdmin().catchError((Object _) => false);
+    var confirmed = false;
+    (ProfileLook, Map<String, dynamic>)? look;
+    try {
+      (_, confirmed, look) = await api.meAndAdmin();
+    } catch (_) {}
     if (api.token != token) return;
+    unawaited(settingsSync.start(look));
     admin = confirmed;
     voice.setScreenAdmin(admin);
     starting = true;

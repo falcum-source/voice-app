@@ -154,7 +154,9 @@ class _Server {
           'user': me.user,
           'admin': false,
           'profile': <String, Object>{},
-          'settings': <String, Object>{},
+          'settings': {
+            'pinnedDms': ['pinned-by-${me.id}'],
+          },
         });
       case 'GET /api/me/keys':
         return answer({'key': me.stored});
@@ -457,6 +459,9 @@ void main() {
     expect(shown.toSet(), {null, 'g'});
     expect(server.count('GET /api/groups'), 1);
     expect(server.count('GET /api/groups/g'), 1);
+    // Your settings came with who you are.
+    expect(server.count('GET /api/me'), 1);
+    expect(app.pinnedDms, contains('pinned-by-ana'));
     // The answer's own mark is what it waits on for changes, so the same server isn't fetched and drawn again.
     await until(() => server.waitedOn.any((marks) => marks['group:g'] == 'mark-g'));
   });
@@ -557,6 +562,8 @@ void main() {
     expect(app.dms.single.lastText, 'Hello ana');
     expect(app.dmsComing, isFalse);
     expect(server.count('GET /api/dms'), 1);
+    expect(server.count('GET /api/me'), 1);
+    expect(app.pinnedDms, contains('pinned-by-ana'));
     expect(await const FlutterSecureStorage().read(key: 'e2ee.key'), isNotNull);
   });
 
@@ -616,5 +623,17 @@ void main() {
     await expectLater(app.signIn('ana', 'not the password'), throwsA(isA<ApiException>()));
     expect(app.signedIn, isFalse);
     expect(server.asked, ['nobody POST /api/login']);
+  });
+
+  run('signing in when the check of who you are fails still opens the app, and asks for the settings', () async {
+    server.failOnce['/api/me'] = 502;
+    final app = await open();
+    await until(() => !app.starting);
+    await app.signIn('ana', _password);
+    await settle();
+    expect(app.group?.id, 'g');
+    expect(app.admin, isFalse);
+    expect(server.count('GET /api/me'), 2);
+    expect(app.pinnedDms, contains('pinned-by-ana'));
   });
 }
