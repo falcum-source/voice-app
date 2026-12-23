@@ -4705,22 +4705,31 @@ class VoiceController extends ChangeNotifier {
           if (audio is RemoteTrackPublication<RemoteAudioTrack>) {
             // LiveKit can subscribe during connect(), before _applyListening
             // has a room to iterate. Silence an unwatched stream immediately.
-            if (_room != room) applyAudioPlayback(audio);
+            applyAudioPlayback(audio);
             // On the web LiveKit creates the audio element after this event.
             if (kIsWeb) {
               unawaited(Future<void>.delayed(Duration.zero, () {
                 if (attempt == _joins && audio.track == e.track) applyAudioPlayback(audio);
               }));
             }
+            if (_room == room) _volumeAgain(audio);
           }
           _checkWatchedPlays();
-          _applyListening();
+          if (_room == room && e.track is RemoteVideoTrack) _applyNewVideo(e.publication);
           notifyListeners();
         })
-        ..on<TrackPublishedEvent>((_) {
+        ..on<TrackPublishedEvent>((e) {
           _checkStreams(room);
           _checkWatchedPlays();
-          _applyListening();
+          // Not there to hear or see yet: this only tells the voice server whether you want it.
+          if (_room == room) {
+            final publication = e.publication;
+            if (publication is RemoteTrackPublication<RemoteAudioTrack>) {
+              applyAudioPlayback(publication);
+            } else {
+              _applyNewVideo(publication);
+            }
+          }
           notifyListeners();
           unawaited(_applyScreenLimit());
         })
@@ -5107,6 +5116,9 @@ class VoiceController extends ChangeNotifier {
     _stopWatchingChecks();
     _volumeRetry?.cancel();
     _volumeRetry = null;
+    _newSoundsRetry?.cancel();
+    _newSoundsRetry = null;
+    _newSounds.clear();
     _codecSwitch?.cancel();
     _codecSwitch = null;
     _liveCodec = null;
@@ -5570,6 +5582,37 @@ class VoiceController extends ChangeNotifier {
     // A burst of subscriptions needs one delayed pass over the room.
     _volumeRetry?.cancel();
     _volumeRetry = Timer(const Duration(milliseconds: 600), _applyVolumes);
+  }
+
+  /// Sounds that arrived a moment ago, waiting for their volume to be set once more ([_volumeAgain]).
+  final _newSounds = <RemoteTrackPublication<RemoteAudioTrack>>{};
+  Timer? _newSoundsRetry;
+
+  /// Sets a new sound's volume again in a moment, as [_applyListening] does for everyone's. Only the new ones: coming
+  /// into a crowded room brings a sound for every person, and going through the whole room for each took over a
+  /// thousand calls to the voice engine.
+  void _volumeAgain(RemoteTrackPublication<RemoteAudioTrack> publication) {
+    _newSounds.add(publication);
+    _newSoundsRetry?.cancel();
+    _newSoundsRetry = Timer(const Duration(milliseconds: 600), () {
+      final sounds = _newSounds.toList();
+      _newSounds.clear();
+      for (final sound in sounds) {
+        // Not one that's gone again by now.
+        if (identical(sound.participant.trackPublications[sound.sid], sound)) applyAudioPlayback(sound, volumeOnly: true);
+      }
+    });
+  }
+
+  /// Someone's camera or shared screen arrived. A stream's sound only plays with its picture there, so it's looked at
+  /// again when that comes last.
+  void _applyNewVideo(RemoteTrackPublication publication) {
+    _applyScreenPlayback();
+    if (publication.source != TrackSource.screenShareVideo) return;
+    for (final sound in publication.participant.audioTrackPublications.where(_isScreenSound)) {
+      applyAudioPlayback(sound);
+      _volumeAgain(sound);
+    }
   }
 
   final _unseenChecks = <Timer>[];

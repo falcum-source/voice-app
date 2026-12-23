@@ -1,0 +1,371 @@
+// A call as the app has it, with LiveKit's own room, people and tracks: only the voice server and the voice engine
+// (the plugin) are played here. For tests of what the app asks of them.
+// ignore_for_file: implementation_imports, invalid_use_of_internal_member, deprecated_member_use
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:destinova/api.dart';
+import 'package:destinova/voice.dart';
+import 'package:fake_async/fake_async.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc;
+import 'package:livekit_client/livekit_client.dart';
+import 'package:livekit_client/src/core/engine.dart';
+import 'package:livekit_client/src/core/signal_client.dart';
+import 'package:livekit_client/src/extensions.dart';
+import 'package:livekit_client/src/internal/events.dart';
+import 'package:livekit_client/src/proto/livekit_models.pb.dart' as lk;
+import 'package:livekit_client/src/proto/livekit_rtc.pb.dart' as lk_rtc;
+import 'package:livekit_client/src/support/region_url_provider.dart';
+import 'package:livekit_client/src/support/websocket.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class _Api extends Api {
+  _Api() : super('https://test.invalid');
+
+  @override
+  Future<VoicePass> voicePass(String roomId) async => VoicePass('url', 'token', roomId);
+}
+
+/// What goes to the voice server.
+class _Socket extends LiveKitWebSocket {
+  _Socket(this.call);
+  final FakeCall call;
+
+  @override
+  void send(List<int> data) {
+    final request = lk_rtc.SignalRequest.fromBuffer(data);
+    if (request.hasTrackSetting()) call.settings.add(request.trackSetting);
+  }
+}
+
+class _Engine extends Engine {
+  _Engine(this.call, RoomOptions options)
+    : super(
+        connectOptions: const ConnectOptions(),
+        roomOptions: options,
+        signalClient: SignalClient((uri, {options, headers, networkOptions}) async => _Socket(call)),
+      );
+  final FakeCall call;
+  bool restarting = false;
+
+  @override
+  bool get isFullReconnectInProgress => restarting;
+
+  @override
+  Future<void> connect(
+    String url,
+    String token, {
+    ConnectOptions? connectOptions,
+    RoomOptions? roomOptions,
+    FastConnectOptions? fastConnectOptions,
+    RegionUrlProvider? regionUrlProvider,
+  }) async {
+    await signalClient.connect('ws://test.invalid', token, connectOptions: this.connectOptions, roomOptions: this.roomOptions);
+    _joined();
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    events.emit(const EngineConnectedEvent());
+  }
+
+  void _joined() => events.emit(EngineJoinResponseEvent(
+    response: lk_rtc.JoinResponse(
+      room: lk.Room(sid: 'RM_room', name: 'room'),
+      participant: lk.ParticipantInfo(sid: 'PA_me', identity: 'me', state: lk.ParticipantInfo_State.ACTIVE),
+      otherParticipants: [for (final person in call.people.values) person._info],
+    ),
+  ));
+
+  @override
+  Future<void> sendDataPacket(lk.DataPacket packet, {Reliability reliability = Reliability.lossy}) async =>
+      call.packets.add(packet.user);
+}
+
+class _Media extends Fake implements rtc.MediaStreamTrack {
+  _Media(this.id, this.kind);
+  @override
+  final String id;
+  @override
+  final String kind;
+  @override
+  bool enabled = true;
+  @override
+  void Function()? onEnded;
+  @override
+  void Function()? onMute;
+  @override
+  void Function()? onUnMute;
+  @override
+  Future<void> stop() async {}
+  @override
+  Future<void> dispose() async {}
+}
+
+class _MediaStream extends Fake implements rtc.MediaStream {
+  _MediaStream(this.id, this.track);
+  @override
+  final String id;
+  final _Media track;
+  @override
+  String get ownerTag => 'remote';
+  @override
+  List<rtc.MediaStreamTrack> getTracks() => [track];
+  @override
+  List<rtc.MediaStreamTrack> getAudioTracks() => [if (track.kind == 'audio') track];
+  @override
+  List<rtc.MediaStreamTrack> getVideoTracks() => [if (track.kind == 'video') track];
+  @override
+  Future<void> dispose() async {}
+}
+
+/// Someone else in the call, as the voice server has them.
+class FakePerson {
+  FakePerson(this.id, {Set<TrackSource> sends = const {TrackSource.microphone}, this.active = true}) : sends = {...sends};
+  final String id;
+
+  /// What they send. Change it and [FakeCall.update] them.
+  final Set<TrackSource> sends;
+
+  /// Whether their media connection is up (from then on they hear the others' messages).
+  bool active;
+  String get sid => 'PA_$id';
+  String track(TrackSource source) => 'TR_${id}_${source.name}';
+
+  static bool _sound(TrackSource source) =>
+      source == TrackSource.microphone || source == TrackSource.screenShareAudio;
+
+  lk.ParticipantInfo get _info => lk.ParticipantInfo(
+    sid: sid,
+    identity: id,
+    name: id,
+    state: active ? lk.ParticipantInfo_State.ACTIVE : lk.ParticipantInfo_State.JOINED,
+    tracks: [
+      for (final source in sends)
+        lk.TrackInfo(
+          sid: track(source),
+          name: source.name,
+          type: _sound(source) ? lk.TrackType.AUDIO : lk.TrackType.VIDEO,
+          source: source.toPBType(),
+          mimeType: _sound(source) ? 'audio/opus' : 'video/H264',
+          width: _sound(source) ? 0 : 1280,
+          height: _sound(source) ? 0 : 720,
+          simulcast: source == TrackSource.camera,
+        ),
+    ],
+  );
+}
+
+/// You in a call. [run] does everything in fake time; a widget test, which has its own, calls [start], [join] and
+/// [stop] itself and says in [wait] how time passes.
+class FakeCall {
+  FakeCall(this.platform, {Future<void> Function(Duration duration)? wait}) {
+    this.wait = wait ?? _wait;
+  }
+  final TargetPlatform platform;
+  late final Future<void> Function(Duration duration) wait;
+
+  /// Who's in it besides you, by id.
+  final people = <String, FakePerson>{};
+
+  /// What the app told the voice server it wants of each track, the messages it sent the others, and the volumes it
+  /// gave the voice engine (by track).
+  final settings = <lk_rtc.UpdateTrackSettings>[];
+  final packets = <lk.UserPacket>[];
+  final volumes = <(String track, double volume)>[];
+
+  /// Clears what was noted so far (not which tracks are wanted).
+  void forget() {
+    packets.clear();
+    volumes.clear();
+  }
+
+  /// The last volume a track got.
+  double? volume(String track) => volumes.where((v) => v.$1 == track).lastOrNull?.$2;
+
+  /// Whether the voice server sends a track: it does until the app says otherwise.
+  bool wanted(String track) => !(settings.where((s) => s.trackSids.contains(track)).lastOrNull?.disabled ?? false);
+
+  late final VoiceController voice;
+  late Room room;
+  late _Engine _engine;
+
+  // One for all tests: what the app starts once (the voice library) goes on in the clock it started in.
+  static final _clock = FakeAsync();
+  (Duration, Completer<void>)? _waiting;
+
+  /// Joins with [people] there already, runs [body], and leaves.
+  Future<void> run(Future<void> Function() body) async {
+    debugDefaultTargetPlatformOverride = platform;
+    mockChannels();
+    var done = false;
+    Object? wrong;
+    StackTrace? where;
+    _clock.run((_) async {
+      try {
+        start();
+        await join();
+        await body();
+      } catch (e, stack) {
+        wrong = e;
+        where = stack;
+      } finally {
+        await stop();
+        done = true;
+      }
+    });
+    // Futures that Dart itself hands out (a cancelled subscription's) only move on outside the fake time, so that gets
+    // its turn after every step.
+    Future<void> settle() async {
+      for (var i = 0; i < 12; i++) {
+        _clock.flushMicrotasks();
+        await null;
+      }
+    }
+
+    while (!done) {
+      await settle();
+      if (_waiting case (final duration, final completer)) {
+        _waiting = null;
+        const step = Duration(milliseconds: 50);
+        for (var left = duration; left > Duration.zero; left -= step) {
+          _clock.elapse(left < step ? left : step);
+          await settle();
+        }
+        completer.complete();
+      }
+    }
+    debugDefaultTargetPlatformOverride = null;
+    if (wrong != null) Error.throwWithStackTrace(wrong!, where!);
+  }
+
+  Future<void> _wait(Duration duration) {
+    final completer = Completer<void>();
+    _waiting = (duration, completer);
+    return completer.future;
+  }
+
+  Future<void> pass([Duration duration = Duration.zero]) => wait(duration);
+
+  void start() {
+    voice = VoiceController()
+      ..makeRoom = (options) {
+        _engine = _Engine(this, options);
+        return room = Room(roomOptions: options, engine: _engine);
+      };
+    voice.processing = voice.processing.copyWith(noiseEngine: 1); // the model that isn't downloaded
+  }
+
+  Future<void> join({String id = 'one'}) async {
+    unawaited(voice.join(_Api(), groupId: 'group', roomId: id, roomName: id, gameAudio: false));
+    await pass(const Duration(seconds: 2));
+    expect(voice.connected, isTrue, reason: voice.error);
+    // Their tracks arrive once you're in.
+    for (final person in people.values) {
+      await arrive(person);
+    }
+  }
+
+  /// Hangs up and lets what is still going on end.
+  Future<void> stop() async {
+    unawaited(voice.leave());
+    await pass(const Duration(seconds: 30));
+  }
+
+  /// Someone comes in: first they're known, then what they send arrives.
+  Future<void> enter(FakePerson person) async {
+    people[person.id] = person;
+    await update(person);
+    await arrive(person);
+  }
+
+  /// The voice server says what someone sends now.
+  Future<void> update(FakePerson person) {
+    _engine.signalClient.events.emit(SignalParticipantUpdateEvent(participants: [person._info]));
+    return pass();
+  }
+
+  Future<void> exit(FakePerson person) {
+    people.remove(person.id);
+    final info = person._info..state = lk.ParticipantInfo_State.DISCONNECTED;
+    _engine.signalClient.events.emit(SignalParticipantUpdateEvent(participants: [info]));
+    return pass();
+  }
+
+  /// The sound and pictures someone sends arrive, or only [source]'s.
+  Future<void> arrive(FakePerson person, {TrackSource? source}) async {
+    for (final it in person.sends.toList()) {
+      if (source != null && it != source) continue;
+      final media = _Media(person.track(it), FakePerson._sound(it) ? 'audio' : 'video');
+      _engine.events.emit(EngineTrackAddedEvent(
+        track: media,
+        stream: _MediaStream('${person.sid}|${media.id}', media),
+        receiver: null,
+      ));
+      await pass();
+    }
+  }
+
+  /// A message from someone's app.
+  void say(FakePerson person, Map<String, Object?> state) {
+    voice.heard(DataReceivedEvent(
+      participant: room.getParticipantByIdentity(person.id) as RemoteParticipant,
+      data: utf8.encode(jsonEncode(state)),
+      topic: 'voice-state',
+    ));
+  }
+
+  /// The connection drops and comes back. [full] starts over: everyone and everything arrives anew.
+  Future<void> reconnect({bool full = false, Future<void> Function()? meanwhile}) async {
+    if (full) {
+      _engine.restarting = true;
+      _engine.events.emit(const EngineFullRestartingEvent());
+    } else {
+      _engine.events.emit(const EngineResumingEvent());
+    }
+    await pass(const Duration(seconds: 1));
+    await meanwhile?.call();
+    if (full) {
+      _engine._joined();
+      await pass();
+      _engine.events.emit(const EngineRestartedEvent());
+      await pass();
+      _engine.restarting = false;
+      for (final person in people.values) {
+        await arrive(person);
+      }
+    } else {
+      _engine.events.emit(const EngineResumedEvent());
+    }
+    await pass();
+  }
+
+  void mockChannels() {
+    SharedPreferences.setMockInitialValues({});
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    // No answer from the test's own engine, which the test's clock doesn't move.
+    messenger.allMessagesHandler = (channel, handler, message) => handler?.call(message) ?? Future.value();
+    addTearDown(() => messenger.allMessagesHandler = null);
+    messenger.setMockMethodCallHandler(const MethodChannel('flutter.baseflow.com/permissions/methods'), (call) async {
+      if (call.method == 'requestPermissions') return {for (final id in call.arguments as List) id: 1};
+      return 1;
+    });
+    messenger.setMockMethodCallHandler(const MethodChannel('livekit_client'), (call) async {
+      return call.method == 'setAudioProcessingOptions' ? {'code': 'applied'} : null;
+    });
+    for (final name in ['FlutterWebRTC.Method', 'FlutterWebRTC.Event', 'destinova/mic', 'destinova/desktop', 'destinova/audioRoutes', 'destinova/voice', 'destinova/screen']) {
+      messenger.setMockMethodCallHandler(MethodChannel(name), (call) async {
+        final args = call.arguments;
+        switch (call.method) {
+          case 'getUserMedia':
+            throw PlatformException(code: 'test', message: 'no microphone here');
+          case 'getSources':
+            return {'sources': <Object>[]};
+          case 'setVolume':
+            volumes.add(((args as Map)['trackId'] as String, args['volume'] as double));
+        }
+        return null;
+      });
+    }
+  }
+}
