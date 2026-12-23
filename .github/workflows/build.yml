@@ -255,6 +255,10 @@ jobs:
       # APP_VERSION: the website says which version it is (Settings), like the apps.
       # Serve the bundled renderer from the same origin, including on networks that block the external CDN.
       - run: flutter build web --no-pub --release --wasm --no-web-resources-cdn --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }}
+      # index.html asks for the engine, the app and the fonts by name before Flutter's loader does: are they still the
+      # ones that loader picks?
+      - run: node --test ../tests/web-build.test.mjs
+        env: { WEB_BUILD: build/web }
       - uses: actions/upload-artifact@v4
         with: { name: destinova-web, path: app/build/web, if-no-files-found: error }
 

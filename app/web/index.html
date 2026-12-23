@@ -20,6 +20,63 @@
   <!-- Start the loader and shared core fetches early. Keep the script order below for WebRTC and noise setup. -->
   <link rel="preload" href="flutter_bootstrap.js" as="script" fetchpriority="high">
   <link rel="preload" href="app-core.wasm" as="fetch" crossorigin>
+  <script>
+    // Flutter asks for its files one after the other: the loader, then the engine, then the app, then the list of fonts,
+    // then the fonts. Every step is a trip to the server, and the first screen waits for all of them. This asks for them
+    // at once, and Flutter gets those answers when it asks. (tests/web-build.test.mjs checks the names here against the
+    // finished build.)
+    //
+    // With fetch() and not <link rel="preload">: Safari asks for a preloaded font a second time (they're checked for a
+    // newer copy every time), and Chrome never keeps the compiled app, so it compiles it again on every start.
+    (() => {
+      const fetch = window.fetch;
+      const early = new Map();
+      const ask = file => {
+        const stop = new AbortController();
+        const answer = fetch(file, { signal: stop.signal }).then(it => it.ok ? it : null, () => null);
+        early.set(file, { answer, stop });
+      };
+      const drop = files => {
+        for (const file of files) { early.get(file)?.stop.abort(); early.delete(file); }
+        if (!early.size && window.fetch === handOut) window.fetch = fetch;
+      };
+      const engine = ['canvaskit/skwasm.wasm', 'main.dart.wasm'];
+      const handOut = (...request) => {
+        const file = String(request[0]).replace(document.baseURI, '');
+        const taken = early.get(file);
+        early.delete(file);
+        // Another engine after all: these two aren't needed then.
+        drop(!taken && file.startsWith('canvaskit/') ? engine : []);
+        // Didn't work out: asked for again, as if this wasn't here.
+        return taken ? taken.answer.then(it => it ?? fetch(...request)) : fetch(...request);
+      };
+      window.fetch = handOut;
+      addEventListener('flutter-first-frame', () => drop([...early.keys()]), { once: true });
+
+      // The engine and the app only in browsers that get the WebAssembly build with the small engine. The checks are the
+      // ones Flutter's loader makes (flutter_bootstrap.js): any other browser would download these for nothing. (The
+      // loader also wants WebGL. Trying that out here would take time on every start; without it they are stopped once
+      // the loader asks for another engine.)
+      if ((navigator.vendor === 'Google Inc.' || navigator.userAgent.includes('Edg/'))
+          && window.ImageDecoder && Intl.v8BreakIterator && Intl.Segmenter
+          && WebAssembly.validate(new Uint8Array([0,97,115,109,1,0,0,0,1,5,1,95,1,120,0]))&&WebAssembly.validate(new Uint8Array([0,97,115,109,1,0,0,0,1,5,1,96,0,1,123,3,2,1,0,10,10,1,8,0,65,0,253,15,253,98,11]))&&!WebAssembly.validate(new Uint8Array([0,97,115,109,1,0,0,0,1,4,1,96,0,0,2,23,1,14,119,97,115,109,58,106,115,45,115,116,114,105,110,103,4,99,97,115,116,0,0]),{"builtins":["js-string"]})&&WebAssembly.validate(new Uint8Array([0,97,115,109,1,0,0,0,1,4,1,96,0,0,3,2,1,0,10,13,1,11,0,2,64,31,64,1,2,0,11,11,11]))) {
+        for (const file of ['canvaskit/skwasm.js', 'main.dart.mjs']) {
+          document.head.append(Object.assign(document.createElement('link'), { rel: 'modulepreload', href: file }));
+        }
+        engine.forEach(ask);
+      }
+      [
+        'assets/FontManifest.json',
+        'assets/fonts/MaterialIcons-Regular.otf',
+        'assets/assets/fonts/Inter-Regular.ttf',
+        'assets/assets/fonts/Inter-Medium.ttf',
+        'assets/assets/fonts/Inter-SemiBold.ttf',
+        'assets/assets/fonts/Inter-Bold.ttf',
+        'assets/assets/fonts/Inter-ExtraBold.ttf',
+        'assets/fonts/fallback/Roboto-Regular.ttf',
+      ].forEach(ask);
+    })();
+  </script>
   <meta content="IE=Edge" http-equiv="X-UA-Compatible">
   <meta name="description" content="Voice chat that doesn’t silence your game.">
   <!-- The card shown when someone shares a link to the site (in Destinova, Discord, WhatsApp…). -->
