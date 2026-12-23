@@ -5,8 +5,8 @@ import 'package:flutter/painting.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// A screen that refreshes [hz] times a second in fake time, for tests of what the app's own bindings ask for: the
-/// real engine's part of a frame. Make one in a test file's main, make the binding with [platformDispatcher] as its own
-/// inside [run], and move the time with [pass].
+/// real engine's part of a frame, and what it says about each afterwards. Make one in a test file's main, make the
+/// binding with [platformDispatcher] as its own inside [run], and move the time with [pass].
 class FakeScreen {
   FakeScreen({this._hz = 60});
 
@@ -65,6 +65,10 @@ class _Engine extends TestPlatformDispatcher {
   }
   final FakeScreen screen;
 
+  int _frame = 0;
+  @override
+  ui.FrameData get frameData => _FrameData(_frame);
+
   @override
   Iterable<TestFlutterView> get views => List.filled(screen.windows, implicitView!);
 
@@ -85,14 +89,33 @@ class _Engine extends TestPlatformDispatcher {
       if (screen._onWay.length > 1) return _nextRefresh();
       screen._asked = false;
       screen.drawn.add(now);
-      onBeginFrame?.call(screen.stampsDue ? next : now - Duration(microseconds: now.inMicroseconds % refresh));
+      _frame++;
+      final stamp = screen.stampsDue ? next : now - Duration(microseconds: now.inMicroseconds % refresh);
+      onBeginFrame?.call(stamp);
       time.flushMicrotasks();
       onDrawFrame?.call();
       final made = time.elapsed, before = screen._onWay.lastOrNull ?? Duration.zero;
-      final done = (before > made ? before : made) + screen.drawing();
+      final start = before > made ? before : made, done = start + screen.drawing();
       if (done > made) screen._onWay.add(done);
+      onReportTimings?.call([
+        ui.FrameTiming(
+          vsyncStart: stamp.inMicroseconds,
+          buildStart: now.inMicroseconds,
+          buildFinish: made.inMicroseconds,
+          rasterStart: start.inMicroseconds,
+          rasterFinish: done.inMicroseconds,
+          rasterFinishWallTime: done.inMicroseconds,
+          frameNumber: _frame,
+        ),
+      ]);
     }));
   }
+}
+
+class _FrameData implements ui.FrameData {
+  const _FrameData(this.frameNumber);
+  @override
+  final int frameNumber;
 }
 
 class _Frame implements ui.FrameInfo {

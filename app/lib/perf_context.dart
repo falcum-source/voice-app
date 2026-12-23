@@ -1,14 +1,18 @@
 // What the app was doing around each performance reading, so a report says why the processor or memory went up, not
 // only that it did: where you were in the app, what you were doing (mouse, wheel, typing), how long frames took and
 // where (the app's own work or drawing), what's on screen that costs (blurs, pictures), the pictures held in memory
-// and what came from the server. Collected only while the performance page shows or a recording runs.
+// and what came from the server. Collected only while the performance page shows or a recording runs; how smoothly
+// things moved (frame_pace.dart) and what was opening then only while one runs.
 import 'dart:math';
 import 'dart:ui' show FrameTiming, PlatformDispatcher;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
+
+import 'frame_pace.dart';
 
 /// One reading's worth of context.
 class PerfContext {
@@ -18,7 +22,7 @@ class PerfContext {
     this.elements = 0,
     this.blurs = 0,
     this.pictures = 0,
-    this.walkMs = 0,
+    this.walkMs,
     this.moves = 0,
     this.wheel = 0,
     this.clicks = 0,
@@ -28,6 +32,8 @@ class PerfContext {
     this.buildMs,
     this.rasterMs,
     this.slowFrames = 0,
+    this.smoothness,
+    this.longestWaitMs,
     this.pictureCacheMb,
     this.livePictures,
     this.requests = 0,
@@ -35,6 +41,7 @@ class PerfContext {
     this.slowestRequest,
     this.biggestRequest,
     this.stall,
+    this.longStall = false,
   });
 
   /// Where you were (from the app's state: "server Foo, #general") and the screens, dialogs and pickers showing.
@@ -46,8 +53,9 @@ class PerfContext {
   final int blurs;
   final int pictures;
 
-  /// How long looking through the screen took (this report's own cost).
-  final double walkMs;
+  /// How long looking through the screen took (this report's own cost); null when something moved: then what was seen
+  /// the time before is said again, so looking doesn't make a picture come late.
+  final double? walkMs;
 
   /// Input since the reading before: mouse moves (or finger drags), wheel or trackpad scrolls, clicks or taps, keys.
   final int moves;
@@ -64,6 +72,12 @@ class PerfContext {
   final double? rasterMs;
   final int slowFrames;
 
+  /// How smoothly things moved; null when nothing did, on the website and while nothing is recorded.
+  final Smoothness? smoothness;
+
+  /// The longest a frame waited before the app could start on it ([FrameWork]); null as above.
+  final double? longestWaitMs;
+
   /// Decoded pictures held for reuse, and pictures in use on screen.
   final double? pictureCacheMb;
   final int? livePictures;
@@ -77,6 +91,9 @@ class PerfContext {
   /// The worst stall since the reading before (see [PerfContextCollector.stallMs]), described.
   final String? stall;
 
+  /// Whether it was one of [PerfContextCollector.longStallMs] or more.
+  final bool longStall;
+
   bool get hadInput => moves + wheel + clicks + keys > 0;
 }
 
@@ -89,8 +106,13 @@ class PerfContextCollector {
   static String Function()? where;
 
   /// A frame that took this long from start to on screen is a stall you'd notice: the worst of each reading goes in
-  /// the report's "What happened", with where it was.
-  static const stallMs = 100.0;
+  /// the report's "What happened", with where it was. On a phone, where pages slide and follow the finger, from two
+  /// refreshes of a 60 Hz screen on; a slow phone would have one in each reading then, so under [longStallMs] only one
+  /// that took twice as long as the other frames.
+  static double get stallMs => _phone ? 32 : longStallMs;
+  static const longStallMs = 100.0;
+  static bool get _phone =>
+      !kIsWeb && (defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS);
   String? _stall;
   double _stallMs = 0;
 
@@ -117,6 +139,47 @@ class PerfContextCollector {
     GestureBinding.instance.pointerRouter.removeGlobalRoute(_pointer);
     HardwareKeyboard.instance.removeHandler(_key);
     SchedulerBinding.instance.removeTimingsCallback(_timings);
+  }
+
+  /// How smoothly things moved in the recording that runs, or in the last one ([FramePace.longest]).
+  final pace = FramePace();
+  bool _pacing = false, _noting = false;
+  _Opening? _opening;
+
+  /// Whether a recording runs: only then each frame is noted for [PerfContext.smoothness].
+  set recording(bool on) {
+    if (on == _pacing) return;
+    _pacing = on;
+    _opening = null;
+    if (!on) return;
+    pace.reset();
+    _look = null;
+    // (The website doesn't number its frames, so what's noted can't be told apart there.)
+    if (_noting || kIsWeb) return;
+    _noting = true;
+    SchedulerBinding.instance.addPostFrameCallback(_noteFrame);
+  }
+
+  // After each frame. Asks for none itself, and ends with the recording.
+  void _noteFrame(Duration _) {
+    if (!_pacing) {
+      _noting = false;
+      return;
+    }
+    final binding = SchedulerBinding.instance;
+    // Not when the app is left or put behind another window: its next frame can be minutes away then.
+    final inFront = (binding.lifecycleState ?? AppLifecycleState.resumed) == AppLifecycleState.resumed;
+    if (_opening case final opening?) {
+      if (opening.since.elapsedMilliseconds > 1000) _opening = null;
+      opening.since.start(); // from its first frame on, however long that took
+    }
+    pace.note(
+      binding.platformDispatcher.frameData.frameNumber,
+      goesOn: inFront && binding.hasScheduledFrame,
+      at: DateTime.now(),
+      what: _opening,
+    );
+    binding.addPostFrameCallback(_noteFrame);
   }
 
   void _reset() {
@@ -157,6 +220,7 @@ class PerfContextCollector {
       _build += build;
       _raster += raster;
       _worst = max(_worst, total);
+      if (_pacing) pace.add(t);
       if (build > budget || raster > budget) _slow++;
       if (total >= stallMs && total > _stallMs) {
         _stallMs = total;
@@ -209,8 +273,10 @@ class PerfContextCollector {
     }
   }
 
-  /// The context since the reading before, and starts counting again.
-  PerfContext take() {
+  _Look? _look; // the last look through the screen
+
+  /// Looks through the screen for what's on it.
+  static _Look _lookThrough() {
     final walk = Stopwatch()..start();
     final screens = <String>[];
     var elements = 0, blurs = 0, pictures = 0;
@@ -221,7 +287,7 @@ class PerfContextCollector {
       if (w is Visibility && !w.visible) return;
       if (w is BackdropFilter) blurs++;
       if (w is RawImage) pictures++;
-      final name = _names.putIfAbsent(w.runtimeType, () => _screenName(w.runtimeType.toString()));
+      final name = _nameOf(w);
       if (name != null && !screens.contains(name)) screens.add(name);
       e.debugVisitOnstageChildren(visit);
     }
@@ -230,18 +296,41 @@ class PerfContextCollector {
       final root = WidgetsBinding.instance.rootElement;
       if (root != null) visit(root);
     } catch (_) {}
-    walk.stop();
-    final shown = screens.take(10).join(', ');
-    _lastScreens = shown;
-
-    final cache = PaintingBinding.instance.imageCache;
-    final c = PerfContext(
-      place: _safeWhere(),
-      onScreen: screens.take(10).toList(),
+    return (
+      screens: screens.take(10).toList(),
       elements: elements,
       blurs: blurs,
       pictures: pictures,
-      walkMs: walk.elapsedMicroseconds / 1000,
+      ms: walk.elapsedMicroseconds / 1000,
+    );
+  }
+
+  /// The context since the reading before, and starts counting again.
+  PerfContext take() {
+    // Looking through every widget takes a few ms on a phone, enough to make a moving page stand still. So not while
+    // something moves, but never twice in a row: a spinner can turn for minutes.
+    final before = _look;
+    final moving = _pacing && before != null && SchedulerBinding.instance.transientCallbackCount > 0;
+    final look = moving ? before : _lookThrough();
+    _look = moving ? null : look;
+    _lastScreens = look.screens.join(', ');
+
+    final longestWait = pace.longestWait;
+    final display = PlatformDispatcher.instance.displays.firstOrNull;
+    final place = _safeWhere();
+    final smoothness = !_pacing
+        ? null
+        : pace.take(says: display == null || display.refreshRate < 20 ? 60 : display.refreshRate, place: place);
+    if (_stallMs < longStallMs && _frames > 1 && _stallMs < 2 * (_total - _stallMs) / (_frames - 1)) _stall = null;
+
+    final cache = PaintingBinding.instance.imageCache;
+    final c = PerfContext(
+      place: place,
+      onScreen: look.screens,
+      elements: look.elements,
+      blurs: look.blurs,
+      pictures: look.pictures,
+      walkMs: moving ? null : look.ms,
       moves: _moves,
       wheel: _wheel,
       clicks: _clicks,
@@ -251,6 +340,8 @@ class PerfContextCollector {
       buildMs: _frames == 0 ? null : _build / _frames,
       rasterMs: _frames == 0 ? null : _raster / _frames,
       slowFrames: _slow,
+      smoothness: smoothness,
+      longestWaitMs: _pacing && !kIsWeb && _frames > 0 ? longestWait : null,
       pictureCacheMb: cache.currentSizeBytes / (1024 * 1024),
       livePictures: cache.liveImageCount,
       requests: _requests,
@@ -258,6 +349,7 @@ class PerfContextCollector {
       slowestRequest: _slowest,
       biggestRequest: _biggest,
       stall: _stall,
+      longStall: _stallMs >= longStallMs,
     );
     _reset();
     return c;
@@ -305,6 +397,8 @@ class PerfContextCollector {
   // Each widget type's screen name (null for most). There are thousands of widgets on screen but far fewer types, and
   // a type's name never changes.
   static final _names = <Type, String?>{};
+  static String? _nameOf(Widget w) =>
+      _names.putIfAbsent(w.runtimeType, () => _screenName(w.runtimeType.toString()));
 
   static String? _screenName(String type) {
     final generic = type.indexOf('<');
@@ -315,4 +409,77 @@ class PerfContextCollector {
     }
     return null;
   }
+}
+
+typedef _Look = ({List<String> screens, int elements, int blurs, int pictures, double ms});
+
+/// A page, sheet, dialog or menu that opens or closes: "opening UserProfileView (page)".
+class _Opening {
+  _Opening(this.does, this.kind, this.name);
+  final String does, kind;
+  String? name;
+  final since = Stopwatch();
+
+  @override
+  String toString() => name == null ? '$does a $kind' : '$does $name ($kind)';
+}
+
+/// Put on the app's navigator: tells the report which page, sheet, dialog or menu opens or closes, so it can say what
+/// the frames that came late were for. Does nothing while no recording runs.
+class OpeningsObserver extends NavigatorObserver {
+  // No route in the app has a name of its own: it's the screen in it, which is there once it's built.
+  static final _routeNames = Expando<String>();
+
+  // Around what a sheet or menu shows, the same for all of them.
+  static const _around = {'ModalBottomSheet', 'PopupMenu', 'DisplayFeatureSubScreen'};
+
+  static String? _nameOf(Route<dynamic> route) {
+    final known = _routeNames[route];
+    if (known != null || route is! ModalRoute) return known;
+    var looked = 0;
+    String? name;
+    void visit(Element e) {
+      if (name != null || ++looked > 400) return;
+      final found = PerfContextCollector._nameOf(e.widget);
+      if (found != null && !_around.contains(found)) {
+        name = found;
+      } else {
+        e.visitChildren(visit);
+      }
+    }
+
+    final context = route.subtreeContext;
+    if (context is Element) context.visitChildren(visit);
+    return _routeNames[route] = name;
+  }
+
+  static String _kindOf(Route<dynamic> route) {
+    if (route is PageRoute) return 'page';
+    final type = '${route.runtimeType}';
+    for (final kind in const ['Sheet', 'Dialog', 'Menu']) {
+      if (type.contains(kind)) return kind.toLowerCase();
+    }
+    return 'popup';
+  }
+
+  void _note(String does, Route<dynamic>? route) {
+    final collector = PerfContextCollector.instance;
+    if (!collector._pacing || route == null) return;
+    final opening = _Opening(does, _kindOf(route), null);
+    collector._opening = opening;
+    if (does == 'closing') {
+      opening.name = _nameOf(route);
+    } else {
+      SchedulerBinding.instance.addPostFrameCallback((_) => opening.name = _nameOf(route));
+    }
+  }
+
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) => _note('opening', route);
+
+  @override
+  void didReplace({Route<dynamic>? newRoute, Route<dynamic>? oldRoute}) => _note('opening', newRoute);
+
+  @override
+  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) => _note('closing', route);
 }

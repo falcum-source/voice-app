@@ -5,6 +5,7 @@
 // report to copy or save, and sent to us by itself while recording (every minute and when it stops; the server keeps
 // it encrypted, see sendPerformanceReport).
 import 'dart:async';
+import 'dart:collection' show Queue;
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
@@ -17,6 +18,7 @@ import 'app_usage.dart';
 import 'audio_mode.dart' show isIOS, readMicTiming;
 import 'desktop.dart';
 import 'device_heat.dart';
+import 'frame_pace.dart';
 import 'graphics_cache.dart';
 import 'mic_chain.dart' show iphoneScreenEchoStatus;
 import 'perf_context.dart';
@@ -344,6 +346,7 @@ class PerformanceRecorder extends ChangeNotifier {
     _sendTimer = _api == null ? null : Timer.periodic(sendEvery, (_) => unawaited(_send(done: false)));
     samples.clear();
     events.clear();
+    _shortStalls.clear();
     _lastEncoder.clear();
     _lastDecoder.clear();
     _lastCodec.clear();
@@ -504,6 +507,7 @@ class PerformanceRecorder extends ChangeNotifier {
   }
 
   void _update() {
+    PerfContextCollector.instance.recording = recording;
     final run = recording || _viewers > 0;
     if (run && _timer == null) {
       _framesSince = Stopwatch()..start();
@@ -962,6 +966,8 @@ class PerformanceRecorder extends ChangeNotifier {
     if (events.length > 500) events.removeAt(0);
   }
 
+  final _shortStalls = Queue<(DateTime, String)>();
+
   int? _lastHeat;
   String? _lastPlace;
   double? _lastMemory;
@@ -981,7 +987,14 @@ class PerformanceRecorder extends ChangeNotifier {
       final place = placeOf(c);
       if (place != _lastPlace) _event(s.time, 'Now on: $place');
       _lastPlace = place;
-      if (c.stall != null) _event(s.time, c.stall!);
+      if (c.stall case final stall?) {
+        _event(s.time, stall);
+        if (!c.longStall) {
+          // Short ones can come with each reading: they don't push out what else happened.
+          _shortStalls.add((s.time, stall));
+          if (_shortStalls.length > 100) events.remove(_shortStalls.removeFirst());
+        }
+      }
       final big = c.biggestRequest;
       if (big != null && big.kb >= 1024) {
         _event(s.time, 'Big download: ${big.path}, ${(big.kb / 1024).toStringAsFixed(1)} MB in ${big.ms} ms');
@@ -1234,6 +1247,7 @@ class PerformanceRecorder extends ChangeNotifier {
         ' $slow frames missed the screen\'s refresh',
       );
     }
+    _smoothnessSummary(b, got);
     void part(String label, List<(PerfSample, PerfContext)> some) {
       if (some.isEmpty) return;
       b.writeln(
@@ -1281,6 +1295,49 @@ class PerformanceRecorder extends ChangeNotifier {
     }
   }
 
+  /// How smoothly things moved: what the eye sees, where the line above it has only the frames that took long.
+  void _smoothnessSummary(StringBuffer b, List<(PerfSample, PerfContext)> got) {
+    final moved = [for (final (_, c) in got) ?c.smoothness];
+    if (moved.isEmpty) return;
+    double sum(double Function(Smoothness) of) => moved.fold(0.0, (a, s) => a + of(s));
+    final ms = sum((s) => s.movedMs);
+    final rates = [for (final s in moved) s.hz.round()]..sort();
+    final low = rates.first, high = rates.last;
+    final hz = high - low > 5 ? '$low to $high' : '$high';
+    b.writeln(
+      '  While something moved (${_one(ms / 1000)} s): new pictures at $hz Hz,'
+      ' ${moved.fold(0, (a, s) => a + s.missed)} missed, the longest wait for one'
+      ' ${moved.map((s) => s.longestMs).reduce(max).round()} ms; it stood still'
+      ' ${(sum((s) => s.stoodMs) / ms * 1000).round()} ms of each second',
+    );
+    final waits = _stats(got.map((e) => e.$2.longestWaitMs));
+    if (waits != null) {
+      b.writeln(
+        '  Longest a frame waited before the app could start on it (busy with something else, or still drawing):'
+        ' ${_one(waits.top)} ms',
+      );
+    }
+  }
+
+  static String _work(FrameWork work) =>
+      'waited ${work.wait.round()}, app ${work.app.round()}, drawing ${work.drawing.round()} ms';
+
+  /// The longest times that nothing new showed while something moved, with what opened and where the time went.
+  void _stoodStill(StringBuffer b, List<StillPicture> longest) {
+    if (longest.isEmpty) return;
+    b.writeln(
+      'Longest times it stood still while something moved (waited = before the app could start on the frame, busy with'
+      ' something else or still drawing the ones before; the frame before it can be the cause as well)',
+    );
+    for (final e in longest) {
+      b.writeln(
+        '  ${_clock(e.at)} ${e.ms.round()} ms, ${e.missed} missed${e.what == null ? '' : ', ${e.what}'}:'
+        ' ${_work(e.frame)}; the frame before: ${_work(e.before)}',
+      );
+    }
+    b.writeln();
+  }
+
   /// Each place you were (the app's place and what showed), with what it cost: the busiest first.
   void _placesSummary(StringBuffer b, List<PerfSample> list) {
     final by = <String, List<PerfSample>>{};
@@ -1319,6 +1376,7 @@ class PerformanceRecorder extends ChangeNotifier {
     // dropping the oldest sample must never mix data from two snapshots.
     final list = List.of(samples, growable: false);
     final recordedEvents = List.of(events, growable: false);
+    final stoodStill = List.of(PerfContextCollector.instance.pace.longest, growable: false);
     final broadcast = StreamOut.instance.lastStats;
     // Keep web clipboard and download calls in the original browser gesture.
     final slice = Stopwatch()..start();
@@ -1532,6 +1590,7 @@ class PerformanceRecorder extends ChangeNotifier {
     b.writeln();
 
     if (due()) await pause();
+    _stoodStill(b, stoodStill);
     _placesSummary(b, list);
 
     b.writeln('What happened');
@@ -1544,7 +1603,10 @@ class PerformanceRecorder extends ChangeNotifier {
     b.writeln(
       'Readings (app processor: one core = 100%; PC: whole processor = 100%; graphics card: busiest engine;'
       ' frame: average ms per frame, app = the app\'s own work, drawing = the graphics side; slow = missed the'
-      ' screen\'s refresh; in: mouse moves, wheel scrolls, clicks, keys; pictures: decoded pictures held;'
+      ' screen\'s refresh; moved: how long something moved by itself (not while a finger drags it), how often the'
+      ' screen really showed a new picture then, how many didn\'t come, the longest wait for one and how much of'
+      ' each second it stood still; waited: longest a frame waited before the app could start on it;'
+      ' in: mouse moves, wheel scrolls, clicks, keys; pictures: decoded pictures held;'
       ' blurs: see-through blurs on screen; req: requests to the server; "on" shows where you went)',
     );
     String? shownPlace;
@@ -1574,6 +1636,15 @@ class PerformanceRecorder extends ChangeNotifier {
           );
           if (c.slowFrames > 0) b.write(', ${c.slowFrames} slow');
         }
+        if (c.smoothness case final s?) {
+          b.write(' | moved ${_one(s.movedMs / 1000)} s at ${s.hz.round()} Hz');
+          if (s.missed > 0) {
+            b.write(
+              ', ${s.missed} missed, longest ${s.longestMs.round()} ms, stood still ${s.stoodPerSecond.round()} ms/s',
+            );
+          }
+        }
+        if (c.longestWaitMs case final wait? when wait >= 4) b.write(' | waited ${wait.round()} ms');
         if (c.hadInput) {
           b.write(
             ' | in: ${[if (c.moves > 0) '${c.moves} moves', if (c.wheel > 0) '${c.wheel} wheel', if (c.clicks > 0) '${c.clicks} clicks', if (c.keys > 0) '${c.keys} keys'].join(' ')}',
