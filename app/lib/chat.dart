@@ -610,6 +610,9 @@ class ChannelChat extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// When the newest message here was sent (null: none, or not loaded yet).
+  DateTime? get newestAt => loaded ? messages.where((m) => m.seq > 0).lastOrNull?.at : null;
+
   int get _newestSeq {
     for (var i = messages.length - 1; i >= 0; i--) {
       if (messages[i].seq > 0) return messages[i].seq;

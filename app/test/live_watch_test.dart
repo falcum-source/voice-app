@@ -261,6 +261,36 @@ void main() {
     });
   });
 
+  test('a refresh that hangs does not keep new messages from the open chat', () {
+    fakeAsync((clock) {
+      final api = _Api()..answers = Completer();
+      final live = LiveWatch(api);
+      final stuck = Completer<String?>();
+      var calls = 0, pages = 0;
+      live.follow('calls', () async => ++calls == 1 ? 'c1' : await stuck.future);
+      live.follow('channel:a', () async => 'p${++pages}');
+      clock.flushMicrotasks();
+      void answer(Map<String, String> changed) {
+        final wait = api.answers!;
+        api.answers = Completer();
+        wait.complete({...api.waits.last, ...changed});
+        clock.elapse(const Duration(milliseconds: 600));
+      }
+
+      answer({'calls': 'c2', 'channel:a': 'x'});
+      expect(api.waits.last, {'channel:a': 'p2'});
+      answer({'channel:a': 'y'}); // a message while the calls still hang
+      expect((calls, pages), (2, 3));
+      expect(api.waits.last, {'channel:a': 'p3'});
+      stuck.complete('c3');
+      clock.flushMicrotasks();
+      expect(api.waits.last, {'calls': 'c3', 'channel:a': 'p3'});
+      expect((calls, pages), (2, 3));
+      live.stop();
+      expect(clock.nonPeriodicTimerCount, 0);
+    });
+  });
+
   test('leaving a channel cancels scheduled retries', () {
     fakeAsync((clock) {
       final live = LiveWatch(_Api());

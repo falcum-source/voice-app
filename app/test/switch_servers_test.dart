@@ -62,6 +62,14 @@ class _Server {
     'unread': 0,
   };
   final friend = <String, dynamic>{'id': 'ben', 'username': 'ben#0001', 'status': 'online'};
+  /// The DM's messages.
+  final said = <Json>[];
+  Json say(int seq) {
+    final message = {'id': 'm$seq', 'seq': seq, 'userId': 'ben', 'username': 'ben#0001', 'text': 'hi $seq', 'at': 1000 * seq};
+    said.add(message);
+    return dm['last'] = {'text': 'hi $seq', 'at': 1000 * seq, 'username': 'ben#0001', 'mine': false};
+  }
+
   final asked = <String>[];
 
   late final client = MockClient((request) async {
@@ -78,6 +86,16 @@ class _Server {
         'friends': [friend],
         'incoming': <Json>[],
         'outgoing': <Json>[],
+      },
+      '/api/channels/dm-channel/messages' => {
+        'channel': {'id': 'dm-channel', 'name': 'Ben', 'kind': 'dm', 'groupId': 'dm'},
+        'messages': said,
+        'more': false,
+        'mark': 'a.${said.length}',
+        'typing': <String>[],
+        'reads': <Json>[],
+        'members': 2,
+        'readSeq': 0,
       },
       _ => team == null ? null : {'group': team, 'mark': 'mark'},
     };
@@ -178,6 +196,24 @@ void main() {
       drawn();
       await away(() {});
       expect(drawn(), 2);
+    });
+  });
+
+  testWidgets('a message the DM list has but the open chat missed is fetched, once', (tester) async {
+    final server = _Server()..say(1);
+    await run(tester, server, (state, drawn) async {
+      state.openDmChat(state.dms.single);
+      await wait(tester, 1000);
+      expect(state.chat!.messages.map((m) => m.text), ['hi 1']);
+      // The wait for news (25 seconds here) says nothing of it.
+      server.say(2);
+      await wait(tester, 11000);
+      expect(state.chat!.messages.map((m) => m.text), ['hi 1', 'hi 2']);
+      // One the chat never gets isn't asked for at each look at the list.
+      server.dm['last'] = {...server.dm['last'] as Json, 'at': 9000};
+      server.asked.clear();
+      await wait(tester, 20000);
+      expect(server.asked.where((path) => path.endsWith('/messages')).length, lessThanOrEqualTo(1));
     });
   });
 
