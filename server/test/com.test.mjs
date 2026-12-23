@@ -37,7 +37,12 @@ async function fixture(t, testSite = true, cops, directory = ':memory:', extra =
     await new Promise(resolve => server.once('listening', resolve));
   }
   await start();
-  t.after(() => { server.close(); db.close(); });
+  // Closed for good before the next test: what an earlier one's server still clears then (its mocked timers) would take
+  // one of the next test's with it, as Node looks them up by their place in the queue.
+  t.after(async () => {
+    await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
+    db.close();
+  });
   const endpoint = path => `http://127.0.0.1:${server.address().port}/api/${path}`;
   async function api(user, path, body, status = 200, method = body ? 'POST' : 'GET') {
     const res = await fetch(endpoint(path), {

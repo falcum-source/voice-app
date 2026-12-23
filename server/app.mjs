@@ -2418,7 +2418,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
       console.error('Deleting a closed account failed:', error.message);
     }
   }
-  setTimeout(deleteDueAccounts, Math.min(60e3, deletionCheckMs)).unref();
+  setTimeout(() => { if (db.isOpen !== false) void deleteDueAccounts(); }, Math.min(60e3, deletionCheckMs)).unref();
   const deletionTimer = setInterval(deleteDueAccounts, deletionCheckMs).unref();
 
   async function deleteAccountNow(userId) {
