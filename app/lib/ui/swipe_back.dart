@@ -55,8 +55,12 @@ class SwipeBackRoute<T> extends PhonePageRoute<T> {
     final moving = dragging ? animation : (still ? kAlwaysCompleteAnimation : _slide!);
     final page = SlideTransition(
       position: Tween(begin: const Offset(1, 0), end: Offset.zero).animate(moving),
+      // The shadow along its edge is only seen while it moves. In the solid look an open page covers all of it, and
+      // it would be drawn under the page again every frame. In glass it shows through the page and darkens it: it stays.
       child: DecoratedBox(
-        decoration: const BoxDecoration(boxShadow: [BoxShadow(color: Colors.black38, blurRadius: 16)]),
+        decoration: !Appearance.instance.glassy && animation.isCompleted
+            ? const BoxDecoration()
+            : const BoxDecoration(boxShadow: [BoxShadow(color: Colors.black38, blurRadius: 16)]),
         child: _SwipeBackDetector(route: this, child: child),
       ),
     );
