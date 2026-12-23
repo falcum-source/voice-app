@@ -151,6 +151,9 @@ void main() {
       await frames(tester);
       expect(scale(), 1);
       expect(quality(), isNull);
+      // The panel is nearly solid: a phone doesn't blur what's behind it for every frame the emojis scroll.
+      final blurs = find.ancestor(of: find.byType(GridView), matching: find.byType(BackdropFilter));
+      expect(blurs, phone ? findsNothing : findsOneWidget);
       // On the way out too.
       Navigator.of(tester.element(find.byType(GridView))).pop('👍');
       await tester.pump();

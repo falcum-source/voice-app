@@ -1702,6 +1702,7 @@ class _Toast extends StatefulWidget {
 
 class _ToastState extends State<_Toast> with SingleTickerProviderStateMixin {
   late final controller = AnimationController(vsync: this, duration: const Duration(milliseconds: 220))..forward();
+  late final _eased = CurvedAnimation(parent: controller, curve: Motion.enter, reverseCurve: Motion.exit);
   Timer? timer;
 
   @override
@@ -1722,15 +1723,14 @@ class _ToastState extends State<_Toast> with SingleTickerProviderStateMixin {
   @override
   void dispose() {
     timer?.cancel();
+    _eased.dispose();
     controller.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final curve = MediaQuery.disableAnimationsOf(context)
-        ? kAlwaysCompleteAnimation
-        : controller.drive(CurveTween(curve: Motion.enter));
+    final curve = MediaQuery.disableAnimationsOf(context) ? kAlwaysCompleteAnimation : _eased;
     final bottom = MediaQuery.viewInsetsOf(context).bottom + MediaQuery.paddingOf(context).bottom + 84;
     return Positioned(
       left: 16,
@@ -1860,15 +1860,18 @@ class _SoftTransitions extends PageTransitionsBuilder {
     Animation<double> secondaryAnimation,
     Widget child,
   ) {
-    final curve = MediaQuery.disableAnimationsOf(context)
-        ? kAlwaysCompleteAnimation
-        : animation.drive(CurveTween(curve: Motion.enter));
-    return FadeTransition(
-      opacity: curve,
-      child: SlideTransition(
-        position: Tween(begin: const Offset(.015, 0), end: Offset.zero).animate(curve),
-        child: child,
+    return EasedMotion(
+      animation: MediaQuery.disableAnimationsOf(context) ? kAlwaysCompleteAnimation : animation,
+      curve: Motion.enter,
+      reverseCurve: Motion.exit,
+      builder: (context, eased, child) => FadeTransition(
+        opacity: eased,
+        child: SlideTransition(
+          position: eased.drive(Tween(begin: const Offset(.015, 0), end: Offset.zero)),
+          child: child,
+        ),
       ),
+      child: child,
     );
   }
 }

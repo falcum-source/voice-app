@@ -222,11 +222,22 @@ class _Paintings {
 
   static Rect whole(Image image) => Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble());
 
+  /// How long they stay after the last card or banner went away, and the most they may take together then: the same
+  /// profile opened again has its painting in the first frame, instead of reading it again with only its colours to
+  /// show until then.
+  static const _after = Duration(minutes: 1);
+  static const _mostAfter = 10 << 20;
+  static Timer? _leaving;
+
   /// The picture [name], or null until it's read.
   static Image? of(String name) {
-    final image = _read[name];
-    if (image == null) unawaited(read(name));
-    return image;
+    // The one shown last at the end.
+    final image = _read.remove(name);
+    if (image == null) {
+      unawaited(read(name));
+      return null;
+    }
+    return _read[name] = image;
   }
 
   static Future<void> read(String name) => _reading[name] ??= () async {
@@ -247,7 +258,25 @@ class _Paintings {
     }
   }();
 
+  /// Something is drawn with them again.
+  static void stay() {
+    _leaving?.cancel();
+    _leaving = null;
+  }
+
+  /// Nothing is drawn with them any more.
+  static void leave() {
+    while (comPaintingBytes > _mostAfter) {
+      _read.remove(_read.keys.first)!.dispose();
+    }
+    // What's still being read isn't wanted any more.
+    _reading.removeWhere((name, _) => !_read.containsKey(name));
+    stay();
+    if (_read.isNotEmpty) _leaving = Timer(_after, clear);
+  }
+
   static void clear() {
+    stay();
     for (final image in _read.values) {
       image.dispose();
     }
@@ -282,7 +311,6 @@ class _Paintings {
 }
 
 /// How much the painted pictures take now, in bytes.
-@visibleForTesting
 int get comPaintingBytes => _Paintings._read.values.fold(0, (sum, image) => sum + image.width * image.height * 4);
 
 /// The banners that are painted pictures.

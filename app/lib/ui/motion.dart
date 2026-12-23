@@ -2,9 +2,65 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
-/// Use the same path in both directions so an interrupted entrance can
-/// reverse from its current position. CurveTween needs no status listener.
+/// How a surface comes in: it sets off at once and slows down into its place.
 const surfaceCurve = Cubic(.2, .7, .25, 1);
+
+/// How it goes: it sets off at once too. Backwards along [surfaceCurve] it hardly moved for the first half of the time,
+/// as if the tap hadn't been seen, and then went all at once.
+const surfaceExit = Curves.easeInCubic;
+
+/// Hands [builder] the [animation] along [curve] while it opens and along [reverseCurve] while it closes. One that's
+/// closed before it has opened goes back the way it came, so nothing jumps.
+///
+/// The curve has to know which way the animation started out, so it listens to it: it's kept here and let go of with
+/// the widget, never made in a build or a route's transition builder.
+class EasedMotion extends StatefulWidget {
+  const EasedMotion({
+    super.key,
+    required this.animation,
+    this.curve = surfaceCurve,
+    this.reverseCurve = surfaceExit,
+    required this.builder,
+    this.child,
+  });
+  final Animation<double> animation;
+  final Curve curve;
+  final Curve reverseCurve;
+  final Widget Function(BuildContext context, Animation<double> eased, Widget? child) builder;
+  final Widget? child;
+
+  @override
+  State<EasedMotion> createState() => _EasedMotionState();
+}
+
+class _EasedMotionState extends State<EasedMotion> {
+  late CurvedAnimation _eased = _ease();
+
+  CurvedAnimation _ease() =>
+      CurvedAnimation(parent: widget.animation, curve: widget.curve, reverseCurve: widget.reverseCurve);
+
+  @override
+  void didUpdateWidget(EasedMotion old) {
+    super.didUpdateWidget(old);
+    if (old.animation != widget.animation) {
+      _eased.dispose();
+      _eased = _ease();
+      return;
+    }
+    // The same one: it keeps knowing which way it started out.
+    _eased.curve = widget.curve;
+    _eased.reverseCurve = widget.reverseCurve;
+  }
+
+  @override
+  void dispose() {
+    _eased.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.builder(context, _eased, widget.child);
+}
 
 /// Let the route move a stable child before starting its GIFs and effects.
 /// Only rebuild the gate when the transition starts or finishes.
@@ -49,20 +105,27 @@ Widget surfaceMotion(
   bool fade = true,
   FilterQuality? filterQuality,
 }) {
-  final panel = MatrixTransition(
-    animation: animation.drive(CurveTween(curve: surfaceCurve)),
-    alignment: alignment,
-    filterQuality: filterQuality,
-    onTransform: (progress) {
-      final remaining = 1 - progress;
-      final scale = 1 - .035 * remaining;
-      return Matrix4.translationValues(0, rise * remaining, 0)..scaleByDouble(scale, scale, 1, 1);
-    },
+  final panel = EasedMotion(
+    animation: animation,
+    builder: (context, eased, child) => MatrixTransition(
+      animation: eased,
+      alignment: alignment,
+      filterQuality: filterQuality,
+      onTransform: (progress) {
+        final remaining = 1 - progress;
+        final scale = 1 - .035 * remaining;
+        return Matrix4.translationValues(0, rise * remaining, 0)..scaleByDouble(scale, scale, 1, 1);
+      },
+      child: child,
+    ),
     child: child,
   );
   if (!fade) return panel;
-  return FadeTransition(
-    opacity: animation.drive(CurveTween(curve: const Interval(0, .8, curve: Curves.easeOut))),
+  return EasedMotion(
+    animation: animation,
+    curve: const Interval(0, .8, curve: Curves.easeOut),
+    reverseCurve: Curves.easeInQuad,
+    builder: (context, eased, child) => FadeTransition(opacity: eased, child: child),
     child: panel,
   );
 }

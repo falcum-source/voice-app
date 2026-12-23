@@ -16,13 +16,16 @@ class _Layers {
   static int _bytes = 0;
   static int _cards = 0;
 
-  static void hold() => _cards++;
+  static void hold() {
+    _cards++;
+    _Paintings.stay();
+  }
 
   /// The last card went away: nothing needs them any more.
   static void release() {
     if (--_cards > 0) return;
     clear();
-    _Paintings.clear();
+    _Paintings.leave();
   }
 
   static void clear() {
@@ -111,8 +114,12 @@ class _LayerImage {
   }
 }
 
-/// Frees the kept card artwork (the phone is short of memory). A card on screen makes its own again.
-void trimCardLayers() => _Layers.clear();
+/// Frees the kept card artwork (the phone is short of memory). A card on screen makes its own again; the paintings
+/// it's drawn with only go once there's none.
+void trimCardLayers() {
+  _Layers.clear();
+  if (_Layers._cards == 0) _Paintings.clear();
+}
 
 /// How much the kept card artwork takes now, in bytes.
 @visibleForTesting

@@ -9,8 +9,10 @@ import 'package:destinova/ui/home_screen.dart';
 import 'package:destinova/ui/profile_card.dart';
 import 'package:destinova/ui/theme.dart';
 import 'package:destinova/ui/stories.dart';
-import 'package:destinova/ui/window_active.dart' show WhileActive, windowShown;
+import 'package:destinova/ui/window_active.dart' show SlowClock, WhileActive, whileShown, windowShown;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/gestures.dart' show PointerDeviceKind, PointerScrollEvent;
+import 'package:flutter/rendering.dart' show RenderCustomPaint, debugOnProfilePaint;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -129,7 +131,7 @@ void main() {
     SharedPreferences.setMockInitialValues({});
   }
 
-  testWidgets('Android profile sheet moves before its decorations and pauses pictures behind it', (tester) async {
+  testWidgets('a phone’s profile sheet moves before its decorations, and what moves behind it waits', (tester) async {
     mockDevices(tester);
     tester.view.physicalSize = const Size(400, 840);
     tester.view.devicePixelRatio = 1;
@@ -137,6 +139,8 @@ void main() {
     final oldPanel = panelColor;
     panelColor = const Color(0x80111216);
     addTearDown(() => panelColor = oldPanel);
+    final names = SlowClock(const Duration(seconds: 4), effect: true);
+    Listenable? clock;
     final api = _Api();
     final state = AppState(await SharedPreferences.getInstance(), api)..user = User('me', 'me#0001');
     addTearDown(state.dispose);
@@ -144,13 +148,22 @@ void main() {
       state: state,
       child: MaterialApp(
         theme: buildTheme(),
-        home: const Scaffold(body: WhileActive(child: Text('open'))),
+        home: Scaffold(
+          body: WhileActive(
+            child: Builder(builder: (context) {
+              clock = whileShown(context, names);
+              return const Text('open');
+            }),
+          ),
+        ),
       ),
     ));
+    final android = defaultTargetPlatform == TargetPlatform.android;
     final home = tester.element(find.text('open'));
     final panel = find.byType(StyledCard);
     bool playing(BuildContext context) => TickerMode.valuesOf(context).enabled;
     expect(playing(home), isTrue);
+    expect(clock, same(names));
     unawaited(showProfile(home, state, friend));
     await tester.pump();
     api.requests.single.complete(Profile(
@@ -166,9 +179,25 @@ void main() {
     final card = tester.element(panel);
     expect(tester.widget<StyledCard>(panel).style.decor, CardDecor.fire);
     expect(playing(card), isFalse);
-    expect(playing(home), isFalse);
-    expect(find.byType(BackdropFilter), findsNothing);
-    await tester.pump(const Duration(milliseconds: 300));
+    // Names that slide wait behind a sheet on every phone; the chat's GIFs go on moving on the iPhone.
+    expect(clock, isNot(same(names)));
+    expect(playing(home), !android);
+    if (android) expect(find.byType(BackdropFilter), findsNothing);
+    // The rest of the slide draws the scene of the card at most once more.
+    var drawn = 0;
+    debugOnProfilePaint = (object) {
+      if (object is RenderCustomPaint && object.painter.runtimeType.toString() == '_LiveFrame') drawn++;
+    };
+    try {
+      for (var i = 0; i < 20; i++) {
+        await tester.pump(const Duration(milliseconds: 8));
+      }
+    } finally {
+      debugOnProfilePaint = null;
+    }
+    expect(playing(card), isFalse);
+    expect(drawn, lessThanOrEqualTo(1));
+    await tester.pump(const Duration(milliseconds: 100));
     expect(tester.element(panel), same(card));
     expect(playing(card), isTrue);
     // A short pull springs back and resumes the same card.
@@ -187,9 +216,10 @@ void main() {
     await tester.pumpAndSettle();
     expect(panel, findsNothing);
     expect(playing(home), isTrue);
+    expect(clock, same(names));
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(seconds: 1));
-  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+  }, variant: const TargetPlatformVariant({TargetPlatform.android, TargetPlatform.iOS}));
 
   for (final anchored in [false, true]) {
     testWidgets('Windows profile pauses effects during transitions (anchored: $anchored)', (tester) async {

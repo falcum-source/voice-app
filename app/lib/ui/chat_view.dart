@@ -684,6 +684,11 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   /// The message lifted out by holding it: its place in the chat stays empty meanwhile.
   // Only the lifted row needs to rebuild when the menu opens or closes.
   final heldId = ValueNotifier<String?>(null);
+
+  /// The page that message is held on. Once it's closed another can be held (or dragged over), while the copy of this
+  /// one is still on its way back.
+  Route<Object>? _heldOn;
+  bool get _holding => _heldOn?.isActive ?? false;
   final _showJump = ValueNotifier(false);
 
   /// Messages highlighted together (by id): by dragging the mouse over them, or with Select after holding one. While
@@ -2552,7 +2557,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   /// The left mouse button went down on the messages: maybe the start of a drag over them.
   void _dragDown(PointerDownEvent event) {
     if (event.kind != PointerDeviceKind.mouse || event.buttons != kPrimaryMouseButton) return;
-    if (_drag != null || heldId.value != null || _pickBusy || recorder.recording) return;
+    if (_drag != null || _holding || _pickBusy || recorder.recording) return;
     final list = _listBox.currentContext?.findRenderObject();
     // Not on the scroll bar along the right edge: that drag scrolls.
     if (list is! RenderBox || event.localPosition.dx > list.size.width - 14) return;
@@ -2823,7 +2828,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   /// Lifts the message out with your reactions above it and its actions below; with [reactOnly] (the React button),
   /// only the reactions.
   Future<void> _hold(ChatMessage message, GlobalKey bubbleKey, {bool reactOnly = false}) async {
-    if (message.pending || message.failed || heldId.value != null || _picking || _dragging) return;
+    if (message.pending || message.failed || _holding || _picking || _dragging) return;
     final source = chat;
     final box = bubbleKey.currentContext?.findRenderObject() as RenderBox?;
     if (box == null || !box.attached) return;
@@ -2874,29 +2879,42 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       barrierDismissible: false,
       transitionDuration: still ? Duration.zero : const Duration(milliseconds: 240),
       reverseTransitionDuration: still ? Duration.zero : const Duration(milliseconds: 160),
-      pageBuilder: (context, animation, _) => _HoldLayer(
+      pageBuilder: (context, animation, _) => EasedMotion(
         animation: animation,
-        rect: rect,
-        mine: message.mine,
-        reactions: message.deleted ? null : mine,
-        emojis: emojis,
-        actions: actions,
-        sent: reactOnly ? null : 'Sent ${_sentWhen(message.at)}',
-        seen: reactOnly || !message.mine || message.deleted || message.kind != null ? null : _seenInfo(message),
-        bubble: _Bubble(message, chat: chat, lifted: true),
+        builder: (context, pop, _) => _HoldLayer(
+          animation: animation,
+          pop: pop,
+          rect: rect,
+          mine: message.mine,
+          reactions: message.deleted ? null : mine,
+          emojis: emojis,
+          actions: actions,
+          sent: reactOnly ? null : 'Sent ${_sentWhen(message.at)}',
+          seen: reactOnly || !message.mine || message.deleted || message.kind != null ? null : _seenInfo(message),
+          bubble: _Bubble(message, chat: chat, lifted: true),
+        ),
       ),
     );
+    _heldOn = route;
     final picked = await navigator.push(route);
     if (!mounted) return;
     // Restore the original on the frame the lifted copy lands. A pop
     // returns at the start of the reverse, and route.completed is a frame late.
-    final returning = route.animation;
-    if (defaultTargetPlatform == TargetPlatform.android && returning != null && returning.status == AnimationStatus.reverse) {
-      returning.addStatusListener((status) {
-        if (mounted && status == AnimationStatus.dismissed) heldId.value = null;
-      });
-    } else {
+    void landed() {
+      if (!mounted || _heldOn != route) return; // another one is held already
+      _heldOn = null;
       heldId.value = null;
+    }
+
+    final returning = route.animation;
+    if (returning != null && returning.status == AnimationStatus.reverse) {
+      returning.addStatusListener((status) {
+        if (status == AnimationStatus.dismissed) landed();
+      });
+      // Taken away before it has landed: the original mustn't stay hidden.
+      unawaited(route.completed.then((_) => landed()));
+    } else {
+      landed();
     }
     if (!_stillHere(source)) return;
     try {
@@ -7178,6 +7196,7 @@ enum _HoldAction {
 class _HoldLayer extends StatelessWidget {
   const _HoldLayer({
     required this.animation,
+    required this.pop,
     required this.rect,
     required this.mine,
     required this.reactions,
@@ -7188,6 +7207,9 @@ class _HoldLayer extends StatelessWidget {
     required this.bubble,
   });
   final Animation<double> animation;
+
+  /// [animation] as everything here follows it, slowing down into place both ways.
+  final Animation<double> pop;
   final Rect rect;
   final bool mine;
 
@@ -7214,6 +7236,19 @@ class _HoldLayer extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(builder: (context, c) => _build(context, c.biggest));
+
+  /// The bar's emojis spring up one after the other, and go with the bar. Android moves the whole bar as one layer;
+  /// picking an emoji still bounces it.
+  Widget _springIn(int i, Widget choice) => defaultTargetPlatform == TargetPlatform.android
+      ? choice
+      : EasedMotion(
+          animation: animation,
+          curve: Interval(math.min(.06 + i * .04, .36), 1, curve: _spring),
+          reverseCurve: const Threshold(0),
+          builder: (context, grown, child) =>
+              ScaleTransition(scale: grown.drive(Tween<double>(begin: .65, end: 1)), child: child),
+          child: choice,
+        );
 
   // [screen]: the page layer's size, which on a PC is the window less its title bar.
   Widget _build(BuildContext context, Size screen) {
@@ -7251,15 +7286,14 @@ class _HoldLayer extends StatelessWidget {
         ? math.max(12, math.min(left + width - w, screen.width - 12 - w))
         : math.min(screen.width - 12 - w, math.max(12, left));
 
-    final pop = animation.drive(CurveTween(curve: surfaceCurve));
     final springy = Tween<double>(begin: .88, end: 1).animate(pop);
     // Avoid sampling the entire chat and then blurring it again under each moving panel on Android.
     final android = defaultTargetPlatform == TargetPlatform.android;
-    // Android draws the letters and emojis of a panel from their fonts again at every size it passes through, so there
+    // Phones draw the letters and emojis of a panel from their fonts again at every size it passes through, so there
     // the panel is drawn at its own size and that picture grows. (Inside the fade, which then costs no layer of its
-    // own.) Not on the iPhone, where the panels blur what's behind them, and not for the message: a tall one would need
-    // a picture larger than the screen.
-    final asPicture = android && !kIsWeb ? FilterQuality.medium : null;
+    // own.) Not the message: a tall one would need a picture larger than the screen.
+    final phone = !kIsWeb && (android || defaultTargetPlatform == TargetPlatform.iOS);
+    final asPicture = phone ? FilterQuality.medium : null;
     final barWidth = (emojis.length + 1) * 44.0 + 12;
 
     return Material(
@@ -7267,7 +7301,9 @@ class _HoldLayer extends StatelessWidget {
       child: Stack(
         children: [
           // The chat behind, blurred and lightly dimmed. A tap here puts the message back. Its colours are made a
-          // little richer (as on an iPhone): a heavy black wash over the blur turned it grey and muddy.
+          // little richer (as on an iPhone): a heavy black wash over the blur turned it grey and muddy. It's the only
+          // blur here: the panels lie over it, and one of their own would only blur the same chat once more, at every
+          // frame, and not until they've faded in, so they changed their look in the last frame.
           Positioned.fill(
             child: GestureDetector(
               onTap: () => Navigator.pop(context),
@@ -7279,8 +7315,8 @@ class _HoldLayer extends StatelessWidget {
                       filter: ImageFilter.compose(
                         outer: saturate(1 + .6 * pop.value),
                         inner: ImageFilter.blur(
-                          sigmaX: 10 * pop.value,
-                          sigmaY: 10 * pop.value,
+                          sigmaX: 12 * pop.value,
+                          sigmaY: 12 * pop.value,
                           tileMode: TileMode.mirror,
                         ),
                       ),
@@ -7326,6 +7362,7 @@ class _HoldLayer extends StatelessWidget {
                   filterQuality: asPicture,
                   child: Glass(
                     blur: !android,
+                    over: true,
                     radius: 26,
                     child: Container(
                       height: _barHeight,
@@ -7334,15 +7371,12 @@ class _HoldLayer extends StatelessWidget {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           for (var i = 0; i <= emojis.length; i++)
-                            _ReactionChoice(
-                              emoji: i < emojis.length ? emojis[i] : null,
-                              picked: i < emojis.length && reactions!.contains(emojis[i]),
-                              // Android moves the whole bar as one layer. Picking an emoji still bounces it.
-                              animation: android
-                                  ? kAlwaysCompleteAnimation
-                                  : Tween<double>(begin: .65, end: 1).animate(animation.drive(
-                                      CurveTween(curve: Interval(math.min(.06 + i * .04, .36), 1, curve: _spring)),
-                                    )),
+                            _springIn(
+                              i,
+                              _ReactionChoice(
+                                emoji: i < emojis.length ? emojis[i] : null,
+                                picked: i < emojis.length && reactions!.contains(emojis[i]),
+                              ),
                             ),
                         ],
                       ),
@@ -7365,6 +7399,7 @@ class _HoldLayer extends StatelessWidget {
                   filterQuality: asPicture,
                   child: Glass(
                     blur: !android,
+                    over: true,
                     radius: 16,
                     padding: const EdgeInsets.symmetric(vertical: 6),
                     child: ListView(
@@ -7557,12 +7592,11 @@ class _SeenSheet extends StatelessWidget {
 
 /// One emoji in the reactions bar: springs in, and gives a little bounce when picked.
 class _ReactionChoice extends StatefulWidget {
-  const _ReactionChoice({required this.emoji, required this.picked, required this.animation});
+  const _ReactionChoice({required this.emoji, required this.picked});
 
   /// Null for the + that opens every emoji.
   final String? emoji;
   final bool picked;
-  final Animation<double> animation;
 
   @override
   State<_ReactionChoice> createState() => _ReactionChoiceState();
@@ -7592,7 +7626,7 @@ class _ReactionChoiceState extends State<_ReactionChoice> with SingleTickerProvi
   @override
   Widget build(BuildContext context) {
     final picked = widget.picked != chosen;
-    final choice = AnimatedBuilder(
+    return AnimatedBuilder(
       animation: bounce ?? kAlwaysDismissedAnimation,
       builder: (context, child) => Transform.scale(
         scale: 1 + .45 * math.sin(math.pi * (bounce?.value ?? 0)),
@@ -7619,7 +7653,6 @@ class _ReactionChoiceState extends State<_ReactionChoice> with SingleTickerProvi
         ),
       ),
     );
-    return widget.animation == kAlwaysCompleteAnimation ? choice : ScaleTransition(scale: widget.animation, child: choice);
   }
 }
 

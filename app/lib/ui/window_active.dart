@@ -41,6 +41,9 @@ bool get _phone => !kIsWeb && _mobile;
 bool _coveredOnAndroid(BuildContext context) =>
     defaultTargetPlatform == TargetPlatform.android && ModalRoute.isCurrentOf(context) == false;
 
+// On the iPhone only the clocks: the chat's GIFs go on moving behind a sheet there.
+bool _coveredOnPhone(BuildContext context) => _mobile && ModalRoute.isCurrentOf(context) == false;
+
 // Set by a touch on a phone while the app said it wasn't in front (see [_touched]), until the next real change.
 bool _touchedInFront = false;
 
@@ -224,7 +227,7 @@ class _WhileActiveState extends State<WhileActive> {
 /// redrawn 30 times a second for nothing. Depends on [TickerMode], so it's swapped back the moment the page shows.
 Listenable whileShown(BuildContext context, SlowClock clock) {
   if (!TickerMode.valuesOf(context).enabled || MediaQuery.disableAnimationsOf(context)) return const _Still();
-  if (clock.effect && _coveredOnAndroid(context)) return const _Still();
+  if (clock.effect && _coveredOnPhone(context)) return const _Still();
   return clock;
 }
 
