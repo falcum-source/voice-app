@@ -9,7 +9,7 @@ import { openDatabase } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
 import { createCops } from '../cops.mjs';
 import { createCatalog } from '../card-catalog.mjs';
-import { comBanners } from '../com-banners.mjs';
+import { bannerCard, christmasBanners, comBanners } from '../com-banners.mjs';
 import { dailyMissions, divisionOf } from '../com-missions.mjs';
 import { performanceElo, readResult, teamGone } from '../com-host.mjs';
 import { eloChanges, eloBoost, shortShare, winValue, withPerformance } from '../com-result.mjs';
@@ -2930,9 +2930,15 @@ test('COM can show a separate card without touching the profile card', async t =
   assert.deepEqual(await seen(), ['com-dune', undefined]);
 });
 
+// Every banner's card, as the owner's app reports them; [status] for each, unless [some] says otherwise.
+const bannerCards = (db, status, some = {}) => createCatalog({ db, now:Date.now }).edit(data => {
+  for (const banner of comBanners) data.styles[bannerCard(banner)] = { status:some[banner] ?? status, batch:'claude-2' };
+});
+
 test('a COM profile keeps the banner its owner picked', async t => {
   const { db, api, com, signup, fill, path } = await fixture(t);
   const [a,b] = await fill(2);
+  bannerCards(db, 'free');
   const put = (banner, status = 200) => api(a, path+'/com/banner', { banner }, status, 'PUT');
   const seen = async (viewer = b) => (await api(viewer, 'users/'+a.user.id)).comBanner;
   await com(a, { action:'invite', other:b.user.id });
@@ -2944,7 +2950,7 @@ test('a COM profile keeps the banner its owner picked', async t => {
     version = next;
   };
   assert.equal(await seen(), undefined);
-  for (const bad of ['nowhere', 'claude2-clutch', 'COM-TIDE', '', 7, ['clutch'], undefined]) await put(bad, 400);
+  for (const bad of ['nowhere', 'claude2-nowhere', 'COM-TIDE', '', 7, ['clutch'], undefined]) await put(bad, 400);
   await put('com-tide', 403);
   const outsider = await signup('stranger');
   await api(outsider, path+'/com/banner', { banner:'clutch' }, 404, 'PUT');
@@ -2979,7 +2985,7 @@ test('the banner of a card style is for whoever may use the style', async t => {
   });
   const put = (banner, status = 200) => api(a, path+'/com/banner', { banner }, status, 'PUT');
   const seen = async () => (await api(b, 'users/'+a.user.id)).comBanner;
-  for (const banner of ['ocean', 'claude2-clutch', 'sakura']) {
+  for (const banner of ['ocean', 'claude2-clutch', 'clutch', 'sakura']) {
     assert.deepEqual(await put(banner), { comBanner:banner });
     assert.equal(await seen(), banner);
   }
@@ -2995,6 +3001,104 @@ test('the banner of a card style is for whoever may use the style', async t => {
     VALUES (?,'style','sakura','test',1,'sakura')`).run(a.user.id);
   assert.deepEqual(await put('sakura'), { comBanner:'sakura' });
   assert.equal(await seen(), 'sakura');
+});
+
+test('a banner is only for who has its card, except for the owners and admins', async t => {
+  const { db, api, signup, invite, path } = await fixture(t, true, undefined, ':memory:',
+    { mail:{ ready:false, trustTestOwners:true }, adminEmails:['boss@example.test'], shop:{ enabled:true, everyone:true } });
+  const people = {};
+  for (const name of ['boss', 'mod', 'plain', 'friend', 'reviewer']) await invite(people[name] = await signup(name));
+  const { boss, mod, plain, friend, reviewer } = people;
+  await api(boss, 'admin/admins', { name:mod.user.username });
+  await api(boss, 'admin/admins', { name:reviewer.user.username });
+  db.prepare("UPDATE users SET email='reviewer@review.invalid' WHERE id=?").run(reviewer.user.id);
+  const put = (who, banner, status = 200) => api(who, path+'/com/banner', { banner }, status, 'PUT');
+  const seen = async (who, viewer = who) => (await api(viewer, 'users/'+who.user.id)).comBanner;
+
+  // Before the owner's app has told the server about the cards, and while they're hidden after it.
+  for (const known of [false, true]) {
+    if (known) bannerCards(db, 'hidden');
+    for (const banner of ['clutch', 'koi-leap', comBanners.at(-1)]) {
+      for (const who of [plain, friend, reviewer]) await put(who, banner, 403);
+      for (const who of [boss, mod]) {
+        assert.deepEqual(await put(who, banner), { comBanner:banner });
+        assert.equal(await seen(who), banner);
+        assert.equal(await seen(who, plain), undefined, 'a hidden banner shows to nobody else');
+      }
+      assert.equal(await seen(mod, boss), banner);
+    }
+  }
+
+  // One picked before it needed its card is kept, and shows once they have the card.
+  db.prepare("INSERT OR REPLACE INTO com_banners VALUES (?,'clutch')").run(plain.user.id);
+  assert.equal(await seen(plain), undefined);
+  assert.equal(await seen(plain, friend), undefined);
+  db.prepare(`INSERT INTO shop_items(user_id,kind,item,source,created_at,ref)
+    VALUES (?,'style','claude2-clutch','test',1,'x')`).run(plain.user.id);
+  assert.equal(await seen(plain), 'clutch');
+  assert.deepEqual(await put(plain, 'clutch'), { comBanner:'clutch' });
+  await put(plain, 'koi-leap', 403);
+  // Out for everyone.
+  bannerCards(db, 'hidden', { 'koi-leap':'free' });
+  assert.deepEqual(await put(plain, 'koi-leap'), { comBanner:'koi-leap' });
+  assert.equal(await seen(plain, friend), 'koi-leap');
+  await put(friend, 'clutch', 403);
+});
+
+test('opening COM collects one Christmas banner a day, for five days after the first', async t => {
+  t.mock.timers.setTime(Date.parse('2026-12-23T20:00:00Z'));
+  const day = 86400_000, until = Date.parse('2026-12-29T00:00:00Z');
+  const { db, api, com, start, fill, path } = await fixture(t, true, undefined, ':memory:', { shop:{ enabled:true, everyone:true } });
+  const [,a,b,late] = await fill(4);
+  bannerCards(db, 'hidden');
+  const put = (who, banner, status = 200) => api(who, path+'/com/banner', { banner }, status, 'PUT');
+  const seen = async (who, viewer) => (await api(viewer, 'users/'+who.user.id)).comBanner;
+  const at = when => t.mock.timers.setTime(Date.parse(when));
+
+  // Only COM itself counts: not a profile, nor being signed in.
+  await api(b, 'users/'+a.user.id);
+  await api(a, path);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM com_collected_banners').get().n, 0);
+  const [first, second, ...rest] = christmasBanners;
+  assert.equal(christmasBanners.length, 5);
+  await put(a, first, 403);
+  assert.deepEqual((await com(a)).christmas, { banners:[first], today:first, total:5, until });
+  assert.deepEqual((await com(a)).christmas.banners, [first], 'one a day');
+  // Your own profile page knows them too, someone else's says nothing.
+  const profile = async (who, of) => (await api(who, path+'/com/profiles/'+of.user.id)).christmas;
+  assert.deepEqual(await profile(a, a), { banners:[first], today:first, total:5, until });
+  assert.equal(await profile(b, a), undefined);
+  assert.deepEqual(await put(a, first), { comBanner:first });
+  assert.equal(await seen(a, b), first, 'everyone sees a collected one, whatever its card is');
+  await put(a, second, 403);
+  await put(b, first, 403);
+
+  // The next day (UTC), after a restart too.
+  at('2026-12-24T00:00:01Z');
+  await start();
+  assert.deepEqual((await com(a)).christmas, { banners:[first, second], today:second, total:5, until });
+  // A day missed: the next one still comes.
+  for (const [i, banner] of rest.entries()) {
+    at(`2026-12-${26 + i}T12:00:00Z`);
+    const { christmas } = await com(a);
+    assert.equal(christmas.today, banner);
+    assert.deepEqual(christmas.banners, christmasBanners.slice(0, i + 3));
+  }
+  // Nobody else got any of it, and the last moment still counts.
+  t.mock.timers.setTime(until - 1000);
+  assert.deepEqual((await com(b)).christmas, { banners:[first], today:first, total:5, until });
+  assert.deepEqual((await com(a)).christmas.banners, christmasBanners);
+
+  // Over: what's collected stays, and nothing new comes.
+  t.mock.timers.setTime(until);
+  assert.equal((await com(late)).christmas, undefined);
+  t.mock.timers.setTime(until + 30 * day);
+  await start();
+  assert.deepEqual((await com(b)).christmas, { banners:[first] });
+  assert.deepEqual((await com(a)).christmas, { banners:christmasBanners });
+  assert.equal(await seen(a, b), first);
+  assert.deepEqual(await put(a, christmasBanners.at(-1)), { comBanner:christmasBanners.at(-1) });
+  await put(b, second, 403);
 });
 
 test('the server and the app have the same COM banners', () => {

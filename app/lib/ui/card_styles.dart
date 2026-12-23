@@ -24,10 +24,12 @@ import 'dart:ui'
         PointMode,
         RSTransform,
         VertexMode,
-        Vertices;
+        Vertices,
+        instantiateImageCodecFromBuffer;
 
-import 'package:flutter/foundation.dart' show defaultTargetPlatform, visibleForTesting;
+import 'package:flutter/foundation.dart' show debugPrint, defaultTargetPlatform, visibleForTesting;
 import 'package:flutter/rendering.dart' show BoxConstraints, PaintingContext, PipelineOwner, RenderBox, RenderProxyBox;
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:material_ui/material_ui.dart' hide Image;
 
 import '../card_access.dart';
@@ -42,6 +44,7 @@ part 'card_upcoming_com.dart';
 part 'card_upcoming_com_ranks.dart';
 part 'com_banners.dart';
 part 'com_banners_cards.dart';
+part 'com_banners_christmas.dart';
 part 'com_banners_new.dart';
 part 'com_banners_paint.dart';
 part 'com_banners_painted.dart';
@@ -462,7 +465,12 @@ enum CardDecor {
   sceneStarryCamp.private('Starry camp'),
   sceneRiceTerraces.private('Rice terraces'),
   sceneAuroraLake.private('Aurora lake'),
-  sceneShipwreckBay.private('Shipwreck bay');
+  sceneShipwreckBay.private('Shipwreck bay'),
+  sceneChristmasVillage.private('Christmas village'),
+  sceneSantaFlight.private('Santa’s flight'),
+  sceneChristmasHearth.private('Christmas fireside'),
+  sceneChristmasFir.private('Great fir'),
+  sceneChristmasCabin.private('Christmas cabin');
 
   const CardDecor() : _privateLabel = null;
   const CardDecor.private(this._privateLabel);
@@ -1646,7 +1654,13 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
 /// Only invalidate paint on a tick. The card contents and widget tree stay put.
 class _LiveFrame extends CustomPainter {
   _LiveFrame(this.style, this.radius, this.face, this.seed, this.roll, this.margin, Listenable? clock)
-      : super(repaint: style.decor.opening == null ? clock : (clock == null ? roll : Listenable.merge([clock, roll])));
+      : super(
+          repaint: style.decor.isScene
+              ? Listenable.merge([clock, _Paintings.changes])
+              : style.decor.opening == null
+              ? clock
+              : (clock == null ? roll : Listenable.merge([clock, roll])),
+        );
 
   final CardStyle style;
   final double radius;

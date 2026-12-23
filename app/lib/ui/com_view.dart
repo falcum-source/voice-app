@@ -137,7 +137,7 @@ class _ComViewState extends State<ComView> {
   ComState? data;
   Object? error;
   String Function(AppLocalizations)? summary;
-  bool busy = false, polling = false;
+  bool busy = false, polling = false, gift = false;
   // Between pressing Find a match and the server's answer.
   bool joining = false;
   ComCue? queueMotion;
@@ -275,9 +275,29 @@ class _ComViewState extends State<ComView> {
     });
     _playResult();
     _syncVisibility();
+    _showGift();
     final starts = old != null && old.match == null && next.match != null;
     if (cue == ComCue.found || starts) _uncover();
     if (starts) _showPlay();
+  }
+
+  /// The Christmas banner you got for opening COM today: once, when nothing else needs you here.
+  Future<void> _showGift() async {
+    final next = data, christmas = next?.christmas;
+    final banner = christmas?.today;
+    if (gift || banner == null || !windowShown.value || ModalRoute.of(context)?.isCurrent != true) return;
+    if (next!.offer != null || next.match != null || next.queued != null || !state.comGiftDue(banner)) return;
+    // Its picture may be a newer app's.
+    final shown = comBannerOf(banner);
+    if (shown.id != banner) return;
+    gift = true;
+    state.comGiftShown(banner);
+    // The page has to be there first: this may be its first answer.
+    await WidgetsBinding.instance.endOfFrame;
+    if (mounted) {
+      await showAppDialog<void>(context: context, builder: (_) => _ComGift(state, widget.groupId, shown, christmas!));
+    }
+    gift = false;
   }
 
   /// A match found, or its game starting, while Settings or another page covers this one: back to it.

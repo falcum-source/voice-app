@@ -388,11 +388,37 @@ class ComBoost {
   final int elo, xp, until;
 }
 
+/// The Christmas banners, one for each day you open COM while they last (server/com-christmas.mjs).
+class ComChristmas {
+  ComChristmas.fromJson(Map<String, dynamic> json)
+    : banners = {for (final id in json['banners'] as List? ?? const []) '$id'},
+      today = json['today'] as String?,
+      total = json['total'] as int?,
+      until = json['until'] == null ? null : DateTime.fromMillisecondsSinceEpoch(json['until'] as int, isUtc: true);
+
+  /// The ids of those you have, for good, and the one you got today.
+  final Set<String> banners;
+  final String? today;
+
+  /// How many there are, and when it ends; null once it's over.
+  final int? total;
+  final DateTime? until;
+
+  /// Whether there's one left for you on another day.
+  bool get goesOn {
+    final until = this.until, now = DateTime.now().toUtc();
+    return until != null &&
+        banners.length < (total ?? 0) &&
+        DateTime.utc(now.year, now.month, now.day + 1).isBefore(until);
+  }
+}
+
 class ComState {
   ComState.fromJson(Map<String, dynamic> json)
     : readyCheck = json['readyCheck'] == true,
       paused = json['paused'] == true,
       boost = json['boost'] == null ? null : ComBoost.fromJson(json['boost']),
+      christmas = json['christmas'] == null ? null : ComChristmas.fromJson(json['christmas']),
       canReview = json['canReview'] == true,
       isAdmin = json['isAdmin'] == true,
       isStaff = json['isStaff'] == true,
@@ -464,6 +490,9 @@ class ComState {
   final int? fill;
   final int liveMatches;
   final ComBoost? boost;
+
+  /// Null without any collected once it's over, and from older servers.
+  final ComChristmas? christmas;
   final String? gameName;
   final bool autoHost, needsNames, canReview, isAdmin, isStaff, readyCheck, paused;
 

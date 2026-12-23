@@ -43,12 +43,12 @@ double _worstPatch(Uint8List a, Uint8List b, Size size) {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   tearDown(trimCardLayers);
-  final everyone = [...newComBanners, ...moreComBanners];
-  final all = [...everyone, ...cardComBanners, ...styleComBanners];
+  final scenes = [...newComBanners, ...moreComBanners];
+  final all = [...scenes, ...cardComBanners, ...styleComBanners, plainComBanner];
 
   test('every card has its banner, and no two banners share an id', () {
     expect({for (final b in all) b.id}, hasLength(all.length));
-    expect(everyone, hasLength(136));
+    expect(scenes, hasLength(141));
     expect(cardComBanners.map((b) => b.id), upcomingComCardStyles.map((s) => s.id));
     // Those of batch claude-2 are made of the banners themselves.
     expect(
@@ -58,21 +58,23 @@ void main() {
           if (!const {'COM', 'claude-2'}.contains(cardBatchOf(s.id))) s.id,
       },
     );
-    expect(everyone.any((b) => b.style != null || allCardStyles.any((s) => s.id == b.id)), isFalse);
-    expect({for (final b in everyone) b.name.toLowerCase()}, hasLength(everyone.length));
+    expect(scenes.any((b) => b.style != null || allCardStyles.any((s) => s.id == b.id)), isFalse);
+    expect({for (final b in scenes) b.name.toLowerCase()}, hasLength(scenes.length));
+    // Each belongs to a card: nobody has one without it.
     for (final b in all) {
+      if (b != plainComBanner) expect(allCardStyles.any((s) => s.id == b.card), isTrue, reason: b.id);
       expect(b.id, matches(RegExp(r'^[a-z0-9][a-z0-9-]{0,47}$')));
       // Words in its accent have to be readable on the dark below it.
       expect(b.accent.computeLuminance() - b.shade.computeLuminance(), greaterThan(.18), reason: b.id);
     }
   });
 
-  test('every banner for everyone is of one kind', () {
+  test('every scene is of one kind', () {
     final listed = [for (final kind in ComBannerKind.values) ...comBannersOf(kind)];
-    expect(listed, hasLength(everyone.length));
-    expect(listed.toSet(), everyone.toSet());
+    expect(listed, hasLength(scenes.length));
+    expect(listed.toSet(), scenes.toSet());
     for (final kind in ComBannerKind.values) {
-      expect(comBannersOf(kind).length, greaterThan(5), reason: kind.name);
+      expect(comBannersOf(kind).length, greaterThan(4), reason: kind.name);
     }
   });
 
@@ -93,6 +95,7 @@ void main() {
         final wrong = <String>[];
         for (int n = part; n < all.length; n += parts) {
           final banner = all[n];
+          await readComPaintings(banner);
           for (final size in [const Size(1020, 150), const Size(420, 140)]) {
             trimCardLayers();
             final drawn = await _draw(banner, size, 0);
@@ -123,23 +126,52 @@ void main() {
     });
   }
 
-  test('a profile shows the banner picked, else its card’s, else one that stays theirs', () {
-    expect(comBannerOf('sigil', cardStyle: 'com-tide', player: 'a').id, 'sigil');
-    expect(comBannerOf('gas-station', cardStyle: 'com-tide', player: 'a').id, 'gas-station');
-    expect(comBannerOf(null, cardStyle: 'com-tide', player: 'a').id, 'com-tide');
-    expect(comBannerOf('from-a-newer-app', cardStyle: 'com-tide', player: 'a').id, 'com-tide');
-    expect(comBannerOf(null, cardStyle: 'ocean', player: 'a').id, 'ocean');
+  testWidgets('a painted banner waits for its picture in its own colours, then shows it', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    const size = Size(750, 150);
+    final painted = comBannersOf(ComBannerKind.christmas);
+    expect(painted, hasLength(5));
+    // Whatever the tests before it read goes with the last banner on screen.
+    await tester.pumpWidget(ComBannerView(painted.first, still: true));
+    await tester.pumpWidget(const SizedBox());
+    expect(comPaintingBytes, 0);
+    await tester.runAsync(() async {
+      for (final banner in painted) {
+        // Nothing read yet: no hole, only its colours.
+        final waiting = await _draw(banner, size, .12);
+        for (int i = 3; i < waiting.length; i += 4) {
+          if (waiting[i] != 255) fail('${banner.id} leaves a hole while it waits');
+        }
+        await readComPaintings(banner);
+        final there = await _draw(banner, size, .12);
+        expect(_worstPatch(waiting, there, size), greaterThan(60), reason: banner.id);
+        // It moves.
+        expect(_worstPatch(there, await _draw(banner, size, .4), size), greaterThan(8), reason: banner.id);
+      }
+    });
+    // They stay as long as something's drawn with them.
+    await tester.pumpWidget(ComBannerView(painted.first, still: true));
+    expect(comPaintingBytes, greaterThan(0));
+    await tester.pumpWidget(const SizedBox());
+    expect(comPaintingBytes, 0);
+  });
+
+  test('a profile shows the banner picked, else its card’s, else the plain one', () {
+    expect(comBannerOf('sigil', cardStyle: 'com-tide').id, 'sigil');
+    expect(comBannerOf('gas-station', cardStyle: 'com-tide').id, 'gas-station');
+    expect(comBannerOf(null, cardStyle: 'com-tide').id, 'com-tide');
+    expect(comBannerOf('from-a-newer-app', cardStyle: 'com-tide').id, 'com-tide');
+    expect(comBannerOf(null, cardStyle: 'ocean').id, 'ocean');
     // One of batch claude-2 goes with the banner it's made of, a mix with its colours' or its frame's.
-    expect(comBannerOf(null, cardStyle: 'claude2-gas-station', player: 'a').id, 'gas-station');
-    expect(comBannerOf(null, cardStyle: 'mix_ocean_gold_none', player: 'a').id, 'ocean');
-    expect(comBannerOf(null, cardStyle: 'mix_plain_gold_none', player: 'a').id, 'gold');
-    expect(comBannerOf(null, cardStyle: 'custom-102030-405060', player: 'a').id, 'custom');
-    final own = comBannerOf(null, player: 'a');
-    expect(newComBanners, contains(own));
-    for (final style in ['plain', 'banner', 'from-a-newer-app']) {
-      expect(comBannerOf(null, cardStyle: style, player: 'a').id, own.id);
+    expect(comBannerOf(null, cardStyle: 'claude2-gas-station').id, 'gas-station');
+    expect(comBannerOf(null, cardStyle: 'mix_ocean_gold_none').id, 'ocean');
+    expect(comBannerOf(null, cardStyle: 'mix_plain_gold_none').id, 'gold');
+    expect(comBannerOf(null, cardStyle: 'custom-102030-405060').id, 'custom');
+    for (final style in [null, 'plain', 'banner', 'from-a-newer-app']) {
+      expect(comBannerOf(null, cardStyle: style), same(plainComBanner));
     }
-    expect({for (int i = 0; i < 200; i++) comBannerOf(null, player: 'player$i').id}.length, greaterThan(7));
+    expect(scenes, isNot(contains(plainComBanner)));
   });
 }
 

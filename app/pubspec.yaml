@@ -107,6 +107,8 @@ flutter:
     # Critical Ops' rank badges, for guess-the-rank channels (ui/guess_view.dart's _RankBadge).
     - assets/ranks/
     - assets/com_maps/
+    # The painted pictures behind the Christmas banners (ui/com_banners_christmas.dart), made by art/com-banners.
+    - assets/com_banners/
     # Fonts people can pick for their name, loaded only when a name is in one (ui/font_choices.dart).
     - assets/fonts/names/
   # The faint noise over frosted glass (theme.dart's _Grain).

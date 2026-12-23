@@ -760,6 +760,10 @@ class AppState extends ChangeNotifier {
     if (onBetaThanks?.call() == true) unawaited(_prefs.setBool('betaThanks.$id', true));
   }
 
+  /// Whether to show them the [banner] they got in COM: once per account on this device.
+  bool comGiftDue(String banner) => user != null && _prefs.getBool('comGift.${user!.id}.$banner') != true;
+  void comGiftShown(String banner) => unawaited(_prefs.setBool('comGift.${user!.id}.$banner', true));
+
   /// Beta testers: claims a card for good (see beta_claims.dart): free for a beta-only one, else one of your free cards.
   Future<void> betaClaim(String style) async {
     final session = api.token;

@@ -20,7 +20,9 @@ class _Layers {
 
   /// The last card went away: nothing needs them any more.
   static void release() {
-    if (--_cards == 0) clear();
+    if (--_cards > 0) return;
+    clear();
+    _Paintings.clear();
   }
 
   static void clear() {
