@@ -55,6 +55,7 @@ import 'com_view.dart';
 import 'cops_view.dart';
 import 'crosshair_card.dart';
 import 'custom_status.dart';
+import 'keyboard_panel.dart';
 import 'levels_view.dart';
 import 'link_card.dart';
 import 'media_to_send.dart';
@@ -784,11 +785,19 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   /// On a phone or tablet: the emojis ('emoji') or GIFs ('gif') showing where the keyboard was, or null.
   String? _panel;
 
-  /// How tall the keyboard was when last up, so the panel takes its place exactly; and the inset last seen.
+  /// How tall the keyboard was when last up, so the panel takes its place exactly.
   double _keyboardHeight = 300;
-  double _lastInset = 0;
-  // The keyboard's height now, for the call panel above the chat (it gives the message box room while typing).
+  // The keyboard's height now, for the panel that trades places with it and the call panel above the chat (it gives
+  // the message box room while typing); and what it was when the chat was last laid out.
   final _keyboardNow = ValueNotifier<double>(0);
+  double _keyboardLaid = 0;
+  Timer? _keyboardRests;
+
+  /// The panel built for the room there is, until the chat builds again.
+  ({double maximum, Widget panel})? _panelMade;
+
+  /// The chat stands on the keyboard, so it gets shorter by all of it (see [_measureKeyboard]).
+  bool _onKeyboard = false;
 
   /// The panel's own search box is being typed in (the keyboard is up under it): the panel is shorter meanwhile.
   bool _panelSearching = false;
@@ -959,7 +968,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     focus.onKeyEvent = _key;
     // Tapping the message box brings the keyboard back in place of the emoji or GIF panel.
     focus.addListener(() {
-      if (focus.hasFocus && _panel != null) setState(() => _panel = null);
+      if (focus.hasFocus && _panel != null) _closeForKeyboard();
     });
     HardwareKeyboard.instance.addHandler(_typedAnywhere);
     _open.add(this);
@@ -1187,6 +1196,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     input.dispose();
     focus.dispose();
     heldId.dispose();
+    _keyboardRests?.cancel();
     _keyboardNow.dispose();
     _panelDrag.dispose();
     recorder.dispose();
@@ -1199,14 +1209,34 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     final view = View.maybeOf(context);
     if (view == null) return;
     final inset = view.viewInsets.bottom / view.devicePixelRatio;
-    // Kept while the keyboard comes up (not while it goes down, which passes through smaller heights).
-    if (inset > 150 && inset >= _lastInset) _keyboardHeight = inset;
-    _lastInset = inset;
+    if (inset == _keyboardNow.value) return;
+    // Kept as the keyboard comes up, or once it rests at another height (its suggestions went, the phone was turned).
+    // Not while it moves: it passes through every smaller height on its way down.
+    _keyboardRests?.cancel();
+    if (inset > 150) {
+      PanelSlot.keyboardComes = true;
+      if (inset > _keyboardHeight) _keyboardHeight = inset;
+      _keyboardRests = Timer(const Duration(milliseconds: 200), () {
+        if (_panel == null || _panelSearching) _keyboardHeight = inset;
+      });
+    }
     _keyboardNow.value = inset;
+  }
+
+  /// Sees whether the chat reaches down to the keyboard (or, with none, to the bottom of the screen). The chat box
+  /// over a stream doesn't: its height isn't made up of what the keyboard leaves it.
+  void _measureKeyboard() {
+    final view = View.maybeOf(context);
+    final box = context.findRenderObject();
+    if (view == null || box is! RenderBox || !box.attached || !box.hasSize) return;
+    final screen = view.physicalSize.height / view.devicePixelRatio;
+    final bottom = box.localToGlobal(Offset(0, box.size.height)).dy;
+    _onKeyboard = _keyboardLaid == _keyboardNow.value && (screen - _keyboardLaid - bottom).abs() < 1;
   }
 
   /// Shows the emojis or GIFs where the keyboard is, and puts the keyboard away.
   void _openPanel(String which) {
+    _measureKeyboard();
     setState(() {
       _panel = which;
       _panelExpanded = false;
@@ -1218,8 +1248,13 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
 
   /// Back to the keyboard from the emoji or GIF panel.
   void _backToKeyboard() {
-    setState(() => _panel = null);
+    _closeForKeyboard();
     focus.requestFocus();
+  }
+
+  void _closeForKeyboard() {
+    _measureKeyboard();
+    setState(() => _panel = null);
   }
 
   // Back in the app: what arrived while you were away is read now.
@@ -3325,6 +3360,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     // that changes in the chat (or the size of the window) runs this again and makes them anew.
     Widget? history;
     Widget historyFor(double width) => _ChatWidth(width: width, child: history ??= _history(unread.first));
+    _panelMade = null;
     _ComposerRoom? composerRoom;
     late Widget composer;
     Widget composerFor(_ComposerRoom room) {
@@ -3864,14 +3900,22 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     if (_panel == null) focus.requestFocus();
   }
 
-  /// The emojis or GIFs, sized and placed as the keyboard was, with a tab for each.
+  /// How tall the panel is, as the keyboard was, when it isn't dragged taller.
+  double _compactPanel(double maximum) => math.min(
+    maximum,
+    _keyboardHeight.clamp(220, math.max(220, MediaQuery.sizeOf(context).height * .55)).toDouble(),
+  );
+
+  /// How tall it is at most while its own search box is typed in.
+  static const _searchPanel = 230.0;
+
+  double _panelHeight(double maximum) => _panelSearching || _panelExpanded ? maximum : _compactPanel(maximum);
+
+  /// The emojis or GIFs, with a tab for each. [PanelSlot] gives them their height.
   Widget _keyboardPanel(double maximum) {
     final which = editing == null ? _panel! : 'emoji';
-    final screen = MediaQuery.sizeOf(context).height;
-    final compact = math.min(maximum, _keyboardHeight.clamp(220, math.max(220, screen * .55)).toDouble());
-    final height = _panelSearching
-        ? math.min(230.0, maximum)
-        : (_panelExpanded ? maximum : compact);
+    final compact = _compactPanel(maximum);
+    final height = _panelHeight(maximum);
 
     void snap(bool expanded) => setState(() {
       _panelExpanded = expanded;
@@ -3889,83 +3933,69 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         onSelected: (_) => setState(() => _panel = value),
       ),
     );
-    // Back closes the panel first, as it would the keyboard.
-    return PopScope(
-      canPop: false,
-      onPopInvokedWithResult: (popped, _) {
-        if (!popped) setState(() => _panel = null);
-      },
-      child: Focus(
-        canRequestFocus: false,
-        skipTraversal: true,
-        onFocusChange: (searching) => setState(() => _panelSearching = searching),
-        child: ValueListenableBuilder<double?>(
-          valueListenable: _panelDrag,
-          builder: (context, drag, child) => SizedBox(
-            height: _panelSearching ? height : drag?.clamp(compact, maximum) ?? height,
-            child: child,
-          ),
-          child: Column(
-            children: [
-              const Divider(height: 1, color: _theirBorder),
-              if (!_panelSearching && maximum > compact)
-                Semantics(
-                  button: true,
-                  label: _panelExpanded ? 'Collapse picker' : 'Expand picker',
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: () => snap(!_panelExpanded),
-                    onVerticalDragUpdate: (details) => _panelDrag.value =
-                        ((_panelDrag.value ?? height) - details.delta.dy).clamp(compact, maximum).toDouble(),
-                    onVerticalDragCancel: () => snap(_panelExpanded),
-                    onVerticalDragEnd: (details) {
-                      final velocity = details.primaryVelocity ?? 0;
-                      snap(velocity.abs() > 350
-                          ? velocity < 0
-                          : (_panelDrag.value ?? height) > (compact + maximum) / 2);
-                    },
-                    child: SizedBox(
-                      width: double.infinity,
-                      height: 28,
-                      child: Center(
-                        child: Container(
-                          width: 40,
-                          height: 4,
-                          decoration: BoxDecoration(color: Theme.of(context).colorScheme.outline, borderRadius: BorderRadius.circular(2)),
-                        ),
-                      ),
+    return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onFocusChange: (searching) => setState(() => _panelSearching = searching),
+      child: Column(
+        children: [
+          const Divider(height: 1, color: _theirBorder),
+          if (!_panelSearching && maximum > compact)
+            Semantics(
+              button: true,
+              label: _panelExpanded ? 'Collapse picker' : 'Expand picker',
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => snap(!_panelExpanded),
+                onVerticalDragUpdate: (details) => _panelDrag.value =
+                    ((_panelDrag.value ?? height) - details.delta.dy).clamp(compact, maximum).toDouble(),
+                onVerticalDragCancel: () => snap(_panelExpanded),
+                onVerticalDragEnd: (details) {
+                  final velocity = details.primaryVelocity ?? 0;
+                  snap(velocity.abs() > 350
+                      ? velocity < 0
+                      : (_panelDrag.value ?? height) > (compact + maximum) / 2);
+                },
+                child: SizedBox(
+                  width: double.infinity,
+                  height: 28,
+                  child: Center(
+                    child: Container(
+                      width: 40,
+                      height: 4,
+                      decoration: BoxDecoration(color: Theme.of(context).colorScheme.outline, borderRadius: BorderRadius.circular(2)),
                     ),
                   ),
                 ),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                child: Row(
-                  children: [
-                    tab('emoji', 'Emoji', Icons.sentiment_satisfied_alt_outlined),
-                    if (editing == null) tab('gif', 'GIFs', Icons.gif_box_outlined),
-                  ],
-                ),
               ),
-              Expanded(
-                child: MotionIn(
-                  change: which,
-                  onMount: false,
-                  child: which == 'gif'
-                      ? GifPanel(
-                          key: const ValueKey('gif'),
-                          api: chat.api,
-                          server: _group,
-                          onPick: (url) {
-                            setState(() => _panel = null);
-                            unawaited(_sendGifUrl(url));
-                          },
-                        )
-                      : EmojiPanel(key: const ValueKey('emoji'), group: _group, onPick: _insertEmoji),
-                ),
-              ),
-            ],
+            ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: Row(
+              children: [
+                tab('emoji', 'Emoji', Icons.sentiment_satisfied_alt_outlined),
+                if (editing == null) tab('gif', 'GIFs', Icons.gif_box_outlined),
+              ],
+            ),
           ),
-        ),
+          Expanded(
+            child: MotionIn(
+              change: which,
+              onMount: false,
+              child: which == 'gif'
+                  ? GifPanel(
+                      key: const ValueKey('gif'),
+                      api: chat.api,
+                      server: _group,
+                      onPick: (url) {
+                        setState(() => _panel = null);
+                        unawaited(_sendGifUrl(url));
+                      },
+                    )
+                  : EmojiPanel(key: const ValueKey('emoji'), group: _group, onPick: _insertEmoji),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -4276,13 +4306,24 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   /// Anything else it needs from the size has to be added here.
   _ComposerRoom _composerRoom(BoxConstraints space) {
     final lineHeight = MediaQuery.textScalerOf(context).scale(23);
+    final keyboard = _keyboardLaid = _keyboardNow.value;
+    final underBox = space.maxHeight - lineHeight - 48;
     return (
       // Narrow chat panes and phones put their emoji and GIF buttons in the + menu.
       compact: _compact(context) || space.maxWidth < 430,
       lines: ((space.maxHeight * .55 - 24) / lineHeight).floor().clamp(1, 6),
       // The composer scrolls in landscape. Use its bounded viewport, not
-      // the scroll view's unbounded child constraints.
-      panel: _panel == null ? null : math.max(0.0, space.maxHeight - lineHeight - 48),
+      // the scroll view's unbounded child constraints. While the panel is searched in it is short and over the
+      // keyboard; else it takes the keyboard's place, so the room is the same wherever the keyboard is on its way
+      // (rounded, as the two don't add up to the last digit in every frame).
+      panel: _panel == null
+          ? null
+          : math.max(
+              0.0,
+              _panelSearching
+                  ? math.min(_searchPanel, underBox)
+                  : ((underBox + (_onKeyboard ? keyboard : 0)) * 10).roundToDouble() / 10,
+            ),
     );
   }
 
@@ -4624,9 +4665,25 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
             ),
             ValueListenableBuilder<double?>(
               valueListenable: _panelDrag,
-              builder: (context, drag, child) =>
-                  MotionSize(alignment: Alignment.bottomCenter, enabled: drag == null, child: child),
-              child: _panel != null && panel != null && !recording ? _keyboardPanel(panel) : null,
+              builder: (context, drag, child) => PanelSlot(
+                keyboard: _keyboardNow,
+                onKeyboard: _onKeyboard,
+                keyboardHeight: _keyboardHeight,
+                height: child == null || panel == null
+                    ? 0
+                    : _panelSearching
+                    ? _panelHeight(panel)
+                    : drag?.clamp(_compactPanel(panel), panel).toDouble() ?? _panelHeight(panel),
+                atOnce: drag != null || _panelSearching && panel != null && panel < _searchPanel,
+                searching: _panelSearching,
+                typing: focus.hasFocus,
+                onBack: () => setState(() => _panel = null),
+                child: child,
+              ),
+              // Kept while only the box's own room changes (its lines, on a phone lying down).
+              child: _panel != null && panel != null && !recording
+                  ? (_panelMade?.maximum == panel ? _panelMade : _panelMade = (maximum: panel, panel: _keyboardPanel(panel)))!.panel
+                  : null,
             ),
           ],
         ),
