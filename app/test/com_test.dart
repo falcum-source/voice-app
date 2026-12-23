@@ -4,6 +4,7 @@ import 'dart:math' show min;
 import 'dart:ui' as ui;
 
 import 'package:destinova/api.dart';
+import 'package:destinova/card_access.dart';
 import 'package:destinova/com.dart';
 import 'package:destinova/l10n/language.dart';
 import 'package:destinova/main.dart';
@@ -474,6 +475,13 @@ class _Api extends Api {
   final profiles = <String>[];
   String? peerStyle;
   ComCard? comCard, peerComCard;
+  String? comBanner, peerComBanner;
+
+  @override
+  Future<String?> setComBanner(String groupId, String? banner) async {
+    calls.add({'comBanner': banner});
+    return comBanner = banner;
+  }
 
   @override
   Future<ComCard?> setComCard(String groupId, {String? style, bool? keepBannerEffect, bool same = false}) async {
@@ -495,6 +503,7 @@ class _Api extends Api {
       blocked: false,
       look: ProfileLook(cardStyle: style, banner: bannerVersion),
       comCard: userId == 'me' ? comCard : userId == 'other' ? peerComCard : null,
+      comBanner: userId == 'me' ? comBanner : userId == 'other' ? peerComBanner : null,
     );
   }
 
@@ -1212,15 +1221,27 @@ void main() {
     final api = _Api()..fullParty = true;
     await _open(tester, api, const Size(1350, 900));
     const away = 'A party member is unavailable.', timeout = 'Your party has a matchmaking timeout.';
+    const tooNew = 'Critical Ops accounts have to be at least a month old to play COM.';
     for (final (message, players, shown) in [
       (away, ['Echo#1234'], 'Echo is unavailable.'),
       (away, ['Echo#1234', 'Nova#7729'], 'These players are unavailable: Echo, Nova'),
       (timeout, ['Nova#7729'], 'Nova has a matchmaking timeout.'),
       (timeout, ['Echo#1234', 'Nova#7729'], 'These players have a matchmaking timeout: Echo, Nova'),
       ('That Critical Ops player is already playing.', ['Ace#1477'], 'Ace is already queued or playing.'),
+      (
+        tooNew,
+        ['Nova#7729'],
+        'Nova can’t play COM yet. Their Critical Ops account has to be at least a month old.',
+      ),
+      (
+        tooNew,
+        ['Echo#1234', 'Nova#7729'],
+        'These players can’t play COM yet, their Critical Ops accounts have to be at least a month old: Echo, Nova',
+      ),
       // From a server that doesn't say who, or a search on your own.
       (away, <String>[], away),
       (timeout, <String>[], 'A party member has a matchmaking timeout.'),
+      (tooNew, <String>[], 'Your Critical Ops account has to be at least a month old to play COM.'),
     ]) {
       api.refusal = ApiException(409, message, players: players);
       await tester.tap(find.text('Find a match'));
@@ -1472,6 +1493,8 @@ void main() {
       } else {
         expect(tester.getCenter(scout).dx, closeTo(tester.getCenter(echo).dx, 12));
       }
+      // The banner on their profile moves as long as the window is in front.
+      windowActive.value = false;
       await tester.ensureVisible(echo);
       await tester.tap(echo);
       await tester.pumpAndSettle();
@@ -1727,6 +1750,73 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     });
   }
+
+  for (final size in [const Size(320, 740), const Size(1540, 900)]) {
+    testWidgets('your COM profile wears the banner you pick at ${size.width}', (tester) async {
+      tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
+      addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+      CardAccess.take({'all': false, 'added': ['com-neon']});
+      addTearDown(CardAccess.clear);
+      final phone = size.width < 700;
+      final api = _Api()..comCard = const ComCard('com-tide', false);
+      await _open(tester, api, size, phoneRoute: phone);
+      await tester.tap(find.byTooltip('Profile'));
+      await tester.pumpAndSettle();
+      final hero = find.byType(ComBannerView);
+      String shown() => tester.widget<ComBannerView>(hero.first).banner.id;
+      expect(hero, findsOneWidget);
+      expect(tester.getSize(hero).width, greaterThan(size.width * .9));
+      expect(shown(), 'com-tide'); // The one that goes with the card.
+
+      Future<void> pick(String name) async {
+        await tester.tap(phone ? find.byTooltip('Change banner') : find.text('Change banner'));
+        await tester.pumpAndSettle();
+        final tile = find.ancestor(
+          of: find.byWidgetPredicate((w) => w is ComBannerView && w.still && w.banner.name == name).last,
+          matching: find.byType(InkWell),
+        );
+        await tester.ensureVisible(tile.first);
+        await tester.pumpAndSettle();
+        await tester.tap(tile.first);
+        await tester.pumpAndSettle();
+      }
+
+      await pick('Site Plan');
+      expect(api.calls.last, {'comBanner': 'site-plan'});
+      expect(find.text('Choose your COM banner'), findsNothing);
+      expect(shown(), 'site-plan');
+      await pick(cardStyleOf('com-neon').name);
+      expect(api.calls.last, {'comBanner': 'com-neon'});
+      expect(shown(), 'com-neon');
+      // One whose card you don't have stays shut.
+      await pick(cardStyleOf('com-legend').name);
+      expect(api.calls.last, {'comBanner': 'com-neon'});
+      expect(find.text('Choose your COM banner'), findsOneWidget);
+      // The first one is the automatic one.
+      final auto = find.ancestor(
+        of: find.byWidgetPredicate((w) => w is ComBannerView && w.still).first,
+        matching: find.byType(InkWell),
+      );
+      await tester.ensureVisible(auto.first);
+      await tester.pumpAndSettle();
+      await tester.tap(auto.first);
+      await tester.pumpAndSettle();
+      expect(api.calls.last, {'comBanner': null});
+      expect(shown(), 'com-tide');
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets('someone else’s COM profile shows their banner, without a way to change it', (tester) async {
+    final api = _Api()..peerComBanner = 'jade-dragon';
+    await _open(tester, api, const Size(1400, 980), kind: 'com-report', phoneRoute: false);
+    await tester.tap(find.text('Echo  ·  EchoGame'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<ComBannerView>(find.byType(ComBannerView)).banner.id, 'jade-dragon');
+    expect(find.text('Change banner'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets('room details and result reference the current match', (tester) async {
     final api = _Api()..match = _match;

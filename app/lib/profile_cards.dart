@@ -37,6 +37,20 @@ class ProfileCards {
     _invalidateMine();
   }
 
+  String? _myComBanner;
+
+  /// The banner you picked for your COM profile; null leaves it to the app.
+  String? get myComBanner {
+    _checkSession();
+    return _myComBanner;
+  }
+
+  set myComBanner(String? banner) {
+    _checkSession();
+    _myComBanner = banner;
+    _invalidateMine();
+  }
+
   /// How your own card looks in COM.
   ProfileLook? get myComLook => myLook?.inCom(myComCard);
 
@@ -78,6 +92,7 @@ class ProfileCards {
   void clear() {
     _myLook = null;
     _myComCard = null;
+    _myComBanner = null;
     _scope = null;
     invalidate();
   }
@@ -131,6 +146,7 @@ class ProfileCards {
               if (id == _viewer().$1) {
                 _myLook = card.look;
                 _myComCard = card.comCard;
+                _myComBanner = card.comBanner;
               }
               _recent.remove(key);
               _recent[key] = (DateTime.now(), card);

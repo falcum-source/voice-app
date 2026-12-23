@@ -51,14 +51,16 @@ class _ComProfileState extends State<_ComProfile> {
     fontFeatures: [FontFeature.tabularFigures()],
   );
 
-  Widget _box(Widget child, {double padding = 18}) => Container(
-    padding: EdgeInsets.all(padding),
-    decoration: BoxDecoration(
-      borderRadius: BorderRadius.circular(18),
-      color: surfaceColor,
-      border: Border.all(color: lineColor),
+  Widget _box(Widget child, {double padding = 18}) => Builder(
+    builder: (context) => Container(
+      padding: EdgeInsets.all(padding),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(18),
+        color: _BannerTone.box(context),
+        border: Border.all(color: _BannerTone.line(context)),
+      ),
+      child: child,
     ),
-    child: child,
   );
 
   @override
@@ -103,7 +105,7 @@ class _ComProfileState extends State<_ComProfile> {
             final wide = space.maxWidth >= 940;
             final gap = wide ? 22.0 : 14.0;
             final inset = wide ? (space.maxWidth * .04).clamp(28.0, 76.0) : 14.0;
-            final official = gameName == null
+            Widget? account(Color tone) => gameName == null
                 ? null
                 : _box(
                     Column(
@@ -113,7 +115,7 @@ class _ComProfileState extends State<_ComProfile> {
                         const SizedBox(height: 8),
                         Text(
                           gameName,
-                          style: TextStyle(color: accent, fontSize: 17, fontWeight: FontWeight.w700),
+                          style: TextStyle(color: tone, fontSize: 17, fontWeight: FontWeight.w700),
                         ),
                         const SizedBox(height: 10),
                         CopsPlayerDetails(widget.state, gameName, lifetimeOnly: true, key: ValueKey(gameName)),
@@ -153,56 +155,85 @@ class _ComProfileState extends State<_ComProfile> {
                   ),
                 ),
                 Expanded(
-                  child: SingleChildScrollView(
-                    primary: false,
-                    padding: EdgeInsets.fromLTRB(inset, gap / 2, inset, 36 + MediaQuery.paddingOf(context).bottom),
-                    child: Center(
-                      child: ConstrainedBox(
-                        constraints: BoxConstraints(maxWidth: wide ? 1480 : 700),
-                        child: user == null || data == null || q == null
-                            ? Text(s.comUnavailable)
-                            : Flex(
-                                direction: wide ? Axis.horizontal : Axis.vertical,
-                                crossAxisAlignment: wide ? CrossAxisAlignment.start : CrossAxisAlignment.stretch,
-                                children: [
-                                  SizedBox(
-                                    width: wide ? (space.maxWidth * .27).clamp(270.0, 352.0) : null,
-                                    child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                                      children: [
-                                        _Identity(
-                                          widget.state,
-                                          user,
-                                          widget.groupId,
-                                          version: (widget.data?.appearanceVersions[user.id], revision),
-                                          compact: !wide,
-                                        ),
-                                        if (user.id == widget.state.user?.id) ...[
-                                          SizedBox(height: gap),
-                                          _box(
-                                            _ComCardChoice(
-                                              widget.state,
-                                              widget.groupId,
-                                              () => setState(() => revision++),
-                                              key: ValueKey(revision),
-                                            ),
-                                          ),
-                                        ],
-                                        if (wide && official != null) ...[SizedBox(height: gap), official],
-                                      ],
+                  child: user == null || data == null || q == null
+                      ? Center(child: Text(s.comUnavailable))
+                      : _ComPlayer(
+                          widget.state,
+                          user,
+                          widget.groupId,
+                          version: (widget.data?.appearanceVersions[user.id], revision),
+                          builder: (context, profile, settled) {
+                            final mine = user.id == widget.state.user?.id;
+                            final banner = _bannerFor(widget.state, user, profile);
+                            final official = account(banner.accent);
+                            final dashboard = _dashboard(data, q, user, gap, peer);
+                            final card = Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                _Identity(widget.state, user, profile, compact: !wide),
+                                if (mine) ...[
+                                  SizedBox(height: gap),
+                                  _box(
+                                    _ComCardChoice(
+                                      widget.state,
+                                      widget.groupId,
+                                      () => setState(() => revision++),
+                                      key: ValueKey(revision),
                                     ),
                                   ),
-                                  SizedBox(width: gap, height: gap),
-                                  if (wide)
-                                    Expanded(child: _dashboard(data, q, user, gap, peer))
-                                  else
-                                    _dashboard(data, q, user, gap, peer),
-                                  if (!wide && official != null) ...[SizedBox(height: gap), official],
                                 ],
+                                if (official != null) ...[SizedBox(height: gap), official],
+                              ],
+                            );
+                            return _BannerTone(
+                              banner,
+                              child: SingleChildScrollView(
+                                primary: false,
+                                padding: EdgeInsets.only(bottom: 36 + MediaQuery.paddingOf(context).bottom),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                                  children: [
+                                    _ComHero(
+                                      widget.state,
+                                      user,
+                                      profile,
+                                      banner,
+                                      rank: q,
+                                      gameName: gameName,
+                                      inset: inset,
+                                      wide: wide,
+                                      settled: settled,
+                                      onChange: mine && settled ? () => _pickBanner(profile) : null,
+                                    ),
+                                    SizedBox(height: wide ? 26 : 18),
+                                    Center(
+                                      child: ConstrainedBox(
+                                        constraints: BoxConstraints(maxWidth: (wide ? 1480 : 700) + inset * 2),
+                                        child: Padding(
+                                          padding: EdgeInsets.symmetric(horizontal: inset),
+                                          child: Flex(
+                                            direction: wide ? Axis.horizontal : Axis.vertical,
+                                            crossAxisAlignment: wide
+                                                ? CrossAxisAlignment.start
+                                                : CrossAxisAlignment.stretch,
+                                            children: [
+                                              if (wide) Expanded(child: dashboard) else dashboard,
+                                              SizedBox(width: gap, height: gap),
+                                              SizedBox(
+                                                width: wide ? (space.maxWidth * .27).clamp(270.0, 352.0) : null,
+                                                child: card,
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
                               ),
-                      ),
-                    ),
-                  ),
+                            );
+                          },
+                        ),
                 ),
               ],
             );
@@ -210,6 +241,14 @@ class _ComProfileState extends State<_ComProfile> {
         ),
       ),
     );
+  }
+
+  Future<void> _pickBanner(Profile? profile) async {
+    final saved = await showAppDialog<bool>(
+      context: context,
+      builder: (_) => _ComBannerPicker(widget.state, widget.groupId, profile),
+    );
+    if (mounted && saved == true) setState(() => revision++);
   }
 
   Widget _dashboard(ComState data, ComRank q, User user, double gap, ComMemberStats? peer) {
@@ -318,62 +357,69 @@ class _ComProfileState extends State<_ComProfile> {
   Widget _mode(ComRank q) {
     final selected = q.size == mode;
     final s = context.l10n;
-    return _ComChoice(
-      selected: selected,
-      radius: BorderRadius.circular(14),
-      onTap: () => setState(() {
-        mode = q.size;
-        expanded = false;
-      }),
-      child: LayoutBuilder(
-        builder: (_, space) {
-          final roomy = space.maxWidth >= 144;
-          return Padding(
-            padding: EdgeInsets.all(roomy ? 16 : 9),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
+    return Builder(
+      builder: (context) {
+        final tone = _BannerTone.of(context);
+        return _ComChoice(
+          selected: selected,
+          color: tone,
+          background: _BannerTone.box(context),
+          radius: BorderRadius.circular(14),
+          onTap: () => setState(() {
+            mode = q.size;
+            expanded = false;
+          }),
+          child: LayoutBuilder(
+            builder: (_, space) {
+              final roomy = space.maxWidth >= 144;
+              return Padding(
+                padding: EdgeInsets.all(roomy ? 16 : 9),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Expanded(
-                      child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        alignment: Alignment.centerLeft,
-                        child: Text(q.mode, style: _title.copyWith(fontSize: roomy ? 24 : 18)),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerLeft,
+                            child: Text(q.mode, style: _title.copyWith(fontSize: roomy ? 24 : 18)),
+                          ),
+                        ),
+                        if (roomy)
+                          MotionIcon(
+                            selected ? Icons.check_circle_rounded : Icons.radio_button_unchecked,
+                            size: 18,
+                            color: selected ? tone : mutedText,
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Row(
+                        children: [
+                          ComEmblem.of(q, size: roomy ? 24 : 18),
+                          const SizedBox(width: 6),
+                          Text(q.placed ? q.title : s.comUnranked, style: _label),
+                        ],
                       ),
                     ),
-                    if (roomy)
-                      MotionIcon(
-                        selected ? Icons.check_circle_rounded : Icons.radio_button_unchecked,
-                        size: 18,
-                        color: selected ? accent : mutedText,
+                    const SizedBox(height: 2),
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        s.comEloValue('${q.rating}'),
+                        style: _figures.copyWith(color: selected ? tone : null, fontSize: roomy ? 22 : 17),
                       ),
+                    ),
                   ],
                 ),
-                const SizedBox(height: 12),
-                FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Row(
-                    children: [
-                      ComEmblem.of(q, size: roomy ? 24 : 18),
-                      const SizedBox(width: 6),
-                      Text(q.placed ? q.title : s.comUnranked, style: _label),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 2),
-                FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Text(
-                    s.comEloValue('${q.rating}'),
-                    style: _figures.copyWith(color: selected ? accent : null, fontSize: roomy ? 22 : 17),
-                  ),
-                ),
-              ],
-            ),
-          );
-        },
-      ),
+              );
+            },
+          ),
+        );
+      },
     );
   }
 
@@ -398,7 +444,10 @@ class _ComProfileState extends State<_ComProfile> {
         const SizedBox(height: 4),
         FittedBox(
           fit: BoxFit.scaleDown,
-          child: Text(value, style: _figures.copyWith(color: highlight ? accent : null)),
+          child: Builder(
+            builder: (context) =>
+                Text(value, style: _figures.copyWith(color: highlight ? _BannerTone.of(context) : null)),
+          ),
         ),
       ],
     ),
@@ -465,7 +514,12 @@ class _ComProfileState extends State<_ComProfile> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  [_outcome(s, r), ?_walkout(s, r), if (r.scores.isNotEmpty) r.scores.join(' – '), ?r.map].join('  ·  '),
+                  [
+                    _outcome(s, r),
+                    ?_walkout(s, r),
+                    if (r.scores.isNotEmpty) r.scores.join(' – '),
+                    ?r.map,
+                  ].join('  ·  '),
                   style: TextStyle(color: tone, fontWeight: FontWeight.w700),
                 ),
                 if (stats.any((n) => n != null))
@@ -538,124 +592,103 @@ String? _walkout(AppLocalizations s, ComResult r) => r.leaver
 
 String _signed(int value) => '${value > 0 ? '+' : ''}$value';
 
-class _Identity extends StatefulWidget {
-  const _Identity(this.state, this.user, this.groupId, {required this.version, required this.compact});
-  final (String?, int) version;
+/// The player card they wear in COM.
+class _Identity extends StatelessWidget {
+  const _Identity(this.state, this.user, this.profile, {required this.compact});
   final AppState state;
   final User user;
-  final String groupId;
+  final Profile? profile;
   final bool compact;
-  @override
-  State<_Identity> createState() => _IdentityState();
-}
-
-class _IdentityState extends State<_Identity> {
-  late final cards = widget.state.profileCards;
-  late Future<Profile> profile = cards.load(widget.user.id, widget.groupId);
 
   @override
-  void didUpdateWidget(_Identity oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.version != widget.version) {
-      profile = cards.load(widget.user.id, widget.groupId, force: true);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) => FutureBuilder<Profile>(
-    future: profile,
-    initialData: cards.peek(widget.user.id, widget.groupId),
-    builder: (context, snapshot) {
-      final s = context.l10n;
-      final user = widget.user;
-      final look = (user.id == widget.state.user?.id ? cards.myComLook : null) ?? snapshot.data?.look.inCom(snapshot.data?.comCard);
-      final style = cardStyleOf(look?.cardStyle);
-      final banner = ProfileBanner.colorOf(user.username, look);
-      final joined = snapshot.data?.serverJoinedAt;
-      final compact = widget.compact;
-      final size = compact ? 56.0 : 80.0;
-      return StyledCard(
-        style: style,
-        banner: banner,
-        blur: false,
-        child: Builder(
-          builder: (context) {
-            final muted = _ComProfileState._label.copyWith(color: CardTone.muted(context));
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                LayoutBuilder(
-                  builder: (_, space) {
-                    final height = compact ? 86.0 : ProfileBanner.heightFor(space.maxWidth);
-                    return SizedBox(
-                      height: height + size / 2 + 5,
-                      child: Stack(
-                        children: [
-                          CardEffectOver(
-                            keepScene: look?.keepBannerEffect ?? false,
-                            child: ProfileBanner(userId: user.id, username: user.username, look: look, height: height),
-                          ),
-                          Positioned(
-                            left: 16,
-                            bottom: 0,
-                            child: Container(
-                              decoration: BoxDecoration(color: style.top(banner), shape: BoxShape.circle),
-                              padding: const EdgeInsets.all(4),
-                              child: Avatar(
-                                user.username,
-                                size: size,
-                                status: widget.state.statusOf(user),
-                                statusRing: style.top(banner),
-                              ),
+  Widget build(BuildContext context) {
+    final s = context.l10n;
+    final look = _comLook(state, user, profile);
+    final style = cardStyleOf(look?.cardStyle);
+    final banner = ProfileBanner.colorOf(user.username, look);
+    final joined = profile?.serverJoinedAt;
+    final size = compact ? 56.0 : 80.0;
+    return StyledCard(
+      style: style,
+      banner: banner,
+      blur: false,
+      child: Builder(
+        builder: (context) {
+          final muted = _ComProfileState._label.copyWith(color: CardTone.muted(context));
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              LayoutBuilder(
+                builder: (_, space) {
+                  final height = compact ? 86.0 : ProfileBanner.heightFor(space.maxWidth);
+                  return SizedBox(
+                    height: height + size / 2 + 5,
+                    child: Stack(
+                      children: [
+                        CardEffectOver(
+                          keepScene: look?.keepBannerEffect ?? false,
+                          child: ProfileBanner(userId: user.id, username: user.username, look: look, height: height),
+                        ),
+                        Positioned(
+                          left: 16,
+                          bottom: 0,
+                          child: Container(
+                            decoration: BoxDecoration(color: style.top(banner), shape: BoxShape.circle),
+                            padding: const EdgeInsets.all(4),
+                            child: Avatar(
+                              user.username,
+                              size: size,
+                              status: state.statusOf(user),
+                              statusRing: style.top(banner),
                             ),
                           ),
-                          Positioned(
-                            right: 8,
-                            bottom: 0,
-                            child: IconButton.filledTonal(
-                              tooltip: s.comPlayerCard,
-                              icon: const Icon(Icons.open_in_new, size: 18),
-                              onPressed: () => showProfile(context, widget.state, user, server: widget.state.group),
-                            ),
+                        ),
+                        Positioned(
+                          right: 8,
+                          bottom: 0,
+                          child: IconButton.filledTonal(
+                            tooltip: s.comPlayerCard,
+                            icon: const Icon(Icons.open_in_new, size: 18),
+                            onPressed: () => showProfile(context, state, user, server: state.group),
                           ),
-                        ],
-                      ),
-                    );
-                  },
-                ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(19, 9, 19, 19),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        widget.state.group?.nicknameOf(user.username) ?? user.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: nameStyleOf(user.username, const TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
-                      ),
-                      Text(user.username, style: muted),
-                      if (look != null && look.bio.isNotEmpty) ...[
-                        const SizedBox(height: 10),
-                        Text(look.bio, maxLines: 3, overflow: TextOverflow.ellipsis),
-                      ],
-                      if (joined != null) ...[
-                        const SizedBox(height: 12),
-                        Text(
-                          '${s.comJoinedOn}  ·  ${MaterialLocalizations.of(context).formatShortDate(joined.toLocal())}',
-                          style: muted,
                         ),
                       ],
+                    ),
+                  );
+                },
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(19, 9, 19, 19),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      state.group?.nicknameOf(user.username) ?? user.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: nameStyleOf(user.username, const TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
+                    ),
+                    Text(user.username, style: muted),
+                    if (look != null && look.bio.isNotEmpty) ...[
+                      const SizedBox(height: 10),
+                      Text(look.bio, maxLines: 3, overflow: TextOverflow.ellipsis),
                     ],
-                  ),
+                    if (joined != null) ...[
+                      const SizedBox(height: 12),
+                      Text(
+                        '${s.comJoinedOn}  ·  ${MaterialLocalizations.of(context).formatShortDate(joined.toLocal())}',
+                        style: muted,
+                      ),
+                    ],
+                  ],
                 ),
-              ],
-            );
-          },
-        ),
-      );
-    },
-  );
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
 }
 
 /// Your player card's own style in COM, apart from your profile's card.
@@ -780,11 +813,14 @@ class _EloChartState extends State<_EloChart> {
             runSpacing: 4,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              Text(s.comEloValue('${values[index]}'), style: _ComProfileState._figures.copyWith(color: accent)),
+              Text(
+                s.comEloValue('${values[index]}'),
+                style: _ComProfileState._figures.copyWith(color: _BannerTone.of(context)),
+              ),
               if (point?.delta case final delta?)
                 Text(
                   _signed(delta),
-                  style: TextStyle(color: delta < 0 ? danger : accent, fontWeight: FontWeight.w700),
+                  style: TextStyle(color: delta < 0 ? danger : _BannerTone.of(context), fontWeight: FontWeight.w700),
                 ),
               if (date != null)
                 Text(
@@ -819,7 +855,7 @@ class _EloChartState extends State<_EloChart> {
                     onHorizontalDragUpdate: (e) => pick(e.localPosition),
                     child: CustomPaint(
                       size: Size(space.maxWidth, space.maxWidth > 680 ? 185 : 132),
-                      painter: _TrendPainter(values, index, accent),
+                      painter: _TrendPainter(values, index, _BannerTone.of(context)),
                     ),
                   ),
                 ),

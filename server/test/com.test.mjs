@@ -1,13 +1,14 @@
 import { beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createApp } from '../app.mjs';
 import { openDatabase } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
 import { createCops } from '../cops.mjs';
+import { comBanners } from '../com-banners.mjs';
 import { dailyMissions, divisionOf } from '../com-missions.mjs';
 import { performanceElo, readResult, teamGone } from '../com-host.mjs';
 import { eloChanges, eloBoost, shortShare, winValue, withPerformance } from '../com-result.mjs';
@@ -803,6 +804,67 @@ test('COM names the party member whose Critical Ops player is already playing', 
   assert.equal(refused.error, 'That Critical Ops player is already playing.');
   assert.deepEqual(refused.players, [db.prepare('SELECT username FROM users WHERE id=?').get(b.user.id).username]);
   assert.equal((await com(b)).queued, null);
+});
+
+test('COM needs a Critical Ops account at least a month old', async t => {
+  // Player 1 is old enough, 2 is too new. Each search that has to ask is counted.
+  const young = new Set([2]), asked = [];
+  let down = false;
+  const cops = { routes() {}, lookUp: async name => ({ name, id: Number(name), underAMonth: young.has(Number(name)) }),
+    hosting: { createRoom: async () => ({}), poll: async () => [], close: async () => {}, addOwner: async () => {},
+      underAMonth: async ids => {
+        if (down) throw new Error('down');
+        asked.push(ids);
+        return ids.filter(n => young.has(n));
+      } } };
+  const { db, api, com, fill, path } = await fixture(t, true, cops);
+  const [a,b,c] = await fill(3);
+  const link = (p, name, status) => api(p, path + '/com/player', { name }, status);
+  const tooNew = 'Critical Ops accounts have to be at least a month old to play COM.';
+  const solo = { action:'join', size:1 }, squad = { action:'join', size:5 };
+
+  // A new link is refused, and what was linked before stays.
+  assert.equal((await link(a, '2', 403)).error, tooNew);
+  assert.equal((await com(a)).gameName, null);
+  await link(a, '1');
+  await link(a, '2', 403);
+  assert.equal((await com(a)).gameName, '1');
+  assert.equal((await com(a, solo)).queued, 1);
+  await com(a, { action:'leave' });
+  assert.deepEqual(asked, []); // Known since it was linked.
+
+  // Linked before this rule: asked once when they search.
+  const before = db.prepare('INSERT OR REPLACE INTO com_accounts VALUES (?,?,?)');
+  before.run(a.user.id, 1, 'Old');
+  before.run(b.user.id, 2, 'New');
+  down = true;
+  await com(b, solo, 503);
+  down = false;
+  const alone = await com(b, solo, 409);
+  assert.equal(alone.error, tooNew);
+  assert.deepEqual(alone.players, []);
+  await com(b, solo, 409);
+  assert.deepEqual(asked, [[2]]);
+
+  // In a party, its leader hears who it is.
+  await com(a, { action:'invite', other:b.user.id });
+  await com(b, { action:'accept', other:a.user.id });
+  const refused = await com(a, squad, 409);
+  assert.equal(refused.error, tooNew);
+  assert.deepEqual(refused.players, [db.prepare('SELECT username FROM users WHERE id=?').get(b.user.id).username]);
+  assert.equal((await com(a)).queued, null);
+  assert.deepEqual(asked, [[2], [1]]);
+
+  // A month old by now: they can play, and it isn't asked again.
+  young.clear();
+  t.mock.timers.tick(3600_000);
+  await com(b, { action:'pulse' });
+  assert.equal((await com(a, squad)).queued, 5);
+  await com(a, { action:'leave' });
+  t.mock.timers.tick(3600_000);
+  await com(b, { action:'pulse' });
+  await com(a, squad);
+  assert.deepEqual(asked, [[2], [1], [2]]);
 });
 
 test('COM party stays together after a match ends while everyone is in another app', async t => {
@@ -2855,6 +2917,48 @@ test('COM can show a separate card without touching the profile card', async t =
   result = await api(a, url, { action:'equip', reward:'com-dune' });
   assert.deepEqual([result.profile.cardStyle, result.comCard], ['com-dune', null]);
   assert.deepEqual(await seen(), ['com-dune', undefined]);
+});
+
+test('a COM profile keeps the banner its owner picked', async t => {
+  const { db, api, com, signup, fill, path } = await fixture(t);
+  const [a,b] = await fill(2);
+  const put = (banner, status = 200) => api(a, path+'/com/banner', { banner }, status, 'PUT');
+  const seen = async (viewer = b) => (await api(viewer, 'users/'+a.user.id)).comBanner;
+  await com(a, { action:'invite', other:b.user.id });
+  await com(b, { action:'accept', other:a.user.id });
+  let version = (await com(b)).appearanceVersions[a.user.id];
+  const changed = async () => {
+    const next = (await com(b)).appearanceVersions[a.user.id];
+    assert.notEqual(next, version);
+    version = next;
+  };
+  assert.equal(await seen(), undefined);
+  for (const bad of ['ocean', 'COM-TIDE', '', 7, ['clutch'], undefined]) await put(bad, 400);
+  await put('com-tide', 403);
+  const outsider = await signup('stranger');
+  await api(outsider, path+'/com/banner', { banner:'clutch' }, 404, 'PUT');
+  assert.equal(await seen(), undefined);
+
+  for (const banner of comBanners) assert.deepEqual(await put(banner), { comBanner:banner });
+  assert.equal(await seen(), 'jelly-drift');
+  assert.equal(await seen(a), 'jelly-drift');
+  await changed();
+  // A card's own banner comes with the card, and goes with it.
+  db.prepare(`INSERT INTO shop_items(user_id,kind,item,source,created_at,ref)
+    VALUES (?,'style','com-tide','com-mission',1,'tide')`).run(a.user.id);
+  assert.deepEqual(await put('com-tide'), { comBanner:'com-tide' });
+  assert.equal(await seen(), 'com-tide');
+  await changed();
+  db.prepare("DELETE FROM shop_items WHERE item='com-tide'").run();
+  assert.equal(await seen(), undefined);
+  await put('clutch');
+  assert.deepEqual(await put(null), { comBanner:null });
+  assert.equal(await seen(), undefined);
+});
+
+test('the server and the app have the same COM banners', () => {
+  const app = readFileSync(new URL('../../app/lib/ui/com_banners.dart', import.meta.url), 'utf8');
+  assert.deepEqual([...app.matchAll(/^  ComBanner\('([^']+)'/gm)].map(m => m[1]), comBanners);
 });
 
 test('COM rank cards need the Elo from a rated game and stay earned after a drop', async t => {

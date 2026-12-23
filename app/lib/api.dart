@@ -3748,6 +3748,10 @@ class Api {
         ))['comCard'],
       );
 
+  /// Puts [banner] over your COM profile, or with null the one the app picks itself. The one now set.
+  Future<String?> setComBanner(String groupId, String? banner) async =>
+      (await _send('PUT', '/api/groups/$groupId/com/banner', {'banner': banner}))['comBanner'] as String?;
+
   Future<List<ComResult>> comHistory(String groupId) async {
     final json = await _send('GET', '/api/groups/$groupId/com/history');
     return [for (final row in json['history'] as List) ComResult.fromJson(row as Map<String, dynamic>)];
@@ -5549,6 +5553,7 @@ class Profile {
     this.apps,
     this.comRanks = const [],
     this.comCard,
+    this.comBanner,
     this.canManageHistory = false,
     this.gameHistory,
     this.callTimeTogether,
@@ -5564,6 +5569,9 @@ class Profile {
 
   /// Their separate player card in COM; null when COM shows [look].
   final ComCard? comCard;
+
+  /// The banner they picked for their COM profile (ui/com_banners.dart); null leaves it to the app.
+  final String? comBanner;
   final bool canManageHistory;
   final List<GameTime>? gameHistory;
 
@@ -5598,6 +5606,7 @@ class Profile {
     return Profile(
       comRanks: ComRank.list(json['comRanks']),
       comCard: ComCard.maybe(json['comCard']),
+      comBanner: json['comBanner'] as String?,
       canManageHistory: json.containsKey('gameHistory'),
       gameHistory: (json['gameHistory'] as List?)
           ?.map((game) => GameTime.fromJson(game as Map<String, dynamic>))

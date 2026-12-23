@@ -2,8 +2,8 @@
 // the seasonal theme's, with the D in the ink used on the accent. The same drawing is the logo in the app (title bar,
 // start and download screens) and, through [AppIconSync], the Windows app's window, taskbar and tray icon, its
 // shortcuts' icon (Start menu, desktop, pinned taskbar button) and the website's tab icon, so they all change when the
-// appearance does. On the iPhone the home-screen icon is one of the preset icons drawn from it ([iosAppIcons]). With
-// the default lime it looks like the logo in assets/icon.
+// appearance does. On the iPhone and Android the home-screen icon is one of the preset icons drawn from it
+// ([homeIcons]). With the default lime it looks like the logo in assets/icon.
 import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
@@ -26,6 +26,7 @@ enum LogoLook { solid, frosted, seeThrough }
 /// [corner] rounds the square (0: square to the edges, as an iPhone icon, which iOS rounds itself). [look]: see
 /// [LogoLook]; [clearness] how see-through a see-through square is (the glass level, 0 to 1). [opaque] keeps a frosted
 /// square from letting anything through (an iPhone icon can't): it's drawn over glows in the accent's colours instead.
+/// [mark] scales the D and its waves around the middle (Android's icons have a margin the phone cuts to its own shape).
 void paintAppLogo(
   Canvas canvas,
   double size, {
@@ -36,6 +37,7 @@ void paintAppLogo(
   double clearness = .5,
   bool opaque = false,
   bool com = false,
+  double mark = 1,
 }) {
   canvas.save();
   canvas.scale(size / 1024);
@@ -58,6 +60,8 @@ void paintAppLogo(
     canvas.restore();
     return;
   }
+  canvas.translate(512 * (1 - mark), 512 * (1 - mark));
+  canvas.scale(mark);
   // The D: a straight back with rounded corners and a half circle around (410, 512).
   const centre = Offset(410, 512);
   final d = Path()
@@ -247,6 +251,7 @@ Future<ui.Image> appLogoImage(
   LogoLook look = LogoLook.solid,
   double clearness = .5,
   bool opaque = false,
+  double mark = 1,
 }) {
   final recorder = ui.PictureRecorder();
   paintAppLogo(
@@ -258,15 +263,17 @@ Future<ui.Image> appLogoImage(
     look: look,
     clearness: clearness,
     opaque: opaque,
+    mark: mark,
   );
   return recorder.endRecording().toImage(size, size);
 }
 
-/// The iPhone's home-screen icons: iOS can only switch between icons built into the app, so there is one for each
-/// accent colour and seasonal theme, solid and frosted (ios/Runner/Assets.xcassets/AppIcon-Name.appiconset and
-/// AppIcon-Name-Frosted.appiconset, made by test/app_icons_test.dart). Solid lime is the app's own icon (AppIcon).
+/// The home-screen icons: iOS and Android can only switch between icons built into the app, so there is one for each
+/// accent colour and seasonal theme, solid and frosted (iPhone: ios/Runner/Assets.xcassets/AppIcon-Name.appiconset and
+/// AppIcon-Name-Frosted.appiconset, Android: an activity-alias each in AndroidManifest.xml, with res/*/ic_launcher_name*;
+/// both made by test/app_icons_test.dart). Solid lime is the app's own icon (AppIcon).
 /// Any other colour gets the nearest.
-final iosAppIcons = <(String, Color)>[
+final homeIcons = <(String, Color)>[
   ...accentChoices,
   for (final theme in seasonalThemes) (theme.name, theme.accent),
 ];
@@ -275,18 +282,23 @@ final iosAppIcons = <(String, Color)>[
 String? iosAppIconName(Color colour, {required bool frosted}) {
   final name = nearestAppIcon(colour);
   if (frosted) return 'AppIcon-$name-Frosted';
-  return name == iosAppIcons.first.$1 ? null : 'AppIcon-$name';
+  return name == homeIcons.first.$1 ? null : 'AppIcon-$name';
 }
 
-/// The nearest of [iosAppIcons] to [colour]: its name.
+/// The Android icon's name for [colour], frosted or not: the end of its activity-alias' name (AndroidManifest.xml,
+/// `.Icon<name>`; AppIcon.kt). Solid lime is the app's own icon.
+String androidAppIconName(Color colour, {required bool frosted}) =>
+    '${nearestAppIcon(colour)}${frosted ? 'Frosted' : ''}';
+
+/// The nearest of [homeIcons] to [colour]: its name.
 String nearestAppIcon(Color colour) {
   double distance(Color a, Color b) {
     final dr = a.r - b.r, dg = a.g - b.g, db = a.b - b.b;
     return dr * dr * 2 + dg * dg * 4 + db * db * 3; // the eye sees green differences most, then blue, then red
   }
 
-  var best = iosAppIcons.first;
-  for (final icon in iosAppIcons) {
+  var best = homeIcons.first;
+  for (final icon in homeIcons) {
     if (distance(icon.$2, colour) < distance(best.$2, colour)) best = icon;
   }
   return best.$1;
@@ -320,7 +332,7 @@ Uint8List icoFile(List<({int size, Uint8List png})> pngs) {
 }
 
 /// Keeps the icons outside the app (the Windows app's window, taskbar button, tray icon and shortcuts; the iPhone's
-/// home-screen icon; the website's tab icon) in the appearance's colours. Started once the appearance is loaded.
+/// and Android's home-screen icon; the website's tab icon) in the appearance's colours. Started once the appearance is loaded.
 class AppIconSync {
   AppIconSync._();
   static String? _shown;
@@ -334,8 +346,10 @@ class AppIconSync {
 
   static bool get _iphone => !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
 
+  static bool get _android => !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
   static void start() {
-    if (_started || !(Desktop.available || kIsWeb || _iphone)) return;
+    if (_started || !(Desktop.available || kIsWeb || _iphone || _android)) return;
     _started = true;
     Appearance.instance.addListener(_changed);
     // The iPhone: one that failed is tried again when the app comes back to the front.
@@ -370,6 +384,14 @@ class AppIconSync {
         final png = await image.toByteData(format: ui.ImageByteFormat.png);
         image.dispose();
         if (png != null) setPageIcon(png.buffer.asUint8List());
+        return;
+      }
+      if (_android) {
+        // Only noted here: Android switches it once you leave the app (AppIcon.kt).
+        await const MethodChannel('destinova/device').invokeMethod<void>(
+          'setAppIcon',
+          androidAppIconName(colour, frosted: Appearance.instance.frosted),
+        );
         return;
       }
       if (_iphone) {

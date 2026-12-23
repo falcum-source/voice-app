@@ -198,6 +198,12 @@ class _ComArt {
   final Paint ink = Paint()..strokeCap = StrokeCap.round;
   static const dark = 0xff090a1a;
 
+  /// Which artwork this is, to tell its [still] pictures from another's.
+  Object get scene => decor;
+
+  /// How far right the art goes: the grid of a card is 320 units wide, a banner's is wider (see [_BannerArt]).
+  double get end => 320;
+
   /// What of the print grid shows, and how many screen pixels one of its units takes.
   Rect view = Rect.zero;
   double _across = 1, _down = 1;
@@ -217,7 +223,7 @@ class _ComArt {
     final box = at ?? Rect.fromLTRB(seen.left, max(seen.top, top), seen.right, seen.bottom);
     if (box.isEmpty) return;
     final width = (box.width * _across).ceil(), height = (box.height * _down).ceil();
-    final image = _Layers.of((decor, part, box, width, height), width, height, (canvas) {
+    final image = _Layers.of((scene, part, box, width, height), width, height, (canvas) {
       final card = c;
       c = canvas
         ..scale(width / box.width, height / box.height)
@@ -278,9 +284,9 @@ class _ComArt {
   }
 
   void sky(List<Color> colors) {
-    const rect = Rect.fromLTRB(0, -10, 320, 172);
+    final rect = Rect.fromLTRB(0, -10, end, 172);
     c.drawRect(
-      const Rect.fromLTRB(0, -300, 320, 480),
+      Rect.fromLTRB(0, -300, end, 480),
       pen(0xffffffff)
         ..shader = LinearGradient(
           begin: Alignment.topCenter,
@@ -292,7 +298,7 @@ class _ComArt {
 
   void stars(int count, int color) {
     for (int i = 0; i < count; i++) {
-      final x = 320 * (i * .618034 % 1), y = 116 * ((i + 1) * .4132 % 1);
+      final x = end * (i * .618034 % 1), y = 116 * ((i + 1) * .4132 % 1);
       final r = .55 + .3 * sin(phase + i * 14);
       disc(x, y, r, color);
       if (i % 11 == 0) {
@@ -402,11 +408,11 @@ class _ComArt {
 
   Path swell(double y, double shift, double amplitude) {
     final path = Path()..moveTo(-2, 360);
-    for (double x = -2; x <= 326; x += 4) {
+    for (double x = -2; x <= end + 6; x += 4) {
       path.lineTo(x, y + amplitude * (sin(x * .044 + shift) + .44 * sin(x * .085 - shift)));
     }
     return path
-      ..lineTo(324, 360)
+      ..lineTo(end + 4, 360)
       ..close();
   }
 
@@ -433,35 +439,7 @@ class _ComArt {
       final width = 22 + 18 * cos(i + phase);
       line(x - width, 116 + i * 2, x + width, 116 + i * 2, 0xa9aafff8, 1.4);
     }
-    // A small lateen-rigged boat rocking against the moon.
-    c.save();
-    c.translate(136 + 5 * cos(phase), 124 + 2 * sin(phase * 2));
-    c.rotate(.064 * sin(phase * 2));
-    poly(0xff04132b, [-38, -4, 16, 0, 37, -6, 26, 6, -24, 7]);
-    line(-31, -1, 22, 3, 0xff33dbe5);
-    line(0, 1, 0, -66, dark, 1.7);
-    line(-35, -5, 0, -61, dark, .7);
-    c.drawPath(
-      Path()
-        ..moveTo(-3, -58)
-        ..quadraticBezierTo(-17 - 6 * cos(phase), -39, -30, -10)
-        ..lineTo(-3, -6)
-        ..close(),
-      pen(0xff07233a),
-    );
-    c.drawPath(
-      Path()
-        ..moveTo(3, -54)
-        ..quadraticBezierTo(24 + 4 * sin(phase), -29, 29, -10)
-        ..lineTo(3, -6)
-        ..close(),
-      pen(0xff103756),
-    );
-    for (int i = 0; i < 4; i++) {
-      line(3, -14 - i * 9, 25 - i * 4, -18 - i * 9, 0xff2788a0, .8);
-    }
-    poly(0xffff8964, [0, -65, -22, -62 + 2 * sin(phase), 0, -59]);
-    c.restore();
+    boat();
     for (int i = 0; i < 5; i++) {
       final path = swell(135 + i * 10, phase + i * 1.35, 6 + i * 1.6);
       c.drawPath(path, pen(const [0xff104a71, 0xff0c7596, 0xff09284e, 0xff0c4163, 0xff041833][i]));
@@ -497,6 +475,38 @@ class _ComArt {
       }
       c.restore();
     }
+  }
+
+  /// A small lateen-rigged boat rocking against the moon.
+  void boat() {
+    c.save();
+    c.translate(136 + 5 * cos(phase), 124 + 2 * sin(phase * 2));
+    c.rotate(.064 * sin(phase * 2));
+    poly(0xff04132b, [-38, -4, 16, 0, 37, -6, 26, 6, -24, 7]);
+    line(-31, -1, 22, 3, 0xff33dbe5);
+    line(0, 1, 0, -66, dark, 1.7);
+    line(-35, -5, 0, -61, dark, .7);
+    c.drawPath(
+      Path()
+        ..moveTo(-3, -58)
+        ..quadraticBezierTo(-17 - 6 * cos(phase), -39, -30, -10)
+        ..lineTo(-3, -6)
+        ..close(),
+      pen(0xff07233a),
+    );
+    c.drawPath(
+      Path()
+        ..moveTo(3, -54)
+        ..quadraticBezierTo(24 + 4 * sin(phase), -29, 29, -10)
+        ..lineTo(3, -6)
+        ..close(),
+      pen(0xff103756),
+    );
+    for (int i = 0; i < 4; i++) {
+      line(3, -14 - i * 9, 25 - i * 4, -18 - i * 9, 0xff2788a0, .8);
+    }
+    poly(0xffff8964, [0, -65, -22, -62 + 2 * sin(phase), 0, -59]);
+    c.restore();
   }
 
   void hills(int sign, double y, int color, double shift) {
@@ -580,27 +590,7 @@ class _ComArt {
       });
       c.restore();
     }
-    still(3, () {
-      c.drawPath(
-        Path()
-          ..moveTo(60, 32)
-          ..quadraticBezierTo(160, 53, 260, 32)
-          ..lineTo(249, 49)
-          ..quadraticBezierTo(160, 65, 71, 49)
-          ..close(),
-        pen(0xff1a0c1a),
-      );
-      c.drawPath(
-        Path()
-          ..moveTo(63, 39)
-          ..quadraticBezierTo(160, 59, 257, 39),
-        pen(0xffbe3028, 2),
-      );
-      box(77, 51, 166, 7, 0xff421320);
-      box(83, 68, 154, 6, 0xff25101b);
-      box(154, 51, 12, 22, 0xff551323);
-      box(157, 55, 6, 14, 0xffffa43a);
-    }, at: const Rect.fromLTRB(58, 30, 262, 76));
+    still(3, gate, at: const Rect.fromLTRB(58, 30, 262, 76));
     still(4, () {
       box(0, 145, 320, 250, 0xff160d19);
       for (int i = 0; i < 9; i++) {
@@ -612,10 +602,35 @@ class _ComArt {
     }, top: 142);
   }
 
+  /// The shrine gate's beams, over its two posts.
+  void gate() {
+    c.drawPath(
+      Path()
+        ..moveTo(60, 32)
+        ..quadraticBezierTo(160, 53, 260, 32)
+        ..lineTo(249, 49)
+        ..quadraticBezierTo(160, 65, 71, 49)
+        ..close(),
+      pen(0xff1a0c1a),
+    );
+    c.drawPath(
+      Path()
+        ..moveTo(63, 39)
+        ..quadraticBezierTo(160, 59, 257, 39),
+      pen(0xffbe3028, 2),
+    );
+    box(77, 51, 166, 7, 0xff421320);
+    box(83, 68, 154, 6, 0xff25101b);
+    box(154, 51, 12, 22, 0xff551323);
+    box(157, 55, 6, 14, 0xffffa43a);
+  }
+
   double _roof(int i, double scale) => (45 + 24 * sin(i * 7.7) + 15 * cos(i * 24)) * scale;
 
+  int get _blocks => (end / 18).ceil() + 1;
+
   void buildings(double y, int color, double scale) {
-    for (int i = 0; i < 19; i++) {
+    for (int i = 0; i < _blocks; i++) {
       final x = i * 18.0, h = _roof(i, scale);
       final light = i % 3 == 0 ? 0xff61eaff : 0xfffa53bc;
       box(x, y - h, 19, h + 34, color);
@@ -632,7 +647,7 @@ class _ComArt {
     final blue = Path(), pink = Path(), off = Path();
     for (int row = 0; row < rows.length; row++) {
       final (y, scale) = rows[row];
-      for (int i = 1; i < 19; i += 2) {
+      for (int i = 1; i < _blocks; i += 2) {
         final top = y - _roof(i, scale);
         final hidden = row + 1 < rows.length ? rows[row + 1].$1 - _roof(i, rows[row + 1].$2) - 5 : double.infinity;
         for (int j = 0; j < 4; j++) {
@@ -700,48 +715,58 @@ class _ComArt {
       poly(dark, [23, 184, 113, 143, 214, 145, 288, 180]);
       line(22, 183, 113, 143, 0xff5bfaff, 1.7);
       line(213, 145, 280, 174, 0xffff457b, 2);
-      poly(dark, [
-        156,
-        70,
-        169,
-        70,
-        174,
-        82,
-        186,
-        87,
-        201,
-        117,
-        185,
-        120,
-        194,
-        149,
-        177,
-        149,
-        162,
-        129,
-        152,
-        149,
-        122,
-        149,
-        144,
-        116,
-        126,
-        113,
-        140,
-        88,
-        154,
-        83,
-      ]);
-      line(140, 88, 126, 113, 0xff8ffaff, 1.8);
-      line(186, 87, 201, 117, 0xfffd6897, 1.8);
-      disc(164, 68, 13, dark);
-      poly(dark, [122, 68, 162, 45, 204, 67, 171, 66, 156, 70]);
-      line(122, 68, 162, 45, 0xffa3ffff, 1.3);
-      line(162, 45, 204, 67, 0xffff96cb, 1.5);
-      for (int i = 0; i < 4; i++) {
-        line(162, 46, 134 + i * 12, 65, 0xff402453, .9);
-      }
+      ronin();
     });
+    scarf();
+  }
+
+  /// The backlit swordsman, without [scarf].
+  void ronin() {
+    poly(dark, [
+      156,
+      70,
+      169,
+      70,
+      174,
+      82,
+      186,
+      87,
+      201,
+      117,
+      185,
+      120,
+      194,
+      149,
+      177,
+      149,
+      162,
+      129,
+      152,
+      149,
+      122,
+      149,
+      144,
+      116,
+      126,
+      113,
+      140,
+      88,
+      154,
+      83,
+    ]);
+    line(140, 88, 126, 113, 0xff8ffaff, 1.8);
+    line(186, 87, 201, 117, 0xfffd6897, 1.8);
+    disc(164, 68, 13, dark);
+    poly(dark, [122, 68, 162, 45, 204, 67, 171, 66, 156, 70]);
+    line(122, 68, 162, 45, 0xffa3ffff, 1.3);
+    line(162, 45, 204, 67, 0xffff96cb, 1.5);
+    for (int i = 0; i < 4; i++) {
+      line(162, 46, 134 + i * 12, 65, 0xff402453, .9);
+    }
+  }
+
+  /// The swordsman's scarf in the wind, and his blade.
+  void scarf() {
     for (int i = 0; i < 2; i++) {
       final d = sin(phase * 2 + i) * 9;
       c.drawPath(
@@ -789,6 +814,70 @@ class _ComArt {
     c.drawPath(path..close(), pen(color));
   }
 
+  /// A snowy peak at ([x], [y]), [w] to each side, down to 150.
+  void summit(double x, double y, double w) {
+    poly(0xff142e5a, [
+      x - w,
+      150,
+      x - w * .4,
+      y + 32,
+      x - w * .27,
+      y + 30,
+      x,
+      y,
+      x + w * .44,
+      y + 33,
+      x + w * .54,
+      y + 31,
+      x + w,
+      150,
+    ]);
+    poly(0xffd1fffc, [
+      x - w,
+      150,
+      x - w * .4,
+      y + 32,
+      x - w * .27,
+      y + 30,
+      x,
+      y,
+      x + w * .44,
+      y + 33,
+      x + w * .54,
+      y + 31,
+      x + w * .78,
+      y + 58,
+      x + w * .46,
+      y + 39,
+      x + w * .35,
+      y + 40,
+      x + w * .12,
+      y + 17,
+      x + w * .23,
+      y + 40,
+      x,
+      y + 20,
+      x - w * .16,
+      y + 51,
+      x - w * .12,
+      y + 26,
+    ]);
+    poly(0xff638ecd, [
+      x - w,
+      150,
+      x - w * .44,
+      y + 49,
+      x - w * .12,
+      y + 26,
+      x - w * .22,
+      y + 52,
+      x - w * .36,
+      y + 55,
+      x - w * .42,
+      150,
+    ]);
+  }
+
   void north() {
     still(0, () {
       sky(const [Color(0xff050d33), Color(0xff234786), Color(0xff9bfefb)]);
@@ -826,66 +915,7 @@ class _ComArt {
       glow(246, 46, 40, 0x99a3fdff);
       poly(0xff627ab4, [0, 102, 54, 76, 108, 133, 181, 70, 223, 105, 279, 79, 320, 119, 320, 155, 0, 155]);
       for (final (x, y, w) in [(56.0, 88.0, 76.0), (221.0, 93.0, 95.0), (137.0, 62.0, 112.0)]) {
-        poly(0xff142e5a, [
-          x - w,
-          150,
-          x - w * .4,
-          y + 32,
-          x - w * .27,
-          y + 30,
-          x,
-          y,
-          x + w * .44,
-          y + 33,
-          x + w * .54,
-          y + 31,
-          x + w,
-          150,
-        ]);
-        poly(0xffd1fffc, [
-          x - w,
-          150,
-          x - w * .4,
-          y + 32,
-          x - w * .27,
-          y + 30,
-          x,
-          y,
-          x + w * .44,
-          y + 33,
-          x + w * .54,
-          y + 31,
-          x + w * .78,
-          y + 58,
-          x + w * .46,
-          y + 39,
-          x + w * .35,
-          y + 40,
-          x + w * .12,
-          y + 17,
-          x + w * .23,
-          y + 40,
-          x,
-          y + 20,
-          x - w * .16,
-          y + 51,
-          x - w * .12,
-          y + 26,
-        ]);
-        poly(0xff638ecd, [
-          x - w,
-          150,
-          x - w * .44,
-          y + 49,
-          x - w * .12,
-          y + 26,
-          x - w * .22,
-          y + 52,
-          x - w * .36,
-          y + 55,
-          x - w * .42,
-          150,
-        ]);
+        summit(x, y, w);
       }
       hills(1, 151, 0xff144165, 3);
       hills(-1, 166, 0xff0c2343, 2);
@@ -901,9 +931,8 @@ class _ComArt {
     }
   }
 
-  void orrery() {
-    sky(const [Color(0xff0d0815), Color(0xff472317), Color(0xffbf5d17)]);
-    stars(55, 0xffffdf91);
+  /// The dark sun in its turning dials, round (160, 84).
+  void eclipse() {
     c.save();
     c.translate(160, 84);
     still(0, () {
@@ -951,6 +980,12 @@ class _ComArt {
       poly(0xfffff9c4, [0, 26, -2, 40, 0, 56, 2, 40]);
     }
     c.restore();
+  }
+
+  void orrery() {
+    sky(const [Color(0xff0d0815), Color(0xff472317), Color(0xffbf5d17)]);
+    stars(55, 0xffffdf91);
+    eclipse();
     still(4, () {
       for (int j = 0; j < 2; j++) {
         c.save();

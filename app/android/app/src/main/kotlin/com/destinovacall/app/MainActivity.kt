@@ -3,6 +3,7 @@ package com.destinovacall.app
 import android.Manifest
 import android.app.ActivityManager
 import android.app.ApplicationExitInfo
+import android.content.ComponentName
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -56,7 +57,15 @@ class MainActivity : FlutterActivity() {
     override fun onStop() {
         super.onStop()
         if (Build.VERSION.SDK_INT >= 26 && isInPictureInPictureMode) showPlayer(false)
+        // Not during a call, a search or a stream, which a phone that closes the app on a switch would end.
+        else if (!isChangingConfigurations && !inVoice && !SearchService.searching && !StreamService.running) {
+            AppIcon.apply(applicationContext)
+        }
     }
+
+    // Opened from the home screen, this is the icon's launcher entry (an activity-alias, AppIcon.kt), which has none of
+    // this activity's settings in the manifest and may be switched off while the app runs. Flutter reads them by it.
+    override fun getComponentName() = ComponentName(packageName, MainActivity::class.java.name)
 
     override fun onStart() {
         super.onStart()
@@ -174,7 +183,10 @@ class MainActivity : FlutterActivity() {
         device.setMethodCallHandler { call, result ->
             if (call.method == "thermal") result.success(mobileDisplay?.heat() ?: 0)
             else if (call.method == "hardwareAv1") result.success(hardwareDecoder("video/av01"))
-            else result.notImplemented()
+            else if (call.method == "setAppIcon") {
+                AppIcon.wanted = call.arguments as? String
+                result.success(null)
+            } else result.notImplemented()
         }
         // A foreground window flag only. Android still allows locking or leaving the app.
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "destinova/video").setMethodCallHandler { call, result ->

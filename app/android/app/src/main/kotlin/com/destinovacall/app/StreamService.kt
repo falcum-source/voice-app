@@ -379,6 +379,9 @@ class StreamService : Service(), ConnectChecker {
         private var waiting: MethodChannel.Result? = null
         private var service: StreamService? = null
 
+        /** Whether a stream or the replay buffer is on. */
+        val running get() = service != null
+
         private fun send(state: Map<String, Any?>, method: String = "state") {
             Handler(Looper.getMainLooper()).post { channel?.invokeMethod(method, state) }
         }

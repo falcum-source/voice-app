@@ -37,12 +37,16 @@ class _ComChoice extends StatefulWidget {
     required this.onTap,
     required this.child,
     this.background,
+    this.color,
   });
   final bool selected;
   final BorderRadius radius;
   final VoidCallback? onTap;
   final Widget child;
   final Color? background;
+
+  /// Round the selected one; null for the app's accent.
+  final Color? color;
 
   @override
   State<_ComChoice> createState() => _ComChoiceState();
@@ -62,10 +66,14 @@ class _ComChoiceState extends State<_ComChoice> {
         duration: Motion.time(context, down ? 80 : 140),
         curve: Motion.enter,
         child: MotionSurface(
-          color: widget.selected ? cardColor : widget.background ?? surfaceColor,
+          color: !widget.selected
+              ? widget.background ?? surfaceColor
+              : widget.color == null
+              ? cardColor
+              : Color.alphaBlend(widget.color!.withValues(alpha: .14), widget.background ?? surfaceColor),
           shape: RoundedRectangleBorder(
             borderRadius: widget.radius,
-            side: BorderSide(color: widget.selected ? accent : lineColor, width: 1.4),
+            side: BorderSide(color: widget.selected ? widget.color ?? accent : lineColor, width: 1.4),
           ),
           child: InkWell(
             borderRadius: widget.radius,

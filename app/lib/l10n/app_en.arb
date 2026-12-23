@@ -1049,6 +1049,20 @@
   "comCardStyleOwn": "This style only shows in COM. Your profile card keeps its own.",
   "comCardStylePick": "Choose a COM style",
   "comCardStyleReset": "Use my profile card",
+  "comBannerChange": "Change banner",
+  "@comBannerChange": {"x-pendingTranslation": true},
+  "comBannerChoose": "Choose your COM banner",
+  "@comBannerChoose": {"x-pendingTranslation": true},
+  "comBannerAuto": "Automatic",
+  "@comBannerAuto": {"x-pendingTranslation": true},
+  "comBannerAutoHint": "Matches the card you wear in COM.",
+  "@comBannerAutoHint": {"x-pendingTranslation": true},
+  "comBannerEveryone": "For everyone",
+  "@comBannerEveryone": {"x-pendingTranslation": true},
+  "comBannerCards": "From COM cards",
+  "@comBannerCards": {"x-pendingTranslation": true},
+  "comBannerCardsHint": "Each one comes with its COM card, from Missions and Elo ranks.",
+  "@comBannerCardsHint": {"x-pendingTranslation": true},
   "comCoverBanner": "Cover my banner",
   "comShowBanner": "Show my banner",
   "comEloRanks": "Elo ranks",
@@ -1599,6 +1613,22 @@
   },
   "comMembersTimeout": "{count, plural, =1{{names} has a matchmaking timeout.} other{These players have a matchmaking timeout: {names}}}",
   "@comMembersTimeout": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "names": {
+        "type": "String"
+      }
+    }
+  },
+  "comAccountTooNew": "Your Critical Ops account has to be at least a month old to play COM.",
+  "@comAccountTooNew": {
+    "x-pendingTranslation": true
+  },
+  "comMembersTooNew": "{count, plural, =1{{names} can’t play COM yet. Their Critical Ops account has to be at least a month old.} other{These players can’t play COM yet, their Critical Ops accounts have to be at least a month old: {names}}}",
+  "@comMembersTooNew": {
+    "x-pendingTranslation": true,
     "placeholders": {
       "count": {
         "type": "int"

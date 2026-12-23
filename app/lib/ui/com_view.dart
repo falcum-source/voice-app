@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart' show SharedPreferences;
 
 import '../api.dart';
+import '../card_access.dart' show CardAccess;
 import '../chat.dart';
 import '../com.dart';
 import '../l10n/language.dart';
@@ -30,6 +31,7 @@ import 'game_overlay.dart' show GameChat;
 import 'home_screen.dart' show openChannel, showInvite;
 import 'profile_banner.dart';
 import 'profile_card.dart' show showProfile;
+import 'shop_view.dart' show shopAllows;
 import 'swipe_back.dart' show SwipeBackRoute;
 import 'theme.dart';
 import 'unsaved_work.dart';
@@ -43,6 +45,7 @@ part 'com_friends.dart';
 part 'com_missions.dart';
 part 'com_motion.dart';
 part 'com_profile.dart';
+part 'com_profile_banner.dart';
 part 'com_ready.dart';
 part 'com_recap.dart';
 part 'com_sidebar.dart';
@@ -303,6 +306,8 @@ class _ComViewState extends State<ComView> {
           return strings.comMembersUnavailable(count, names);
         case 'Your party has a matchmaking timeout.':
           return strings.comMembersTimeout(count, names);
+        case 'Critical Ops accounts have to be at least a month old to play COM.':
+          return strings.comMembersTooNew(count, names);
         case 'That Critical Ops player is already playing.':
           return strings.comMemberPlaying(names);
       }
@@ -336,6 +341,7 @@ class _ComViewState extends State<ComView> {
       'Every party member needs a Critical Ops name.' => strings.comNeedNames,
       'That Critical Ops player is already playing.' => strings.comGameTaken,
       'Your party has a matchmaking timeout.' => strings.comTimeoutError,
+      'Critical Ops accounts have to be at least a month old to play COM.' => strings.comAccountTooNew,
       'Critical Ops controls this match.' => strings.comAutomatic,
       _ => error.message,
     };
