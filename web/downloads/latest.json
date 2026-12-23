@@ -7,10 +7,10 @@
     "sha256": "f31f8a2e09e9850f5ea8103eea73ae604de84fea4bf5c36f7ccc530fdbf425ec"
   },
   "android": {
-    "version": "0.1.2069",
-    "name": "0.1.36-test.2069",
-    "build": 2069,
+    "version": "0.1.2390",
+    "name": "1.0.5-test.2390",
+    "build": 2390,
     "url": "downloads/Destinova.apk",
-    "sha256": "f83609debcd09cb9f07559c6ea0df1045bbb5b74ce293389dd941a42fe48f0dc"
+    "sha256": "27128b48a96fd65439e5b997f8428bd19b8b3ce1c5db10b00c3be02fb6a94d96"
   }
 }
