@@ -2229,17 +2229,27 @@ class VoiceController extends ChangeNotifier {
   /// someone else) and the server (for people not in the room, see [onAnnounce]) whether your microphone is off or
   /// you're deafened: push to talk only silences the microphone between presses, which isn't muted. The room also
   /// hears whose screens you watch, so someone live sees how many are watching (see [yourViewers]).
-  void _announce(LocalParticipant local, {bool again = false}) {
+  ///
+  /// With [newcomer], only that person is told, as everyone else knows it. When that isn't sure (a change whose turn
+  /// hasn't come yet, or that is still on its way or couldn't be sent), everyone is, whoever it's for.
+  void _announce(LocalParticipant local, {bool again = false, String? newcomer}) {
     final micOff = !micOn || serverMuted;
     final watching = _watching.toList()..sort();
     final plays = _plays;
     final mine = '$micOff $deafened';
     final key = '$mine ${watching.join(',')} ${plays?.join(',')}';
-    if (!again && _announced[local] == key) return;
+    if (!again && newcomer == null && _announced[local] == key) return;
     final previous = _announced[local];
+    final toAll = newcomer == null || _allHeard[local] != key;
     final micChanged = previous == null ? _initialState[local] != (micOff: micOff, deafened: deafened)
         : !previous.startsWith('$mine ');
     _announced[local] = key;
+    if (toAll) {
+      _allHeard[local] = null;
+      for (final person in _room?.remoteParticipants.values ?? const <RemoteParticipant>[]) {
+        if (person.state != ParticipantState.active) _comingIn.add(person.identity);
+      }
+    }
     unawaited(
       local
           .publishData(
@@ -2253,9 +2263,18 @@ class VoiceController extends ChangeNotifier {
               }),
             ),
             reliable: true,
+            destinationIdentities: toAll ? null : [newcomer],
             topic: _stateTopic,
           )
-          .catchError((Object e) => debugPrint('Voice state: $e')),
+          .then(
+            (_) {
+              if (toAll && _announced[local] == key) _allHeard[local] = key;
+            },
+            onError: (Object e) {
+              _allHeard[local] = null; // the next time someone comes in, everyone hears it again
+              debugPrint('Voice state: $e');
+            },
+          ),
     );
     final id = roomId;
     // Also when it's told again: someone may come in between a mute and its turn here (see [_applyMic]).
@@ -2405,6 +2424,13 @@ class VoiceController extends ChangeNotifier {
     ];
   }
   final _announced = Expando<String>();
+
+  /// What the last message to everyone said (see [_announce]), once it's sent. Null while another is on its way.
+  final _allHeard = Expando<String>();
+
+  /// Who may not hear it yet, as they're only just coming in (by id): they're told once more when their media
+  /// connection is up (see [_announce]).
+  final _comingIn = <String>{};
   final _initialState = Expando<({bool micOff, bool deafened})>();
 
   /// What the others in the room said about themselves (see [_announce]), by id. Older apps say nothing.
@@ -2476,7 +2502,8 @@ class VoiceController extends ChangeNotifier {
         }
       }
       _checkScreenCodec();
-      // Everyone says theirs again whenever someone joins (see [_announce]): mostly what we knew.
+      // It's said more than once (see [_announce]), and older apps tell everyone again whenever someone joins:
+      // mostly what we knew.
       final same = before != null &&
           before.micOff == now.micOff &&
           before.deafened == now.deafened &&
@@ -4738,12 +4765,23 @@ class VoiceController extends ChangeNotifier {
           if (_room == room && !_blocked.contains(e.participant.identity)) Sounds.instance.otherJoined();
           // Someone new: tell them whether you're muted or deafened.
           final local = room.localParticipant;
-          if (_room == room && local != null) _announce(local, again: true);
+          if (_room == room && local != null) {
+            _announce(local, newcomer: e.participant.identity);
+            _comingIn.add(e.participant.identity);
+          }
           if (_room == room) _checkAlone();
           notifyListeners();
         })
+        ..on<ParticipantStateUpdatedEvent>((e) {
+          if (_room != room || e.state != ParticipantState.active) return;
+          final local = room.localParticipant;
+          if (_comingIn.remove(e.participant.identity) && local != null) {
+            _announce(local, newcomer: e.participant.identity);
+          }
+        })
         ..on<ParticipantDisconnectedEvent>((e) {
           if (_room != room) return;
+          _comingIn.remove(e.participant.identity);
           _syncScreenSpeaker();
           _peerStates.remove(e.participant.identity);
           _energy.remove(e.participant.identity);
@@ -5110,6 +5148,7 @@ class VoiceController extends ChangeNotifier {
     _micStopped = false;
     serverMuted = false;
     _watching.clear();
+    _comingIn.clear();
     _preferredScreen = null;
     _watchSoon?.cancel();
     _watchSoon = null;

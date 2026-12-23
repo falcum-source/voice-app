@@ -72,14 +72,20 @@ class _Engine extends Engine {
   void _joined() => events.emit(EngineJoinResponseEvent(
     response: lk_rtc.JoinResponse(
       room: lk.Room(sid: 'RM_room', name: 'room'),
-      participant: lk.ParticipantInfo(sid: 'PA_me', identity: 'me', state: lk.ParticipantInfo_State.ACTIVE),
+      participant: call._me,
       otherParticipants: [for (final person in call.people.values) person._info],
     ),
   ));
 
   @override
-  Future<void> sendDataPacket(lk.DataPacket packet, {Reliability reliability = Reliability.lossy}) async =>
-      call.packets.add(packet.user);
+  Future<lk.TrackInfo> addTrack(lk_rtc.AddTrackRequest req) async =>
+      lk.TrackInfo(sid: 'TR_me_${req.cid}', name: req.name, type: req.type, source: req.source, muted: req.muted);
+
+  @override
+  Future<void> sendDataPacket(lk.DataPacket packet, {Reliability reliability = Reliability.lossy}) async {
+    await call.sending?.call();
+    call.packets.add(packet.user);
+  }
 }
 
 class _Media extends Fake implements rtc.MediaStreamTrack {
@@ -174,6 +180,9 @@ class FakeCall {
   final packets = <lk.UserPacket>[];
   final volumes = <(String track, double volume)>[];
 
+  /// Before a message goes out: to hold it back, or to lose it (throw).
+  Future<void> Function()? sending;
+
   /// Clears what was noted so far (not which tracks are wanted).
   void forget() {
     packets.clear();
@@ -185,6 +194,8 @@ class FakeCall {
 
   /// Whether the voice server sends a track: it does until the app says otherwise.
   bool wanted(String track) => !(settings.where((s) => s.trackSids.contains(track)).lastOrNull?.disabled ?? false);
+
+  int _opened = 0; // how often your microphone was
 
   late final VoiceController voice;
   late Room room;
@@ -223,10 +234,14 @@ class FakeCall {
       }
     }
 
+    var idle = 0;
     while (!done) {
       await settle();
+      // Waits for something other than time: only [pass] moves that.
+      if (_waiting == null && !done && ++idle > 1000) fail('the test awaits something that needs time to pass');
       if (_waiting case (final duration, final completer)) {
         _waiting = null;
+        idle = 0;
         const step = Duration(milliseconds: 50);
         for (var left = duration; left > Duration.zero; left -= step) {
           _clock.elapse(left < step ? left : step);
@@ -289,6 +304,21 @@ class FakeCall {
     people.remove(person.id);
     final info = person._info..state = lk.ParticipantInfo_State.DISCONNECTED;
     _engine.signalClient.events.emit(SignalParticipantUpdateEvent(participants: [info]));
+    return pass();
+  }
+
+  lk.ParticipantInfo get _me => lk.ParticipantInfo(
+    sid: 'PA_me',
+    identity: 'me',
+    state: lk.ParticipantInfo_State.ACTIVE,
+    permission: lk.ParticipantPermission(canSubscribe: true, canPublish: !_silenced, canPublishData: true),
+  );
+  bool _silenced = false;
+
+  /// A moderator mutes you for everyone, or lets you speak again.
+  Future<void> silence(bool silenced) {
+    _silenced = silenced;
+    _engine.signalClient.events.emit(SignalParticipantUpdateEvent(participants: [_me]));
     return pass();
   }
 
@@ -358,7 +388,14 @@ class FakeCall {
         final args = call.arguments;
         switch (call.method) {
           case 'getUserMedia':
-            throw PlatformException(code: 'test', message: 'no microphone here');
+            final id = 'mic${_opened++}';
+            return {
+              'streamId': 'stream-$id',
+              'audioTracks': [
+                {'id': id, 'label': id, 'kind': 'audio', 'enabled': true, 'settings': <String, Object>{}},
+              ],
+              'videoTracks': <Object>[],
+            };
           case 'getSources':
             return {'sources': <Object>[]};
           case 'setVolume':
