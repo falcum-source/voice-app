@@ -122,14 +122,14 @@ fn a_model_arriving_during_a_call_does_not_restart_the_headset_warmup() {
     }
 }
 RS
-cc -O2 -c rnnoise2_all.c -o "$out/noise.o"
+cc -O2 -c ../windows/runner/rnnoise.c -o "$out/noise.o"
 rustc -O --edition 2021 --test --crate-name cleanup_test -C "link-arg=$out/noise.o" -o "$out/cleanup_test" - < "$out/cleanup_test.rs"
 "$out/cleanup_test"
 rustc -O --edition 2021 --crate-type staticlib --crate-name cleanup_test -o "$out/libcleanup.a" - < "$out/cleanup_test.rs"
 c++ -std=c++17 -O2 -ffp-contract=off -I. test/cleanup_rs.cpp "$out/libcleanup.a" "$out/noise.o" -lpthread -ldl -lm -o "$out/check"
 "$out/check"
-# Run the same route, startup, gain and gate checks with the phone's
-# quantized RNNoise. The Windows build above still uses float matrices.
+# Run the same route, startup, gain and gate checks with the iPhone's
+# RNNoise. Every app uses the quantized matrices.
 cc -O2 -c ../ios/Runner/RNNoise.c -o "$out/phone.o"
 c++ -std=c++17 -O2 -ffp-contract=off -I. test/cleanup_rs.cpp "$out/libcleanup.a" "$out/phone.o" -lpthread -ldl -lm -o "$out/check_phone"
 "$out/check_phone"
