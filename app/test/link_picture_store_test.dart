@@ -19,7 +19,7 @@ import 'package:material_ui/material_ui.dart';
 class _State extends Fake implements AppState {}
 
 class _Api extends Api {
-  _Api(this.bytes, {this.signature = 's', super.token = 'me'}) : super('https://links.invalid');
+  _Api(this.bytes, {this.signature = 's'}) : super('https://links.invalid', token: 'me');
   Uint8List? bytes;
   final String signature;
   Completer<void>? wait;

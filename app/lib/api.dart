@@ -3367,6 +3367,7 @@ class Api {
     String path, {
     String? storyLayers,
     void Function(String?)? readLayers,
+    void Function(Map<String, String> headers)? readHeaders,
     Uint8List? body,
     SendingVideo? file,
     String? type,
@@ -3390,6 +3391,7 @@ class Api {
     if (response.statusCode == 404 && method == 'GET') return null;
     if (response.statusCode >= 400) throw _refusal(response);
     readLayers?.call(response.headers['x-story-layers']);
+    readHeaders?.call(response.headers);
     return response.bodyBytes;
   }
 
@@ -5427,6 +5429,28 @@ class Api {
     final (chatId, enc) = (picture.chatId, picture.enc);
     if (bytes == null || chatId == null || enc == null) return bytes;
     return e2ee.openPicture(chatId, enc, bytes);
+  }
+
+  /// [picture] (one that isn't encrypted) as the chat shows it, [width] pixels across: (its bytes, whether they're a copy
+  /// that size). Otherwise it's the picture itself: where it's kept on this device already, where a copy wouldn't be much
+  /// smaller, and from a server that doesn't make them.
+  Future<(Uint8List?, bool)> picturePreview(ChatPicture picture, int width) async {
+    final server = baseUrl, session = token, whole = 'chat:${picture.id}', copy = '$whole@$width';
+    for (final key in [copy, whole]) {
+      final kept = (await cachedPicture(server, key, chat: true))?.$1;
+      if (kept != null) return (kept, key == copy);
+    }
+    var sized = false;
+    final bytes = await _bytes(
+      'GET',
+      '/api/pictures/${picture.id}?w=$width',
+      timeout: const Duration(minutes: 1),
+      readHeaders: (headers) => sized = headers['x-sized'] == '$width',
+    );
+    if (bytes != null && bytes.length <= _keptPictureBytes && session != null && token == session) {
+      unawaited(cachePicture(server, sized ? copy : whole, bytes, chat: true));
+    }
+    return (bytes, sized);
   }
 
   /// Marks everything read: every channel you can see in all your servers, DMs and group chats. [only] 'servers' or

@@ -30,6 +30,8 @@ class _Api extends Api {
   _Api() : super('http://test');
   final loads = <String>[];
   @override
+  Future<(Uint8List?, bool)> picturePreview(ChatPicture picture, int width) async => (await this.picture(picture), false);
+  @override
   Future<Uint8List?> picture(ChatPicture picture) async {
     loads.add(picture.id);
     return null;

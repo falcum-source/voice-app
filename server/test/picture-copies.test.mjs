@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { crc32 } from 'node:zlib';
 import { createApp } from '../app.mjs';
 import { createCopies } from '../picture-copies.mjs';
 import { openDatabase } from '../db.mjs';
@@ -17,7 +18,7 @@ const skip = !sharp && 'sharp isn’t installed';
 let server, base, db;
 before(async () => {
   db = openDatabase(':memory:');
-  server = createApp({ db, liveKit: liveKit({}), attemptsPerMinute: 1000 }).listen(0);
+  server = createApp({ db, liveKit: liveKit({}), attemptsPerMinute: 1000, messagesPer10s: 1000 }).listen(0);
   await new Promise(resolve => server.once('listening', resolve));
   base = `http://127.0.0.1:${server.address().port}`;
 });
@@ -33,11 +34,11 @@ async function person(username) {
   return { token, username: user.username, id: user.id };
 }
 /// The bytes at `path` fetched like the app does on a network that cuts connections.
-async function inPieces(path, token) {
+async function inPieces(path, token, step = 8000) {
   const parts = [];
   let total = Infinity, etag;
-  for (let at = 0; at < total; at += 8000) {
-    const response = await call('GET', path, token, null, { range: `bytes=${at}-${at + 7999}` });
+  for (let at = 0; at < total; at += step) {
+    const response = await call('GET', path, token, null, { range: `bytes=${at}-${at + step - 1}` });
     assert.equal(response.status, 206);
     const size = Number(response.headers.get('content-range').split('/')[1]);
     if (at) assert.deepEqual([size, response.headers.get('etag')], [total, etag]);
@@ -199,4 +200,274 @@ test('without sharp, or with a picture it can’t read, the picture itself is se
   assert.deepEqual(await inPieces(path, fay.token), odd);
   // Tried once, not at every request.
   if (sharp) assert.equal(db.prepare('SELECT image FROM avatar_stills WHERE user_id = ?').get(fay.id).image, null);
+});
+
+// ---------- Pictures in chats, as wide as they're shown ----------
+
+const BIG = 500_000; // bytes a piece: the apps' are smaller, but these pictures are big
+
+/// A picture with detail everywhere (a photo or a screenshot of `seed`), `alpha`: see-through at its left edge.
+function detailed(width, height, { seed = 1, alpha = false } = {}) {
+  const channels = alpha ? 4 : 3, data = Buffer.alloc(width * height * channels);
+  let noise = seed;
+  for (let y = 0, i = 0; y < height; y++) {
+    for (let x = 0; x < width; x++, i += channels) {
+      noise = Math.imul(noise, 1103515245) + 12345 & 0x7fffffff;
+      data.set([x * 255 / width, y * 255 / height, noise >> 16 & 31, ...alpha ? [x < 9 ? 0 : 255] : []], i);
+    }
+  }
+  return sharp(data, { raw: { width, height, channels } });
+}
+async function chatOf(...people) {
+  const [owner, ...others] = people;
+  const { group } = await (await call('POST', '/api/groups', owner.token, { name: 'Pictures' })).json();
+  for (const who of others) await call('POST', '/api/groups/join', who.token, { code: group.inviteCode });
+  return { id: group.id, channel: (await (await call('GET', `/api/groups/${group.id}`, owner.token)).json()).group.channels[0].id };
+}
+async function send(who, channel, bytes, what = 'pictures?width=1&height=1') {
+  const upload = await call('POST', `/api/channels/${channel}/${what}`, who.token, bytes);
+  assert.equal(upload.status, 200);
+  const { picture, file } = await upload.json();
+  const message = await call('POST', `/api/channels/${channel}/messages`, who.token, { text: '', pictureId: (picture ?? file).id });
+  assert.equal(message.status, 200);
+  return { id: (picture ?? file).id, message: (await message.json()).message };
+}
+const sizes = id => db.prepare('SELECT w, type, size FROM picture_sizes WHERE picture_id = ? ORDER BY w').all(id).map(row => ({ ...row }));
+/// The picture at `w`, asked for until it's a copy (the first one to ask may get the picture itself).
+async function copyOf(id, w, token) {
+  for (let i = 0; ; i++) {
+    const answer = await call('GET', `/api/pictures/${id}?w=${w}`, token);
+    assert.equal(answer.status, 200);
+    if (answer.headers.get('x-sized') || i === 200) return { answer, bytes: await bytesOf(answer) };
+    await answer.arrayBuffer();
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+}
+function psnr(a, b) {
+  assert.equal(a.length, b.length);
+  let sum = 0;
+  for (let i = 0; i < a.length; i++) sum += (a[i] - b[i]) ** 2;
+  return 10 * Math.log10(65025 / (sum / a.length));
+}
+
+test('a picture in a chat comes as wide as it is asked for, a photo as a JPEG and the rest without any loss', { skip }, async () => {
+  const [ann, bob] = [await person('sizeann'), await person('sizebob')];
+  const { channel } = await chatOf(ann, bob);
+  const photo = await detailed(1800, 1200).jpeg({ quality: 95 }).toBuffer();
+  const shot = await detailed(1000, 1500, { alpha: true }).png().toBuffer();
+  const turned = await detailed(1200, 1800).withExif({}).jpeg({ quality: 95 }).withMetadata({ orientation: 6 }).toBuffer();
+  const p3 = await detailed(1500, 900).withIccProfile('p3').png().toBuffer();
+  for (const [bytes, w, format, size] of [
+    [photo, 416, 'jpeg', [416, 278]], [photo, 1216, 'jpeg', [1216, 811]], [shot, 352, 'webp', [352, 528]],
+    [turned, 608, 'jpeg', [608, 406]], [p3, 416, 'webp', [416, 250]],
+  ]) {
+    const { id } = await send(ann, channel, bytes);
+    const { answer, bytes: copy } = await copyOf(id, w, bob.token);
+    assert.deepEqual([answer.headers.get('x-sized'), answer.headers.get('content-type'), answer.headers.get('cache-control')],
+      [String(w), 'image/' + format, 'private, max-age=31536000, immutable']);
+    const about = await sharp(copy).metadata();
+    assert.deepEqual([about.format, about.width, about.height, about.orientation], [format, ...size, undefined]);
+    if (format === 'jpeg') assert.equal(about.chromaSubsampling, '4:4:4');
+    assert.ok(copy.length < bytes.length * .75, `${copy.length} of ${bytes.length}`);
+    // Beside a plain resize of it, with the same colours (and the same profile for them).
+    // (Whatever is under see-through parts doesn't show.)
+    const seen = picture => picture.toColourspace('srgb').png().toBuffer().then(png => sharp(png).flatten({ background: '#777' }).raw().toBuffer());
+    const near = psnr(await seen(sharp(copy, { ignoreIcc: true })),
+      await seen(sharp(bytes, { ignoreIcc: true }).autoOrient().resize(...size, { fit: 'fill' })));
+    assert.ok(format === 'webp' ? near === Infinity : near > 33, String(near));
+    assert.deepEqual(about.icc, (await sharp(bytes).metadata()).icc);
+    // In pieces it's the same one, and the picture itself is what it was.
+    assert.deepEqual(await inPieces(`/api/pictures/${id}?w=${w}`, bob.token, BIG), copy);
+    assert.deepEqual(await bytesOf(await call('GET', '/api/pictures/' + id, bob.token)), bytes);
+  }
+  // No higher than the apps draw one either, or it would be made smaller twice.
+  const tall = await send(ann, channel, await detailed(700, 3000).jpeg({ quality: 95 }).toBuffer());
+  const { width, height } = await sharp((await copyOf(tall.id, 608, bob.token)).bytes).metadata();
+  assert.deepEqual([width, height], [374, 1600]);
+});
+
+test('pictures that are fine as they are, or would not be the same, are sent themselves', { skip }, async () => {
+  const cas = await person('sizecas');
+  const { channel } = await chatOf(cas);
+  const big = await detailed(1400, 900).png().toBuffer();
+  const withChunk = (png, type, data) => {
+    const chunk = Buffer.alloc(12 + data.length);
+    chunk.writeUInt32BE(data.length);
+    chunk.write(type, 4, 'latin1');
+    data.copy(chunk, 8);
+    chunk.writeUInt32BE(crc32(chunk.subarray(4, 8 + data.length)), 8 + data.length);
+    return Buffer.concat([png.subarray(0, 33), chunk, png.subarray(33)]); // right after its header
+  };
+  const frames = Buffer.concat(await Promise.all([1, 2].map(seed => detailed(500, 400, { seed }).raw().toBuffer())));
+  const moving = kind => sharp(frames, { raw: { width: 500, height: 800, channels: 3, pageHeight: 400 } })[kind]({ delay: [80, 80], ...(kind === 'webp' && { lossless: true }) }).toBuffer();
+  const cases = {
+    gif: await moving('gif'), movingWebp: await moving('webp'),
+    movingPng: withChunk(big, 'acTL', Buffer.from([0, 0, 0, 1, 0, 0, 0, 0])), ownGamma: withChunk(big, 'gAMA', Buffer.from([0, 0, 177, 143])),
+    small: await detailed(700, 500).jpeg({ quality: 60 }).toBuffer(), narrow: await detailed(400, 900).png().toBuffer(),
+    broken: Buffer.concat([big.subarray(0, 40), Buffer.alloc(300_000, 7)]),
+  };
+  for (const [name, bytes] of Object.entries(cases)) {
+    const { id } = await send(cas, channel, bytes), path = `/api/pictures/${id}?w=416`;
+    // (In pieces it's waited for: whatever is decided is decided by then.)
+    assert.deepEqual(await inPieces(path, cas.token, BIG), bytes, name);
+    const answer = await call('GET', path, cas.token);
+    assert.deepEqual([answer.headers.get('x-sized'), answer.headers.get('etag')], [null, null], name);
+    assert.deepEqual(await bytesOf(answer), bytes, name);
+    // Decided once: remembered, or known without opening it.
+    assert.deepEqual(sizes(id), ['gif', 'small'].includes(name) ? [] : [{ w: 416, type: null, size: 0 }], name);
+  }
+  // Sent as a file it's only downloaded, whole.
+  const file = await send(cas, channel, big, 'files?name=shot.png&type=image/png&width=1400&height=900');
+  assert.deepEqual(await inPieces(`/api/pictures/${file.id}?w=416`, cas.token, BIG), big);
+  // Widths the app never asks for make nothing.
+  const { id } = await send(cas, channel, big);
+  for (const w of ['33', '160', '200', '415', '1632', '99999', '-416', '416.5', '4e2', '', '416&w=608', 'x']) {
+    const answer = await call('GET', `/api/pictures/${id}?w=${w}`, cas.token);
+    assert.equal(answer.headers.get('x-sized'), null, w);
+    assert.deepEqual(await bytesOf(answer), big, w);
+  }
+  assert.deepEqual(sizes(id), []);
+  // At most six widths of one picture are kept: at any other it's sent itself.
+  for (let w = 352; w < 352 + 6 * 32; w += 32) assert.equal((await copyOf(id, w, cas.token)).answer.headers.get('x-sized'), String(w));
+  assert.deepEqual(await inPieces(`/api/pictures/${id}?w=640`, cas.token, BIG), big);
+  assert.equal(sizes(id).length, 6);
+});
+
+test('a copy is behind the same checks as the picture, at every request, and goes with it', { skip }, async () => {
+  const [dee, eli, fin] = [await person('sizedee'), await person('sizeeli'), await person('sizefin')];
+  const { id: group, channel } = await chatOf(dee, eli);
+  const photo = await detailed(1400, 900).png().toBuffer();
+  const path = id => `/api/pictures/${id}?w=416`;
+  // Not sent yet: only for who uploaded it.
+  const { picture } = await (await call('POST', `/api/channels/${channel}/pictures?width=1400&height=900`, dee.token, photo)).json();
+  await copyOf(picture.id, 416, dee.token);
+  assert.equal((await call('GET', path(picture.id), eli.token)).status, 404);
+  const { message } = await (await call('POST', `/api/channels/${channel}/messages`, dee.token, { text: '', pictureId: picture.id })).json();
+  assert.equal((await copyOf(picture.id, 416, eli.token)).answer.status, 200);
+  assert.equal((await call('GET', path(picture.id))).status, 401);
+  for (const range of [undefined, { range: 'bytes=0-7999' }]) {
+    const [copy, itself] = [await call('GET', path(picture.id), fin.token, null, range), await call('GET', '/api/pictures/' + picture.id, fin.token, null, range)];
+    assert.ok(copy.status >= 403, String(copy.status));
+    assert.deepEqual([copy.status, await copy.text()], [itself.status, await itself.text()]);
+  }
+  // Taken out of the server: no longer, whatever they had.
+  assert.equal((await call('POST', `/api/groups/${group}/leave`, eli.token)).status, 200);
+  assert.ok((await call('GET', path(picture.id), eli.token)).status >= 403);
+  // Deleted: gone, copy and all.
+  assert.equal(sizes(picture.id).length, 1);
+  assert.equal((await call('DELETE', '/api/messages/' + message.id, dee.token)).status, 200);
+  assert.deepEqual([(await call('GET', path(picture.id), dee.token)).status, sizes(picture.id)], [404, []]);
+  // So are those of a deleted server.
+  const other = await send(dee, channel, photo);
+  await copyOf(other.id, 416, dee.token);
+  db.prepare('DELETE FROM groups WHERE id = ?').run(group);
+  assert.deepEqual([(await call('GET', path(other.id), dee.token)).status, sizes(other.id)], [404, []]);
+});
+
+test('someone taken out of a server while a copy is made for them doesn’t get it', { skip }, async () => {
+  const [jim, kim] = [await person('sizejim'), await person('sizekim')];
+  const { id: group, channel } = await chatOf(jim, kim);
+  const photo = await detailed(1400, 900).png().toBuffer();
+  const ids = [];
+  for (let i = 0; i < 5; i++) ids.push((await send(jim, channel, photo)).id);
+  // Theirs is the last of a few to be made; the ones before it are asked for (in pieces, so they're waited for) first.
+  const range = { range: 'bytes=0-99' }, get = (id, who) => call('GET', `/api/pictures/${id}?w=416`, who.token, null, range);
+  const before = ids.slice(0, 4).map(id => get(id, jim)), theirs = get(ids[4], kim);
+  assert.equal((await call('POST', `/api/groups/${group}/leave`, kim.token)).status, 200);
+  assert.ok((await theirs).status >= 403);
+  for (const answer of await Promise.all(before)) assert.equal(answer.status, 206);
+});
+
+test('a scrambled picture never gets a copy', { skip }, async () => {
+  const gil = await person('sizegil');
+  const { channel } = await chatOf(gil);
+  // As one of an encrypted chat is kept; even one that happens to look like a picture.
+  const photo = await detailed(1400, 900).png().toBuffer();
+  db.prepare(`INSERT INTO pictures (id, channel_id, user_id, image, type, width, height, created_at, attached, enc)
+    VALUES ('scrambled', ?, ?, ?, 'image/png', 1400, 900, ?, 1, 1)`).run(channel, gil.id, photo, Date.now());
+  const answer = await call('GET', '/api/pictures/scrambled?w=416', gil.token);
+  assert.equal(answer.headers.get('x-sized'), null);
+  assert.deepEqual(await bytesOf(answer), photo);
+  assert.deepEqual(await inPieces('/api/pictures/scrambled?w=416', gil.token, BIG), photo);
+  assert.deepEqual(sizes('scrambled'), []);
+});
+
+test('nobody waits long for a copy, except in pieces, and nothing is kept of a picture deleted meanwhile', { skip }, async () => {
+  const hal = await person('sizehal');
+  const { channel } = await chatOf(hal);
+  const photo = await detailed(1400, 900).png().toBuffer();
+  const [one, two, three] = [await send(hal, channel, photo), await send(hal, channel, photo), await send(hal, channel, photo)];
+  let go;
+  const held = new Promise(resolve => { go = resolve; });
+  // sharp, held up when it's given a picture.
+  const slow = (...args) => { const real = sharp(...args), { metadata } = real; real.metadata = () => held.then(() => metadata.call(real)); return real; };
+  const copies = createCopies({ db, load: async () => slow });
+  assert.equal(await copies.chatPicture(one.id, 416), null);
+  assert.deepEqual(sizes(one.id), []);
+  let came = 0;
+  const pieces = [copies.chatPicture(one.id, 416, { patient: true }), copies.chatPicture(one.id, 416, { patient: true }), copies.chatPicture(two.id, 416, { patient: true })];
+  for (const piece of pieces) piece.then(() => { came++; });
+  assert.equal(await copies.chatPicture(three.id, 416), null); // (its turn is still to come)
+  assert.equal(came, 0);
+  assert.equal((await call('DELETE', '/api/messages/' + two.message.id, hal.token)).status, 200);
+  go();
+  const [first, again, gone] = await Promise.all(pieces);
+  assert.equal(first.type, 'image/webp');
+  assert.equal(again, first);
+  assert.equal(gone, null);
+  assert.deepEqual(sizes(two.id), []);
+  // Made all the same for who asks next.
+  assert.equal((await copies.chatPicture(three.id, 416, { patient: true })).type, 'image/webp');
+  assert.deepEqual([one, three].map(({ id }) => sizes(id).length), [1, 1]);
+  assert.deepEqual((await copies.chatPicture(one.id, 416)).image, first.image);
+  // Without sharp the picture itself, and nothing is remembered.
+  assert.equal(await createCopies({ db, load: async () => null }).chatPicture(one.id, 608), null);
+  assert.equal(sizes(one.id).length, 1);
+});
+
+test('copies nobody asks for go after a month, and the longest unused ones when there are too many', { skip }, async () => {
+  const ida = await person('sizeida');
+  const { channel } = await chatOf(ida);
+  db.exec('DELETE FROM picture_sizes');
+  const DAY = 24 * 3600e3, photo = await detailed(1400, 900).png().toBuffer();
+  const pictures = [];
+  for (let i = 0; i < 4; i++) pictures.push((await send(ida, channel, photo)).id);
+  let time = Date.now();
+  const copies = createCopies({ db, now: () => time }), get = (id, w = 416) => copies.chatPicture(id, w, { patient: true });
+  const kept = () => pictures.map(id => sizes(id).length);
+  await get(pictures[0]);
+  await get(pictures[1]);
+  time += 20 * DAY;
+  await get(pictures[1]); // still looked at
+  time += 20 * DAY;
+  await get(pictures[2]);
+  assert.deepEqual(kept(), [0, 1, 1, 0]);
+  const { size } = sizes(pictures[2])[0];
+  const few = createCopies({ db, now: () => time += 1000, keepBytes: size * 2.5 });
+  await few.chatPicture(pictures[3], 416, { patient: true });
+  assert.deepEqual(kept(), [0, 0, 1, 1]);
+  await few.chatPicture(pictures[0], 416, { patient: true });
+  assert.deepEqual(kept(), [1, 0, 0, 1]);
+});
+
+test('a picture asked for at many widths at once has no more copies than one asked for in turn', { skip }, async () => {
+  const jan = await person('sizejan');
+  const { channel } = await chatOf(jan);
+  const { id } = await send(jan, channel, await detailed(1400, 900).png().toBuffer());
+  const copies = createCopies({ db });
+  const got = await Promise.all(Array.from({ length: 12 }, (_, i) => copies.chatPicture(id, 352 + 32 * i, { patient: true })));
+  assert.deepEqual(got.map(Boolean), Array.from({ length: 12 }, (_, i) => i < 6));
+  assert.equal(sizes(id).length, 6);
+});
+
+test('a copy that can’t be written down is sent all the same', { skip }, async () => {
+  const photo = await detailed(1400, 900).png().toBuffer();
+  const fill = db => {
+    db.prepare("INSERT INTO pictures (id, channel_id, user_id, image, type, width, height, created_at) VALUES ('new', 'c', 'u', ?, 'image/png', 1400, 900, 1)").run(photo);
+    // One asked for before, long ago.
+    db.exec(`INSERT INTO pictures (id, channel_id, user_id, image, type, width, height, created_at) SELECT 'old', 'c', 'u', image, type, width, height, 1 FROM pictures;
+      INSERT INTO picture_sizes (picture_id, w, used_at, size, type, image) VALUES ('old', 416, 1, 2, 'image/webp', x'0102')`);
+  };
+  const got = await whileWritten(fill, async copies => [await copies.chatPicture('new', 416, { patient: true }), await copies.chatPicture('old', 416)]);
+  assert.deepEqual([got[0].type, got[1].image], ['image/webp', Buffer.from([1, 2])]);
 });

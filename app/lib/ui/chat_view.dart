@@ -7882,15 +7882,53 @@ class _PictureViewState extends State<_PictureView> {
   @override
   void dispose() {
     if (_waiting) chatScrolling.removeListener(_resumePicture);
+    _growing?.cancel();
+    _likely?.cancel();
     super.dispose();
   }
 
   Future<Uint8List?>? loading;
 
-  Future<Uint8List?> get _bytes {
+  /// How wide a copy it was loaded for, and the one that came later for a bigger place: until then the first one shows.
+  int _width = 0;
+  Uint8List? _bigger;
+  Timer? _growing;
+
+  Future<Uint8List?> _load(int width) {
     final outgoing = widget.message.outgoing;
     if (outgoing != null) return loading ??= keepSettled(Future.value(outgoing.bytes));
-    return loading ??= Pictures.instance.load(widget.api, widget.message.picture!);
+    final sent = widget.message.picture!;
+    _width = width;
+    // One sent as a file is looked at itself first.
+    return loading ??= widget.orElse != null
+        ? Pictures.instance.load(widget.api, sent)
+        : Pictures.instance.preview(widget.api, sent, width);
+  }
+
+  /// The window (or the chat in it) was made wider: a wider copy, once that's over.
+  void _grow(int width) {
+    if (width <= _width) return;
+    final before = _width;
+    _width = width;
+    _growing?.cancel();
+    _growing = Timer(const Duration(milliseconds: 250), () async {
+      final sent = widget.message.picture!;
+      final bytes = await Pictures.instance.preview(widget.api, sent, width);
+      if (!mounted || _width != width || widget.message.picture?.id != sent.id) return;
+      bytes == null ? _width = before : setState(() => _bigger = bytes);
+    });
+  }
+
+  /// The mouse is on it, or a finger: it may be opened, so the picture itself starts loading. Not of each one that only
+  /// passes under the mouse.
+  Timer? _likely;
+  void _mayOpen(Uint8List shown, Duration after) {
+    _likely?.cancel();
+    if (!Pictures.isCopy(shown)) return;
+    final sent = widget.message.picture!;
+    _likely = Timer(after, () {
+      if (!chatScrolling.value) unawaited(Pictures.instance.load(widget.api, sent));
+    });
   }
 
   @override
@@ -7900,6 +7938,10 @@ class _PictureViewState extends State<_PictureView> {
         !identical(old.message.outgoing, widget.message.outgoing) && widget.message.outgoing != null) {
       loading = null;
       _failed = false;
+      _width = 0;
+      _bigger = null;
+      _growing?.cancel();
+      _likely?.cancel();
     }
   }
 
@@ -7918,9 +7960,15 @@ class _PictureViewState extends State<_PictureView> {
         final most = math.min(constraints.maxWidth, 400.0);
         final scale = math.min(1.0, math.min(most / width, 320 / height));
         final size = widget.tile ?? Size(math.max(width * scale, 90), math.max(height * scale, 60));
+        final pixels = (math.max(size.width / width, size.height / height) *
+                width *
+                MediaQuery.devicePixelRatioOf(context))
+            .ceil();
+        final copy = previewCopy(pixels);
+        final available = loading != null || m.outgoing != null || Pictures.instance.hasPreview(m.picture!, copy);
         // Preserve the exact layout during a fling. Rows that leave the
         // viewport before it settles never start a download.
-        if (_touchDevice && loading == null && m.outgoing == null && !Pictures.instance.has(m.picture!.id) &&
+        if (_touchDevice && !available &&
             chatScrolling.value && Scrollable.recommendDeferredLoadingForContext(context)) {
           if (!_waiting) {
             _waiting = true;
@@ -7934,10 +7982,10 @@ class _PictureViewState extends State<_PictureView> {
             size: size,
             child: PreviewBytes(
               key: ValueKey((widget.api, m.picture?.id ?? m.outgoing)),
-              available: loading != null || m.outgoing != null || Pictures.instance.has(m.picture!.id),
-              load: () => _bytes,
+              available: available,
+              load: () => _load(copy),
               builder: (context, snapshot) {
-                final bytes = m.outgoing?.bytes ?? snapshot.data;
+                final bytes = m.outgoing?.bytes ?? _bigger ?? snapshot.data;
                 if (orElse != null && (bytes != null || snapshot.connectionState == ConnectionState.done) &&
                     !_ready(bytes, placed: known != null)) {
                   return const ColoredBox(color: Colors.black26);
@@ -7954,28 +8002,29 @@ class _PictureViewState extends State<_PictureView> {
                     ),
                   );
                 }
+                final isCopy = Pictures.isCopy(bytes);
+                if (isCopy) _grow(copy);
                 final view = GestureDetector(
+                  onTapDown: (_) => _mayOpen(bytes, Duration.zero),
                   onTap: () => showPictureFull(
                     context,
                     bytes,
                     api: widget.api,
                     pictureId: m.picture?.id,
-                    gallery: [
-                      for (final part in widget.album)
-                        PictureFullItem(() => _loadPicture(widget.api, part), pictureId: part.picture?.id),
-                    ],
+                    whole: isCopy ? () => _loadPicture(widget.api, m) : null,
+                    size: Size(width, height),
+                    gallery: [for (final part in widget.album) _fullItem(widget.api, part)],
                     index: widget.album.indexOf(m),
                   ),
                   child: MouseRegion(
                     cursor: SystemMouseCursors.zoomIn,
+                    onEnter: (_) => _mayOpen(bytes, const Duration(milliseconds: 100)),
+                    onExit: (_) => _likely?.cancel(),
                     // Decoded only as big as it's shown (it fills [size]), not at the picture's full size: a
                     // full-size photo takes tens of MB of memory each.
                     child: chatPreviewImage(
                       bytes,
-                      (math.max(size.width / width, size.height / height) *
-                              width *
-                              MediaQuery.devicePixelRatioOf(context))
-                          .ceil(),
+                      pixels,
                       fit: BoxFit.cover,
                       errorBuilder: orElse == null ? null : (_, _, _) {
                         _afterFrame(() => _failed = true);
@@ -8004,6 +8053,17 @@ Future<Uint8List?> _loadPicture(Api api, ChatMessage m) {
   if (outgoing != null) return Future.value(outgoing.bytes);
   final picture = m.picture;
   return picture == null ? Future.value() : Pictures.instance.load(api, picture);
+}
+
+/// One of an album's pictures, to show big: until it's here, the copy its tile shows.
+PictureFullItem _fullItem(Api api, ChatMessage m) {
+  final picture = m.picture;
+  return PictureFullItem(
+    () => _loadPicture(api, m),
+    pictureId: picture?.id,
+    small: picture == null ? null : () => Pictures.instance.copyOf(picture.id),
+    size: picture == null ? null : Size(picture.width.toDouble(), picture.height.toDouble()),
+  );
 }
 
 /// Several pictures and videos sent in one message, in a grid of squares (each cropped to fill its square). Each opens big (or plays) as it does on its own.

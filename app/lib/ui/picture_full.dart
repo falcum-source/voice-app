@@ -3,6 +3,7 @@
 // Several pictures sent together go one to the next there (arrows, arrow keys, or a sideways swipe).
 // Left-click it (double-tap it on a phone) to zoom in there, and again to zoom out.
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
@@ -21,8 +22,12 @@ import 'theme.dart';
 
 /// One picture of several sent together (an album), for [showPictureFull]'s `gallery`: loaded when it's shown.
 class PictureFullItem {
-  const PictureFullItem(this.load, {this.pictureId});
+  const PictureFullItem(this.load, {this.pictureId, this.small, this.size});
   final Future<Uint8List?> Function() load;
+
+  /// A smaller copy of it that's here already, shown until it's loaded (as big as the picture itself, whose [size] this is).
+  final Uint8List? Function()? small;
+  final Size? size;
 
   /// The sent picture's id (a GIF can then be favourited).
   final String? pictureId;
@@ -37,18 +42,23 @@ class PictureFullItem {
 ///
 /// [gallery]: all the pictures sent with it (it's the one at [index]). Arrows at the sides, the arrow keys, or a
 /// sideways swipe on a touch screen go to the next or previous one; up or down still closes it.
+///
+/// [whole] given: [bytes] are only a copy of the picture, shown until this has the picture itself ([size] big). Saving and
+/// copying wait for that.
 void showPictureFull(
   BuildContext context,
   Uint8List bytes, {
   Api? api,
   String? pictureId,
   String? link,
+  Future<Uint8List?> Function()? whole,
+  Size? size,
   List<PictureFullItem>? gallery,
   int index = 0,
 }) {
   final items = gallery != null && gallery.length > 1 && index >= 0 && index < gallery.length
       ? gallery
-      : [PictureFullItem(() async => bytes, pictureId: pictureId)];
+      : [PictureFullItem(whole ?? () async => bytes, pictureId: pictureId, size: size)];
   showAppDialog<void>(
     context: context,
     barrierColor: Colors.black.withValues(alpha: .92),
@@ -56,6 +66,7 @@ void showPictureFull(
       items: items,
       start: items.length > 1 ? index : 0,
       first: bytes,
+      copy: whole != null,
       api: api,
       link: items.length > 1 ? null : link,
     ),
@@ -63,10 +74,11 @@ void showPictureFull(
 }
 
 class _PictureFull extends StatefulWidget {
-  const _PictureFull({required this.items, required this.start, required this.first, this.api, this.link});
+  const _PictureFull({required this.items, required this.start, required this.first, required this.copy, this.api, this.link});
   final List<PictureFullItem> items;
   final int start;
   final Uint8List first;
+  final bool copy; // [first] is only a copy of the one it starts with
   final Api? api;
   final String? link;
 
@@ -76,16 +88,18 @@ class _PictureFull extends StatefulWidget {
 
 class _PictureFullState extends State<_PictureFull> {
   late int _index = widget.start;
-  late final Map<int, Future<Uint8List?>> _loads = {widget.start: Future.value(widget.first)};
-  late final Map<int, Uint8List> _ready = {widget.start: widget.first}; // those loaded, shown at once
+  late final Map<int, Future<Uint8List?>> _loads = {if (!widget.copy) widget.start: Future.value(widget.first)};
+  late final Map<int, Uint8List> _ready = {if (!widget.copy) widget.start: widget.first}; // those loaded, shown at once
   final _focus = FocusNode();
 
   bool get _many => widget.items.length > 1;
 
   Timer? _preload;
 
+  Uint8List? _small(int i) => widget.copy && i == widget.start ? widget.first : widget.items[i].small?.call();
+
   Future<Uint8List?> _load(int i) {
-    if (i == widget.start) return _loads[i]!;
+    if (i == widget.start && !widget.copy) return _loads[i]!;
     return _loads[i] ??= Future.sync(widget.items[i].load)
         .catchError((Object _) => null)
         .then((bytes) {
@@ -156,7 +170,8 @@ class _PictureFullState extends State<_PictureFull> {
         future: _load(_index),
         initialData: _ready[_index],
         builder: (context, snapshot) {
-          final bytes = snapshot.data;
+          final item = widget.items[_index], whole = snapshot.data;
+          final bytes = whole ?? _small(_index);
           return Stack(
             children: [
               Positioned.fill(
@@ -172,8 +187,10 @@ class _PictureFullState extends State<_PictureFull> {
                     : _OnePicture(
                         key: ValueKey(_index),
                         bytes: bytes,
+                        whole: whole == null ? () => _load(_index) : null,
+                        size: item.size,
                         api: widget.api,
-                        pictureId: widget.items[_index].pictureId,
+                        pictureId: item.pictureId,
                         link: widget.link,
                         onSide: _many ? _go : null,
                       ),
@@ -248,8 +265,10 @@ class _PictureFullState extends State<_PictureFull> {
 /// One picture, big, with its buttons and right-click menu (see [showPictureFull]). [onSide]: a sideways swipe on a
 /// touch screen goes to the next (1) or previous (-1) picture instead of closing it.
 class _OnePicture extends StatelessWidget {
-  const _OnePicture({super.key, required this.bytes, this.api, this.pictureId, this.link, this.onSide});
+  const _OnePicture({super.key, required this.bytes, this.whole, this.size, this.api, this.pictureId, this.link, this.onSide});
   final Uint8List bytes;
+  final Future<Uint8List?> Function()? whole; // [bytes] are only a copy: the picture itself, once it's here
+  final Size? size;
   final Api? api;
   final String? pictureId;
   final String? link;
@@ -261,9 +280,21 @@ class _OnePicture extends StatelessWidget {
     final gif = pictureType(bytes) == 'image/gif';
     final favourite = api != null && gif && (pictureId != null || (link != null && isLoneGifLink(link)));
 
+    Future<Uint8List> picture() async =>
+        whole == null ? bytes : await whole!() ?? (throw ApiException(0, 'That picture couldn’t be loaded.'));
+
+    Future<void> save(BuildContext context) async {
+      try {
+        final all = await picture();
+        if (context.mounted) await downloadPicture(context, all);
+      } catch (e) {
+        if (context.mounted) showError(context, e);
+      }
+    }
+
     Future<void> copy(BuildContext context) async {
       try {
-        await copyPicture(bytes);
+        await copyPicture(await picture());
         if (context.mounted) showMessage(context, 'Copied');
       } catch (e) {
         if (context.mounted) showError(context, e);
@@ -297,7 +328,7 @@ class _OnePicture extends StatelessWidget {
       if (!context.mounted) return;
       switch (picked) {
         case 'save':
-          await downloadPicture(context, bytes);
+          await save(context);
         case 'copy':
           await copy(context);
         case 'copyLink':
@@ -320,7 +351,7 @@ class _OnePicture extends StatelessWidget {
             child: _SwipeToClose(
               onSide: onSide,
               builder: (controller) =>
-                  _ZoomablePicture(bytes: bytes, controller: controller, onClose: () => Navigator.pop(context)),
+                  _ZoomablePicture(bytes: bytes, size: size, controller: controller, onClose: () => Navigator.pop(context)),
             ),
           ),
         ),
@@ -346,7 +377,7 @@ class _OnePicture extends StatelessWidget {
                   ),
                 IconButton.filledTonal(
                   tooltip: saveMediaLabel,
-                  onPressed: () => downloadPicture(context, bytes),
+                  onPressed: () => save(context),
                   icon: const Icon(Icons.download_rounded),
                 ),
                 IconButton.filledTonal(
@@ -474,8 +505,9 @@ class _SwipeToCloseState extends State<_SwipeToClose> with SingleTickerProviderS
 /// back out. A finger's double tap on it does the same (so it doesn't close and reopen it). A single tap with a
 /// finger, or a click beside the picture when not zoomed, closes it ([onClose]).
 class _ZoomablePicture extends StatefulWidget {
-  const _ZoomablePicture({required this.bytes, required this.controller, required this.onClose});
+  const _ZoomablePicture({required this.bytes, this.size, required this.controller, required this.onClose});
   final Uint8List bytes;
+  final Size? size; // the picture's own, given when [bytes] may be a smaller copy of it
   final TransformationController controller;
   final VoidCallback onClose;
 
@@ -555,8 +587,24 @@ class _ZoomablePictureState extends State<_ZoomablePicture> with SingleTickerPro
 
   @override
   Widget build(BuildContext context) {
-    final size = MediaQuery.sizeOf(context);
-    final ratio = MediaQuery.devicePixelRatioOf(context);
+    // At most twice the screen's size (sharp when zoomed in a little), not a big photo's full size.
+    final most = MediaQuery.sizeOf(context) * 2 * MediaQuery.devicePixelRatioOf(context);
+    Widget image = Image(
+      key: _image,
+      image: sizedPreview(widget.bytes, width: most.width.ceil(), height: most.height.ceil()),
+      fit: BoxFit.contain,
+      gaplessPlayback: true, // the copy, until the picture itself is ready to be drawn
+    );
+    // A copy takes the place the picture itself has, so nothing moves when that comes.
+    if (widget.size case final size? when !size.isEmpty) {
+      final own = Pictures.isCopy(widget.bytes) ? null : pictureSizeOf(widget.bytes);
+      final (w, h) = own == null ? (size.width, size.height) : (own.$1.toDouble(), own.$2.toDouble());
+      final scale = math.min(1.0, math.min(most.width / w, most.height / h));
+      image = ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: w * scale, maxHeight: h * scale),
+        child: AspectRatio(aspectRatio: w / h, child: image),
+      );
+    }
     return GestureDetector(
       // Beside the picture: zoom out if zoomed, else close.
       onTap: () => _zoomed ? _zoomOut() : widget.onClose(),
@@ -604,16 +652,7 @@ class _ZoomablePictureState extends State<_ZoomablePicture> with SingleTickerPro
                 cursor: _zoomed ? SystemMouseCursors.zoomOut : SystemMouseCursors.zoomIn,
                 child: child,
               ),
-              child: Image(
-                key: _image,
-                // At most twice the screen's size (sharp when zoomed in a little), not a big photo's full size.
-                image: sizedPreview(
-                  widget.bytes,
-                  width: (size.width * 2 * ratio).ceil(),
-                  height: (size.height * 2 * ratio).ceil(),
-                ),
-                fit: BoxFit.contain,
-              ),
+              child: image,
             ),
           ),
         ),

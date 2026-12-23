@@ -1263,7 +1263,8 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     const user = q.userById.get(userId);
     return !user || !features.on(user).includes(COM_FEATURE);
   }
-  const chat = createChat({ comLimited, outbound, db, fail, text, now, transaction, messagesPer10s, memberGroup: (...a) => memberOfAny(...a),
+  const copies = createCopies({ db, now });
+  const chat = createChat({ copies, comLimited, outbound, db, fail, text, now, transaction, messagesPer10s, memberGroup: (...a) => memberOfAny(...a),
     activeUser: id => { const user = q.userById.get(id); return Boolean(user) && !moderation.suspension(user); },
     canJoinTeam: (room, id) => com?.canJoin(room, id) ?? false,
     comStaff: id => com?.isStaff(id) ?? false,
@@ -2472,7 +2473,6 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   }
 
   // ---------- Profile pictures ----------
-  const copies = createCopies({ db });
   // The app makes a still picture small and square before sending it, as the raw image bytes (PNG, JPEG or WebP).
   // GIFs are sent as they are, so they stay animated. Up to 5 MB either way.
   const MAX_AVATAR_BYTES = 5 * 1024 * 1024;

@@ -284,6 +284,18 @@ export function openDatabase(dataDir) {
       created_at INTEGER NOT NULL,
       attached INTEGER NOT NULL DEFAULT 0
     )`);
+  // Pictures as wide as the chat shows them, made by picture-copies.mjs when they're asked for (`w`: how wide). Without an
+  // image: this one is sent itself at that width. They go with the picture, and after a month nobody asked for one.
+  db.exec(`CREATE TABLE IF NOT EXISTS picture_sizes (
+      picture_id TEXT NOT NULL REFERENCES pictures(id) ON DELETE CASCADE,
+      w INTEGER NOT NULL,
+      used_at INTEGER NOT NULL,
+      size INTEGER NOT NULL,
+      type TEXT,
+      image BLOB,
+      PRIMARY KEY (picture_id, w)
+    );
+    CREATE INDEX IF NOT EXISTS picture_sizes_by_use ON picture_sizes(used_at, size)`);
   if (!db.prepare('PRAGMA table_info(messages)').all().some(column => column.name === 'picture_id')) {
     db.exec('ALTER TABLE messages ADD COLUMN picture_id TEXT REFERENCES pictures(id) ON DELETE SET NULL');
   }

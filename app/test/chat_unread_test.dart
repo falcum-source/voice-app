@@ -34,6 +34,8 @@ class _Api extends Api {
   var downloads = 0;
 
   @override
+  Future<(Uint8List?, bool)> picturePreview(ChatPicture picture, int width) async => (await this.picture(picture), false);
+  @override
   Future<Uint8List?> picture(ChatPicture picture) async {
     downloads++;
     return null;
