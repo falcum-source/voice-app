@@ -92,7 +92,7 @@ void main() {
       final all = messages(tester).toList();
       expect(all.length, greaterThan(shown.length));
       expect(all.where((r) => r.bottom < area.top), isNotEmpty);
-      expect([for (final r in all) r.top].toSet(), containsAll([for (final r in shown) r.top]), reason: 'nothing moved');
+      expect({for (final r in all) r.top}, containsAll([for (final r in shown) r.top]), reason: 'nothing moved');
     });
   }, variant: phones);
 

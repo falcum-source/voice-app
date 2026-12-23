@@ -13,6 +13,7 @@ import 'package:destinova/ui/chat_view.dart';
 import 'package:destinova/ui/crosshair_card.dart';
 import 'package:destinova/ui/emoji_picker.dart';
 import 'package:destinova/ui/font_choices.dart';
+import 'package:destinova/ui/row_parts.dart';
 import 'package:destinova/ui/theme.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart';
@@ -641,9 +642,9 @@ void main() {
       size: const Size(700, 900), (tester, room) async {
     // The band behind a highlighted message: how round it is at its top and bottom.
     (double, double)? band(int i) {
-      final box = tester.widget<AnimatedContainer>(
-        find.descendant(of: find.byKey(ValueKey('m$i')), matching: find.byType(AnimatedContainer)).first,
-      ).decoration! as BoxDecoration;
+      final box = tester.widget<RowBand>(
+        find.descendant(of: find.byKey(ValueKey('m$i')), matching: find.byType(RowBand)).first,
+      ).decoration;
       final corners = box.borderRadius! as BorderRadius;
       return box.color!.a == 0 ? null : (corners.topLeft.y, corners.bottomLeft.y);
     }
@@ -677,9 +678,12 @@ void main() {
     Finder inside(int i, bool Function(Widget w) test) =>
         find.descendant(of: find.byKey(ValueKey('m$i')), matching: find.byWidgetPredicate(test, skipOffstage: false));
     // How visible the time beside the message is, and whether its GIFs move.
-    double time(int i) => tester.widget<Opacity>(
-      find.ancestor(of: inside(i, (w) => w is Text && RegExp(r'^\d+:\d\d').hasMatch(w.data ?? '')), matching: find.byType(Opacity)).first,
-    ).opacity;
+    double time(int i) {
+      final beside = inside(i, (w) => w is RowTime);
+      expect(tester.widget<RowTime>(beside).time, matches(r'^\d+:\d\d'));
+      final shown = tester.renderObject(beside).debugNeedsPaint ? null : paintsNothing.matches(beside, {});
+      return switch (shown) { true => 0, false => 1, null => .5 };
+    }
     bool moving(int i) => tester.widget<GifsPlay>(inside(i, (w) => w is GifsPlay)).playing;
     List<int> over(bool Function(int i) what) => [for (var i = 34; i <= 40; i++) if (what(i)) i];
     void expectOver(int? i) {

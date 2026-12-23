@@ -12,6 +12,7 @@ import 'package:destinova/state.dart';
 import 'package:destinova/ui/chat_view.dart';
 import 'package:destinova/ui/emoji_picker.dart';
 import 'package:destinova/ui/keyboard_panel.dart';
+import 'package:destinova/ui/row_parts.dart';
 import 'package:destinova/ui/theme.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart' show debugPrintLayouts;
@@ -1112,7 +1113,7 @@ void main() {
       await room.arrive('hello', more: {'at': 1767225600000 + 30000 * 40 + 7200000});
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
-      final words = find.descendant(of: _row(41), matching: find.byType(RichText)).evaluate().last;
+      final sent = find.descendant(of: _row(41), matching: find.byType(RowTime)).evaluate().single;
       final time = find.descendant(of: find.byKey(const ValueKey('time:m41')), matching: find.byType(RichText));
       final above = time.evaluate().single;
       await tester.pump(_second);
@@ -1120,7 +1121,7 @@ void main() {
       await tester.pump(_second);
       await room.change(41, {'reactions': [{'emoji': '👍', 'users': ['u2']}]});
       await tester.pump(_second);
-      expect(words.mounted, isTrue);
+      expect(sent.mounted, isTrue);
       expect(above.mounted, isTrue);
     });
   });
