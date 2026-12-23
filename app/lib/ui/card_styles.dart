@@ -31,6 +31,8 @@ part 'card_upcoming_com_ranks.dart';
 part 'com_banners.dart';
 part 'com_banners_cards.dart';
 part 'com_banners_new.dart';
+part 'com_banners_paint.dart';
+part 'com_banners_painted.dart';
 part 'com_banners_comic.dart';
 part 'com_banners_dream.dart';
 part 'com_banners_dusk.dart';
@@ -428,7 +430,27 @@ enum CardDecor {
   sceneBreach.private('Breach'),
   sceneTenSeconds.private('Ten seconds'),
   sceneNightVision.private('Night vision'),
-  scenePaperPlanes.private('Paper planes');
+  scenePaperPlanes.private('Paper planes'),
+  sceneLanternSteps.private('Lantern steps'),
+  sceneFirstSnow.private('First snow'),
+  sceneFloatingLights.private('Floating lanterns'),
+  sceneAmberValley.private('Amber valley'),
+  sceneBlossomRoad.private('Blossom road'),
+  sceneWarmCabin.private('Warm cabin'),
+  sceneStormLight.private('Storm light'),
+  sceneSummerField.private('Summer field'),
+  sceneRedCanyon.private('Red canyon'),
+  sceneMossTemple.private('Moss temple'),
+  sceneAshMountain.private('Ash mountain'),
+  sceneRopeBridge.private('Rope bridge'),
+  sceneLavenderHour.private('Lavender hour'),
+  sceneLamplitCove.private('Lamplit cove'),
+  sceneHotSpring.private('Hot spring'),
+  sceneAboveClouds.private('Above the clouds'),
+  sceneStarryCamp.private('Starry camp'),
+  sceneRiceTerraces.private('Rice terraces'),
+  sceneAuroraLake.private('Aurora lake'),
+  sceneShipwreckBay.private('Shipwreck bay');
 
   const CardDecor() : _privateLabel = null;
   const CardDecor.private(this._privateLabel);

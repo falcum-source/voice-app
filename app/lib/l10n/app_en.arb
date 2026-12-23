@@ -1071,6 +1071,8 @@
   "@comBannerStylesHint": {"x-pendingTranslation": true},
   "comBannerNone": "No banner by that name.",
   "@comBannerNone": {"x-pendingTranslation": true},
+  "comBannerPainted": "Painted landscapes",
+  "@comBannerPainted": {"x-pendingTranslation": true},
   "comBannerComic": "Comic and manga",
   "@comBannerComic": {"x-pendingTranslation": true},
   "comBannerInk": "Ink",

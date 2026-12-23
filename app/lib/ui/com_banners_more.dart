@@ -1,7 +1,7 @@
 part of 'card_styles.dart';
 
 /// How a banner is drawn, to find one by.
-enum ComBannerKind { comic, ink, print, dream, pixel, dusk, plans, wild, legend }
+enum ComBannerKind { painted, comic, ink, print, dream, pixel, dusk, plans, wild, legend }
 
 /// The kinds of [newComBanners], in their order.
 const _newKinds = [
@@ -19,6 +19,29 @@ const _newKinds = [
 
 /// The rest of the ones for everyone, by kind, each in a file of its own.
 const _moreBanners = <ComBannerKind, List<ComBanner>>{
+  // Landscapes in thick paint (com_banners_painted.dart).
+  ComBannerKind.painted: [
+    ComBanner('lantern-steps', 'Lantern Steps', shade: Color(0xFF141C3C), accent: Color(0xFFFFD27A)),
+    ComBanner('first-snow', 'First Snow', shade: Color(0xFF16284A), accent: Color(0xFFFFC9B4)),
+    ComBanner('floating-lights', 'Floating Lanterns', shade: Color(0xFF0E1C3C), accent: Color(0xFFFFC27A)),
+    ComBanner('amber-valley', 'Amber Valley', shade: Color(0xFF2E1A1C), accent: Color(0xFFFFC468)),
+    ComBanner('blossom-road', 'Blossom Road', shade: Color(0xFF2A2348), accent: Color(0xFFFFBCD2)),
+    ComBanner('warm-cabin', 'Warm Cabin', shade: Color(0xFF13213F), accent: Color(0xFFFFC67A)),
+    ComBanner('storm-light', 'Storm Light', shade: Color(0xFF122430), accent: Color(0xFFFFC48A)),
+    ComBanner('summer-field', 'Summer Field', shade: Color(0xFF1B3A5A), accent: Color(0xFFFFE08A)),
+    ComBanner('red-canyon', 'Red Canyon', shade: Color(0xFF33141F), accent: Color(0xFFFFB07A)),
+    ComBanner('moss-temple', 'Moss Temple', shade: Color(0xFF10281F), accent: Color(0xFFD8E88A)),
+    ComBanner('ash-mountain', 'Ash Mountain', shade: Color(0xFF1F1018), accent: Color(0xFFFF9A5A)),
+    ComBanner('rope-bridge', 'Rope Bridge', shade: Color(0xFF14313A), accent: Color(0xFFF4DCA8)),
+    ComBanner('lavender-hour', 'Lavender Hour', shade: Color(0xFF2B1E4C), accent: Color(0xFFFFC8A0)),
+    ComBanner('lamplit-cove', 'Lamplit Cove', shade: Color(0xFF18204A), accent: Color(0xFFFFC47A)),
+    ComBanner('hot-spring', 'Hot Spring', shade: Color(0xFF182A44), accent: Color(0xFFFFCB94)),
+    ComBanner('above-clouds', 'Above the Clouds', shade: Color(0xFF2C2450), accent: Color(0xFFFFD0A8)),
+    ComBanner('starry-camp', 'Starry Camp', shade: Color(0xFF0E1736), accent: Color(0xFFFFB86A)),
+    ComBanner('rice-terraces', 'Rice Terraces', shade: Color(0xFF1C2E3A), accent: Color(0xFFFFD49A)),
+    ComBanner('aurora-lake', 'Aurora Lake', shade: Color(0xFF0B2038), accent: Color(0xFF8FF0C8)),
+    ComBanner('shipwreck-bay', 'Shipwreck Bay', shade: Color(0xFF2A1C3A), accent: Color(0xFFFFBE94)),
+  ],
   // Torn comic covers and manga pages (com_banners_comic.dart).
   ComBannerKind.comic: [
     ComBanner('one-tap', 'One Tap', shade: Color(0xFF1C1408), accent: Color(0xFFFFC94A)),
@@ -165,6 +188,17 @@ List<ComBanner> comBannersOf(ComBannerKind kind) => [
 
 /// What drifts past them, where something does (see [bannerMotes]).
 const _moreMotes = <String, (_ComMote, int, int, bool)>{
+  'lantern-steps': (_ComMote.dust, 0xffdfe4ff, 0xffffffff, false),
+  'first-snow': (_ComMote.dust, 0xffffffff, 0xffffe8e4, false),
+  'amber-valley': (_ComMote.leaf, 0xfff0862c, 0xffb8401c, false),
+  'blossom-road': (_ComMote.leaf, 0xffffc4da, 0xfff08ab4, false),
+  'warm-cabin': (_ComMote.dust, 0xffe4ecff, 0xffffffff, false),
+  'summer-field': (_ComMote.dust, 0xfffff0b0, 0xffffffff, true),
+  'moss-temple': (_ComMote.ember, 0xfff4ff9a, 0xffffffe0, true),
+  'ash-mountain': (_ComMote.ember, 0xffff8a3a, 0xffffd890, true),
+  'lavender-hour': (_ComMote.dust, 0xffffe0a8, 0xffe8c4ff, true),
+  'hot-spring': (_ComMote.dust, 0xffffffff, 0xffe4ecff, false),
+  'aurora-lake': (_ComMote.dust, 0xffd8fff4, 0xffffffff, false),
   'no-mercy': (_ComMote.ember, 0xffff4a5a, 0xffffc9b0, true),
   'last-round': (_ComMote.ember, 0xffffb04a, 0xffffe4b0, true),
   'bone-garden': (_ComMote.leaf, 0xffe8303f, 0xff8a1828, false),
@@ -172,5 +206,5 @@ const _moreMotes = <String, (_ComMote, int, int, bool)>{
 };
 
 extension _MoreBanners on _BannerArt {
-  void drawMore(String id) => drawComic(id) || drawInk(id) || drawPrint(id) || drawDream(id) || drawPixel(id) || drawDusk(id) || drawPlan(id) || drawWild(id) || drawLegend(id);
+  void drawMore(String id) => drawPainted(id) || drawComic(id) || drawInk(id) || drawPrint(id) || drawDream(id) || drawPixel(id) || drawDusk(id) || drawPlan(id) || drawWild(id) || drawLegend(id);
 }

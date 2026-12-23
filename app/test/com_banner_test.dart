@@ -48,7 +48,7 @@ void main() {
 
   test('every card has its banner, and no two banners share an id', () {
     expect({for (final b in all) b.id}, hasLength(all.length));
-    expect(everyone, hasLength(116));
+    expect(everyone, hasLength(136));
     expect(cardComBanners.map((b) => b.id), upcomingComCardStyles.map((s) => s.id));
     // Those of batch claude-2 are made of the banners themselves.
     expect(

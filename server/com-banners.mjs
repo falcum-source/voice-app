@@ -2,7 +2,11 @@
 // com_banners_more.dart, the same ids in the same order); every card style also has one of its own, under the style's id,
 // for whoever may use that style. Ids are kept with people's profiles: never reuse or rename one.
 export const comBanners = ['clutch', 'sigil', 'starfall', 'panels', 'great-wave', 'jade-dragon', 'insert-coin',
-  'last-train', 'site-plan', 'jelly-drift', 'one-tap', 'no-mercy', 'ace-up', 'last-round', 'boom', 'hard-carry',
+  'last-train', 'site-plan', 'jelly-drift',
+  'lantern-steps', 'first-snow', 'floating-lights', 'amber-valley', 'blossom-road', 'warm-cabin', 'storm-light',
+  'summer-field', 'red-canyon', 'moss-temple', 'ash-mountain', 'rope-bridge', 'lavender-hour', 'lamplit-cove',
+  'hot-spring', 'above-clouds', 'starry-camp', 'rice-terraces', 'aurora-lake', 'shipwreck-bay',
+  'one-tap', 'no-mercy', 'ace-up', 'last-round', 'boom', 'hard-carry',
   'glitch', 'zero-fear', 'fast-hands', 'mvp', 'street-king', 'sticker-bomb', 'rival', 'rooftop', 'after-school',
   'final-boss', 'ramen-break', 'speed-run', 'cat-paws', 'cold-stare', 'ink-crane', 'ink-bamboo', 'ink-carp',
   'ink-raven', 'cloud-peaks', 'white-serpent', 'lone-wolf', 'bone-garden', 'wanderer', 'ink-octopus', 'red-fan',

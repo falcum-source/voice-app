@@ -366,6 +366,7 @@ class _ComBannerPickerState extends State<_ComBannerPicker> {
   }
 
   static String _kindName(AppLocalizations s, ComBannerKind kind) => switch (kind) {
+    ComBannerKind.painted => s.comBannerPainted,
     ComBannerKind.comic => s.comBannerComic,
     ComBannerKind.ink => s.comBannerInk,
     ComBannerKind.print => s.comBannerPrint,
