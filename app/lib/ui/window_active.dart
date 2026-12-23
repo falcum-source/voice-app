@@ -521,9 +521,9 @@ class FrameAsks {
 /// 144 or 240 times a second on gaming monitors, and each frame redraws the whole window. Hover and
 /// scrolling are paced on the fastest displays. Clicks, drags and keys use full speed. Otherwise frames
 /// the app asks for by itself (a loading spinner, a GIF, a toast sliding in, someone typing) come at most
-/// [calmFps] times a second, which looks just as smooth for those and uses a fraction of the processor. Behind a game
-/// that covers the whole window they come about twice a second. What a click opens starts from its beginning
-/// (steady_starts.dart).
+/// [calmFps] times a second, which looks just as smooth for those and uses a fraction of the processor: in even steps
+/// for an animation in the window you're using. Behind a game that covers the whole window they come about twice a
+/// second. What a click opens starts from its beginning (steady_starts.dart).
 class PacedBinding extends WidgetsFlutterBinding with CursorStyleBinding, PicturePaceBinding, SteadyStarts {
   /// Frames a second when nothing is being touched.
   static const calmFps = 60;
@@ -593,6 +593,14 @@ class PacedBinding extends WidgetsFlutterBinding with CursorStyleBinding, Pictur
   Duration get _scrollGap {
     final rate = _refreshRate;
     return _every((rate / scrollFps).round(), rate);
+  }
+
+  /// For an animation when nothing is touched: a frame at every refresh on a 60 or 75 Hz screen, every second at 120,
+  /// every third at 144 and 165, every fourth at 240. [_calmGap] ends just when the next refresh of a 60 Hz screen is
+  /// due, so most frames missed it and came two apart, and a moving card juddered at 30 to 40 uneven frames a second.
+  Duration get _animationGap {
+    final rate = _refreshRate;
+    return _every(rate <= 76 ? 1 : (rate / (calmFps + .5)).ceil(), rate);
   }
 
   // Asked for straight after a picture's frame, the next frame of the window comes at the first refresh after
@@ -776,11 +784,13 @@ class PacedBinding extends WidgetsFlutterBinding with CursorStyleBinding, Pictur
 
   /// How long after the last frame the next may start: none while you use the app (also when what you click opens
   /// while a list still glides), what [scrollFps] says while a list scrolls or the mouse moves, a 60th of a second when
-  /// nothing is touched, half a second while the window is fully covered.
+  /// nothing is touched ([_animationGap] for an animation in the window you're using; GIFs, clocks and all that moves
+  /// behind another window don't gain by more frames), half a second while the window is fully covered.
   Duration _gap(Duration now) {
     if (_covered) return _coveredGap;
     if (now < _fullUntil) return Duration.zero;
     if (now < _scrollUntil || now < _hoverUntil) return _scrollGap;
+    if (_animating && windowActive.value) return _animationGap;
     return _calmGap;
   }
 
@@ -801,11 +811,15 @@ class PacedBinding extends WidgetsFlutterBinding with CursorStyleBinding, Pictur
   @override
   void handleBeginFrame(Duration? rawTimeStamp) {
     _lastFrame = _clock.elapsed;
+    _animating = false;
     super.handleBeginFrame(rawTimeStamp);
   }
 
   // An animation asking for its next frame: counted by what started it (FrameAsks), not as a frame asked for below.
   bool _animationAsking = false;
+
+  // An animation wants the next frame: a Ticker, which all of them run on, starts or goes on.
+  bool _animating = false;
 
   @override
   int scheduleFrameCallback(FrameCallback callback, {bool rescheduling = false, bool scheduleNewFrame = true}) {
@@ -815,6 +829,11 @@ class PacedBinding extends WidgetsFlutterBinding with CursorStyleBinding, Pictur
       return super.scheduleFrameCallback(callback, rescheduling: rescheduling, scheduleNewFrame: scheduleNewFrame);
     } finally {
       _animationAsking = false;
+      // A Ticker asks for its frame first and only then comes here, so that one was held back as any other.
+      if (!scheduleNewFrame && !_animating) {
+        _animating = true;
+        _releaseHeld();
+      }
     }
   }
 

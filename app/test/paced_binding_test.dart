@@ -303,6 +303,61 @@ void main() {
     }
   });
 
+  test('an animation takes even steps when nothing is touched, on every screen', () {
+    state(AppLifecycleState.resumed);
+    addTearDown(() => windowActive.value = true);
+    for (final (hz, step) in [(60, 1), (75, 1), (100, 2), (120, 2), (144, 3), (165, 3), (180, 3), (240, 4)]) {
+      real(hz: hz);
+      _screen.pass(_second);
+      moving(true);
+      // From its first frame on.
+      expect(_screen.pass(const Duration(seconds: 10)), closeTo(10 * hz / step, 2), reason: '$hz Hz');
+      expect(_screen.steps.keys, [step], reason: '$hz Hz: ${_screen.steps}');
+
+      // Behind another window, where a game may be running, no more frames than ever.
+      windowActive.value = false;
+      _screen.pass(_second);
+      expect(_screen.pass(const Duration(seconds: 10)), lessThan(560), reason: '$hz Hz');
+      if (hz == 60) expect(_screen.drawn.length, lessThan(420));
+      windowActive.value = true;
+      moving(false);
+      _screen.pass(const Duration(seconds: 5));
+    }
+  });
+
+  test('something that opens by itself moves evenly from its beginning on a 60 Hz screen', () {
+    state(AppLifecycleState.resumed);
+    real(hz: 60);
+    for (final ms in [0, 45]) {
+      expect(open(build: ms, clicked: false).take(6), [0, 8, 17, 25, 33, 42], reason: '$ms ms to build');
+    }
+  });
+
+  test('clocks and GIFs draw no more frames for that', () {
+    state(AppLifecycleState.resumed);
+    real(hz: 60);
+    final timers = <Timer>[];
+    for (final ms in [3, 11, 20]) {
+      _screen.pass(Duration(milliseconds: ms));
+      timers.add(_screen.run(() => Timer.periodic(const Duration(milliseconds: 33), (_) => binding.scheduleFrame())));
+    }
+    final pictures = [
+      for (final ms in [33, 50, 100])
+        () {
+          final picture = MovingPicture([Duration(milliseconds: ms)]);
+          return ShownPicture(_screen, picture, DueFrames(picture, binding));
+        }(),
+    ];
+    _screen.pass(_second);
+    expect(_screen.pass(const Duration(seconds: 10)), inInclusiveRange(300, 330));
+    for (final picture in pictures) {
+      picture.close();
+    }
+    for (final timer in timers) {
+      timer.cancel();
+    }
+  });
+
   test('a GIF draws one frame of the window for each of its own, at the same speed or closer to its own', () {
     // The frames of a real computer start a little after each refresh.
     _screen.late = const Duration(milliseconds: 1);
