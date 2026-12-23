@@ -2,7 +2,7 @@
 import 'app_usage.dart';
 
 Future<AppUsage?> readAppUsage() async => null;
-Future<UsageDetail?> readUsageDetail() async => null;
+Future<UsageDetail?> readUsageDetail({bool fresh = false}) async => null;
 
 String? get usageProblem => null;
 

@@ -108,8 +108,10 @@ class UsageDetail {
   final String? bigBlocksDetail;
 }
 
-/// See [UsageDetail]; null where it can't be read.
-Future<UsageDetail?> readUsageDetail() => impl.readUsageDetail();
+/// See [UsageDetail]; null where it can't be read, and on Android while the memory is much like it was when its parts
+/// were last read (that costs a phone more than the rest of a reading: PartsPace in app_usage_io.dart). [fresh]: they're
+/// read whatever came before, for a new recording.
+Future<UsageDetail?> readUsageDetail({bool fresh = false}) => impl.readUsageDetail(fresh: fresh);
 
 /// What the app runs on.
 class MachineInfo {
