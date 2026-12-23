@@ -371,7 +371,7 @@ class _WideLayout extends StatelessWidget {
                 alignment: Alignment.centerLeft,
                 minWidth: membersWidth,
                 maxWidth: membersWidth,
-                child: _belowStatusBar(MembersView(state, group, showHeader: false, compact: true)),
+                child: _MembersPane(state, group, open: membersOpen),
               ),
             ),
           );
@@ -417,6 +417,39 @@ class _WideLayout extends StatelessWidget {
         ),
       ),
     );
+  }
+}
+
+/// The member list on the right (PC/tablet). Closed, nobody sees it, but it was still laid out behind the edge and
+/// built again for everything the app hears, and a sliding role name in it kept the whole app drawing. So it's first
+/// built when it's opened, and once closed it's left as it was: not built, nothing in it moving, and where you had
+/// scrolled to kept for the next time.
+class _MembersPane extends StatefulWidget {
+  const _MembersPane(this.state, this.group, {required this.open});
+  final AppState state;
+  final Group group;
+  final bool open;
+
+  @override
+  State<_MembersPane> createState() => _MembersPaneState();
+}
+
+class _MembersPaneState extends State<_MembersPane> {
+  Widget? _kept;
+
+  @override
+  void didUpdateWidget(_MembersPane old) {
+    super.didUpdateWidget(old);
+    if (old.group.id != widget.group.id) _kept = null;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.open) {
+      _kept = _belowStatusBar(MembersView(widget.state, widget.group, showHeader: false, compact: true));
+    }
+    // (always here, so opening and closing it keeps the list itself)
+    return TickerMode(enabled: widget.open, child: _kept ?? const SizedBox.shrink());
   }
 }
 
