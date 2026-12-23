@@ -11,6 +11,7 @@ import '../api.dart' show shownName;
 import '../screen_playback.dart' show ScreenSurface;
 import '../state.dart';
 import 'pc_pip.dart';
+import 'small_video.dart';
 import 'snowfall.dart' show SnowShield;
 import 'screen_share.dart' show LiveBadge, ScreenVideo, screensOnView;
 import '../audio_mode.dart' show isPhone;
@@ -125,7 +126,7 @@ class _MiniPlayerState extends State<MiniPlayer> {
                             Positioned.fill(
                               child: SnowShield(
                                 child: IgnorePointer(
-                                  child: ScreenVideo(voice, screen, ScreenSurface.preview),
+                                  child: SmallVideo(child: ScreenVideo(voice, screen, ScreenSurface.preview)),
                                 ),
                               ),
                             ),

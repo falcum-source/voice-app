@@ -1194,9 +1194,8 @@ class VoiceController extends ChangeNotifier {
   /// Starts (or stops) listening for the talk key and the mute and deafen shortcuts: the Windows app's own keyboard
   /// hook, else Flutter's keyboard.
   Future<void> _listenForTalkKey() async {
-    final key = pushToTalk ? talkKey : null;
     if (Desktop.available) {
-      await Desktop.setPushToTalkKey(key?.code ?? 0, key == null ? null : _talkKeyChanged);
+      await _hearTalkKey();
       final toggles = muteKey != null || deafenKey != null || chatKey != null;
       await Desktop.setToggleKeys(
         muteKey?.packed ?? 0,
@@ -1206,6 +1205,7 @@ class VoiceController extends ChangeNotifier {
       );
       return;
     }
+    final key = pushToTalk ? talkKey : null;
     final listen = key != null || muteKey != null || deafenKey != null;
     if (listen && !_keyboardHooked) {
       HardwareKeyboard.instance.addHandler(_onKey);
@@ -1222,6 +1222,14 @@ class VoiceController extends ChangeNotifier {
       _lifecycle = null;
       _keyboardHooked = false;
     }
+  }
+
+  /// The Windows app hears the talk key only in a call, or while joining one: hearing a mouse button anywhere makes
+  /// Windows wait for this app at every movement of the mouse, in every game. [held]: the key counts from now on if
+  /// it's down already, as when you join while holding it (not when it has just been picked in Settings).
+  Future<void> _hearTalkKey({bool held = false}) {
+    final key = pushToTalk && (connected || connecting) ? talkKey : null;
+    return Desktop.setPushToTalkKey(key?.code ?? 0, key == null ? null : _talkKeyChanged, held: held);
   }
 
   bool _onKey(KeyEvent event) {
@@ -5016,12 +5024,20 @@ class VoiceController extends ChangeNotifier {
 
   bool _fullSpeed = false;
 
-  /// Windows: the app isn't slowed down behind a full-screen game while you're in a call (see [Desktop.fullSpeed]).
+  /// Windows: the app isn't slowed down behind a full-screen game while you're in a call (see [Desktop.fullSpeed]),
+  /// and the talk key is heard only then.
   void _syncFullSpeed() {
     final on = connected || connecting;
     if (on == _fullSpeed) return;
     _fullSpeed = on;
     unawaited(Desktop.fullSpeed(on));
+    if (!on) {
+      // Letting go of the key isn't heard any more.
+      _releaseTimer?.cancel();
+      _releaseTimer = null;
+      _talkHeld = false;
+    }
+    if (pushToTalk && talkKey != null) unawaited(_hearTalkKey(held: on));
   }
 
   /// Hangs up. Your name goes from the room at once; the connection closes just after.

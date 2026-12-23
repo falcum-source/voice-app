@@ -1,8 +1,10 @@
 # Makes flutter_webrtc's Windows video drawing (common/cpp/src/flutter_video_renderer.cc) lighter while watching a
 # stream: it converted each frame to RGBA while holding the lock the decoder needs to hand over the next frame, so
 # decoding waited for every conversion (a few ms a frame at 1440p), and a frame drawn twice was converted twice. Now
-# the frame is taken under the lock and converted outside it, once. Run in app/ after `flutter pub get` (after
-# use-webrtc-h264.ps1, which runs it). If flutter_webrtc's code has changed, it warns and leaves it as it is.
+# the frame is taken under the lock and converted outside it, once, straight from the decoder's memory
+# (native/flutter_webrtc/i420_rgba.h), and at half the size for a big stream shown small in the mini player or picture
+# in picture (app/lib/ui/small_video.dart says how small). Run in app/ after `flutter pub get` (after use-webrtc-h264.ps1, which runs it).
+# If flutter_webrtc's code has changed, it warns and leaves it as it is.
 $ErrorActionPreference = 'Stop'
 
 $config = Get-Content .dart_tool\package_config.json -Raw | ConvertFrom-Json
@@ -10,6 +12,7 @@ $package = $config.packages | Where-Object { $_.name -eq 'flutter_webrtc' }
 $root = ([Uri]$package.rootUri).LocalPath
 $source = Join-Path $root 'common\cpp\src\flutter_video_renderer.cc'
 $header = Join-Path $root 'common\cpp\include\flutter_video_renderer.h'
+$plugin = Join-Path $root 'common\cpp\src\flutter_webrtc.cc'
 if (-not (Test-Path $source) -or -not (Test-Path $header)) {
   Write-Host "::warning::flutter_webrtc's video renderer not found: drawing stays as it was."
   exit 0
@@ -55,8 +58,120 @@ function Update-TextureNotifications {
   Write-Host 'Video drawing: coalescing redraws for unread textures.'
 }
 
+# Also for a plugin from the CI cache. Reads the file again: the changes above write it without keeping it here.
+function Update-Conversion {
+  $ours = Join-Path $PSScriptRoot '..\native\flutter_webrtc\i420_rgba.h'
+  $theirs = Join-Path $root 'common\cpp\include\i420_rgba.h'
+  $drawing = Get-Content $source -Raw
+  $direct = @'
+  const int frame_width = frame->width();
+  const int frame_height = frame->height();
+  // Destinova: straight from the decoder's memory, which [frame] keeps. ConvertToARGB copies the whole picture twice
+  // before it converts, each time into fresh memory. It's still used for a turned picture (a phone's camera).
+  const uint8_t* y = frame->DataY();
+  const uint8_t* u = frame->DataU();
+  const uint8_t* v = frame->DataV();
+  const bool direct = frame->rotation() == RTCVideoFrame::kVideoRotation_0 && y && u && v;
+  // At half the size where the stream is shown so small that it looks the same (see ShownSmall): a quarter to keep and
+  // to hand to the graphics card. [width] is what Flutter gives this picture: one wider than the small box is another.
+  const int64_t shown = small_.load();
+  const bool half = direct && width <= static_cast<size_t>(shown >> 32) &&
+                    i420_rgba::HalfIsEnough(frame_width, frame_height, static_cast<int>(shown & 0x7fffffff));
+  if (frame.get() == converted_.get() && half == half_ && rgb_buffer_ && pixel_buffer->buffer) {
+    return pixel_buffer.get();
+  }
+  const size_t made_width = static_cast<size_t>(half ? frame_width / 2 : frame_width);
+  const size_t made_height = static_cast<size_t>(half ? frame_height / 2 : frame_height);
+  if (!rgb_buffer_ || pixel_buffer->width != made_width || pixel_buffer->height != made_height) {
+    rgb_buffer_.reset(new uint8_t[made_width * made_height * 4]);
+    pixel_buffer->width = made_width;
+    pixel_buffer->height = made_height;
+  }
+  if (half) {
+    i420_rgba::ConvertHalf(y, frame->StrideY(), u, frame->StrideU(), v, frame->StrideV(), rgb_buffer_.get(),
+                           frame_width, frame_height);
+  } else if (direct) {
+    i420_rgba::Convert(y, frame->StrideY(), u, frame->StrideU(), v, frame->StrideV(), rgb_buffer_.get(),
+                       frame_width, frame_height);
+  } else {
+    frame->ConvertToARGB(RTCVideoFrame::Type::kABGR, rgb_buffer_.get(), 0, frame_width, frame_height);
+  }
+  half_ = half;
+  // Shown bigger while this was made: whoever said so may not have seen yet that it's the half-size one.
+  if (half && small_.load() != shown) AgainIfHalf();
+
+'@
+  # A cached plugin patched by a later version of this script, after a change to it was taken back: its code and its
+  # header belong together, and ours may lack what that code calls. Both stay as they are.
+  $patched = $drawing.Contains('i420_rgba::ConvertHalf(')
+  if ($patched -and -not $drawing.Replace("`r", '').Contains($direct.Replace("`r", ''))) {
+    Write-Host "::warning::flutter_webrtc's pictures are converted by another version of this script: left as it is."
+    return
+  }
+  # Only when it's another one: a newer file is compiled again.
+  if (-not (Test-Path $theirs) -or (Get-FileHash $ours).Hash -ne (Get-FileHash $theirs).Hash) {
+    Copy-Item $ours $theirs -Force
+  }
+  if ($patched) { return }
+  $include = '#include "flutter_video_renderer.h"'
+  # From "converted already" to the picture handed over: this script's own code, whichever version of it.
+  $first = '  if (frame.get() == converted_.get() && rgb_buffer_ && pixel_buffer->buffer) {'
+  $last = '  pixel_buffer->buffer = rgb_buffer_.get();'
+  $from = $drawing.IndexOf($first)
+  $to = $drawing.IndexOf($last)
+  $counted = '  mutable std::atomic<int64_t> copied_{0};'
+  $counts = '  EncodableMap TextureCounts() const {'
+  $member = '  int64_t texture_id()'
+  $dispatch = '  } else if (method_call.method_name().compare("destinovaTextureCounts") == 0) {'
+  $renderer = Get-Content $header -Raw
+  $calls = Get-Content $plugin -Raw
+  if ($from -lt 0 -or $to -le $from -or -not ($drawing.Contains($include) -and $renderer.Contains($counted) -and
+      $renderer.Contains($counts) -and $renderer.Contains($member) -and $calls.Contains($dispatch))) {
+    throw 'Unexpected Windows picture conversion code'
+  }
+  $fields = @'
+  // Destinova: how wide the mini player or picture in picture shows its stream (see
+  // FlutterVideoRendererManager::ShownSmall): the box in Flutter's units << 32 | in the screen's pixels, 0 for none.
+  static inline std::atomic<int64_t> small_{0};
+  mutable std::atomic<bool> half_{false};  // the picture in rgb_buffer_ is the half-size one
+  // A picture that stands still may be shown bigger now: made again, whole.
+  void AgainIfHalf() const {
+    if (half_ && registrar_) registrar_->MarkTextureFrameAvailable(texture_id_);
+  }
+'@
+  $shown = @'
+  // Destinova: a stream is shown small, [pixels] of the screen's wide, in a box [box] wide in Flutter's units. 0: none.
+  void ShownSmall(int pixels, int box) {
+    FlutterVideoRenderer::small_ = pixels > 0 && box > 0 ? (static_cast<int64_t>(box) << 32) | pixels : 0;
+    for (const auto& entry : renderers_) entry.second->AgainIfHalf();
+  }
+'@
+  $handler = @'
+  } else if (method_call.method_name().compare("destinovaSmallVideo") == 0) {
+    if (!method_call.arguments()) {
+      result->Error("Bad Arguments", "Null constraints arguments received");
+      return;
+    }
+    const EncodableMap params =
+        GetValue<EncodableMap>(*method_call.arguments());
+    ShownSmall(findInt(params, "pixels"), findInt(params, "box"));
+    result->Success();
+'@
+  if (-not $drawing.Contains('#include "i420_rgba.h"')) {
+    $drawing = $drawing.Replace($include, "$include`n`n#include `"i420_rgba.h`"")
+    $from = $drawing.IndexOf($first)
+    $to = $drawing.IndexOf($last)
+  }
+  Set-Content $header ($renderer.Replace($member, "$fields`n$member").Replace($counts, "$shown`n$counts")) -NoNewline
+  Set-Content $plugin ($calls.Replace($dispatch, "$handler`n$dispatch")) -NoNewline
+  # Last: this is what says that all of it is there.
+  Set-Content $source ($drawing.Substring(0, $from) + $direct + $drawing.Substring($to)) -NoNewline
+  Write-Host "Video drawing: pictures converted straight from the decoder's memory, at half the size where shown small."
+}
+
 if ($h.Contains('EncodableMap TextureCounts() const')) {
   Update-TextureNotifications
+  Update-Conversion
   Write-Host 'Video drawing already patched.'
   exit 0
 }
@@ -138,7 +253,6 @@ if (-not $cached) {
 # Measure distinct frames supplied to Flutter, excluding repeat texture reads.
 # OnFrame and CopyPixelBuffer run on different threads. Read both counters
 # from the plugin's platform thread, which owns the renderer map.
-$plugin = Join-Path $root 'common\cpp\src\flutter_webrtc.cc'
 $methods = Get-Content $plugin -Raw
 $dispatch = '  } else if (method_call.method_name().compare("createVideoRenderer") == 0) {'
 if (-not $methods.Contains('destinovaTextureCounts') -and $methods.Contains($dispatch) -and
@@ -173,4 +287,5 @@ if (-not $h.Contains('EncodableMap TextureCounts() const') -or -not $code.Contai
   throw 'Video frame counters missing from Windows renderer'
 }
 Update-TextureNotifications
+Update-Conversion
 Write-Host "Video drawing: frames converted outside the decoder's lock, once each."

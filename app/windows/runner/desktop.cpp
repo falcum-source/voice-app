@@ -130,7 +130,7 @@ std::string Hex(HRESULT result) {
 // thread before the game (or any other app) gets its input. On the window's thread, busy drawing and with the call,
 // that made the mouse lag in games. So the hooks live on a thread of their own that does nothing else, answer at once,
 // and only post the presses that matter to the window's thread. The mouse hook goes in only while push-to-talk is a
-// mouse button (or a key is being picked): mouse movement isn't held up at all otherwise.
+// mouse button and you're in a call (or a key is being picked): mouse movement isn't held up at all otherwise.
 // Besides push to talk, the mute and deafen shortcuts: a key (or mouse button) with Ctrl, Shift and Alt as held when
 // it's pressed, each packed as key | modifiers << 16.
 
@@ -144,6 +144,7 @@ std::function<void(int)> on_toggle;
 
 // What the hook thread listens for (set on the window's thread).
 std::atomic<int> hooked_talk_key{0};
+std::atomic<bool> hooked_talk_held{false};  // the talk key counts if it was down before the hooks were in
 std::atomic<bool> hooked_capture{false};
 std::atomic<bool> hooked_capture_combo{false};
 std::atomic<int> hooked_toggles[3] = {0, 0, 0};
@@ -212,8 +213,25 @@ int Plain(int key) {
   }
 }
 
+// When each key last went down or up since the hooks are in (on the hook thread).
+struct KeyChange {
+  ULONGLONG at = 0;
+  bool down = false;
+};
+KeyChange key_changes[256];
+
+// On the hook thread: whether [key] is held. Windows takes a press or release down only after the hooks have answered,
+// so one they've just heard counts before what Windows says.
+bool IsHeld(int key) {
+  const KeyChange& last = key_changes[key & 0xff];
+  if (last.at != 0 && GetTickCount64() - last.at < 1000) return last.down;
+  return (GetAsyncKeyState(key) & 0x8000) != 0;
+}
+
 // On the hook thread: passes a press on to the window's thread only if something listens for it.
 void Heard(int key, bool down) {
+  key_changes[key & 0xff].at = GetTickCount64();
+  key_changes[key & 0xff].down = down;
   if (hooked_capture.load(std::memory_order_relaxed)) {
     if (down && !(hooked_capture_combo.load(std::memory_order_relaxed) && IsModifier(key))) {
       PostMessageW(presses_window, kPressMessage, static_cast<WPARAM>(key), 1 | (HeldModifiers() << 1));
@@ -275,6 +293,15 @@ void HookThread(HANDLE ready) {
   SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
   HHOOK keyboard = nullptr;
   HHOOK mouse = nullptr;
+  // Tells whether the talk key is held, as when you join a call while holding it: the hooks didn't hear it go down.
+  auto look = [] {
+    const int key = hooked_talk_key.load();
+    if (key == 0) return false;
+    const bool held = IsHeld(key);
+    PostMessageW(presses_window, kPressMessage, static_cast<WPARAM>(key), held ? 1 : 0);
+    return held;
+  };
+  UINT_PTR look_timer = 0;
   auto update = [&] {
     const bool capture = hooked_capture.load();
     bool want_keyboard = capture;
@@ -288,6 +315,9 @@ void HookThread(HANDLE ready) {
         want_keyboard = true;
       }
     }
+    if ((want_keyboard && !keyboard) || (want_mouse && !mouse)) {
+      for (KeyChange& change : key_changes) change = KeyChange();  // some may have gone by unheard
+    }
     if (want_keyboard && !keyboard) {
       keyboard = SetWindowsHookExW(WH_KEYBOARD_LL, KeyboardHook, GetModuleHandleW(nullptr), 0);
     } else if (!want_keyboard && keyboard) {
@@ -300,11 +330,23 @@ void HookThread(HANDLE ready) {
       UnhookWindowsHookEx(mouse);
       mouse = nullptr;
     }
+    if (look_timer) KillTimer(nullptr, look_timer);
+    look_timer = 0;
+    // Once the hooks are in, and again until it's up: it may be let go of right now, just before they'd hear it.
+    if (hooked_talk_held.load() && !capture) {
+      look();
+      look_timer = SetTimer(nullptr, 0, 200, nullptr);
+    }
   };
   update();
   while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
     if (msg.message == kUpdateHooksMessage) {
       update();
+    } else if (msg.message == WM_TIMER && look_timer && msg.wParam == look_timer) {
+      if (!look()) {
+        KillTimer(nullptr, look_timer);
+        look_timer = 0;
+      }
     } else {
       TranslateMessage(&msg);
       DispatchMessageW(&msg);
@@ -585,10 +627,11 @@ void Flash(HWND window) {
 
 bool IsFocused(HWND window) { return GetForegroundWindow() == window && !IsIconic(window); }
 
-void SetPushToTalkKey(int key, std::function<void(bool)> on_change) {
+void SetPushToTalkKey(int key, bool held, std::function<void(bool)> on_change) {
   if (talk_down && on_talk) on_talk(false);
   talk_key = key;
   talk_down = false;
+  hooked_talk_held = held;
   on_talk = std::move(on_change);
   UpdateHooks();
 }
@@ -605,6 +648,7 @@ void CaptureKey(bool combo, std::function<void(int, int, const std::wstring&)> o
   if (on_capture) on_capture(0, 0, std::wstring());
   on_capture = std::move(on_key);
   capture_combo = combo;
+  hooked_talk_held = false;  // the key picked may be the talk key: pressing it here doesn't open the microphone
   UpdateHooks();
 }
 

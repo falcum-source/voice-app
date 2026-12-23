@@ -137,11 +137,12 @@ class Desktop {
   static Future<bool?> focused() => _call<bool>('focused');
 
   /// Listens for [key] (a Windows key code; 0 for none) anywhere in Windows: [onChange] hears it go down and up.
-  static Future<void> setPushToTalkKey(int key, void Function(bool down)? onChange) async {
+  /// With [held], also that it's down already.
+  static Future<void> setPushToTalkKey(int key, void Function(bool down)? onChange, {bool held = false}) async {
     if (!available) return;
     _onPushToTalk = onChange;
     _listen();
-    await _call('pushToTalkKey', {'key': key});
+    await _call('pushToTalkKey', {'key': key, 'held': held});
   }
 
   /// The mute and deafen shortcuts (each a Windows key code | modifiers << 16, Ctrl 1, Shift 2, Alt 4; 0 for none),
@@ -331,6 +332,20 @@ class Desktop {
       return {};
     } on PlatformException {
       return {};
+    }
+  }
+
+  /// A watched stream is shown small, [width] wide (0: none any more), on a screen of [ratio] pixels a unit: see
+  /// ui/small_video.dart.
+  static Future<void> smallVideo(double width, double ratio) async {
+    if (!available || !width.isFinite) return;
+    try {
+      await const MethodChannel('FlutterWebRTC.Method')
+          .invokeMethod<void>('destinovaSmallVideo', {'pixels': (width * ratio).ceil(), 'box': width.ceil()});
+    } on MissingPluginException {
+      return; // before the voice engine is there, and in tests
+    } on PlatformException {
+      return;
     }
   }
 

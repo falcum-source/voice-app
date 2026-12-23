@@ -29,7 +29,8 @@ constexpr UINT_PTR kRedrawTimer = 2;
 // Redrawn at most this often: each redraw makes Windows put the screen together again over the game, and speaking
 // rings can flicker on and off many times a second.
 constexpr ULONGLONG kRedrawGapMs = 100;
-constexpr size_t kMostRows = 10;  // more people than this: the rest as "+3 more"
+// More people than this: the rest as "+3 more". lib/ui/game_overlay.dart (_mostRows) has the same number.
+constexpr size_t kMostRows = 10;
 constexpr size_t kMostPictures = 150;
 constexpr wchar_t kMoveHint[] = L"Drag it anywhere, then Done in Settings";
 
@@ -107,7 +108,8 @@ bool IsOurs(HWND front) {
 // Whether a window above the overlay hides part of it, so it has to be put back on top. Putting it on top when it
 // already is costs the game: every z-order change makes Windows look at the windows over the game again. Other
 // click-through overlays (NVIDIA's, Medal's, Steam's) are left out: they're see-through, and raising it above them
-// every half second would only start a tug of war with them.
+// every half second would only start a tug of war with them. So are windows Windows itself keeps hidden (cloaked:
+// parts of the shell that aren't open, apps on another virtual desktop), which count as visible but show nothing.
 bool Covered() {
   RECT mine;
   if (!GetWindowRect(window, &mine)) return true;
@@ -116,7 +118,10 @@ bool Covered() {
     const LONG_PTR ex = GetWindowLongPtrW(above, GWL_EXSTYLE);
     if ((ex & WS_EX_TRANSPARENT) && (ex & WS_EX_LAYERED)) continue;
     RECT box, both;
-    if (GetWindowRect(above, &box) && IntersectRect(&both, &box, &mine)) return true;
+    if (!GetWindowRect(above, &box) || !IntersectRect(&both, &box, &mine)) continue;
+    DWORD cloaked = 0;
+    if (SUCCEEDED(DwmGetWindowAttribute(above, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked) continue;
+    return true;
   }
   return false;
 }
