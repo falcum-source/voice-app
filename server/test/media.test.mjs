@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { Readable } from 'node:stream';
-import { mkdtempSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { createApp } from '../app.mjs';
@@ -174,6 +174,135 @@ test('videos get smaller as they get older: 720p after a week, 480p after a mont
   assert.equal(row().step, 3);
   assert.equal(height(), 480);
   rmSync(folder, { recursive: true, force: true });
+});
+
+// A folder and database as a server leaves them when it stops: videos sent (or not), made smaller (or not yet).
+function stoppedServer(t) {
+  const db = openDatabase(':memory:');
+  db.exec('PRAGMA foreign_keys = OFF');
+  const folder = mkdtempSync(join(tmpdir(), 'destinova-media-stopped-'));
+  const running = [];
+  t.after(async () => {
+    for (const media of running) await settled(media);
+    rmSync(folder, { recursive: true, force: true });
+    db.close();
+  });
+  const file = join(folder, 'source.mp4');
+  execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=30',
+    '-t', '1', '-c:v', 'libx264', '-crf', '4', file]);
+  const add = (id, { bytes = readFileSync(file), age = 60e3, attached = 1, enc = null, step = null } = {}) => {
+    const name = `${id.padEnd(36, '0')}-00000000`;
+    writeFileSync(join(folder, name), bytes);
+    db.prepare(`INSERT INTO pictures (id, channel_id, user_id, image, type, width, height, created_at, attached, video, file, size, enc, step)
+      VALUES (?, 'c', 'u', X'', 'video/mp4', 640, 360, ?, ?, 1, ?, ?, ?, ?)`).run(id, Date.now() - age, attached, name, bytes.length, enc, step);
+    return name;
+  };
+  const row = id => db.prepare('SELECT file, step, size FROM pictures WHERE id = ?').get(id);
+  // The server started again.
+  const started = (options = {}) => {
+    const media = createMedia({ db, dir: folder, fail: () => {}, compress: true, log: { error() {} }, ...options });
+    running.push(media);
+    return media;
+  };
+  return { db, folder, file, add, row, started };
+}
+const settled = async media => { while (!media.idle()) await new Promise(resolve => setTimeout(resolve, 50)); };
+
+test('a video that was waiting to be made smaller when the server stopped still is, after it starts again', { skip: !hasFfmpeg && 'no ffmpeg' }, async t => {
+  const { db, folder, add, row, started } = stoppedServer(t);
+  const lost = add('lost');
+  for (const [id, options] of Object.entries({ unsent: { attached: 0 }, secret: { enc: 'v1' }, old: { age: 8 * 24 * 3600e3 }, done: { step: 1 } })) add(id, options);
+  const junk = Buffer.concat([Buffer.from('0000001c667479706d703432000000006d70343269736f6d', 'hex'), Buffer.alloc(900, 5)]);
+  const kept = add('junk', { bytes: junk });
+  add('gone');
+  const media = started();
+  media.pickUp();
+  db.prepare("DELETE FROM pictures WHERE id = 'gone'").run(); // its message is deleted while it waits
+  await settled(media);
+  assert.equal(row('lost').step, 1);
+  assert.ok(row('lost').size < statSync(join(folder, lost)).size, 'the smaller one plays, the one sent is still there for whoever is watching it');
+  assert.deepEqual(['unsent', 'secret', 'old', 'done'].map(id => row(id).step), [null, null, null, 1]);
+  assert.equal(row('gone'), undefined);
+  assert.deepEqual(readdirSync(folder).filter(name => name.startsWith('gone')).length, 1); // (left for the sweep)
+  // One that can't be read stays as it was sent, and isn't tried at every start.
+  assert.deepEqual([row('junk').file, row('junk').step], [kept, 1]);
+  const again = started();
+  again.pickUp();
+  assert.equal(again.idle(), true);
+});
+
+test('a video another copy of the server is still making smaller isn’t made twice', { skip: !hasFfmpeg && 'no ffmpeg' }, async t => {
+  const { folder, add, row, started } = stoppedServer(t);
+  const sent = add('both');
+  // During an update the old and the new server run side by side: this is what the other one is writing.
+  const theirs = join(folder, `both-12345678.part`);
+  writeFileSync(theirs, 'x');
+  const media = started();
+  media.pickUp();
+  await settled(media);
+  assert.deepEqual([row('both').file, row('both').step], [sent, null]);
+  // Not written to for a while: that server stopped part way.
+  const before = new Date(Date.now() - 10 * 60e3);
+  utimesSync(theirs, before, before);
+  media.pickUp();
+  await settled(media);
+  assert.equal(row('both').step, 1);
+});
+
+test('a video whose encoder was stopped is tried again after a restart, but not for ever', { skip: (!hasFfmpeg || process.platform === 'win32') && 'no ffmpeg' }, async t => {
+  const { folder, add, row, started } = stoppedServer(t);
+  const real = execFileSync('sh', ['-c', 'command -v ffmpeg']).toString().trim();
+  const ffmpeg = join(folder, 'ffmpeg.sh'), log = join(folder, 'log');
+  writeFileSync(log, '');
+  // Stopped each time, as when the machine has no memory left.
+  writeFileSync(ffmpeg, `#!/bin/sh\ncase "$*" in *libx264*) echo >> '${log}'; kill -9 $$;; esac\nexec '${real}' "$@"\n`);
+  chmodSync(ffmpeg, 0o755);
+  const tries = () => readFileSync(log, 'utf8').length;
+  const sent = add('heavy');
+  for (let start = 1; start <= 5; start++) {
+    const media = started({ ffmpeg });
+    media.pickUp();
+    await settled(media);
+    assert.equal(tries(), Math.min(start, 3));
+  }
+  // It streams meanwhile: its index was moved to the front.
+  assert.notEqual(row('heavy').file, sent);
+  const now = readFileSync(join(folder, row('heavy').file));
+  assert.ok(now.indexOf('moov') < now.indexOf('mdat'));
+  // Cut off once, then all is well: it's made smaller after all.
+  add('later');
+  const cut = started({ ffmpeg });
+  cut.pickUp();
+  await settled(cut);
+  assert.ok(row('later').step < 1);
+  const well = started();
+  well.pickUp();
+  await settled(well);
+  assert.equal(row('later').step, 1);
+});
+
+test('a video that takes the server down each time it’s made smaller is started three times at most', { skip: (!hasFfmpeg || process.platform === 'win32') && 'no ffmpeg' }, async t => {
+  const { folder, add, row, started } = stoppedServer(t);
+  const real = execFileSync('sh', ['-c', 'command -v ffmpeg']).toString().trim();
+  const ffmpeg = join(folder, 'ffmpeg.sh'), log = join(folder, 'log'), end = join(folder, 'end');
+  writeFileSync(log, '');
+  // Still at it when the server is gone, so nothing can be written down afterwards.
+  writeFileSync(ffmpeg, `#!/bin/sh\ncase "$*" in *libx264*) echo >> '${log}'; while [ ! -e '${end}' ]; do sleep .1; done; exit 1;; esac\nexec '${real}' "$@"\n`);
+  chmodSync(ffmpeg, 0o755);
+  const tries = () => readFileSync(log, 'utf8').length;
+  add('deadly');
+  try {
+    for (let start = 1; start <= 3; start++) {
+      started({ ffmpeg }).pickUp();
+      for (const late = Date.now() + 60e3; tries() < start; await new Promise(resolve => setTimeout(resolve, 20))) assert.ok(Date.now() < late);
+      assert.equal(row('deadly').step, -start);
+    }
+    const fourth = started({ ffmpeg });
+    fourth.pickUp();
+    assert.equal(fourth.idle(), true);
+  } finally {
+    writeFileSync(end, '');
+  }
 });
 
 async function waitForCompression(url, headers, size) {

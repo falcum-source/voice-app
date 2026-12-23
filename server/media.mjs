@@ -31,6 +31,8 @@ const STEPS = [
   { after: 7 * DAY, long: 1280, fps: 60, crf: 24, maxrate: '5M', preset: 'medium', audio: '128k' },
   { after: 30 * DAY, long: 854, fps: 30, crf: 27, maxrate: '1500k', preset: 'medium', audio: '96k' },
 ];
+// How often a video's first step is started when it's cut off each time (the server stopped, or ran out of memory).
+const TRIES = 3;
 // A story's video: watched once or twice for a day, mostly on phones, so it has to start at once on mobile data.
 const STORY = { long: 1920, fps: 30, crf: 23, maxrate: '6M', preset: 'faster', audio: '128k' };
 
@@ -70,6 +72,11 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
     row: db.prepare('SELECT id, file, type, enc, video, step, length(image) AS stored FROM pictures WHERE id = ?'),
     swap: db.prepare('UPDATE pictures SET file = ?, size = ?, type = ?, step = ? WHERE id = ? AND file = ?'),
     stepped: db.prepare('UPDATE pictures SET step = ? WHERE id = ? AND file = ?'),
+    // Before its first step a video counts how often that was started, below 0 (servers from before this take it as none).
+    tried: db.prepare('UPDATE pictures SET step = coalesce(step, 0) - 1 WHERE id = ? AND file = ? AND coalesce(step, 0) < 1'),
+    // Sent since `?`, and never made smaller.
+    lost: db.prepare(`SELECT id FROM pictures WHERE video = 1 AND attached = 1 AND file IS NOT NULL AND enc IS NULL
+      AND coalesce(step, 0) BETWEEN ${1 - TRIES} AND 0 AND created_at > ? ORDER BY created_at`),
     // Videos old enough for step `?` that haven't had it (a few at a time; the oldest first).
     due: db.prepare(`SELECT id FROM pictures WHERE video = 1 AND file IS NOT NULL AND enc IS NULL AND created_at < ?
       AND coalesce(step, 1) < ? ORDER BY created_at LIMIT 50`),
@@ -221,6 +228,7 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
 
   // ---------- Making videos smaller ----------
   let ffmpegHere = null;
+  // `cut`: stopped from outside (it says 255 when it's asked to stop); `refused`: it ended by itself, as it couldn't do it.
   const run = (args, timeoutMs) => new Promise(resolve => {
     const command = process.platform === 'linux' ? 'nice' : ffmpeg;
     const all = process.platform === 'linux' ? ['-n', '15', ffmpeg, ...args] : args;
@@ -232,9 +240,14 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
     }
     let error = '';
     child.stderr.on('data', chunk => { error = (error + chunk).slice(-2000); });
-    const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
+    let late = false;
+    const timer = setTimeout(() => { late = true; child.kill('SIGKILL'); }, timeoutMs);
     child.on('error', e => { clearTimeout(timer); resolve({ ok: false, error: e.message, missing: e.code === 'ENOENT' }); });
-    child.on('close', code => { clearTimeout(timer); resolve({ ok: code === 0, error }); });
+    child.on('close', (code, signal) => {
+      clearTimeout(timer);
+      const cut = !late && (signal != null || code === 255);
+      resolve({ ok: code === 0, error, cut, refused: code > 0 && !cut && !/No space left/.test(error) });
+    });
   });
   const hasFfmpeg = async () => {
     ffmpegHere ??= run(['-hide_banner', '-version'], 20e3).then(r => {
@@ -278,6 +291,14 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
       for (const { id } of q.due.all(now() - STEPS[step].after, step)) compressLater(id, step);
     }
   }
+  // Videos whose first step was waiting or running when the server stopped (the queue is only in memory).
+  function pickUp() {
+    if (!compress) return;
+    for (const { id } of q.lost.all(now() - STEPS[2].after)) compressLater(id);
+  }
+  // Whether another copy of the server is making video `id` smaller now: during an update two run side by side for a while.
+  const madeElsewhere = id => readdirSync(dir).some(name => name.startsWith(id + '-') && name.endsWith('.part')
+    && Date.now() - (statSync(pathOf(name), { throwIfNoEntry: false })?.mtimeMs ?? 0) < 3 * 60e3);
   async function next() {
     if (busy || !queue.length) return;
     busy = true;
@@ -299,6 +320,7 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
   async function compressOne(id, step) {
     const row = q.row.get(id);
     if (!row?.file || row.enc || !row.video || (row.step ?? 0) >= step) return;
+    if (madeElsewhere(id)) return void setTimeout(() => compressLater(id, step), 3 * 60e3).unref();
     const input = pathOf(row.file);
     let before;
     try {
@@ -309,7 +331,10 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
     const name = newName(id);
     const out = pathOf(name + '.part');
     const minutes = Math.max(10, Math.ceil(before / (10 * 1024 * 1024)) * 2);
+    if (step === 1) q.tried.run(id, row.file);
     let made = await run(smaller(input, out, STEPS[step]), minutes * 60e3);
+    // Cut off, there's nothing wrong with the video: it isn't done with its first step then (see pickUp).
+    const done = step === 1 && made.cut ? (row.step ?? 0) - 1 : step;
     let type = 'video/mp4';
     let size = made.ok ? statSync(out).size : 0;
     if ((!made.ok || size > before * 0.9) && step > 1) {
@@ -323,14 +348,18 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
       // Not worth it: the original, its index first when it's an MP4 or MOV (a WebM streams as it is).
       rmSync(out, { force: true });
       if (!made.ok) log.error(`Video ${id} couldn't be made smaller: ${made.error.trim().split('\n').pop()}`);
-      if (row.type === 'video/webm' || row.type === 'application/octet-stream') return q.stepped.run(step, id, row.file);
+      if (row.type === 'video/webm' || row.type === 'application/octet-stream') return q.stepped.run(done, id, row.file);
       made = await run(indexFirst(input, out), minutes * 60e3);
-      if (!made.ok) return rmSync(out, { force: true });
+      if (!made.ok) {
+        rmSync(out, { force: true });
+        if (made.refused) q.stepped.run(done, id, row.file); // it can't be read: not tried again
+        return;
+      }
       size = statSync(out).size;
       type = row.type;
     }
     renameSync(out, pathOf(name));
-    if (q.swap.run(name, size, type, step, id, row.file).changes === 0) return remove(name); // deleted (or changed) meanwhile
+    if (q.swap.run(name, size, type, done, id, row.file).changes === 0) return remove(name); // deleted (or changed) meanwhile
     retired.set(row.file, now() + LINK_MS);
     setTimeout(() => {
       if (retired.delete(row.file)) remove(row.file);
@@ -659,10 +688,12 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
     setTimeout(sweep, 5 * 60e3).unref();
     setInterval(sweep, 3600e3).unref();
     setTimeout(() => moveOldVideos().catch(error => log.error('Moving old videos failed:', error.message)), 2 * 60e3).unref();
+    // Not at once: an update runs a copy of the server for a few minutes, which would start on them too and be stopped.
+    setTimeout(pickUp, 5 * 60e3).unref();
     setTimeout(age, 10 * 60e3).unref();
     setTimeout(() => postersForOld().catch(error => log.error('Video posters failed:', error.message)), 3 * 60e3).unref();
     setInterval(age, 6 * 3600e3).unref();
   }
 
-  return { receive, hashOf, link, signed, opened, send, frames, look, shrinkStory, pathOf, fingerprint, makePoster, hideKillFeed, hidesKillFeed: compress, postersForOld, compressLater, age, sweep, start, remove, moveOldVideos, idle: () => !busy && !queue.length, dir };
+  return { receive, hashOf, link, signed, opened, send, frames, look, shrinkStory, pathOf, fingerprint, makePoster, hideKillFeed, hidesKillFeed: compress, postersForOld, compressLater, pickUp, age, sweep, start, remove, moveOldVideos, idle: () => !busy && !queue.length, dir };
 }
