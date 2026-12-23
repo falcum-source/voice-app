@@ -172,8 +172,9 @@ class _BannerPainter extends CustomPainter {
   final bool still;
 
   @override
-  void paint(Canvas canvas, Size size) =>
-      paintComBanner(canvas, size, banner, still ? .12 : _StyledCardState._turn.value);
+  void paint(Canvas canvas, Size size) => still
+      ? _Layers.directly(() => paintComBanner(canvas, size, banner, .12))
+      : paintComBanner(canvas, size, banner, _StyledCardState._turn.value);
 
   @override
   bool shouldRepaint(_BannerPainter old) => old.banner != banner || old.clock != clock || old.still != still;

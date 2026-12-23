@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:destinova/ui/card_styles.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -17,6 +18,16 @@ Future<Uint8List> _draw(ComBanner banner, Size size, double time) async {
   picture.dispose();
   return data!.buffer.asUint8List();
 }
+
+/// What's on screen of the boundary with [key], in pixels.
+Future<Uint8List> _shot(WidgetTester tester, GlobalKey key) async => (await tester.runAsync(() async {
+  final image = await (key.currentContext!.findRenderObject()! as RenderRepaintBoundary).toImage(
+    pixelRatio: tester.view.devicePixelRatio,
+  );
+  final data = await image.toByteData();
+  image.dispose();
+  return data!.buffer.asUint8List();
+}))!;
 
 /// How far the two pictures are apart where they differ most, over patches of 10 by 10: edges that fall a little
 /// differently don't count, a missing piece does.
@@ -182,6 +193,39 @@ void main() {
     expect(comPaintingBytes, greaterThan(0));
     await tester.pumpWidget(const SizedBox());
     expect(comPaintingBytes, 0);
+  });
+
+  testWidgets('a still sample looks the same each time it comes into sight and keeps no pictures', (tester) async {
+    tester.view.devicePixelRatio = 2;
+    addTearDown(tester.view.reset);
+    final kept = <String>[], other = <String>[];
+    final key = GlobalKey();
+    for (final banner in all) {
+      Uint8List? first;
+      for (int i = 0; i < 3; i++) {
+        // Another one stays, as the profile under the picker does: what's kept wouldn't go with the sample.
+        await tester.pumpWidget(
+          Column(
+            children: [
+              const SizedBox(width: 10, height: 2, child: ComBannerView(plainComBanner, still: true)),
+              RepaintBoundary(
+                key: key,
+                child: SizedBox(width: 326, height: 65, child: ComBannerView(banner, still: true, key: UniqueKey())),
+              ),
+            ],
+          ),
+        );
+        if (i == 1) continue;
+        final seen = await _shot(tester, key);
+        first ??= seen;
+        if (!listEquals(first, seen)) other.add(banner.id);
+      }
+      if (cardLayerBytes > 0) kept.add('${banner.id}: ${cardLayerBytes >> 10} KB');
+      trimCardLayers();
+    }
+    expect(kept, isEmpty);
+    expect(other, isEmpty);
+    await tester.pumpWidget(const SizedBox());
   });
 
   testWidgets('a card and a sample that keep still show their picture once it’s read', (tester) async {
