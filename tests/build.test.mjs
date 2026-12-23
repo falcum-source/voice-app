@@ -10,14 +10,55 @@ import { appTestParts } from '../.github/app-test-parts.mjs';
 const workflow = readFileSync('.github/workflows/build.yml', 'utf8');
 const job = name => workflow.split('\n  ' + name + ':\n')[1].split(/\n  [\w-]+:\n/)[0];
 
-test('the site requires all four independent jobs and same-run artifacts', () => {
+// Which jobs a run of Build goes through and how each ends, worked out from their needs and conditions as GitHub does.
+// `ends` says how a job ends (it succeeds otherwise), `outputs` what it hands on.
+const jobsOf = file => Object.fromEntries(('\n' + file.split('\njobs:\n')[1]).split(/\n  (?=[\w-]+:\n)/).slice(1)
+  .map(text => [text.slice(0, text.indexOf(':')), text]));
+const jobs = jobsOf(workflow);
+const defaults = Object.fromEntries([...workflow.split('\n    inputs:\n')[1].split(/\n\S/)[0].matchAll(/^ {6}(\w+):\n(?: {8}.+\n)*? {8}default: '?(.*?)'?$/gm)]
+  .map(([, name, value]) => [name, value === 'true' || value !== 'false' && value]));
+const orEmpty = values => new Proxy(values, { get: (all, name) => all[name] ?? '' }); // what isn't there is '' to GitHub
+function runOf(event, inputs = {}, { ends = {}, outputs = {}, vars = {}, ref = 'refs/heads/main', cancelled = false, all = jobs } = {}) {
+  const result = {}, before = {};
+  const work = name => {
+    if (result[name]) return result[name];
+    const needs = (all[name].match(/^    needs: \[?([^\]\n]+)/m)?.[1] ?? '').split(', ').filter(Boolean);
+    for (const need of needs) work(need);
+    // success() looks at everything the job waited for, also through others: a skipped one skips the next, too.
+    before[name] = new Set(needs.flatMap(need => [need, ...before[need]]));
+    const fine = () => !cancelled && [...before[name]].every(job => result[job] === 'success');
+    const [, folded, line = ''] = all[name].match(/^    if: (?:>-\n((?: {6}.*\n)+)|(.+)$)/m) ?? [];
+    const condition = (folded ?? line).replace(/^\$\{\{ | \}\}$/g, '').replace(/\.([\w-]+)/g, '["$1"]').replace(/\s+/g, ' ').trim();
+    const pass = !condition || new Function('needs', 'inputs', 'github', 'vars', 'always', 'cancelled', `return ${condition}`)(
+      Object.fromEntries(needs.map(need => [need, { result: result[need], outputs: orEmpty(result[need] === 'skipped' ? {} : outputs[need] ?? {}) }])),
+      orEmpty(event === 'workflow_dispatch' ? { ...defaults, ...inputs } : {}),
+      { event_name: event, ref }, orEmpty(vars), () => true, () => cancelled);
+    return result[name] = pass && (/(always|cancelled)\(\)/.test(condition) || fine()) ? ends[name] ?? 'success' : 'skipped';
+  };
+  Object.keys(all).forEach(work);
+  return result;
+}
+const ran = result => Object.keys(result).filter(name => result[name] !== 'skipped');
+
+test('the site requires all four independent jobs, the phone workflow check and same-run artifacts', () => {
   const site = job('deploy-site');
-  assert.match(site, /needs: \[server-tests, app-tests, web, picture-check\]/);
+  assert.match(site, /needs: \[phone-policy, server-tests, app-tests, web, picture-check\]/);
   assert.doesNotMatch(site.split('    runs-on:')[0], /always\(|cancelled\(|failure\(/);
   for (const name of ['server-tests', 'app-tests', 'web', 'picture-check']) {
-    assert.match(job(name), /needs: phone-policy\s+if: inputs.phone_check != true/);
+    assert.match(job(name), /^    if: inputs.phone_check != true/m);
+    assert.doesNotMatch(job(name), /^    needs:/m);
     assert.doesNotMatch(job(name), /continue-on-error: true/);
   }
+  // The phone jobs still wait for that check, and nothing is published when it fails.
+  for (const name of ['ios', 'android', 'store', 'play', 'play-key']) assert.match(job(name), /^    needs: phone-policy$/m, name);
+  const everything = { apps: true, ios: true, play: true, store: true, play_key: 'key' };
+  for (const [event, inputs] of [['push'], ['workflow_dispatch', everything], ['workflow_dispatch', { ...everything, release: true }]]) {
+    const outputs = { changes: { app: 'true' } };
+    const all = ran(runOf(event, inputs, { outputs })), refused = ran(runOf(event, inputs, { outputs, ends: { 'phone-policy': 'failure' } }));
+    assert.ok(all.includes('deploy-site') && all.includes('deploy-apps'));
+    assert.deepEqual(refused.filter(name => !['phone-policy', 'changes', 'server-tests', 'app-tests', 'web', 'picture-check', 'windows', 'windows-account-check'].includes(name)), []);
+  }
+  assert.deepEqual(ran(runOf('workflow_dispatch', { phone_check: true })), ['phone-policy', 'android', 'ios']);
   const condition = body => body.match(/^    if: .+$/m)[0];
   assert.equal(condition(job('picture-check')), condition(site));
   for (const [producer, artifact] of [['web', 'destinova-web'], ['picture-check', 'destinova-scanner']]) {
@@ -33,12 +74,48 @@ test('the website is checked and squeezed before it is handed over, and checked 
     'node ../.github/squeeze-web.mjs build/web', 'name: destinova-web,'].map(text => web.indexOf(text));
   assert.ok(order[0] > 0);
   assert.deepEqual(order, order.toSorted((a, b) => a - b));
-  // Squeezed in exactly the runs that deploy the site.
-  const squeeze = web.split(/^      - /m).find(step => step.includes('squeeze-web.mjs'));
-  assert.equal(squeeze.match(/^        if: (.+)$/m)[1], site.match(/^    if: (.+)$/m)[1]);
+  // Squeezed in exactly the runs that deploy the site, with the engines' kept copies put back just before.
+  const steps = web.split(/^      - /m), at = steps.findIndex(step => step.includes('node ../.github/squeeze-web.mjs'));
+  for (const step of [steps[at - 1], steps[at]]) assert.equal(step.match(/^        if: (.+)$/m)[1], site.match(/^    if: (.+)$/m)[1]);
+  assert.match(steps[at - 1], /^uses: actions\/cache@v4\n[^]*\n          key: squeezed-engines-v1-\$\{\{ env\.FLUTTER_VERSION \}\}-\$\{\{ hashFiles\('\.github\/squeeze-web\.mjs'\) \}\}\n(?! {8})/);
+  const folder = steps[at - 1].match(/^          path: (.+)$/m)[1];
+  assert.ok(folder.startsWith('${{ runner.temp }}/') && steps[at].includes(`env: { SQUEEZE_CACHE: '${folder}' }`));
   const check = site.split(/^      - /m).find(step => step.includes('tests/web-build.test.mjs'));
   assert.match(check, /env: \{ WEB_BUILD: out\/web, SQUEEZED: 1 \}/);
   assert.ok(site.indexOf('name: destinova-web,') < site.indexOf(check) && site.indexOf(check) < site.indexOf('git push'));
+});
+
+test('squeezing keeps copies of Flutter\'s engines only, and never hands over a wrong one', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'squeeze-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const web = join(dir, 'web'), cache = join(dir, 'cache');
+  const engines = ['canvaskit/canvaskit.wasm', 'canvaskit/chromium/canvaskit.js'], own = ['main.dart.js', 'assets/canvaskit/own.json'];
+  mkdirSync(join(web, 'canvaskit/chromium'), { recursive: true });
+  mkdirSync(join(web, 'assets/canvaskit'), { recursive: true });
+  const text = name => Array.from({ length: 900 }, (_, i) => name + i * i).join('\n');
+  for (const file of [...engines, ...own]) writeFileSync(join(web, file), text(file));
+  writeFileSync(join(web, 'canvaskit/tiny.js'), 'x');
+  const squeeze = env => {
+    for (const file of globSync('**/*.br', { cwd: web })) rmSync(join(web, file));
+    const run = spawnSync('node', ['.github/squeeze-web.mjs', web], { encoding: 'utf8', env: { ...process.env, ...env } });
+    assert.equal(run.status, 0, run.stderr);
+    const files = globSync('**/*.br', { cwd: web }).sort();
+    assert.deepEqual(files, [...engines, ...own].map(file => file + '.br').sort());
+    return { kept: run.stdout.split(' (kept)\n').length - 1, files: files.map(file => readFileSync(join(web, file), 'base64')) };
+  };
+  const without = squeeze({ SQUEEZE_CACHE: '' });
+  assert.equal(without.kept, 0);
+  assert.deepEqual([squeeze({ SQUEEZE_CACHE: cache }), squeeze({ SQUEEZE_CACHE: cache })].map(run => run.kept), [0, 2]);
+  const copies = globSync('*', { cwd: cache });
+  assert.equal(copies.length, 2);
+  // A copy that broke, and another engine: squeezed again, and the same as without copies.
+  writeFileSync(join(cache, copies[0]), readFileSync(join(cache, copies[0])).subarray(0, 40));
+  assert.deepEqual(squeeze({ SQUEEZE_CACHE: cache }), { ...without, kept: 1 });
+  writeFileSync(join(cache, copies[0]), readFileSync(join(cache, copies[1])));
+  assert.deepEqual(squeeze({ SQUEEZE_CACHE: cache }), { ...without, kept: 1 });
+  assert.deepEqual(squeeze({ SQUEEZE_CACHE: cache }), { ...without, kept: 2 });
+  writeFileSync(join(web, engines[0]), text('another'));
+  assert.equal(squeeze({ SQUEEZE_CACHE: cache }).kept, 1);
 });
 
 test('Windows native cache covers the shared core and the standalone audio object', () => {
@@ -91,9 +168,136 @@ test('iOS reuses only matching audio outputs and keeps the Swift check on cache 
   assert.match(audio, /Compare broadcast PCM conversion with Swift\s+if: steps.claim.outputs.won == 'true'\s+run: bash native\/test\/run_broadcast.sh/);
   for (const file of ['libdestinova_dfn.a', 'broadcast/libdestinova_broadcast.a',
     'broadcast/module.modulemap', 'broadcast/broadcast_audio.h']) {
-    assert.ok(audio.split('native/dfn/build-ios.sh\n          fi')[1].includes('test -s native/dfn/out/ios/' + file));
+    assert.ok(ios.split('- name: DeepFilterNet for the iPhone\n')[1].split('- uses: actions/cache/save@v4')[0].includes('\n          test -s native/dfn/out/ios/' + file));
   }
   assert.doesNotMatch(ios, /key: .*github.run_id|^ +~\/ios-build$/m);
+});
+
+// A step that waits looks once a second. Here ten times as often, for as long, or these tests would mostly sleep.
+const oftener = script => script.replace(/s < (\d+)(.*); sleep 1; done/, (_, s, rest) => `s < ${s * 10}${rest}; sleep .1; done`);
+
+test('DeepFilterNet for the iPhone is built behind the Flutter steps, and the app waits for it or fails with it', t => {
+  const ios = job('ios');
+  const step = name => ios.split('      - name: ' + name + '\n')[1].split('\n      - ')[0];
+  const script = name => step(name).split('        run: |\n')[1].replace(/^ {10}/gm, '');
+  const [start, wait] = ['Start building DeepFilterNet in the background', 'DeepFilterNet for the iPhone'];
+  const waiting = hit => script(wait).replaceAll('${{ steps.ios-audio.outputs.cache-hit }}', hit);
+  // Its sources and packages are back before it starts; CocoaPods links it, in both ways to build the app.
+  const order = ['id: ios-audio', '            app/native/dfn/vendor\n', 'name: ' + start, 'name: Compare broadcast PCM', 'uses: subosito/flutter-action@',
+    'name: Fix flutter_webrtc closing crash', '            app/ios/Pods\n', 'name: ' + wait, 'uses: actions/cache/save@', 'name: Compile without signing', 'name: Prepare the iPhone project'];
+  const at = order.map(text => ios.indexOf(text));
+  assert.ok(at[0] > 0);
+  assert.deepEqual([...at].sort((a, b) => a - b), at);
+  assert.match(step(start), /^ +if: \$\{\{ steps\.claim\.outputs\.won == 'true' && \(steps\.ios-audio\.outputs\.cache-hit != 'true'\) \}\}$/m);
+  assert.match(step(wait), /^ +if: steps\.claim\.outputs\.won == 'true'$/m);
+  // It gives up by itself before the step's time is over: a step that ran out of time wouldn't show the build's output.
+  assert.ok(+step(wait).match(/s < (\d+)/)[1] < step(wait).match(/timeout-minutes: (\d+)/)[1] * 60);
+
+  // Both for real, with a build that isn't done until told (or after 20 s) and then works, fails or leaves a file out.
+  const outputs = ['libdestinova_dfn.a', 'broadcast/libdestinova_broadcast.a', 'broadcast/module.modulemap', 'broadcast/broadcast_audio.h'];
+  for (const { code = 0, made = outputs, hit = '', expected } of [{ expected: 0 }, { code: 101, expected: 101 },
+    { made: outputs.slice(1), expected: 1 }, { hit: 'true', expected: 0 }, { hit: 'true', made: [], expected: 1 }]) {
+    const dir = mkdtempSync(join(tmpdir(), 'ios-dfn-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const [bin, dfn] = ['bin', 'app/native/dfn'].map(name => { mkdirSync(join(dir, name), { recursive: true }); return join(dir, name); });
+    writeFileSync(join(bin, 'rustup'), '#!/bin/bash\necho "$*" >> "$RUNNER_TEMP/rustup"\n', { mode: 0o755 });
+    const make = `cd "$(dirname "$0")"; mkdir -p out/ios/broadcast; for f in ${made.join(' ')}; do echo x > "out/ios/$f"; done`;
+    writeFileSync(join(dfn, 'build-ios.sh'), `#!/bin/bash\necho compiling; for _ in {1..200}; do if [ -e "$RUNNER_TEMP/go" ]; then break; fi; sleep .1; done\n${make}; echo 'the last line' >&2; exit ${code}\n`, { mode: 0o755 });
+    const env = { ...process.env, PATH: bin + ':' + process.env.PATH, RUNNER_TEMP: dir };
+    const run = text => spawnSync('bash', ['-e', '-c', text], { cwd: join(dir, 'app'), env, encoding: 'utf8' });
+    if (hit) assert.equal(spawnSync('bash', ['-c', make, join(dfn, 'x')]).status, 0);
+    else {
+      const first = run(script(start));
+      assert.equal(first.status, 0, first.stderr);
+      assert.ok(!existsSync(join(dir, 'dfn.exit')), 'the first step must not wait for the build');
+      assert.equal(readFileSync(join(dir, 'rustup'), 'utf8'), 'target add aarch64-apple-ios\n');
+      writeFileSync(join(dir, 'go'), '');
+    }
+    const second = run(oftener(waiting(hit)));
+    assert.equal(second.status, expected, second.stderr);
+    if (!hit) assert.match(second.stdout, /compiling\nthe last line\n/);
+    assert.equal(second.stdout.includes('::error::'), code !== 0);
+  }
+  // A build that never says how it went is not a good one.
+  const dir = mkdtempSync(join(tmpdir(), 'ios-dfn-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, 'dfn.log'), 'compiling\n');
+  const late = spawnSync('bash', ['-e', '-c', waiting('').replace(/s < \d+/, 's < 1')], { cwd: dir, env: { ...process.env, RUNNER_TEMP: dir }, encoding: 'utf8' });
+  assert.equal(late.status, 1);
+  assert.match(late.stdout, /compiling\n::error::DeepFilterNet isn't built \(it is still busy\)/);
+});
+
+test('the Android jobs get their tools and check the microphone bridge behind the other steps, and neither can go wrong unseen', t => {
+  const android = job('android'), play = job('play');
+  const step = name => android.split('name: ' + name + '\n')[1].split('\n      - ')[0].replace(/\n {6}#[^]*$/, '');
+  const script = name => step(name).split('        run: |\n')[1].replace(/^ {10}/gm, '');
+  const inOrder = (body, texts) => {
+    const at = texts.map(text => body.indexOf(text));
+    assert.ok(at[0] > 0, texts[0]);
+    assert.deepEqual([...at].sort((a, b) => a - b), at);
+  };
+  const checking = ['Start checking the Android microphone bridge in the background', 'Verify the Android microphone bridge and fallbacks'];
+  inOrder(android, ['uses: actions/checkout@', '- &android-tools-start\n', "name: Older release's app code", 'uses: actions/setup-java@', 'name: ' + checking[0],
+    'uses: subosito/flutter-action@', 'name: DeepFilterNet for Android', 'name: ' + checking[1], 'name: Packages', '- &android-tools\n', 'flutter build apk']);
+  inOrder(play, ['uses: actions/checkout@', '- *android-tools-start\n', "name: Live release's app code", 'name: Packages', '- *android-tools\n', 'flutter build appbundle']);
+  // An older release's app code can be without the check: neither step then, never one of them.
+  for (const name of checking) assert.match(step(name), /^        if: hashFiles\('app\/native\/test\/run_android_chain\.sh'\) != ''$/m);
+
+  // All of it for real, with stand-ins for sdkmanager and the check that aren't done until told (or after 20 s).
+  const [ndk, cmake] = workflow.match(/^  ANDROID_TOOLS: '(ndk;[\d.]+) (cmake;[\d.]+)'$/m).slice(1).map(tool => tool.replace(';', '/'));
+  const waitForGo = 'for _ in {1..200}; do if [ -e "$RUNNER_TEMP/go" ]; then break; fi; sleep .1; done';
+  const set = (behaviour, flutterNdk = ndk.slice(4)) => {
+    const dir = mkdtempSync(join(tmpdir(), 'android-tools-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const [app, sdk, bin, flutter] = ['app', 'sdk', 'sdk/cmdline-tools/latest/bin', 'flutter/packages/flutter_tools/gradle/src/main/kotlin'].map(name => {
+      mkdirSync(join(dir, name), { recursive: true });
+      return join(dir, name);
+    });
+    mkdirSync(join(sdk, 'ndk/27.3.13750724'), { recursive: true });
+    writeFileSync(join(bin, 'sdkmanager'), `#!/bin/bash\necho "sdkmanager $*"; ${waitForGo}\ncd "$ANDROID_HOME"; mkdir -p ${ndk} ${cmake} .temp/PackageOperation01\n${behaviour}\n`, { mode: 0o755 });
+    writeFileSync(join(flutter, 'FlutterExtension.kt'), `    val ndkVersion: String = "${flutterNdk}"\n`);
+    const env = { ...process.env, RUNNER_TEMP: dir, ANDROID_HOME: sdk, ANDROID_TOOLS: `${ndk} ${cmake}`.replaceAll('/', ';'), FLUTTER_ROOT: join(dir, 'flutter') };
+    const run = text => spawnSync('bash', ['-e', '-c', text], { cwd: app, env, encoding: 'utf8' });
+    return { dir, sdk, app, run, there: name => existsSync(join(sdk, name)) };
+  };
+  const [startTools, waitTools] = ['Start installing the Android tools in the background', 'Android tools'].map(script);
+  const install = `echo x | tee ${ndk}/package.xml ${cmake}/package.xml > /dev/null; rm -r .temp`;
+  for (const { behaviour, left, warned, limit, flutterNdk } of [
+    { behaviour: install, left: true },
+    { behaviour: install, left: true, flutterNdk: '29.0.1', warned: /^::warning::This Flutter wants another NDK than [\d.]+: change ANDROID_TOOLS/m },
+    // A download that failed, a licence that isn't accepted (sdkmanager ends with 0) and one that doesn't end: nothing
+    // half done may be left, as Gradle stops at that instead of downloading it itself.
+    { behaviour: 'exit 1', left: false, warned: /^::warning::The Android tools aren't installed \(1, no ndk;[\d.]+, no cmake;[\d.]+\)/m },
+    { behaviour: `echo x > ${cmake}/package.xml`, left: false, warned: /^::warning::The Android tools aren't installed \(0, no ndk;[\d.]+\)/m },
+    { behaviour: `while :; do mkdir -p ${ndk} .temp; echo x > ${ndk}/file; sleep .01; done`, limit: 1, left: false, warned: /^::warning::.*\(still busy, no ndk/m },
+  ]) {
+    const { dir, run, there } = set(behaviour, flutterNdk);
+    const first = run(startTools);
+    assert.equal(first.status, 0, first.stderr);
+    assert.ok(!there(ndk) && !existsSync(join(dir, 'android-tools.exit')), 'the first step must not wait for the download');
+    writeFileSync(join(dir, 'go'), '');
+    const second = run(limit ? waitTools.replace(/s < 120/, 's < ' + limit) : oftener(waitTools));
+    // Never a reason to stop: Gradle can do it.
+    assert.equal(second.status, 0, second.stderr);
+    assert.ok(second.stdout.startsWith(`sdkmanager --install ${ndk} ${cmake}\n`.replaceAll('/', ';')), second.stdout);
+    if (warned) assert.match(second.stdout, warned);
+    else assert.doesNotMatch(second.stdout, /::/);
+    assert.deepEqual([ndk, cmake, '.temp', 'ndk/27.3.13750724'].map(there), [left, left, false, true]);
+  }
+
+  // The check, with a script that passes, fails, or never says how it went.
+  const [startCheck, waitCheck] = checking.map(script);
+  for (const [code, limit, expected] of [['exit 0', 0, 0], ['exit 134', 0, 134], ['sleep 3', 1, 1]]) {
+    const { dir, app, run } = set('');
+    mkdirSync(join(app, 'native/test'), { recursive: true });
+    writeFileSync(join(app, 'native/test/run_android_chain.sh'), `echo checking; ${waitForGo}\n${code}\n`);
+    assert.equal(run(startCheck).status, 0);
+    assert.ok(!existsSync(join(dir, 'mic-check.exit')), 'the first step must not wait for the check');
+    writeFileSync(join(dir, 'go'), '');
+    const second = run(limit ? waitCheck.replace(/s < 300/, 's < ' + limit) : oftener(waitCheck));
+    assert.equal(second.status, expected, second.stderr);
+    assert.match(second.stdout, expected ? /^checking\n::error::The Android microphone bridge isn't right \(/ : /^checking\n$/);
+  }
 });
 
 test('preparing cached DeepFilterNet sources preserves timestamps after the first patch', t => {
@@ -220,8 +424,16 @@ test('every job that keeps the Flutter SDK takes the unused Android engines out 
   assert.equal(key(check), key(workflow));
   assert.match(key(workflow), /:os:.*:version:.*:arch:.*:hash:-small/);
   const trim = /^      - (\*small-sdk|&small-sdk\n        name: .+|name: Leave Android's engine copies out of the kept SDK.*)\n/;
-  for (const [file, jobs] of [[workflow, 8], [check, 1]]) {
+  for (const [file, jobs] of [[workflow, 7], [check, 1]]) {
     const steps = file.split(/^      - (?=uses: subosito|&windows-flutter\n|\*windows-flutter\n)/m).slice(1);
+    // The iPhone builds here don't keep it: on a Mac that takes longer than it saves. So there is nothing to take out.
+    const without = steps.findIndex(step => /^uses: subosito.+\n(?: {8}.+\n)* {8}.*cache: false/.test(step));
+    if (file === workflow) {
+      const [step] = steps.splice(without, 1);
+      assert.ok(job('ios').includes(step.split('\n      - ')[0]));
+      assert.match(step, /^uses: .+\n {8}if: .+\n {8}with: \{ flutter-version: '\$\{\{ env\.FLUTTER_VERSION \}\}', cache: false \}\n/);
+      assert.doesNotMatch(job('ios'), /FLUTTER_SDK_KEY|artifacts\/engine/);
+    } else assert.equal(without, -1);
     assert.equal(steps.length, jobs);
     for (const step of steps) {
       const [, own, next] = step.match(/^(.+\n(?: {8}.+\n)*)([\s\S]*)$/);
@@ -280,6 +492,169 @@ test('the iPhone signing tools install behind the other steps, and signing waits
     assert.match(second.stdout, /pip -m pip install .*-r \.\.\/\.github\/ios-requirements\.txt/);
     assert.equal(readFileSync(env.GITHUB_PATH, 'utf8'), code ? '' : join(home, 'codemagic/bin') + '\n');
   }
+});
+
+test('an iPhone build looks for a free Mac again until one took it, but never keeps the next release waiting', t => {
+  const rounds = ['ios', 'ios-2', 'ios-3', 'ios-4'], checks = ['ios-retry-2', 'ios-retry-3', 'ios-retry-4'];
+  const search = result => ran(result).filter(name => name.startsWith('ios'));
+  const none = Object.fromEntries(rounds.map(name => [name, 'cancelled'])); // how GitHub ends a job that got no Mac
+  // How far the search goes: the round in which a Mac takes the build (5: none does), and how that round ends.
+  const looking = (inputs, round, end, more = {}) => search(runOf('workflow_dispatch', inputs, { ...more,
+    ends: { ...none, ...(round < 5 && { [rounds[round - 1]]: end }), ...more.ends },
+    outputs: Object.fromEntries(checks.map((name, i) => [name, { needed: String(round > i + 1) }])) }));
+  for (const inputs of [{ phone_check: true }, { ios: true }, { ios: true, ios_live: true }]) {
+    assert.deepEqual(looking(inputs, 5), ['ios', 'ios-retry-2', 'ios-2', 'ios-retry-3', 'ios-3', 'ios-retry-4', 'ios-4']);
+    assert.deepEqual(looking(inputs, 1, 'success'), ['ios']);
+    // The other three Macs never came: that round counts as cancelled although the app is built. Or its build failed.
+    for (const end of ['cancelled', 'failure']) {
+      assert.deepEqual(looking(inputs, 1, end), ['ios', 'ios-retry-2']);
+      assert.deepEqual(looking(inputs, 3, end), ['ios', 'ios-retry-2', 'ios-2', 'ios-retry-3', 'ios-3', 'ios-retry-4']);
+    }
+    assert.deepEqual(looking(inputs, 2, 'success'), ['ios', 'ios-retry-2', 'ios-2']);
+    // Stopped by hand, or with a paid Mac to turn to: no further round.
+    assert.deepEqual(looking(inputs, 5, null, { cancelled: true }).filter(name => name !== 'ios-fallback'), []);
+    const paid = looking(inputs, 5, null, { vars: { IOS_PAID_MAC: 'macos-latest-xlarge' } });
+    assert.deepEqual(paid, inputs.ios ? ['ios', 'ios-fallback'] : ['ios']);
+  }
+  // Releases wait for each other, whatever they're for: one that looks for a Mac ends when it always did, and a run of
+  // its own, which nothing waits for, looks on.
+  assert.match(workflow, /^  group: \$\{\{ github\.event_name == 'workflow_dispatch' && \(inputs\.release && 'release' \|\| format\('dispatch-\{0\}', github\.run_id\)\)/m);
+  for (const more of [{}, { apps: true }, { same_version: true }, { apps: true, windows: false, same_version: true }]) {
+    const release = { release: true, ios: true, ...more };
+    assert.deepEqual(looking(release, 5), ['ios', 'ios-own-run']);
+    assert.deepEqual(looking(release, 1, 'success'), ['ios']);
+    assert.deepEqual(looking(release, 5, null, { vars: { IOS_PAID_MAC: 'macos-latest-xlarge' } }), ['ios', 'ios-fallback']);
+    // Not for a release that didn't go out.
+    for (const job of ['app-tests', 'deploy-site', ...more.apps ? ['android', 'deploy-apps'] : [], ...more.same_version ? [] : ['tag-release']]) {
+      assert.deepEqual(looking(release, 5, null, { ends: { [job]: 'failure' } }), ['ios'], job);
+    }
+  }
+  assert.deepEqual(ran(runOf('workflow_dispatch', { ios: true, ios_live: true, ios_release: '1.0.5 ' + 'a'.repeat(40) })), ['phone-policy', 'ios']);
+  // Nothing of it in runs without the iPhone.
+  for (const [event, inputs] of [['push'], ['pull_request'], ['workflow_dispatch', { release: true, apps: true }], ['workflow_dispatch', { store: true, play: true }]]) {
+    assert.deepEqual(search(runOf(event, inputs)), []);
+  }
+  // The check itself, with a gh that knows the claim tag or doesn't.
+  const dir = mkdtempSync(join(tmpdir(), 'ios-retry-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, 'gh'), '#!/bin/bash\n[[ $* == "api repos/me/app/git/ref/tags/ios-claim/77-2" && $CLAIMED == yes ]]\n', { mode: 0o755 });
+  const script = jobs['ios-retry-2'].split('        run: |\n')[1].split(/\n(?! {10}|$)/)[0].replace(/^ {10}/gm, '');
+  for (const [claimed, needed] of [['yes', 'false'], ['no', 'true']]) {
+    const output = join(dir, claimed);
+    const run = spawnSync('bash', ['-e', '-c', script], { encoding: 'utf8', env: { ...process.env, PATH: dir + ':' + process.env.PATH,
+      CLAIMED: claimed, GITHUB_OUTPUT: output, GITHUB_REPOSITORY: 'me/app', GITHUB_RUN_ID: '77', GITHUB_RUN_ATTEMPT: '2' } });
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(readFileSync(output, 'utf8'), `needed=${needed}\n`);
+  }
+  for (const name of checks) assert.match(jobs[name], /^    permissions: \{ contents: read \}$/m);
+  for (const name of checks.slice(1)) assert.match(jobs[name], /^    steps: \*ios-retry-steps$/m);
+});
+
+test('the iPhone compile check waits for one Mac at a time, and only looks again when none came', () => {
+  const check = readFileSync('.github/workflows/ios-check.yml', 'utf8'), all = jobsOf(check);
+  const names = Object.keys(all);
+  assert.deepEqual(names, ['ios', 'ios-2', 'ios-3', 'ios-4']);
+  assert.match(check, /^concurrency: \{ group: ios-check, cancel-in-progress: true \}$/m);
+  const macs = names.map(name => all[name].match(/^    runs-on: (macos-[\w-]+)/m)[1]);
+  names.forEach((name, i) => {
+    assert.doesNotMatch(all[name], /matrix/);
+    if (i) assert.ok(macs[i] !== macs[i - 1] && all[name].includes('\n    needs: ' + names[i - 1] + '\n') && all[name].includes('\n    steps: *steps'));
+  });
+  // A job that got no Mac ends without an output; one that ran always has it, however it ended.
+  const search = (lasts, end, cancelled) => ran(runOf('push', {}, { all, cancelled,
+    ends: Object.fromEntries(names.map((name, i) => [name, i === lasts ? end : 'cancelled'])),
+    outputs: { [names[lasts]]: { started: 'success' } } }));
+  assert.deepEqual(search(9), names);
+  for (const end of ['success', 'failure', 'cancelled']) for (const i of [0, 1, 2, 3]) assert.deepEqual(search(i, end), names.slice(0, i + 1));
+  assert.deepEqual(search(9, null, true), []);
+});
+
+test('a release hands its iPhone app on with its own version and commit, and that run builds exactly those', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'ios-own-run-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const script = (name, step) => jobs[name].split('      - name: ' + step + '\n')[1].split('        run: |\n')[1].split(/\n(?! {10}|$)/)[0].replace(/^ {10}/gm, '');
+  // GitHub with four commits on main: release 1.0.5, a release that kept that version, release 1.0.10 and a later one.
+  const git = (...args) => {
+    const run = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { encoding: 'utf8' });
+    assert.equal(run.status, 0, run.stderr);
+    return run.stdout.trim();
+  };
+  const origin = join(dir, 'origin'), clone = join(dir, 'clone');
+  git('init', '-q', '-b', 'main', origin);
+  git('-C', origin, 'config', 'uploadpack.allowReachableSHA1InWant', 'true');
+  mkdirSync(join(origin, 'app'));
+  const commits = ['1.0.5', 'kept', '1.0.10', 'later'].map(name => {
+    for (const file of ['app/main.dart', 'notes.md']) writeFileSync(join(origin, file), name);
+    if (name === 'kept') writeFileSync(join(origin, 'app/only-kept.dart'), ''); else rmSync(join(origin, 'app/only-kept.dart'), { force: true });
+    git('-C', origin, 'add', '-A');
+    git('-C', origin, 'commit', '-q', '-m', name);
+    if (/^1/.test(name)) git('-C', origin, 'tag', 'v' + name);
+    return git('-C', origin, 'rev-parse', 'HEAD');
+  });
+  // gh as far as the script uses it: the claim tag, the release tags so far and starting a run, which is written down.
+  writeFileSync(join(dir, 'gh'), `#!/bin/bash
+case "$*" in
+  *matching-refs/tags/ios-claim/77-1*) printf '%s\\n' $CLAIMS; exit "$ASKED" ;;
+  *matching-refs*) printf 'refs/tags/v0.1.41 ${'b'.repeat(40)}\\nrefs/tags/v1.0.9-old ${'b'.repeat(40)}\\n'; git -C '${origin}' for-each-ref --format='%(refname) %(objectname)' refs/tags | head -n "$TAGS" ;;
+  *dispatches*) printf '%s\\n' "$@" > "$CALLS"; exit "$REFUSED" ;;
+esac
+`, { mode: 0o755 });
+  const handOn = (sha, more = {}) => {
+    const calls = join(dir, 'calls'), summary = join(dir, 'summary');
+    for (const file of [calls, summary]) writeFileSync(file, '');
+    const run = spawnSync('bash', ['-c', script('ios-own-run', 'Start a run for the iPhone app only')], { encoding: 'utf8', env: { ...process.env,
+      PATH: dir + ':' + process.env.PATH, CALLS: calls, CLAIMS: 'refs/tags/ios-claim/77-11', ASKED: '0', REFUSED: '0', TAGS: '9', SAME_VERSION: 'false', GITHUB_SHA: sha, GITHUB_REPOSITORY: 'me/app',
+      GITHUB_RUN_ID: '77', GITHUB_RUN_ATTEMPT: '1', GITHUB_SERVER_URL: 'https://github.com', GITHUB_STEP_SUMMARY: summary, INTEL_MAC: 'false', SWIFT_PACKAGES: 'false',
+      APPLE_VERSION: '', ...more } });
+    return { status: run.status, inputs: Object.fromEntries([...readFileSync(calls, 'utf8').matchAll(/^inputs\[(\w+)\]=(.*)$/gm)].map(([, name, value]) => [name, value])),
+      started: readFileSync(calls, 'utf8').includes('repos/me/app/actions/workflows/build.yml/dispatches'), summary: readFileSync(summary, 'utf8') };
+  };
+  assert.deepEqual(handOn(commits[2]).inputs, { ios: 'true', ios_live: 'true', ios_release: '1.0.10 ' + commits[2], ios_apple_version: '', intel_mac: 'false', swift_packages: 'false' });
+  assert.equal(handOn(commits[3], { SAME_VERSION: 'true' }).inputs.ios_release, '1.0.10 ' + commits[3]);
+  assert.match(handOn(commits[2], { APPLE_VERSION: '1.0.2' }).summary, /iPhone app of 1\.0\.10\. /);
+  // Every input it fills in is one there is, and the run it starts takes them.
+  for (const name of Object.keys(handOn(commits[2]).inputs)) assert.ok(name in defaults, name);
+  assert.deepEqual(handOn(commits[2], { CLAIMS: 'refs/tags/ios-claim/77-1' }), { status: 0, inputs: {}, started: false, summary: '' });
+  for (const wrong of [handOn(commits[3]), handOn(commits[2], { TAGS: '0' }), handOn(commits[2], { ASKED: '1' })]) assert.ok(wrong.status !== 0 && !wrong.started);
+  const refused = handOn(commits[2], { REFUSED: '1' });
+  assert.ok(refused.status !== 0 && refused.summary === '');
+  // The run it starts, on main as it is by then.
+  const take = release => {
+    rmSync(clone, { recursive: true, force: true });
+    git('clone', '-q', '--depth', '1', 'file://' + origin, clone);
+    const env = join(dir, 'env');
+    writeFileSync(env, '');
+    const run = spawnSync('bash', ['-c', script('ios', "Live release's app code")], { cwd: clone, encoding: 'utf8', env: { ...process.env, OF_RELEASE: release, FROM_MAIN: '', GITHUB_ENV: env } });
+    return { status: run.status, env: readFileSync(env, 'utf8') };
+  };
+  assert.deepEqual(take('1.0.5 ' + commits[1]), { status: 0, env: 'LIVE_TAG=v1.0.5\n' });
+  assert.equal(git('-C', clone, 'rev-parse', 'HEAD'), commits[1]);
+  assert.equal(git('-C', clone, 'status', '--porcelain'), '');
+  assert.equal(readFileSync(join(clone, 'app/main.dart'), 'utf8') + existsSync(join(clone, 'app/only-kept.dart')), 'kepttrue');
+  for (const wrong of ['1.0.5', '1.0.5 main', 'x ' + commits[1], '1.0.5 ' + 'c'.repeat(40)]) assert.notEqual(take(wrong).status, 0, wrong);
+});
+
+test('a build that comes out after a newer one takes nothing away from its update post', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'update-build-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const [out, notes] = ['update-builds.json', 'notes.md'].map(name => join(dir, name));
+  const record = (platform, version, build) => {
+    writeFileSync(notes, `<!-- id: ${version} -->\n## Added\n- ${version}\n`);
+    const run = spawnSync('node', ['.github/update-build.mjs', out, platform, version, notes], { encoding: 'utf8', env: { ...process.env, UPDATE_BUILD: '', GITHUB_RUN_NUMBER: String(build), HOLD_UPDATE: '1' } });
+    assert.equal(run.status, 0, run.stderr);
+    return readFileSync(out, 'utf8');
+  };
+  const versions = () => Object.values(JSON.parse(readFileSync(out, 'utf8'))).map(entry => entry.version);
+  record('web', '1.0.6', 2402);
+  const newest = record('ios', '1.0.6', 2402);
+  // Unchanged to the letter: the iPhone build then has nothing to put on the deploy branch.
+  assert.equal(record('ios', '1.0.5', 2401), newest);
+  assert.deepEqual(versions(), ['1.0.6', '1.0.6']);
+  // The next build, another platform's older one, and the website, which has no build number.
+  record('ios', '1.0.7', 2403);
+  record('windows', '1.0.5', 2401);
+  record('web', '1.0.5', 2401);
+  assert.deepEqual(versions(), ['1.0.5', '1.0.7', '1.0.5']);
 });
 
 test('publishing the apps skips git compression in its own clone only, and still checks the split installer', () => {

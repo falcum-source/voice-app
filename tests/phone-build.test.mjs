@@ -54,6 +54,15 @@ function verify(all) {
   }
   assert.match(android, /Signing key\n        if: .*&&\s*!inputs\.phone_check/);
   assert.match(android, /upload-artifact@v4\n        if: inputs\.phone_check != true/);
+  // A round that looks for a Mac again, like the paid Mac, is the ios job once more: its Macs, claim, steps and secrets.
+  assert.ok(/strategy: &ios-macs\n/.test(ios) && /env: &ios-env\n/.test(ios) && /steps: &ios-steps\n/.test(ios));
+  const rounds = [...source.matchAll(/^  (ios-\d+):$/gm)].map(match => match[1]);
+  for (const name of [...rounds,'ios-paid']) {
+    assert.match(job(name), /^    runs-on: \$\{\{ matrix\.mac \}\}$/m);
+    assert.match(job(name), /^    env: \*ios-env\n    steps: \*ios-steps$/m, name + ' must run the iOS steps');
+  }
+  for (const name of rounds) assert.match(job(name), /^    strategy: \*ios-macs$/m, name + ' must wait for the same Macs');
+  assert.match(job('ios-paid'), /mac: \['\$\{\{ vars\.IOS_PAID_MAC \}\}'\]/);
   for (const name of ['deploy-site','deploy-apps','tag-release','ios-fallback']) {
     assert.match(job(name), /!inputs\.phone_check|inputs\.phone_check != true/);
   }
@@ -73,6 +82,8 @@ test('reject single-runner, missing claim, missing runner and signing regression
     ['if gh api -X POST','if true || gh api -X POST'],
     ["if: steps.claim.outputs.won == 'true'","if: always()"],
     ['!inputs.phone_check && secrets.APPSTORE_KEY_ID','secrets.APPSTORE_KEY_ID'],
+    ['strategy: *ios-macs','strategy: { matrix: { mac: [macos-latest] } }'],
+    ['steps: *ios-steps','steps:\n      - run: flutter build ipa'],
   ]) {
     const changed = build.replace(before, after);
     assert.notEqual(changed,build);

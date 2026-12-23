@@ -22,7 +22,12 @@ const build = Number.parseInt(process.env.UPDATE_BUILD || process.env.GITHUB_RUN
 // HOLD_UPDATE=1 (a live release): the post is held, only shown to the owners, admins and chosen people until an owner
 // greenlights the platform (see server/releases.mjs).
 const held = process.env.HOLD_UPDATE === '1';
-if (id && text) builds[platform] = { id, version, text, ...(platform !== 'web' && Number.isSafeInteger(build) && { build }), ...(held && { held }) };
+// An older build that comes out after a newer one (a release's iPhone app can still be looking for a Mac when the next
+// release's is out, see ios-own-run in build.yml) says nothing: people would hear of the old version last, and at once
+// where the newer one is greenlit already.
+const newer = builds[platform]?.build > build && builds[platform].build;
+if (newer) console.log(`Build ${newer} for ${platform} is out already, so build ${build} changes nothing.`);
+else if (id && text) builds[platform] = { id, version, text, ...(platform !== 'web' && Number.isSafeInteger(build) && { build }), ...(held && { held }) };
 else console.log(`No update notes in ${notesFile}: ${platform}'s entry stays as it was.`);
 writeFileSync(out, JSON.stringify(builds, null, 2) + '\n');
 console.log(`${platform}: ${builds[platform] ? `${builds[platform].id} (${builds[platform].version})${builds[platform].held ? ', held' : ''}` : 'none'}`);

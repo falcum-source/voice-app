@@ -192,6 +192,33 @@ net.core.wmem_max = 5000000
 EOF
 sysctl -q --system
 
+# Linux sends 10 packets (about 14 KB) on a new connection, or on one that was quiet for a moment, and then waits for the
+# phone's answer before it sends more, so pictures and longer answers took one to three round trips extra. Most fit in
+# 30. Only together with fq, which spreads them out instead of sending all 30 at once; flow_limit is raised so a screen
+# share's biggest frames (LiveKit's UDP, which fq doesn't slow down) fit in its queue. Without
+# tcp_slow_start_after_idle=0: that gained little more and held up voice next to a download.
+cat > /usr/local/bin/destinova-network <<'EOF'
+#!/bin/sh
+# Sends more at once on new and quiet connections, evenly spaced (vps/README.md, "Sending more at once": how to undo it).
+# Run every minute by destinova-update.timer: changes nothing once it's set, and sets it again after a reboot or when
+# the network was set up anew. Without fq the server keeps Linux's 10 packets.
+dev=$(ip -4 route show default | sed -n '1s/.* dev \([^ ]*\).*/\1/p')
+[ -n "$dev" ] || exit 0
+case "$(tc qdisc show dev "$dev" root)" in
+  "qdisc fq "*) ;; # (not fq_codel)
+  *) tc qdisc replace dev "$dev" root fq flow_limit 1000 || exit 0 ;;
+esac
+ip -4 route show default | while read -r route; do
+  case " $route " in
+    *" initcwnd "*) ;;
+    # Changed, never taken away: if this fails, the route stays as it is. In words, as ip printed it.
+    *" dev $dev "*) ip -4 route change $route initcwnd 30 || true ;;
+  esac
+done
+exit 0
+EOF
+chmod 755 /usr/local/bin/destinova-network
+
 echo "== The sites"
 # Settings for each site. Written once; after that they're yours to edit (then: systemctl restart destinova@live).
 write_env() { # site port extra-lines
@@ -257,7 +284,9 @@ set -euo pipefail
 site="$1"; dir="/srv/destinova/$site"
 branch=$([ "$site" = live ] && echo deploy || echo deploy-test)
 cd "$dir"
-git fetch -q --depth 1 origin "$branch"
+# The app downloads are compressed already: kept as they come (unpackLimit: in one pack, not as loose files that gc
+# then packs again), instead of squeezing over 100 MB twice for nothing with every new app.
+git -c fetch.unpackLimit=1 -c core.bigFileThreshold=1m fetch -q --depth 1 origin "$branch"
 [ "$(git rev-parse HEAD)" = "$(git rev-parse FETCH_HEAD)" ] && [ -d node_modules ] && exit 0
 changed="$(git diff --name-only HEAD FETCH_HEAD || echo all)"
 git reset -q --hard FETCH_HEAD
@@ -265,7 +294,7 @@ if [ ! -d node_modules ] || echo "$changed" | grep -qE '^(all|package(-lock)?\.j
   npm install --omit=dev --no-audit --no-fund --loglevel=error
 fi
 # Old copies of the site add up: keep only this one.
-git reflog expire --expire=now --all && git -c pack.threads=1 gc -q --prune=now || true
+git reflog expire --expire=now --all && git -c pack.threads=1 -c core.bigFileThreshold=1m gc -q --prune=now || true
 if echo "$changed" | grep -qE '^(all|.*\.mjs|package(-lock)?\.json)$' || ! systemctl is-active --quiet "destinova@$site"; then
   # Tells the apps a server update is starting ("Updating Destinova…"), only if the running server says it handles
   # SIGUSR2 (an older one would die of it; see vps/README.md).
@@ -330,6 +359,7 @@ Nice=19
 CPUWeight=10
 IOSchedulingClass=idle
 IOWeight=10
+ExecStartPre=-/usr/local/bin/destinova-network
 ExecStart=/usr/local/bin/destinova-update test
 ExecStart=/usr/local/bin/destinova-update live
 EOF
@@ -388,20 +418,22 @@ relay_part() {
       # relay:end
 EOF
 }
+# idle: a phone that left the app gets a packet every 15 s, which wakes its radio, for as long as its unused connection
+# is kept. The apps use one again for 15 s at most, and what they wait for comes within 25 s, so a minute is enough.
 write_caddyfile() {
 {
   echo "# Written by vps/setup.sh; running it again rewrites this."
   echo "{"
   echo "  servers {"
   echo "    timeouts {"
-  echo "      idle 5m"
+  echo "      idle 1m"
   echo "    }"
   echo "  }"
   if [ "$TURN_TLS" = 1 ]; then
     cat <<EOF
   servers :443 {
     timeouts {
-      idle 5m
+      idle 1m
     }
     # Connections for $TURN are voice relays, not web pages: take the encryption off and pass them to
     # LiveKit's relay (with the sender's address). Everything else goes on to the sites as usual.

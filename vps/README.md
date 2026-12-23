@@ -197,6 +197,60 @@ The apps don't need an update: they use the same addresses.
   ```
   Videos sent in its servers are files, swept an hour after the deletion: only Hetzner's server backups have them.
 
+## Sending more at once
+
+`destinova-network` (written by `setup.sh`, run every minute by the updater's timer) lets the server send 30 packets
+instead of 10 on a new connection or after a pause, evenly spaced (`fq`), so most pictures and longer answers arrive a
+round trip or more sooner. It only changes how the server's own traffic goes out, and does nothing once it's set.
+The same lines teach the test site's updater not to squeeze the app downloads again, twice for every new test app.
+
+**On a server set up before that**, paste this once as root, instead of running `setup.sh` again (that restarts
+LiveKit). Nothing restarts and nobody is disconnected; it takes effect within a minute. It stops at the first thing
+that isn't right, and ends with "Done":
+
+```sh
+(set -e
+network=$(curl -fsSL https://raw.githubusercontent.com/falcum-source/voice-app/main/vps/setup.sh |
+  sed -n '/^cat > .usr.local.bin.destinova-network /,/^EOF$/p' | sed '1d;$d')
+printf '%s\n' "$network" | grep -q 'initcwnd 30'
+printf '%s\n' "$network" | sh -n
+printf '%s\n' "$network" > /usr/local/bin/destinova-network
+chmod 755 /usr/local/bin/destinova-network
+mkdir -p /etc/systemd/system/destinova-update.service.d
+printf '[Service]\nExecStartPre=-/usr/local/bin/destinova-network\n' > /etc/systemd/system/destinova-update.service.d/70-network.conf
+systemctl daemon-reload
+if ! grep -q bigFileThreshold /usr/local/bin/destinova-update; then
+  cp /usr/local/bin/destinova-update /usr/local/bin/destinova-update.before
+  sed -e 's/^git fetch -q/git -c fetch.unpackLimit=1 -c core.bigFileThreshold=1m fetch -q/' \
+      -e 's/ gc -q --prune=now/ -c core.bigFileThreshold=1m gc -q --prune=now/' \
+    /usr/local/bin/destinova-update.before > /usr/local/bin/destinova-update.new
+  [ "$(grep -c bigFileThreshold=1m /usr/local/bin/destinova-update.new)" = 2 ]
+  bash -n /usr/local/bin/destinova-update.new
+  chmod 755 /usr/local/bin/destinova-update.new
+  mv /usr/local/bin/destinova-update.new /usr/local/bin/destinova-update
+fi
+echo Done)
+```
+
+To see that it works, a minute later: the first line should end with `initcwnd 30`, the second should start with
+`qdisc fq`. On a busy evening `dropped` and `flows_plimit` should be 0 there (voice isn't held up):
+
+```sh
+ip -4 route show default
+tc -s qdisc show dev "$(ip -4 route show default | sed -n '1s/.* dev \([^ ]*\).*/\1/p')" root
+```
+
+**To undo it** (nobody is disconnected by this either; if `setup.sh` was run since, first take the `ExecStartPre` line
+out of `/etc/systemd/system/destinova-update.service`, and leave out the last line here):
+
+```sh
+rm -f /etc/systemd/system/destinova-update.service.d/70-network.conf
+systemctl daemon-reload
+ip -4 route change $(ip -4 route show default | sed -n '1s/ initcwnd 30//p')
+tc qdisc del dev "$(ip -4 route show default | sed -n '1s/.* dev \([^ ]*\).*/\1/p')" root
+mv /usr/local/bin/destinova-update.before /usr/local/bin/destinova-update
+```
+
 ## Relay for Russia
 
 Networks in Russia cut connections to many foreign server companies, ours (Hetzner) included, after about 16 KB:

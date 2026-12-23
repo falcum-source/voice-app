@@ -2,11 +2,14 @@
 // every request: the server sends these to browsers that can open them (most), so the site loads faster. Run by the
 // web job of build.yml, one file per processor core at a time:
 //   UV_THREADPOOL_SIZE=$(nproc) node .github/squeeze-web.mjs app/build/web
-import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+// SQUEEZE_CACHE: a folder to keep the squeezed copies of Flutter's own engines in, by their content. They're more than
+// half of the work and the same in every build with the same Flutter. The app's own files are always squeezed.
+import { createHash } from 'node:crypto';
+import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { join, relative, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { brotliCompress, constants } from 'node:zlib';
+import { brotliCompress, brotliDecompressSync, constants } from 'node:zlib';
 
 // The biggest first: the app itself takes longest, and everything waited for it when it started last (by name).
 export function bigFiles(dir) {
@@ -19,13 +22,34 @@ export function bigFiles(dir) {
     .map(({ file }) => file);
 }
 
+// The kept copy of [data], or null without one. One that no longer opens to the same is as good as none.
+function kept(copy, data) {
+  try {
+    const br = readFileSync(copy);
+    return brotliDecompressSync(br).equals(data) ? br : null;
+  } catch { return null; }
+}
+
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   const squeeze = promisify(brotliCompress);
-  await Promise.all(bigFiles(process.argv[2]).map(async file => {
+  const [dir, cache] = [process.argv[2], process.env.SQUEEZE_CACHE];
+  if (cache) mkdirSync(cache, { recursive: true });
+  await Promise.all(bigFiles(dir).map(async file => {
     const data = readFileSync(file);
-    const params = { [constants.BROTLI_PARAM_QUALITY]: 11, [constants.BROTLI_PARAM_SIZE_HINT]: data.length };
-    const br = await squeeze(data, { params });
+    const engine = cache && relative(dir, file).startsWith('canvaskit' + sep);
+    const copy = engine && join(cache, createHash('sha256').update(data).digest('hex') + '.br');
+    let br = engine && kept(copy, data);
+    const again = br ? ' (kept)' : '';
+    if (!br) {
+      const params = { [constants.BROTLI_PARAM_QUALITY]: 11, [constants.BROTLI_PARAM_SIZE_HINT]: data.length };
+      br = await squeeze(data, { params });
+      if (engine) {
+        // Whole or not at all, should this be stopped halfway.
+        writeFileSync(copy + '.new', br);
+        renameSync(copy + '.new', copy);
+      }
+    }
     writeFileSync(file + '.br', br);
-    console.log(file, data.length, '->', br.length);
+    console.log(file, data.length, '->', br.length + again);
   }));
 }
