@@ -3471,7 +3471,12 @@ class _RoomTile extends StatelessWidget {
               child: Row(
                 children: [
                   if (mineHere)
-                    SpeakerBuilder(voice, p.id, (speaking) => Avatar(p.name, size: 26, speaking: speaking))
+                    // Painted on its own: the ring fades as they talk, and the whole room is one item of the list.
+                    SpeakerBuilder(
+                      voice,
+                      p.id,
+                      (speaking) => RepaintBoundary(child: Avatar(p.name, size: 26, speaking: speaking)),
+                    )
                   else
                     Avatar(p.name, size: 26),
                   const SizedBox(width: 8),
