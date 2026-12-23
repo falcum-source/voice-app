@@ -8,6 +8,7 @@ import 'package:destinova/api.dart';
 import 'package:destinova/chat.dart' show ChatCache;
 import 'package:destinova/e2ee.dart';
 import 'package:destinova/state.dart';
+import 'package:destinova/ui/window_active.dart' show windowActive;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -103,6 +104,11 @@ class _Server {
     {'id': 'h', 'name': 'Other', 'isOwner': false},
   ];
 
+  /// The channels you can see in each server.
+  final channels = {
+    for (final id in ['g', 'h']) id: ['main', 'other'],
+  };
+
   /// The last message of each chat, by channel (a DM's as it was sent, scrambled). The others can't be read.
   final chats = <String, Map<String, dynamic>>{};
 
@@ -148,8 +154,7 @@ class _Server {
         // What you may do there is your own.
         'permissions': [if (me.id == 'ana') 'manage_channels'],
         'channels': [
-          {'id': '$id-main', 'name': 'main', 'kind': 'text'},
-          {'id': '$id-other', 'name': 'other', 'kind': 'text'},
+          for (final channel in channels[id]!) {'id': '$id-$channel', 'name': channel, 'kind': 'text'},
         ],
       },
     };
@@ -988,6 +993,71 @@ void main() {
       await until(() => app.chat?.loaded ?? false);
       expect(app.chat?.channelId, 'h-main');
       expect(app.showFriends, isFalse);
+    });
+
+    phone('while the app runs, a channel it knows shows before any answer', () async {
+      final (app, _) = await start();
+      await until(() => !app.starting && server.count('GET /api/groups/h') == 1);
+      await settle(); // (the other server has been fetched ahead)
+      server.asked.clear();
+      server
+        ..hold('GET /api/groups/h')
+        ..hold('GET /api/channels/h-main/messages')
+        ..hold('GET /api/channels/h-other/messages');
+      await tap('group:h:h-main:m-h');
+      await until(() => app.chat?.channelId == 'h-main');
+      expect(app.group?.id, 'h');
+      await until(() => server.count('GET /api/channels/h-main/messages') == 1);
+      server.release('GET /api/channels/h-main/messages');
+      await until(() => app.chat!.messages.isNotEmpty);
+      expect(server.count('GET /api/groups/h'), 1); // and what's new in the server is on its way
+      await until(() => app.chat!.focusId == 'm-h');
+
+      // Another of its channels, in the server on screen.
+      await tap('group:h:h-other:m-other');
+      await until(() => app.chat?.channelId == 'h-other');
+      server
+        ..release('GET /api/groups/h')
+        ..release('GET /api/channels/h-other/messages');
+      await until(() => app.chat!.messages.firstOrNull?.text == 'hello elsewhere');
+      expect(server.count('GET /api/groups/h'), 1);
+    });
+
+    phone('a known channel that’s gone meanwhile closes again', () async {
+      final (app, _) = await start();
+      await until(() => !app.starting && server.count('GET /api/groups/h') == 1);
+      await settle();
+      server.channels['h'] = ['other'];
+      server.refused['/api/channels/h-main/messages'] = 404;
+      server.hold('GET /api/groups/h');
+      await tap('group:h:h-main:m-h');
+      await until(() => app.chat?.channelId == 'h-main');
+      server.release('GET /api/groups/h');
+      await until(() => app.chat == null);
+      expect(app.group?.id, 'h');
+      expect(app.group?.channels.map((c) => c.id), ['h-other']);
+    });
+
+    phone('a tap as the phone comes back asks for the server once', () async {
+      final (app, _) = await start();
+      await until(() => !app.starting && app.dms.isNotEmpty);
+      await settle();
+      addTearDown(() => windowActive.value = true);
+      windowActive.value = false;
+      server.channels['g'] = ['main', 'other', 'new'];
+      server.chats['g-new'] = {'id': 'm-new', 'text': 'hello in new'};
+      server.asked.clear();
+      server.hold('GET /api/groups/g');
+      await tap('group:g:g-new:m-new'); // (Android says so before the app is in front)
+      windowActive.value = true;
+      await until(() => server.count('GET /api/groups/g') > 0 && server.count('GET /api/channels/g-new/messages') > 0);
+      await settle();
+      expect(app.chat, isNull); // not before the server says it's there for you
+      server.release('GET /api/groups/g');
+      await until(() => app.chat?.messages.firstOrNull?.text == 'hello in new');
+      await settle();
+      expect(server.count('GET /api/groups/g'), 1);
+      expect(server.count('GET /api/channels/g-new/messages'), 1);
     });
 
     phone('without a connection it opens once there is one', () async {

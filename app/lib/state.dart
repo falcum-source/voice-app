@@ -334,14 +334,25 @@ class AppState extends ChangeNotifier {
   Future<void> _openMention(List<String> parts, void Function(TextChannel) show) async {
     final session = api.token;
     final id = parts[1];
+    TextChannel? channelIn(Group g) => g.channels.where((c) => c.id == parts[2]).firstOrNull;
     _opening = id;
     try {
-      // Verify current channel visibility before following an old notification.
-      final (fresh, mark, _) = await _orAsk(_takeTapServer(id), () => _fetchGroup(id));
-      if (_opening != id || session != api.token) return;
-      await _show(fresh, mark: mark, restoreChannel: false);
+      final early = _takeTapServer(id);
+      final onScreen = group?.id == id && !showFriends;
+      final known = onScreen ? group : _seen[id];
+      if (early == null && known != null && channelIn(known) != null) {
+        // The server at hand has the channel: shown at once, as when you open that server from the list. It's followed
+        // from here on, so if the channel has gone, or isn't for you any more, it closes.
+        if (!onScreen) await _show(known, restoreChannel: false);
+      } else {
+        // Verify current channel visibility before following an old notification.
+        if (early == null && parts.length > 3) api.askMessagesEarly(parts[2]);
+        final (fresh, mark, _) = await _orAsk(early, () => _fetchGroup(id));
+        if (_opening != id || session != api.token) return;
+        await _show(fresh, mark: mark, restoreChannel: false);
+      }
       if (_opening != id || session != api.token || group?.id != id || showFriends) return;
-      final channel = group!.channels.where((c) => c.id == parts[2]).firstOrNull;
+      final channel = channelIn(group!);
       if (channel == null) return;
       show(channel);
       if (parts.length == 4 && chat?.channelId == channel.id) unawaited(chat!.focusOn(parts[3], null));
@@ -1589,6 +1600,7 @@ class AppState extends ChangeNotifier {
     if (!onPhone || !signedIn) return;
     _syncListPoll();
     if (_phoneAway) {
+      _fetchingGroups.clear(); // one the phone sleeps through may never be answered: a tap later doesn't wait for it
       if (_dmPoll != null) _scheduleDms();
       return;
     }
@@ -2470,7 +2482,9 @@ class AppState extends ChangeNotifier {
     live.followFrom('group:$id', mark, () async {
       if (group?.id != id || !signedIn) return null;
       try {
-        final (fresh, mark, raw) = await (live.announced ? api.groupUpdate(id) : api.groupWhenChanged(id, ''));
+        // (Without that, a tapped notification can be asking for it already: the same answer does. Should it have
+        // changed since, the wait from its mark ends at once.)
+        final (fresh, mark, raw) = await (live.announced ? api.groupUpdate(id) : _fetchGroup(id));
         if (group?.id != id || session != api.token) return null;
         // The check every 25 seconds mostly finds nothing new, like the first one after coming back to a server: then
         // nothing is redrawn (the whole window would be, that first time while its channels still slide in).
