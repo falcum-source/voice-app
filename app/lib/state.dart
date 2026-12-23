@@ -2708,8 +2708,12 @@ class AppState extends ChangeNotifier {
       unawaited(comWatch.refresh().catchError((Object _) {})); // a match may have been found
       if (friendsBefore != api.lastFriends) _syncListPoll();
       final changed = _callsMark.isNotEmpty && next != _callsMark;
-      // Someone pinged you in a server: the mentions are fetched now (with their sound), not at the next check.
-      if (pingsBefore != null && api.lastPings != pingsBefore) unawaited(refreshGroups().catchError((Object _) {}));
+      // Someone pinged you in a server: the mentions are fetched now (with their sound), not at the next check. (As a
+      // poll: this says so too when the server has restarted, or after a while, and then nothing has changed. The
+      // servers that were let go while the phone was away are fetched ahead again either way.)
+      if (pingsBefore != null && api.lastPings != pingsBefore) {
+        unawaited(refreshGroups(poll: true).then((_) => _prefetchGroups()).catchError((Object _) {}));
+      }
       _followMove(api.lastMove);
       settingsSync.seen(api.lastSettings);
       final friendsChanged = friendsBefore != null && api.lastFriends != friendsBefore;

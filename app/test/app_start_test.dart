@@ -7,6 +7,7 @@ import 'package:cryptography/cryptography.dart';
 import 'package:destinova/api.dart';
 import 'package:destinova/chat.dart' show ChatCache;
 import 'package:destinova/e2ee.dart';
+import 'package:destinova/memory_trim.dart';
 import 'package:destinova/state.dart';
 import 'package:destinova/ui/window_active.dart' show windowActive;
 import 'package:flutter/foundation.dart';
@@ -98,6 +99,19 @@ class _Server {
   /// What the apps waited on for changes: each request's marks.
   final waitedOn = <Map<String, dynamic>>[];
 
+  /// The marks the server gives with your calls, and what the apps are waiting for.
+  var callsMark = '1', pingsMark = '1';
+  final _waiting = <(Map<String, dynamic>, Completer<http.Response>)>[];
+
+  /// Someone may have pinged you, or the server has restarted: every app waiting hears that its marks changed.
+  void changed() {
+    callsMark = pingsMark = '${int.parse(pingsMark) + 1}';
+    for (final (marks, answer) in _waiting) {
+      answer.complete(http.Response(jsonEncode({'marks': {...marks, 'calls': callsMark}}), 200));
+    }
+    _waiting.clear();
+  }
+
   /// The server everyone is in, and one more of ana's.
   List<Map<String, dynamic>> groups = [
     {'id': 'g', 'name': 'Shared', 'isOwner': false},
@@ -128,7 +142,9 @@ class _Server {
     }
     if (path == '/api/live') {
       waitedOn.add(jsonDecode(request.url.queryParameters['w']!) as Map<String, dynamic>);
-      return Completer<http.Response>().future;
+      final wait = Completer<http.Response>();
+      _waiting.add((waitedOn.last, wait));
+      return wait.future;
     }
     http.Response answer(Object json, [int status = 200]) =>
         http.Response(jsonEncode(json), status, headers: {'content-type': 'application/json; charset=utf-8'});
@@ -181,7 +197,7 @@ class _Server {
       case 'GET /api/friends':
         return answer({'friends': <Object>[], 'incoming': <Object>[], 'outgoing': <Object>[]});
       case 'GET /api/calls':
-        return answer({'calls': <Object>[], 'mark': '1', 'pings': '1', 'friends': '1', 'settings': '1'});
+        return answer({'calls': <Object>[], 'mark': callsMark, 'pings': pingsMark, 'friends': '1', 'settings': '1'});
       case 'GET /api/dms':
         return answer({
           'dms': [me.dm],
@@ -660,6 +676,36 @@ void main() {
     expect(app.admin, isFalse);
     expect(server.count('GET /api/me'), 2);
     expect(app.pinnedDms, contains('pinned-by-ana'));
+  });
+
+  run('a new pings mark with the same servers redraws nothing, a mention still shows', () async {
+    final app = await open(account: ana);
+    await until(() => !app.starting && app.dms.isNotEmpty && server.waitedOn.isNotEmpty);
+    await settle();
+    var drawn = 0;
+    app.addListener(() => drawn++);
+    int asked() => server.count('GET /api/groups');
+    // The server has restarted, say.
+    final before = asked(), waits = server.waitedOn.length;
+    server.changed();
+    await until(() => asked() > before && server.waitedOn.length > waits);
+    await settle();
+    expect(drawn, 0);
+    // A server let go meanwhile is fetched ahead again.
+    expect(server.count('GET /api/groups/h'), 1);
+    final trims = server.count('GET /api/groups/h');
+    MemoryTrim.trimRequests.value++;
+    server.changed();
+    await until(() => server.count('GET /api/groups/h') > trims);
+    await settle();
+    expect(drawn, 0);
+
+    final unread = app.alerts.count;
+    server.groups[1]['mentions'] = 2;
+    server.changed();
+    await until(() => app.groups[1].mentions == 2);
+    expect(drawn, greaterThan(0));
+    expect(app.alerts.count, unread + 2);
   });
 
   group('a tapped notification opens the app', () {
