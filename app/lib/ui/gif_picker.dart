@@ -10,6 +10,7 @@ import '../main.dart' show AppScope;
 import '../memory_trim.dart';
 import 'dialogs.dart' show askText, confirm;
 import 'link_card.dart' show LinkCards, LinkPicture;
+import 'small_picture.dart' show mobilePictures;
 import 'theme.dart';
 import 'window_active.dart';
 
@@ -353,6 +354,10 @@ class _GifPicker extends StatefulWidget {
 class _GifPickerState extends State<_GifPicker> {
   final search = TextEditingController();
   final scroll = ScrollController();
+
+  // As in a chat: on a phone the GIFs hold still while they scroll (a dozen of them were decoded and drawn on top of the
+  // list), and move again a moment after. With animations off they don't move anyway.
+  bool _stillWhileScrolling = false;
   List<Gif> gifs = [];
   int? next = 0;
   bool loading = false;
@@ -372,6 +377,7 @@ class _GifPickerState extends State<_GifPicker> {
     super.initState();
     if (tab != null && tab!.isNotEmpty && !favourites.folders.any((f) => f.id == tab)) tab = '';
     scroll.addListener(() {
+      if (_stillWhileScrolling) noteChatScrolled();
       if (onGiphy && scroll.position.extentAfter < 400) _more();
     });
     if (onGiphy) _more();
@@ -629,6 +635,7 @@ class _GifPickerState extends State<_GifPicker> {
 
   @override
   Widget build(BuildContext context) {
+    _stillWhileScrolling = mobilePictures && !MediaQuery.disableAnimationsOf(context);
     final tiles = _tiles;
     final showLoading = onGiphy && loading;
     return Column(
@@ -743,7 +750,7 @@ class _GifPickerState extends State<_GifPicker> {
                                       ? LinkPicture(api: widget.api, path: gif.preview, tile: gif.tile)
                                       // Moves only while the app is the window in use: a picker left open kept the
                                       // app drawing behind another window.
-                                      : WhileActive(child: _GiphyPreview(gif.preview)),
+                                      : WhileActive(stillWhileScrolling: _stillWhileScrolling, child: _GiphyPreview(gif.preview)),
                                 ),
                                 Positioned(
                                   top: 2,

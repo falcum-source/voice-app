@@ -15,6 +15,13 @@ Future<T> keepSettled<T>(Future<T> future) {
   return future;
 }
 
+/// A future that has [value] already, for [settledValue] too.
+Future<T> settledWith<T>(T value) {
+  final future = Future<T>.value(value);
+  if (value != null) _values[future] = value;
+  return future;
+}
+
 /// [future]'s value if it has finished (and was kept with [keepSettled]); null otherwise. For `initialData`.
 T? settledValue<T>(Future<T> future) => _values[future] as T?;
 

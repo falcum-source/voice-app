@@ -3,6 +3,7 @@ import 'dart:math';
 
 import 'package:destinova/api.dart';
 import 'package:destinova/avatars.dart';
+import 'package:destinova/device_heat.dart';
 import 'package:destinova/picture_cache.dart';
 import 'package:destinova/ui/chat_preview.dart';
 import 'package:destinova/ui/small_picture.dart';
@@ -104,8 +105,8 @@ void main() {
     }
     await run(tester, 300);
     await gone(tester);
-    // Each counts for its file twice (4 MB), and phones keep 16 MB of hidden ones.
-    expect(cache.currentSize, defaultTargetPlatform == TargetPlatform.windows ? 0 : 3);
+    // Each counts for its file twice (4 MB), and phones keep 32 MB of hidden ones.
+    expect(cache.currentSize, defaultTargetPlatform == TargetPlatform.windows ? 0 : 7);
     expect(cache.liveImageCount, 0);
   }, variant: apps);
 
@@ -123,7 +124,7 @@ void main() {
       await run(tester, 300);
     }
     await gone(tester);
-    final kept = defaultTargetPlatform == TargetPlatform.windows ? 0 : 3;
+    final kept = defaultTargetPlatform == TargetPlatform.windows ? 0 : 7;
     expect(cache.currentSize, kept);
     // Flutter counts a picture that holds still for good as in use.
     expect(cache.liveImageCount, lessThanOrEqualTo(kept));
@@ -142,11 +143,11 @@ void main() {
       await show(gif);
       expect(shown().image, isNotNull);
       await gone(tester);
-      expect(cache.currentSize, lessThanOrEqualTo(3));
+      expect(cache.currentSize, lessThanOrEqualTo(7));
     }
-    expect(cache.currentSize, 3);
+    expect(cache.currentSize, 7);
     // Back to one of the last: there in the first frame. An early one is decoded again.
-    await tester.pumpWidget(list([gifs[17]]));
+    await tester.pumpWidget(list([gifs[13]]));
     expect(shown().image, isNotNull);
     await gone(tester);
     await tester.pumpWidget(list([gifs[0]]));
@@ -157,11 +158,81 @@ void main() {
     // Emptying the cache (the app was away) gives the whole room back.
     cache.clear();
     await tester.pump(const Duration(seconds: 1));
-    for (final gif in gifs.take(3)) {
+    for (final gif in gifs.take(7)) {
       await show(gif);
       await gone(tester);
     }
-    expect(cache.currentSize, 3);
+    expect(cache.currentSize, 7);
+  }, variant: phones);
+
+  /// Whether each GIF of a chat, the newest first, is there in the first frame of opening it.
+  Future<List<bool>> open(WidgetTester tester, List<Uint8List> gifs) async {
+    await tester.pumpWidget(
+      Directionality(
+        textDirection: TextDirection.ltr,
+        child: ListView(
+          reverse: true,
+          children: [for (final gif in gifs) SizedBox(height: 100, child: chatPreviewImage(gif, 64, fit: BoxFit.cover))],
+        ),
+      ),
+    );
+    final there = [for (final shown in tester.widgetList<RawImage>(find.byType(RawImage))) shown.image != null];
+    await run(tester, 200);
+    await gone(tester);
+    return there;
+  }
+
+  testWidgets('a chat opened again has its GIFs at once, the newest ones if not all are kept', (tester) async {
+    // As big as they come from a phone's own GIFs: three fit.
+    final big = [for (var i = 0; i < 5; i++) _gif(i * 6, size: 5 << 20)];
+    for (final count in [2, 3, 4, 5]) {
+      final gifs = big.take(count).toList();
+      expect(await open(tester, gifs), everyElement(isFalse));
+      expect(await open(tester, gifs), [for (var i = 0; i < count; i++) i < 3], reason: '$count');
+      cache.clear();
+      await tester.pump(const Duration(seconds: 1));
+    }
+    // Going through another chat with GIFs, and back.
+    final [one, two] = [for (final from in [100, 130]) [for (var i = 0; i < 3; i++) _gif(from + i * 6, size: 2 << 20)]];
+    await open(tester, one);
+    await open(tester, two);
+    expect(await open(tester, one), [true, true, true]);
+    expect(await open(tester, two), [true, true, true]);
+    // On a phone that's hot or short of memory only the newest one, if it's not too big.
+    DeviceHeat.state.value = 2;
+    addTearDown(() => DeviceHeat.state.value = 0);
+    trimHiddenPreviews();
+    expect(cache.currentSize, 1);
+    expect(await open(tester, two), [true, false, false]);
+    expect(await open(tester, big.take(2).toList()), [false, false]);
+    expect(cache.currentSize, 1);
+  }, variant: phones);
+
+  testWidgets('a big moving banner is still there on opening its page again, and one too big to keep leaves the others', (tester) async {
+    int frame() => tester.widgetList<RawImage>(find.byType(RawImage)).where((shown) => shown.image != null).length;
+    Future<int> show(Uint8List file) async {
+      await tester.pumpWidget(
+        MediaQuery(
+          data: const MediaQueryData(devicePixelRatio: 3),
+          child: Directionality(
+            textDirection: TextDirection.ltr,
+            child: Builder(builder: (context) => Image(image: bannerPicture(context, file, 400))),
+          ),
+        ),
+      );
+      final first = frame();
+      await run(tester, 200);
+      expect(frame(), 1);
+      await gone(tester);
+      return first;
+    }
+
+    final banner = _gif(30, size: 10 << 20), small = _gif(60), huge = _gif(90, size: 17 << 20);
+    await show(small);
+    await show(banner);
+    expect([await show(banner), await show(small)], [1, 1]);
+    await show(huge);
+    expect([await show(huge), await show(banner), await show(small)], [0, 1, 1]);
   }, variant: phones);
 
   testWidgets('one GIF shown at several sizes is decoded once', (tester) async {

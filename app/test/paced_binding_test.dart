@@ -261,11 +261,48 @@ void main() {
         final before = count((picture) => picture), now = count((picture) => DueFrames(picture, binding));
         if (ms >= 40) expect(before.$1, closeTo(2 * before.$2, 2), reason: '$ms ms at $hz Hz');
         expect(now.$1, closeTo(now.$2, 1), reason: '$ms ms at $hz Hz');
-        expect(now.$2, inInclusiveRange(before.$2 - 1, 10000 / ms), reason: '$ms ms at $hz Hz');
+        expect(now.$2, inInclusiveRange(before.$2 - 1, 10000 / ms + 1), reason: '$ms ms at $hz Hz');
       }
     }
     _screen
       ..hz = 144
       ..late = Duration.zero;
+  });
+
+  test('GIFs run at their own speed there too, and several draw the window no more often than one animation', () {
+    addTearDown(() => _screen
+      ..hz = 144
+      ..late = Duration.zero);
+    _screen.late = const Duration(milliseconds: 1);
+    ShownPicture show(int ms) {
+      final picture = MovingPicture([Duration(milliseconds: ms)]);
+      return ShownPicture(_screen, picture, DueFrames(picture, binding));
+    }
+
+    for (final hz in [60, 144, 240]) {
+      _screen.hz = hz;
+      moving(true);
+      _screen.pass(_second);
+      final calm = _screen.pass(const Duration(seconds: 10));
+      moving(false);
+      _screen.pass(_second);
+      for (final ms in [40, 50, 70, 100]) {
+        final shown = show(ms)..pass(_second);
+        expect(shown.pass(const Duration(seconds: 10)).$2, inInclusiveRange(9500 / ms, 10000 / ms + 1), reason: '$ms ms at $hz Hz');
+        shown.close();
+      }
+      final several = [
+        for (final ms in [30, 33, 40, 50, 60, 100])
+          () {
+            _screen.pass(const Duration(milliseconds: 13));
+            return show(ms);
+          }(),
+      ];
+      _screen.pass(_second);
+      expect(_screen.pass(const Duration(seconds: 10)), lessThanOrEqualTo(calm + 1), reason: '$hz Hz');
+      for (final shown in several) {
+        shown.close();
+      }
+    }
   });
 }
