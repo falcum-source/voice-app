@@ -5503,7 +5503,9 @@ enum _BubblePress { idle, squeezing, lifted }
 class _MessageRowState extends State<_MessageRow> {
 
   final bubbleKey = GlobalKey();
-  bool hovering = false;
+
+  /// The pointer is over the message: only the time beside it and its GIFs follow, not the whole row.
+  final hovering = ValueNotifier(false);
   late final press = ValueNotifier(widget.hidden ? _BubblePress.lifted : _BubblePress.idle);
   Timer? squeeze;
 
@@ -5530,7 +5532,7 @@ class _MessageRowState extends State<_MessageRow> {
     if (hidden == (press.value == _BubblePress.lifted)) return;
     press.value = hidden ? _BubblePress.lifted : _BubblePress.idle;
     // Only a mouse hover also changes the timestamp and floating tools.
-    if (hovering) setState(() {});
+    if (hovering.value) setState(() {});
   }
 
   // Double tap to reply was turned on or off in Settings: the row takes double taps again, or stops.
@@ -5561,6 +5563,7 @@ class _MessageRowState extends State<_MessageRow> {
     DoubleTapReply.on.removeListener(_doubleTapChanged);
     squeeze?.cancel();
     press.dispose();
+    hovering.dispose();
     leaving?.cancel();
     if (_shown == this) _shown = null;
     if (identical(widget.rows[widget.message.id], context)) widget.rows.remove(widget.message.id);
@@ -5575,7 +5578,7 @@ class _MessageRowState extends State<_MessageRow> {
         _shown?._unhover();
         _shown = this;
       }
-      if (!hovering) setState(() => hovering = true);
+      hovering.value = true; // before the tools: they check it
       if (!toolsShown.isShowing) toolsShown.show();
       return;
     }
@@ -5587,7 +5590,7 @@ class _MessageRowState extends State<_MessageRow> {
     leaving?.cancel();
     if (_shown == this) _shown = null;
     if (!mounted) return;
-    if (hovering) setState(() => hovering = false);
+    hovering.value = false;
     if (toolsShown.isShowing) toolsShown.hide();
   }
 
@@ -5708,8 +5711,9 @@ class _MessageRowState extends State<_MessageRow> {
       ),
     );
     // When it was sent, beside the message while the pointer is over it.
-    final time = Opacity(
-      opacity: hovering && !widget.hidden ? 1 : 0,
+    final time = ValueListenableBuilder(
+      valueListenable: hovering,
+      builder: (context, over, child) => Opacity(opacity: over && !widget.hidden ? 1 : 0, child: child),
       child: Padding(
         padding: const EdgeInsets.only(bottom: 10),
         child: Text(_clock(m.at), style: const TextStyle(fontSize: 11.5, color: mutedText)),
@@ -5719,7 +5723,7 @@ class _MessageRowState extends State<_MessageRow> {
     return OverlayPortal(
       controller: toolsShown,
       overlayChildBuilder: (overlay) {
-        if (!hovering || !canHold || widget.hidden || widget.picking) return const SizedBox.shrink();
+        if (!hovering.value || !canHold || widget.hidden || widget.picking) return const SizedBox.shrink();
         // The bar stays inside the chat's list: it never covers the call panel or anything else above or below
         // the chat. A message right at the top of the list shows its bar below its top edge instead of above it.
         final area = _listArea(overlay);
@@ -5849,8 +5853,9 @@ class _MessageRowState extends State<_MessageRow> {
     return MouseRegion(
       onEnter: (_) => _hover(true),
       onExit: (_) => _hover(false),
-      child: GifsPlay(
-        playing: hovering,
+      child: ValueListenableBuilder(
+        valueListenable: hovering,
+        builder: (context, over, child) => GifsPlay(playing: over, child: child!),
         child: Padding(
           padding: EdgeInsets.fromLTRB(10, widget.startsRun ? 8 : 2, 10, widget.endsRun ? 2 : 0),
           child: Column(

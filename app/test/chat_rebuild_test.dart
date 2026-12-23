@@ -672,6 +672,62 @@ void main() {
     await room.expectUpToDate();
   });
 
+  _roomTest('the mouse passing over messages builds none of them again', platform: TargetPlatform.windows,
+      size: const Size(700, 900), (tester, room) async {
+    Finder inside(int i, bool Function(Widget w) test) =>
+        find.descendant(of: find.byKey(ValueKey('m$i')), matching: find.byWidgetPredicate(test, skipOffstage: false));
+    // How visible the time beside the message is, and whether its GIFs move.
+    double time(int i) => tester.widget<Opacity>(
+      find.ancestor(of: inside(i, (w) => w is Text && RegExp(r'^\d+:\d\d').hasMatch(w.data ?? '')), matching: find.byType(Opacity)).first,
+    ).opacity;
+    bool moving(int i) => tester.widget<GifsPlay>(inside(i, (w) => w is GifsPlay)).playing;
+    List<int> over(bool Function(int i) what) => [for (var i = 34; i <= 40; i++) if (what(i)) i];
+    void expectOver(int? i) {
+      expect(over((i) => time(i) == 1), [?i]);
+      expect(over((i) => time(i) != 1 && time(i) != 0), isEmpty);
+      expect(over(moving), [?i]);
+    }
+
+    Offset beside(int i) => Offset(600, tester.getCenter(_row(i)).dy);
+    final reply = find.byTooltip('Reply');
+    expectOver(null);
+    expect(reply, findsNothing);
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: Offset.zero);
+    final built = await room.rebuilt(() async {
+      for (final i in [40, 39, 38, 37, 36, 37]) {
+        await mouse.moveTo(beside(i));
+        await tester.pump(const Duration(milliseconds: 16));
+        expectOver(i);
+        // The one it left still had its moment to reach the tools: only the newest shows them.
+        expect(reply, findsOneWidget);
+      }
+      await tester.pump(const Duration(milliseconds: 300));
+      expectOver(37);
+      // Up onto the tools: they and the time stay.
+      await mouse.moveTo(tester.getCenter(reply));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(reply, findsOneWidget);
+      await mouse.moveTo(Offset.zero);
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(reply, findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 80));
+      await tester.pump();
+      expectOver(null);
+      expect(reply, findsNothing);
+    });
+    expect(built, isEmpty);
+
+    // Held: the lifted copy shows its own, so the tools and the time go, and come back after.
+    await mouse.moveTo(beside(37));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tapAt(tester.getCenter(room.shows(37, 'message 37')), buttons: kSecondaryButton, kind: PointerDeviceKind.mouse);
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(time(37), 0);
+    expect(reply, findsNothing);
+    await mouse.removePointer();
+  });
+
   final around = ValueNotifier<(Locale, double)>((const Locale('en'), 1));
   _roomTest('messages follow the language, the text size and the colours', platform: TargetPlatform.android,
       more: {39: {'storyId': 'gone'}, 38: {'storyId': 'gone', 'mine': true}},
