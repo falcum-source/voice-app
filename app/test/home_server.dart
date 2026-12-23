@@ -5,7 +5,7 @@ import 'dart:convert';
 
 import 'package:destinova/api.dart';
 import 'package:destinova/l10n/language.dart';
-import 'package:destinova/main.dart' show AppScope;
+import 'package:destinova/main.dart' show AppScope, DestinovaApp;
 import 'package:destinova/state.dart';
 import 'package:destinova/ui/home_screen.dart' show HomeScreen;
 import 'package:destinova/ui/theme.dart' show buildTheme;
@@ -124,15 +124,15 @@ Future<void> frames(WidgetTester tester, [int n = 12]) async {
   }
 }
 
-/// Runs [test] with the home screen of [server] on screen, its server open (on a channel, on a wide screen).
+/// Runs [test] with the home screen of [server] on screen, its server open (on a channel, on a wide screen); [whole]
+/// with all of the app around it (its colours, its language).
 Future<void> withHome(
   WidgetTester tester,
   HomeServer server,
   Future<void> Function(AppState state) test, {
   Size size = const Size(1440, 900),
   Map<String, Object> prefs = const {},
-  bool reducedMotion = false,
-  void Function(AppState state)? before,
+  bool whole = false,
 }) async {
   for (final name in ['FlutterWebRTC.Method', 'FlutterWebRTC.Event', 'destinova/audioRoutes', 'destinova/desktop']) {
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
@@ -156,15 +156,12 @@ Future<void> withHome(
       ..groups = [for (final g in server.groups) GroupSummary.fromJson(g)]
       ..showMembers = prefs['showMembers'] as bool? ?? true
       ..wideLayout = size.width >= 820;
-    before?.call(state);
-    await tester.pumpWidget(AppScope(
+    await tester.pumpWidget(whole ? DestinovaApp(state) : AppScope(
       state: state,
       child: MaterialApp(
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLanguage.names.keys,
         theme: buildTheme(),
-        builder: (context, child) =>
-            MediaQuery(data: MediaQuery.of(context).copyWith(disableAnimations: reducedMotion), child: child!),
         home: const HomeScreen(),
       ),
     ));

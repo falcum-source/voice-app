@@ -1439,6 +1439,16 @@ class AppState extends ChangeNotifier {
 
   bool _disposed = false;
 
+  /// Goes up each time this says something changed. The home screen is also built again for everything in a call: by
+  /// this it knows which parts of it have nothing new to show.
+  int rev = 0;
+
+  @override
+  void notifyListeners() {
+    rev++;
+    super.notifyListeners();
+  }
+
   @override
   void dispose() {
     _disposed = true;

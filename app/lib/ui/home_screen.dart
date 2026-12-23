@@ -246,6 +246,41 @@ class _HeldChatState extends State<_HeldChat> {
   }
 }
 
+/// A part of the home screen, kept as it is while everything in [from] is the same (compared one by one). The page is
+/// built again for everything the app and the call hear; the servers, the DMs, the friends and the members show
+/// nothing from the call, so what happens there (someone muting, a camera) leaves them alone. The language, the
+/// appearance and the size still reach them, as they ask for those themselves.
+class _Held extends StatefulWidget {
+  const _Held(this.from, this.make, {super.key});
+  final List<Object?> from;
+  final Widget Function() make;
+
+  @override
+  State<_Held> createState() => _HeldState();
+}
+
+class _HeldState extends State<_Held> {
+  Widget? _kept;
+  List<Object?> _from = const [];
+
+  @override
+  Widget build(BuildContext context) {
+    final kept = _kept;
+    if (kept != null && listEquals(widget.from, _from)) return kept;
+    _from = widget.from;
+    return _kept = widget.make();
+  }
+}
+
+// What each of those shows, but for what it listens to itself. (namesTurn: a name or its font changed.)
+Widget _heldRail(AppState state) =>
+    _Held([state.rev, namesTurn, state.voice.groupId], () => GroupRail(state)); // the speaker on the call's server
+Widget _heldHome(AppState state) => _Held([state.rev, namesTurn], () => HomeSidebar(state), key: const ValueKey('home'));
+Widget _heldFriends(AppState state) =>
+    _Held([state.rev, namesTurn], () => FriendsView(state), key: const ValueKey('friends'));
+Widget _heldMembers(AppState state, Group group) =>
+    _Held([state.rev, namesTurn, group], () => MembersView(state, group), key: const ValueKey('members'));
+
 /// The channels' and members' widths beside the chat (PC/tablet): narrower on a tablet or a small window. The
 /// channels / DMs column can be dragged wider or narrower at its right edge ([AppState.channelsWidth]), keeping room
 /// for the chat.
@@ -274,7 +309,7 @@ Widget _sidebar(BuildContext context, AppState state, {required bool phone}) {
     change: home ? 'home' : (group?.id, state.starting),
     onMount: false,
     fade: !Appearance.instance.glassy,
-    child: home ? HomeSidebar(state) : (phone ? channels : _belowStatusBar(channels)),
+    child: home ? _heldHome(state) : (phone ? channels : _belowStatusBar(channels)),
   );
 }
 
@@ -307,7 +342,7 @@ class _WideLayout extends StatelessWidget {
             Expanded(
               child: Row(
                 children: [
-                  GroupRail(state),
+                  _heldRail(state),
                   Expanded(
                     child: ColoredBox(
                       color: panelColor,
@@ -334,14 +369,14 @@ class _WideLayout extends StatelessWidget {
               ? _HeldChat(state, key: ValueKey(state.chat!.channelId))
               : state.starting
               ? const LoadingMessages()
-              : FriendsView(state))
+              : _heldFriends(state))
         : group == null
         ? _belowStatusBar(state.starting ? const LoadingMessages() : const NoGroupView())
         : state.chat != null
         ? _HeldChat(state, key: ValueKey(state.chat!.channelId))
         : inThisGroup
         ? SafeArea(left: false, right: false, child: VoiceView(state))
-        : _belowStatusBar(MembersView(state, group));
+        : _belowStatusBar(_heldMembers(state, group));
     final main = MotionIn(
       // Chats already animate their own timeline, leaving the composer in place.
       change: state.chat == null ? (state.showFriends, group?.id, state.starting, inThisGroup) : null,
@@ -436,6 +471,7 @@ class _MembersPane extends StatefulWidget {
 
 class _MembersPaneState extends State<_MembersPane> {
   Widget? _kept;
+  List<Object?> _from = const [];
 
   @override
   void didUpdateWidget(_MembersPane old) {
@@ -445,7 +481,9 @@ class _MembersPaneState extends State<_MembersPane> {
 
   @override
   Widget build(BuildContext context) {
-    if (widget.open) {
+    final from = [widget.state.rev, namesTurn, widget.group];
+    if (widget.open && (_kept == null || !listEquals(from, _from))) {
+      _from = from;
       _kept = _belowStatusBar(MembersView(widget.state, widget.group, showHeader: false, compact: true));
     }
     // (always here, so opening and closing it keeps the list itself)
@@ -475,7 +513,7 @@ class _PhoneLayout extends StatelessWidget {
           Expanded(
             child: Row(
               children: [
-                GroupRail(state),
+                _heldRail(state),
                 Expanded(
                   child: ColoredBox(
                     color: panelColor,
