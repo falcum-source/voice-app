@@ -490,7 +490,8 @@ class _WideLayout extends StatelessWidget {
               ),
             ),
             MotionSize(child: state.voice.connected || state.voice.connecting ? VoiceStatusCard(state) : null),
-            UserBar(state),
+            // (a button that lights up in it, or in the chat's bar at the top, doesn't paint the other one again)
+            RepaintBoundary(child: UserBar(state)),
           ],
         ),
       ),
@@ -524,6 +525,8 @@ class _WideLayout extends StatelessWidget {
         ? reserveMembers
             ? SizedBox(width: membersWidth, child: ColoredBox(color: panelColor))
             : null
+        : !over
+        ? _MembersBeside(state, group, open: membersOpen, width: membersWidth)
         : ClipRect(
             child: AnimatedContainer(
               duration: Motion.time(context, 180),
@@ -531,7 +534,7 @@ class _WideLayout extends StatelessWidget {
               width: membersOpen ? membersWidth : 0,
               decoration: BoxDecoration(
                 color: panelColor,
-                boxShadow: over ? const [BoxShadow(color: Colors.black54, blurRadius: 16)] : null,
+                boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 16)],
               ),
               // A Material of its own: the rows' hover and press would otherwise be drawn behind the panel's colour.
               child: Material(
@@ -588,6 +591,70 @@ class _WideLayout extends StatelessWidget {
       ),
     );
   }
+}
+
+/// The member list beside the chat, which slides in from the window's edge and out again. Its place is all there from
+/// the start of that until it has gone: the chat takes its new width once, instead of laying out every message again
+/// for each step.
+class _MembersBeside extends StatefulWidget {
+  const _MembersBeside(this.state, this.group, {required this.open, required this.width});
+  final AppState state;
+  final Group group;
+  final bool open;
+  final double width;
+
+  @override
+  State<_MembersBeside> createState() => _MembersBesideState();
+}
+
+class _MembersBesideState extends State<_MembersBeside> with SingleTickerProviderStateMixin {
+  late final _shown = AnimationController(vsync: this, value: widget.open ? 1 : 0)
+    ..addStatusListener((status) {
+      if (status.isDismissed) setState(() {}); // gone: the chat gets its place
+    });
+  late final _place = _shown.drive(Tween(begin: const Offset(1, 0), end: Offset.zero));
+
+  @override
+  void didUpdateWidget(_MembersBeside old) {
+    super.didUpdateWidget(old);
+    if (old.open == widget.open) return;
+    // From where it is, also in the middle of the way.
+    final time = Motion.seen(context, 180);
+    widget.open
+        ? _shown.animateTo(1, duration: time, curve: Motion.enter)
+        : _shown.animateBack(0, duration: time, curve: Motion.enter);
+  }
+
+  @override
+  void dispose() {
+    _shown.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    width: widget.open || !_shown.isDismissed ? widget.width : 0,
+    child: ClipRect(
+      child: OverflowBox(
+        alignment: Alignment.centerLeft,
+        minWidth: widget.width,
+        maxWidth: widget.width,
+        child: SlideTransition(
+          position: _place,
+          child: RepaintBoundary(
+            child: ColoredBox(
+              color: panelColor,
+              // A Material of its own: the rows' hover and press would otherwise be drawn behind the panel's colour.
+              child: Material(
+                type: MaterialType.transparency,
+                child: _MembersPane(widget.state, widget.group, open: widget.open),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
 }
 
 /// The member list on the right (PC/tablet). Closed, nobody sees it, but it was still laid out behind the edge and

@@ -3499,7 +3499,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
               child: Row(
                 children: [
                   Expanded(child: _ChannelTitle(chat)),
-                  _ChatActions(widget.state, chat),
+                  RepaintBoundary(child: _ChatActions(widget.state, chat)),
                 ],
               ),
             ),

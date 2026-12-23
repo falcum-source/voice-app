@@ -1286,7 +1286,7 @@ class AppState extends ChangeNotifier {
 
   Future<void> toggleMembers() async {
     showMembers = !showMembers;
-    notifyListeners();
+    _notifyRest(); // (a list that changed while it was closed looks at [rev] itself)
     await _prefs.setBool('showMembers', showMembers);
   }
 
@@ -1331,7 +1331,7 @@ class AppState extends ChangeNotifier {
 
   void toggleMembersOver([bool? open]) {
     membersOver = open ?? !membersOver;
-    notifyListeners();
+    _notifyRest();
   }
 
   /// The website's "Get the app" bar stays away once closed.

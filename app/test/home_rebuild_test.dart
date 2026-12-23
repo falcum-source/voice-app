@@ -68,6 +68,91 @@ void main() {
     }, variant: windows);
   }
 
+  for (final (name, width, toggle) in [
+    ('beside', 1440.0, (AppState state) => state.toggleMembers()),
+    ('over', 900.0, (AppState state) async => state.toggleMembersOver()),
+  ]) {
+    testWidgets('opening and closing the member list $name the chat leaves everything else as it is', (tester) async {
+      await withHome(tester, HomeServer(members: 60), size: Size(width, 900), (state) async {
+        await frames(tester, 20);
+        for (var i = 0; i < 4; i++) {
+          final open = !(name == 'over' ? state.membersOver : state.showMembers);
+          final counts = await built({'GroupRail', '_ChannelTree', 'RoomsPanel', 'MembersView', '_MessageRow'}, () async {
+            await toggle(state);
+            await frames(tester);
+          });
+          expect(counts..remove('RoomsPanel'), name == 'over' && i == 0 ? {'MembersView': 1} : isEmpty, reason: 'time $i');
+          expect(find.byType(MembersView).hitTestable(), open ? findsOneWidget : findsNothing);
+        }
+        if (name == 'beside') return;
+        await toggle(state);
+        await frames(tester);
+        expect(find.byType(MembersView).hitTestable(), findsOneWidget);
+        // Beside the list, on the chat.
+        await tester.tapAt(const Offset(400, 450));
+        await frames(tester);
+        expect(state.membersOver, isFalse);
+        expect(find.byType(MembersView).hitTestable(), findsNothing);
+      });
+    }, variant: windows);
+  }
+
+  testWidgets('the chat makes room for the member list once, and takes it back once that has gone', (tester) async {
+    await withHome(tester, HomeServer(), (state) async {
+      await frames(tester, 20);
+      double chat() => tester.getSize(find.byType(ChatView)).width;
+      double list() => tester.getTopLeft(find.byType(MembersView)).dx;
+      final narrow = chat(), there = list();
+
+      /// Each frame's width of the chat and place of the list, for [ms].
+      Future<List<(double, double)>> steps(int ms) async {
+        final seen = <(double, double)>[];
+        for (var at = 0; at < ms; at += 8) {
+          await tester.pump(Duration(milliseconds: at == 0 ? 0 : 8));
+          seen.add((chat(), list()));
+        }
+        return seen;
+      }
+
+      await state.toggleMembers();
+      final closing = await steps(240);
+      final wide = chat();
+      expect(wide, greaterThan(narrow + 200));
+      expect({for (final (width, _) in closing) width}, {narrow, wide});
+      for (final (i, (width, x)) in closing.indexed) {
+        expect(x, i == 0 ? there : greaterThanOrEqualTo(closing[i - 1].$2), reason: 'step $i');
+        if (width == wide) expect(x, greaterThanOrEqualTo(1440), reason: 'out of the window');
+      }
+
+      await state.toggleMembers();
+      final opening = await steps(240);
+      expect({for (final (width, _) in opening) width}, {narrow}, reason: 'at once');
+      expect(opening.first.$2, 1440);
+      expect(opening[1].$2, lessThan(1440), reason: 'it sets off in the next frame');
+      expect(opening.last.$2, there);
+
+      // Closed and opened again on its way: it turns around where it is.
+      await state.toggleMembers();
+      final away = await steps(64);
+      await state.toggleMembers();
+      final again = await steps(240);
+      expect({for (final (width, _) in [...away, ...again]) width}, {narrow});
+      expect(again.first.$2, away.last.$2);
+      expect(again.last.$2, there);
+
+      // Without animations it's there, or gone, in one frame.
+      tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
+      addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+      await frames(tester);
+      await state.toggleMembers();
+      await tester.pump();
+      expect(chat(), wide);
+      await state.toggleMembers();
+      await tester.pump();
+      expect((chat(), list()), (narrow, there));
+    });
+  }, variant: windows);
+
   // Everything on the home screen that shows nothing from a call.
   const quiet = {'GroupRail', 'HomeSidebar', 'FriendsView', 'MembersView'};
   // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
