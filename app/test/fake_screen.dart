@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:fake_async/fake_async.dart';
@@ -39,13 +40,42 @@ class FakeScreen {
   /// When each frame was drawn since the last [pass] began.
   final drawn = <Duration>[];
 
-  T run<T>(T Function() work) => time.run((_) => work());
+  /// Timers as in the app: in whole milliseconds, up to one late. (Here they are exact otherwise.)
+  bool wholeMilliseconds = false;
+
+  late final Zone _app = time.run((_) => Zone.current.fork(
+    specification: ZoneSpecification(
+      createTimer: (_, parent, zone, wait, work) {
+        if (!wholeMilliseconds || wait <= Duration.zero) return parent.createTimer(zone, wait, work);
+        final now = time.elapsed;
+        final at = Duration(milliseconds: now.inMilliseconds + 1 + wait.inMilliseconds);
+        return parent.createTimer(zone, at - now, work);
+      },
+      createPeriodicTimer: (_, parent, zone, every, work) => parent.createPeriodicTimer(
+        zone,
+        wholeMilliseconds ? Duration(milliseconds: every.inMilliseconds) : every,
+        work,
+      ),
+    ),
+  ));
+
+  T run<T>(T Function() work) => _app.run(work);
 
   /// Lets [duration] go by; how many frames were drawn in it.
   int pass(Duration duration) {
     drawn.clear();
     time.elapse(duration);
     return drawn.length;
+  }
+
+  /// How many refreshes there were from each frame to the next since the last [pass] began, and how often.
+  Map<int, int> get steps {
+    final steps = <int, int>{};
+    for (var i = 1; i < drawn.length; i++) {
+      final step = ((drawn[i] - drawn[i - 1]).inMicroseconds * hz / Duration.microsecondsPerSecond).round();
+      steps[step] = (steps[step] ?? 0) + 1;
+    }
+    return steps;
   }
 
   bool _asked = false;
@@ -83,7 +113,8 @@ class _Engine extends TestPlatformDispatcher {
     final time = screen.time;
     final refresh = 1000000 ~/ screen.hz;
     final next = time.elapsed + Duration(microseconds: refresh - time.elapsed.inMicroseconds % refresh);
-    time.run((_) => Future<void>.delayed(next - time.elapsed + screen.late, () {
+    // (The engine's own, so exact.)
+    time.run((_) => Future<void>.delayed(next - time.elapsed + screen.late, () => screen.run(() {
       final now = time.elapsed;
       screen._onWay.removeWhere((done) => done <= now);
       if (screen._onWay.length > 1) return _nextRefresh();
@@ -108,7 +139,7 @@ class _Engine extends TestPlatformDispatcher {
           frameNumber: _frame,
         ),
       ]);
-    }));
+    })));
   }
 }
 

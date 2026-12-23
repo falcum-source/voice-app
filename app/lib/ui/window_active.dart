@@ -519,7 +519,7 @@ class FrameAsks {
 
 /// The Windows app's frames. Flutter draws a new frame whenever something moves, as often as the screen refreshes:
 /// 144 or 240 times a second on gaming monitors, and each frame redraws the whole window. Hover and
-/// scrolling are paced on fast displays. Clicks, drags and keys use full speed. Otherwise frames
+/// scrolling are paced on the fastest displays. Clicks, drags and keys use full speed. Otherwise frames
 /// the app asks for by itself (a loading spinner, a GIF, a toast sliding in, someone typing) come at most
 /// [calmFps] times a second, which looks just as smooth for those and uses a fraction of the processor. Behind a game
 /// that covers the whole window they come about twice a second. What a click opens starts from its beginning
@@ -528,9 +528,10 @@ class PacedBinding extends WidgetsFlutterBinding with CursorStyleBinding, Pictur
   /// Frames a second when nothing is being touched.
   static const calmFps = 60;
 
-  /// Frames a second at most while a list scrolls, on screens faster than this (240 Hz): a list scrolling at 120
-  /// still looks smooth, and drawing every one of 240 frames took a whole extra processor core (a DM full of GIFs
-  /// with the mini player open). Screens at 144 Hz or below aren't held back.
+  /// About how many frames a second while a list scrolls: a list scrolling at 120 still looks smooth, and drawing
+  /// every one of 240 frames took a whole extra processor core (a DM full of GIFs with the mini player open). It's
+  /// always a frame every so many refreshes of the screen, the number that comes closest: every one up to 179 Hz (144
+  /// and 165 aren't held back), every second at 180 and 240, every third at 360.
   static const scrollFps = 120;
 
   /// How long after the last mouse move, scroll or key frames keep coming at full rate.
@@ -539,9 +540,6 @@ class PacedBinding extends WidgetsFlutterBinding with CursorStyleBinding, Pictur
   /// After a scroll, longer: a list flung with the touchpad glides on for a while, and should glide at full rate.
   static const _scrollGrace = Duration(milliseconds: 2500);
   static const _calmGap = Duration(microseconds: 1000000 ~/ calmFps);
-  // A little under a 120th of a second: the timer that lets the next frame through fires before the second screen
-  // refresh after a frame, so frames come every other refresh rather than every third when the timer runs late.
-  static const _scrollGap = Duration(microseconds: 1000000 ~/ scrollFps - 1500);
 
   /// While other windows hide all of this one ([Desktop.covered]) nobody sees the frames, and a game needs the
   /// machine. A few still come, for a program that captures the window (OBS) and for Windows' own small previews of it.
@@ -585,8 +583,17 @@ class PacedBinding extends WidgetsFlutterBinding with CursorStyleBinding, Pictur
     }
   }
 
-  /// Whether that is faster than [scrollFps].
-  bool get _fastScreen => _refreshRate > scrollFps + 5;
+  /// How long to hold a frame back for one every [refreshes] refreshes of the screen: until just after the last
+  /// refresh it isn't for. A timer goes off up to a millisecond early or late, and whichever it is, the next refresh
+  /// after it is the right one. (Held for a fixed time, frames came now one and now two refreshes apart at 144 Hz.)
+  static Duration _every(int refreshes, double rate) => refreshes <= 1
+      ? Duration.zero
+      : Duration(microseconds: (refreshes - 1) * Duration.microsecondsPerSecond ~/ rate + 1050);
+
+  Duration get _scrollGap {
+    final rate = _refreshRate;
+    return _every((rate / scrollFps).round(), rate);
+  }
 
   // Asked for straight after a picture's frame, the next frame of the window comes at the first refresh after
   // [_calmGap] and the timer's own millisecond: 33 ms on a 60 Hz screen, 21 on a 144 Hz one. A picture that's due by
@@ -632,7 +639,10 @@ class PacedBinding extends WidgetsFlutterBinding with CursorStyleBinding, Pictur
   @override
   void handlePointerEvent(PointerEvent event) {
     final scrolling =
-        event is PointerSignalEvent || event is PointerPanZoomUpdateEvent || event is PointerPanZoomEndEvent;
+        event is PointerSignalEvent ||
+        event is PointerPanZoomStartEvent ||
+        event is PointerPanZoomUpdateEvent ||
+        event is PointerPanZoomEndEvent;
     if (FrameAsks.on && !windowActive.value && FrameAsks._due) {
       FrameAsks._input('mouse over the app while it\'s behind another window (${event.runtimeType})');
     }
@@ -743,12 +753,16 @@ class PacedBinding extends WidgetsFlutterBinding with CursorStyleBinding, Pictur
     }
   }
 
-  /// Something you did: a frame held back comes at once, and frames come at full rate for a moment.
+  /// Something you did: a frame held back comes at once, and frames come at full rate for a moment ([scrolling]: at
+  /// [scrollFps]).
   void _touched({Duration grace = _inputGrace, bool scrolling = false}) {
     // A short grace doesn't cut a longer one still running (moving the mouse while a list glides).
     final until = _clock.elapsed + grace;
-    if (until > _fullUntil) _fullUntil = until;
-    if (scrolling && until > _scrollUntil) _scrollUntil = until;
+    if (scrolling) {
+      if (until > _scrollUntil) _scrollUntil = until;
+    } else if (until > _fullUntil) {
+      _fullUntil = until;
+    }
     _releaseHeld();
   }
 
@@ -760,13 +774,13 @@ class PacedBinding extends WidgetsFlutterBinding with CursorStyleBinding, Pictur
     }
   }
 
-  /// How long after the last frame the next may start: none while you use the app, a 120th of a second while a list
-  /// scrolls on a fast screen, a 60th when nothing is touched, half a second while the window is fully covered.
+  /// How long after the last frame the next may start: none while you use the app (also when what you click opens
+  /// while a list still glides), what [scrollFps] says while a list scrolls or the mouse moves, a 60th of a second when
+  /// nothing is touched, half a second while the window is fully covered.
   Duration _gap(Duration now) {
     if (_covered) return _coveredGap;
-    if (now < _scrollUntil && _fastScreen) return _scrollGap;
     if (now < _fullUntil) return Duration.zero;
-    if (now < _hoverUntil) return _fastScreen ? _scrollGap : Duration.zero;
+    if (now < _scrollUntil || now < _hoverUntil) return _scrollGap;
     return _calmGap;
   }
 

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
@@ -240,6 +241,64 @@ void main() {
         final left = (100 - first) * math.exp(-seconds / .055);
         expect(now, closeTo(100 - left, .1), reason: '$slow ms a frame, $seconds s');
       }
+      _screen.pass(const Duration(seconds: 5));
+    }
+  });
+
+  // As on a real computer: frames begin a little after each refresh, and timers go off up to a millisecond early or late.
+  void real({required int hz}) {
+    addTearDown(() => _screen
+      ..hz = 144
+      ..late = Duration.zero
+      ..wholeMilliseconds = false);
+    _screen
+      ..hz = hz
+      ..late = const Duration(microseconds: 700)
+      ..wholeMilliseconds = true;
+  }
+
+  test('a list that scrolls and what moves under the mouse take even steps, on every screen', () {
+    state(AppLifecycleState.resumed);
+    // A frame at every one of the screen's refreshes, or every second or third.
+    for (final (hz, step) in [(60, 1), (120, 1), (144, 1), (165, 1), (180, 2), (240, 2), (360, 3)]) {
+      real(hz: hz);
+      Timer every(int ms, PointerEvent event) => _screen.run(
+        () => Timer.periodic(Duration(milliseconds: ms), (_) => binding.handlePointerEvent(event)),
+      );
+      final wheel = every(100, const PointerScrollEvent(scrollDelta: Offset(0, 100)));
+      _screen.pass(_second);
+      _screen.pass(const Duration(seconds: 5));
+      expect(_screen.steps.keys, [step], reason: 'the wheel at $hz Hz: ${_screen.steps}');
+      wheel.cancel();
+      _screen.pass(const Duration(seconds: 5));
+
+      final mouse = every(1, const PointerHoverEvent(kind: PointerDeviceKind.mouse));
+      _screen.pass(_second);
+      expect(_screen.pass(_second), 0, reason: 'nothing moves under it');
+      moving(true);
+      _screen.pass(_second);
+      _screen.pass(const Duration(seconds: 5));
+      expect(_screen.steps.keys, [step], reason: 'the mouse at $hz Hz: ${_screen.steps}');
+      mouse.cancel();
+      moving(false);
+      _screen.pass(const Duration(seconds: 5));
+    }
+  });
+
+  test('what a click opens while a list still glides moves at full rate', () {
+    state(AppLifecycleState.resumed);
+    for (final hz in [144, 165, 240]) {
+      real(hz: hz);
+      _screen.run(() => binding.handlePointerEvent(const PointerScrollEvent(scrollDelta: Offset(0, 100))));
+      _screen.pass(_second);
+      _screen.run(() {
+        binding.handlePointerEvent(const PointerDownEvent());
+        binding.handlePointerEvent(const PointerUpEvent());
+      });
+      moving(true);
+      _screen.pass(const Duration(milliseconds: 500));
+      expect(_screen.steps.keys, [1], reason: '$hz Hz: ${_screen.steps}');
+      moving(false);
       _screen.pass(const Duration(seconds: 5));
     }
   });
