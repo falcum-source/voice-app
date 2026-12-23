@@ -444,8 +444,9 @@ jobs:
       ((github.event_name == 'workflow_dispatch' && inputs.apps) || (github.event_name == 'push' && needs.windows.result == 'success')) &&
       (needs.deploy-site.result == 'success' || (github.event_name == 'workflow_dispatch' && (needs.deploy-site.result == 'cancelled' || (needs.deploy-site.result == 'skipped' && inputs.app_tag)))) &&
       (needs.windows.result == 'success' || (needs.windows.result == 'skipped' && !inputs.windows)) &&
+      (needs.windows-account-check.result == 'success' || (needs.windows-account-check.result == 'skipped' && !inputs.windows)) &&
       (needs.android.result == 'success' || (needs.android.result == 'skipped' && !inputs.android))
-    needs: [deploy-site, android, windows]
+    needs: [deploy-site, android, windows, windows-account-check]
     runs-on: ubuntu-latest
     permissions: { contents: write }
     # Its own group, not deploy-site's: GitHub keeps one waiting job per group and cancels it when another queues, so
@@ -758,7 +759,8 @@ jobs:
       SIGN: ${{ github.event_name != 'pull_request' && secrets.AZURE_SIGNING_ENDPOINT != '' && 'true' || 'false' }}
     steps:
       - uses: actions/checkout@v4
-      - name: Older release's app code
+      - &windows-app-code
+        name: Older release's app code
         if: env.APP_TAG != ''
         shell: bash
         working-directory: .
@@ -793,9 +795,6 @@ jobs:
           pub-cache-key: 'flutter-pub-:os:-:channel:-:version:-:arch:-:hash:-temp'
           pub-cache-path: '${{ runner.temp }}/pub-cache'
       - *small-sdk
-      - name: Check account connections with Dart and WinHTTP
-        if: hashFiles('app/test/account_client_io_test.dart') != ''
-        run: flutter test test/account_client_io_test.dart test/account_connection_test.dart
       # The test app is named "Destinova Test", which also gives it its own settings folder (and sign-in), and has a
       # purple icon, so it's easy to tell apart in the taskbar.
       - name: Make it the test app
@@ -1023,6 +1022,26 @@ jobs:
           description-url: https://destinovacall.com
       - uses: actions/upload-artifact@v4
         with: { name: destinova-windows-installer, path: app/build/installer/DestinovaSetup.exe, compression-level: 0, if-no-files-found: error }
+
+  # Signing in over Dart's own connections and over Windows' (WinHTTP), on a machine of its own so the installer isn't
+  # held up by it. Runs whenever the windows job does, and deploy-apps publishes nothing if it fails.
+  windows-account-check:
+    needs: [changes]
+    if: >-
+      !cancelled() && !inputs.phone_check && (github.event_name == 'pull_request' ||
+      (github.event_name == 'workflow_dispatch' && inputs.apps && inputs.windows) ||
+      (github.event_name == 'push' && needs.changes.outputs.app == 'true'))
+    runs-on: windows-latest
+    permissions: { contents: read }
+    defaults: { run: { working-directory: app } }
+    steps:
+      - uses: actions/checkout@v4
+      - *windows-app-code
+      - *windows-flutter
+      - *small-sdk
+      - name: Check account connections with Dart and WinHTTP
+        if: hashFiles('app/test/account_client_io_test.dart') != ''
+        run: flutter test test/account_client_io_test.dart test/account_connection_test.dart
 
   # The Microsoft Store package (Destinova.msix): the normal app for the live server, which the Store signs and
   # updates (STORE_APP turns the app's own updater off). With a release it's that release's code; without, the newest

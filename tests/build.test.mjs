@@ -170,7 +170,7 @@ test('every job that keeps the Flutter SDK takes the unused Android engines out 
   assert.equal(key(check), key(workflow));
   assert.match(key(workflow), /:os:.*:version:.*:arch:.*:hash:-small/);
   const trim = /^      - (\*small-sdk|&small-sdk\n        name: .+|name: Leave Android's engine copies out of the kept SDK.*)\n/;
-  for (const [file, jobs] of [[workflow, 7], [check, 1]]) {
+  for (const [file, jobs] of [[workflow, 8], [check, 1]]) {
     const steps = file.split(/^      - (?=uses: subosito|&windows-flutter\n|\*windows-flutter\n)/m).slice(1);
     assert.equal(steps.length, jobs);
     for (const step of steps) {
@@ -240,4 +240,35 @@ test('publishing the apps skips git compression in its own clone only, and still
   assert.doesNotMatch(workflow, /config --global core\.|-c core\.(compression|bigFileThreshold)/);
   assert.equal(workflow.split('core.compression').length, 2);
   assert.match(apps, /split -b 80M -d -a 3 DestinovaSetup\.exe DestinovaSetup\.exe\.part\n +cat DestinovaSetup\.exe\.part\?\?\? \| cmp - DestinovaSetup\.exe\n/);
+});
+
+test('the Windows account check runs next to the build, and nothing is published without it', () => {
+  const [windows, check, apps] = ['windows', 'windows-account-check', 'deploy-apps'].map(job);
+  const when = body => body.split('    runs-on:')[0].split('    needs:')[1];
+  assert.ok(when(windows).includes('needs.changes.outputs.app'));
+  assert.equal(when(check).trimEnd(), when(windows).trimEnd());
+  assert.match(check, /if: hashFiles\('app\/test\/account_client_io_test\.dart'\) != ''\n +run: flutter test test\/account_client_io_test\.dart test\/account_connection_test\.dart/);
+  assert.doesNotMatch(check, /continue-on-error/);
+  assert.ok(check.includes('- *windows-app-code\n'));
+  assert.ok(!windows.includes('flutter test'));
+  // The scripts that patch the add-ons read where they are from what this first one's pub get writes.
+  assert.match(readFileSync('.github/use-webrtc-h264.ps1', 'utf8').split('package_config.json')[0], /^flutter pub get$/m);
+  assert.match(apps, /^    needs: \[.*windows-account-check.*\]$/m);
+  // Tried for every result: it goes out only with a passed check, or without a Windows app.
+  const condition = apps.split('    if: >-\n')[1].split('    needs:')[0].replace(/\.([\w-]+)/g, '["$1"]');
+  const publishes = new Function('needs', 'inputs', 'github', 'always', 'return ' + condition.trim());
+  const run = (event_name, windowsInput, results) => Boolean(publishes(
+    Object.fromEntries(['deploy-site', 'android', 'windows', 'windows-account-check'].map((name, i) => [name, { result: results[i] }])),
+    event_name === 'push' ? {} : { apps: true, windows: windowsInput, android: results[1] !== 'skipped' },
+    { event_name, ref: 'refs/heads/main' }, () => true));
+  const [ok, no, skip] = ['success', 'failure', 'skipped'];
+  assert.ok(run('push', null, [ok, skip, ok, ok]));
+  assert.ok(run('workflow_dispatch', true, [ok, ok, ok, ok]));
+  assert.ok(run('workflow_dispatch', false, [ok, ok, skip, skip]));
+  for (const bad of [no, 'cancelled']) {
+    assert.ok(!run('push', null, [ok, skip, ok, bad]));
+    assert.ok(!run('workflow_dispatch', true, [ok, ok, ok, bad]));
+  }
+  assert.ok(!run('workflow_dispatch', true, [ok, ok, ok, skip]));
+  assert.ok(!run('push', null, [ok, skip, no, ok]));
 });
