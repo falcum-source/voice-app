@@ -4173,7 +4173,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                               const Icon(Icons.play_circle_outline, color: Colors.white, size: 28),
                               const SizedBox(height: 2),
                               Text(
-                                '${(picture.length / (1024 * 1024)).toStringAsFixed(1)} MB',
+                                sizeText(picture.length),
                                 style: const TextStyle(color: Colors.white70, fontSize: 11),
                               ),
                             ],
