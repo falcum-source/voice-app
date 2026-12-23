@@ -38,6 +38,7 @@ class ChannelChat extends ChangeNotifier {
     final kept = ChatCache.read(channelId);
     if (kept != null) {
       try {
+        learnKeptNames(kept);
         _apply(ChannelPage.fromJson(kept), fromCache: true);
       } catch (_) {
         ChatCache.forget(channelId);
