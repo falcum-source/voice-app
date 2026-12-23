@@ -30,6 +30,10 @@ class LiveWatch {
   /// server and chat too. A fetch every 25 s of everything kept the phone's radio awake. Changes still come at once.
   static bool Function() away = () => false;
 
+  /// True for a refresh that runs because the server just said the thing changed, false for the first one, a retry and
+  /// the ones after a quiet wait. Only while the refresh starts.
+  bool announced = false;
+
   final _followed = <String, _Followed>{};
   http.Client? _client;
   Timer? _reconnect;
@@ -107,13 +111,17 @@ class LiveWatch {
   }
 
   Future<void> _loop(int run) async {
+    var told = false;
     while (run == _run && _followed.isNotEmpty) {
+      announced = told;
       // Changing channels can restart this wait while a previous fetch is still running.
-      await Future.wait([
+      final refreshes = [
         for (final entry in _followed.entries.toList())
           if (entry.value.mark == null && entry.value.retry == null)
             entry.value.pending ??= _refresh(entry.key, entry.value),
-      ]);
+      ];
+      announced = false;
+      await Future.wait(refreshes);
       if (run != _run) return;
       final want = {
         for (final entry in _followed.entries)
@@ -127,6 +135,7 @@ class LiveWatch {
         _failures = 0;
         // A quiet long poll refreshes everything, or just calls in the background.
         final keys = want.keys.toList();
+        told = keys.any((key) => marks[key] != want[key]);
         final background = away();
         final refresh = CoreOp.refresh.numbers([
           background ? 1 : 0,

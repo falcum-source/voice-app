@@ -11,12 +11,13 @@ class _Api extends Api {
   final waits = <Map<String, String>>[];
   int dropped = 0;
   ApiException failure = ApiException.unreachable();
+  Completer<Map<String, String?>>? answers;
 
   @override
   Future<Map<String, String?>> live(Map<String, String> marks, http.Client client) {
     waits.add(marks);
     if (waits.length <= dropped) return Future.error(failure);
-    return Completer<Map<String, String?>>().future;
+    return (answers ?? Completer()).future;
   }
 }
 
@@ -55,6 +56,39 @@ void main() {
       clock.elapse(const Duration(seconds: 10));
       expect(pages, 1);
       expect(api.waits.last, {'calls': 'c2'});
+      live.stop();
+    });
+  });
+
+  test('a refresh knows whether the server just told of a change', () {
+    fakeAsync((clock) {
+      final api = _Api()..answers = Completer();
+      final live = LiveWatch(api);
+      final told = <String>[];
+      for (final key in ['calls', 'group:a']) {
+        live.follow(key, () async {
+          told.add('$key ${live.announced}');
+          return 'm${told.length}';
+        });
+      }
+      void answer(Map<String, String> changed) {
+        final wait = api.answers!;
+        api.answers = Completer();
+        wait.complete({...api.waits.last, ...changed});
+        clock.flushMicrotasks();
+      }
+
+      clock.flushMicrotasks();
+      expect(told, ['calls false', 'group:a false']);
+      answer({'group:a': 'new'});
+      expect(told.skip(2), ['group:a true']);
+      answer({}); // nothing changed: everything is looked at again
+      expect(told.skip(3), ['calls false', 'group:a false']);
+      answer({'group:a': 'new'});
+      live.reconnect();
+      clock.flushMicrotasks();
+      expect(told.skip(5), ['group:a true', 'calls false', 'group:a false']);
+      expect(live.announced, isFalse);
       live.stop();
     });
   });

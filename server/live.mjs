@@ -92,3 +92,18 @@ export function writeMark(db) {
   const here = db.prepare('SELECT total_changes() AS n'), elsewhere = db.prepare('PRAGMA data_version');
   return () => `${here.get().n}.${elsewhere.get().data_version}`;
 }
+
+// The version (of [lives], see above) from which on another copy of the server has written nothing: a live update runs
+// two for a moment, and what the other one writes isn't told here.
+export function copyWrites(db, lives) {
+  const written = db.prepare('PRAGMA data_version');
+  let mark = written.get().data_version, version = 0;
+  return () => {
+    const current = written.get().data_version;
+    if (current !== mark) {
+      mark = current;
+      version = lives.next();
+    }
+    return version;
+  };
+}

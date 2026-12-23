@@ -2666,8 +2666,12 @@ class _Poll<T> {
 // Channel read markers and voice room occupants are updated optimistically.
 // Recreate those from the authoritative response, sharing only member models.
 class _GroupPage {
-  _GroupPage(this.group, this.mark, String body) : raw = _text(group, mark, body), members = Group._members(group) {
+  _GroupPage._(this.group, this.mark, this.raw, this.members);
+
+  factory _GroupPage(Map<String, dynamic> group, String mark, String body) {
+    final page = _GroupPage._(group, mark, _text(group, mark, body), Group._members(group));
     group.remove('members');
+    return page;
   }
 
   /// The server as text, without the mark, to tell whether anything in it changed: cut out of the answer itself, as
@@ -2680,9 +2684,60 @@ class _GroupPage {
         : jsonEncode(group);
   }
 
+  /// This server with an answer of only what changed since (see [Api.groupUpdate]) put into it, its text too: that's
+  /// the text all of it would have come with. Null when it has other members now, or the answer isn't as expected.
+  _GroupPage? changed(Map<String, dynamic> group, String mark, String body) {
+    const all = '"members":[', some = '"changedMembers":[';
+    final text = _text(group, mark, body);
+    final rows = Group._members({'members': group.remove('changedMembers')});
+    final count = group.remove('memberCount');
+    final start = text.indexOf(some), before = raw.indexOf(all);
+    if (count != members.length || start < 0 || before < 0) return null;
+    final next = List.of(members), whole = StringBuffer()..write(text.substring(0, start))..write(all);
+    // How far each text is taken over. Both have the members in the same order.
+    var had = before + all.length, now = start + some.length, i = 0;
+    String row(User member) => '{"id":${jsonEncode(member.id)}';
+    for (final member in rows) {
+      while (i < next.length && next[i].id != member.id) {
+        i++;
+      }
+      final own = raw.indexOf(row(member), had);
+      if (i == next.length || own < 0) return null;
+      next[i++] = member;
+      final end = _end(text, now);
+      whole..write(raw.substring(had, own))..write(text.substring(now, end));
+      had = _end(raw, own);
+      now = end + 1;
+    }
+    if (rows.isNotEmpty) now--;
+    // The end of the list is found from the back: what comes after it is short.
+    final last = i == next.length ? had : _end(raw, math.max(had, raw.lastIndexOf(row(next.last))));
+    final rest = '],"memberCount":$count';
+    if (!raw.startsWith(']', last) || !text.startsWith(rest, now)) return null;
+    whole..write(raw.substring(had, last))..write(']')..write(text.substring(now + rest.length));
+    return _GroupPage._(group, mark, whole.toString(), next);
+  }
+
+  /// Where the object that starts at [from] in [json] ends.
+  static int _end(String json, int from) {
+    var depth = 0, quoted = false;
+    for (var i = from; i < json.length; i++) {
+      switch (json.codeUnitAt(i)) {
+        case 0x5C: i++; // a backslash: whatever is after it is part of the words
+        case 0x22: quoted = !quoted;
+        case 0x7B when !quoted: depth++;
+        case 0x7D when !quoted: if (--depth == 0) return i + 1;
+      }
+    }
+    return json.length;
+  }
+
   final Map<String, dynamic> group;
   final String mark, raw;
   final List<User> members;
+
+  /// Whether its members are nearly all of the answer: then only the changed ones are asked for after a change.
+  bool get big => members.length >= 100;
 
   (Group, String, String) open() => (Group._fromJson(group, List.of(members)), mark, raw);
 }
@@ -2734,7 +2789,9 @@ class Api {
   }
 
   final _sidebar = _Poll<(List<GroupSummary>, String)>();
-  final _server = _Poll<_GroupPage>();
+  final _server = _Poll<_GroupPage?>();
+  // The last of those, when it's a big server: what changes in it is put into it (see groupUpdate).
+  ({String server, String id, _GroupPage page, DateTime at})? _bigServer;
   final _com = _Poll<ComState>();
   final _friends = _Poll<(Friends, String)>();
   // The inbox already retains its raw response alongside the opened previews.
@@ -2744,6 +2801,7 @@ class Api {
   void trimPolls() {
     _sidebar.clear();
     _server.clear();
+    _bigServer = null;
     _com.clear();
     _friends.clear();
     _inbox.clear();
@@ -3678,17 +3736,19 @@ class Api {
 
   // Always revalidate with the server. On a match, skip JSON parsing and name
   // traversal too, unless another response has changed a name or font since.
+  // [more] goes with the path, where the answer may still be the kept one.
   Future<T> _poll<T>(
     _Poll<T> cache,
     String path,
     FutureOr<T> Function(Map<String, dynamic>, String) parse, {
     bool Function(T)? reusable,
+    String more = '',
   }) {
     final session = token, server = baseUrl;
     final turn = ++cache.turn;
     final last = cache.last;
     final previous = session != null && last?.server == server && last?.path == path ? last : null;
-    return _request('GET', path, (response) async {
+    return _request('GET', '$path$more', (response) async {
       final validated = response.statusCode == 304;
       final responseTag = response.headers['etag'];
       final sent = previous?.etag;
@@ -3822,15 +3882,46 @@ class Api {
   /// mark to wait on next. An empty mark answers at once.
   /// The server, its mark, and the server as the answer gave it (to tell whether anything changed since last time).
   Future<(Group, String, String)> groupWhenChanged(String id, String mark) async {
+    if (mark.isEmpty) return (await _serverPage(id))!.open();
     final path = '/api/groups/$id?mark=${Uri.encodeQueryComponent(mark)}';
-    if (mark.isEmpty) {
-      final page = await _poll(_server, path, (json, body) =>
-          _GroupPage(json['group'] as Map<String, dynamic>, json['mark'] as String? ?? '', body));
-      return page.open();
-    }
     final json = await _send('GET', path, null, const Duration(seconds: 40));
     final group = json['group'] as Map<String, dynamic>;
     return (Group.fromJson(group), json['mark'] as String? ?? '', jsonEncode(group));
+  }
+
+  /// What [groupWhenChanged] gives without a mark, for the open server when the app was just told that it changed. In a
+  /// big one only the members something changed for are fetched, and put into the server as it last came. It still comes
+  /// whole now and then, for what nobody is told about.
+  Future<(Group, String, String)> groupUpdate(String id) async {
+    final last = _bigServer;
+    final recent = last != null && last.server == baseUrl && last.id == id &&
+        DateTime.now().difference(last.at).abs() < wholeEvery;
+    final page = recent ? await _serverPage(id, last.page) : null;
+    return page?.open() ?? await groupWhenChanged(id, '');
+  }
+
+  @visibleForTesting
+  static Duration wholeEvery = const Duration(seconds: 20);
+
+  /// The server [id]: whole, or the one the app has ([have]) with what changed since. Null when that isn't enough.
+  Future<_GroupPage?> _serverPage(String id, [_GroupPage? have]) async {
+    final server = baseUrl;
+    var whole = true;
+    final page = await _poll(_server, '/api/groups/$id?mark=', (json, body) {
+      final group = json['group'] as Map<String, dynamic>, mark = json['mark'] as String? ?? '';
+      if (have == null || group['changedMembers'] is! List) return _GroupPage(group, mark, body); // older servers too
+      whole = false;
+      return have.changed(group, mark, body);
+    }, more: have == null ? '' : '&have=${Uri.encodeQueryComponent(have.mark)}', reusable: (_) => whole);
+    if (page == null) return null;
+    final last = _bigServer;
+    final same = last != null && last.server == server && last.id == id;
+    if (whole) {
+      _bigServer = page.big ? (server: server, id: id, page: page, at: DateTime.now()) : null;
+    } else if (same) {
+      _bigServer = (server: server, id: id, page: page, at: last.at);
+    }
+    return page;
   }
 
   Future<Group> createGroup(String name) async =>

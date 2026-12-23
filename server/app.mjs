@@ -37,7 +37,7 @@ import { canDrawCards, inviteCard } from './invite-card.mjs';
 import { createOutboundGuard } from './outbound.mjs';
 import { createModeration, userByName } from './moderation.mjs';
 import { handleFor, shownName } from './db.mjs';
-import { chatWaits, liveEntries, writeMark } from './live.mjs';
+import { chatWaits, copyWrites, liveEntries, writeMark } from './live.mjs';
 import { createRoomSounds } from './room-sounds.mjs';
 import { audioLength, soundName, soundType, MAX_SOUNDS, MAX_SOUND_BYTES, MAX_SOUND_MS, SOUND_COOLDOWN_MS } from './soundboard.mjs';
 import { voiceState } from './livekit.mjs';
@@ -486,7 +486,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   function refreshName(previous) {
     forgetName(previous.username);
     rememberName(nameOfUser.get(previous.id));
-    presenceChanged(previous.id);
+    presenceChanged(previous.id, { renamed: true });
   }
   // Large room updates include the whole directory. Copy only the paths where
   // a name or font changes, without editing data shared by multiple responses.
@@ -848,8 +848,9 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     : { ...member, status: statusOf(member.id, status), ...withCustomStatus(member.id), ...withActivity(member.id, status, viewerId) };
   // Their servers show the change straight away (DM lists catch up at their next check, every few seconds).
   // Friends and the people you have DMs with hear at once too (their friends and DM lists reload).
-  const presenceChanged = userId => {
-    for (const g of q.presenceServers.all(userId)) groupChanged(g.id);
+  // [renamed]: they also have another place in the member lists.
+  const presenceChanged = (userId, { renamed = false } = {}) => {
+    for (const g of q.presenceServers.all(userId)) groupChanged(g.id, { person: renamed ? null : userId });
     for (const { id } of q.presencePeople.all({ me: userId })) dmsChanged(null, id);
   };
   // Sign-outs can affect one device, all devices, or all except the current one.
@@ -1415,14 +1416,34 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   // How long the DM and server lists wait for LiveKit to say who's in voice before answering without it (see occupants).
   const LIST_VOICE_WAIT_MS = 400;
   const groupBoot = randomBytes(4).toString('hex');
-  const groupLives = liveEntries(now); // group id → { version, waiters }; ones nobody follows are dropped now and then
+  // group id → { version, waiters, content, people: Map(user id → version) }: `version` goes up with every change,
+  // `people` are the members only something about themself changed for since `content` (see groupChangesSince). Ones
+  // nobody follows are dropped now and then.
+  const groupLives = liveEntries(now, { fresh: () => ({ people: new Map() }) });
   const groupMark = id => `${groupBoot}.${groupLives.value(id)}`;
-  function groupChanged(id) {
+  const MAX_CHANGED = 200;
+  // Something in the group changed, or only how one [person] in it shows in the member list (online, playing, their
+  // status), or only who's in its [voice] rooms.
+  function groupChanged(id, { person = null, voice = false } = {}) {
     const entry = groupLives.entry(id);
     entry.version = groupLives.next();
+    if (person && (entry.people.size < MAX_CHANGED || entry.people.has(person))) entry.people.set(person, entry.version);
+    else if (person || !voice) {
+      entry.content = entry.version;
+      entry.people.clear();
+    }
     const batch = entry.waiters.size > 1 ? {} : null;
     for (const wake of entry.waiters) wake(batch);
     entry.waiters.clear();
+  }
+  // The members (ids) that changed since the mark an app's copy of the group came with, when the rest of its member list
+  // still holds. Null when it needs all of them.
+  const copyWrote = copyWrites(db, groupLives);
+  function groupChangesSince(id, mark) {
+    const [, boot, version] = /^([0-9a-f]+)\.(\d+)$/.exec(String(mark ?? '')) ?? [];
+    const since = Number(version);
+    if (boot !== groupBoot || since < Math.max(groupLives.value(id, 'content'), copyWrote())) return null;
+    return new Set([...(groupLives.map.get(id)?.people ?? [])].filter(([, at]) => at > since).map(([person]) => person));
   }
   function waitForGroup(id, mark, req) {
     if (!mark || mark !== groupMark(id)) return Promise.resolve();
@@ -1500,7 +1521,8 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
       if (!common || blockedSets.has(m.id) || restrictedSets.has(m.id) || streams.has(m.id)) return memberFor(m, viewerId);
       return common[i] ??= memberFor(m, null);
     });
-    const directory = { membersFor, names, settings, levelsOn };
+    const someFor = (viewerId, ids) => members.filter(m => ids.has(m.id)).map(m => memberFor(m, viewerId));
+    const directory = { membersFor, someFor, names, settings, levelsOn };
     if (batch) {
       batch.directory = directory;
       queueMicrotask(() => { batch.directory = null; });
@@ -1509,12 +1531,12 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   }
 
   // [found]: for the app's own look at the group (GET): `voiceMoved` is set on it when voice isn't as everyone was
-  // last told (see voiceShown).
-  async function groupDetail(group, viewerId, found = null, batch = null) {
+  // last told (see voiceShown). [changed]: only these members (ids), for an app that has the others already.
+  async function groupDetail(group, viewerId, found = null, batch = null, changed = null) {
     // Private rooms and categories (and the rooms in them) only for those who can see them, with who's in them.
     const roomRows = visibleRooms(group, viewerId);
     const inRooms = await liveKit.occupants(roomRows.map(room => voiceRoom(room.id)));
-    const { membersFor, names, settings, levelsOn } = groupDirectory(group.id, batch);
+    const { membersFor, someFor, names, settings, levelsOn } = groupDirectory(group.id, batch);
     if (found && voiceSeen(group, roomRows, inRooms)) found.voiceMoved = true;
     // Someone just moved to another room shows there at once, before their app has left the old one and joined it.
     for (const [id, move] of pendingMoves(group.id, inRooms)) {
@@ -1548,7 +1570,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
       permissions: [...mine.perms],
       // Whether you can use @everyone and @here, and mention roles that don't let just anyone.
       ...((mine.perms.has('mention_everyone') || Boolean(settings?.everyone_mentions)) && { canMentionEveryone: true }),
-      members: membersFor(viewerId),
+      ...(changed ? { changedMembers: someFor(viewerId, changed), memberCount: names.size } : { members: membersFor(viewerId) }),
       ...(levelsOn && { levels: true }),
       roles: rq.roles.all(group.id).map(roleJson),
       channels: chat.channelsFor(group.id, viewerId),
@@ -3305,7 +3327,9 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
       ...(iconAt && { icon: iconAt.toString(36) }), ...(bannerAt && { banner: bannerAt.toString(36) }) } };
   }));
 
-  // With `mark`, waits until the group has changed since then (see Live group marks).
+  // With `mark`, waits until the group has changed since then (see Live group marks). With `have`, the mark the app's
+  // copy came with: when only some of its members changed since, `changedMembers` and `memberCount` come in place of
+  // `members`, which in a big server are nearly all of it (older apps don't say it).
   app.get('/api/groups/:groupId', auth, route(async (req, res) => {
     const first = memberGroup(req);
     const batch = await waitForGroup(first.id, String(req.query.mark ?? ''), req);
@@ -3313,12 +3337,12 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     const group = memberGroup(req); // may have been deleted, or you removed, while waiting
     const mark = groupMark(group.id); // taken first, so a change during the lookup isn't missed
     const found = {};
-    const detail = await groupDetail(group, req.user.id, found, batch);
+    const detail = await groupDetail(group, req.user.id, found, batch, req.query.have ? groupChangesSince(group.id, req.query.have) : null);
     // Voice isn't as everyone was last told (someone's call ended by a crash, say), and this look is the first to
     // find out: everyone else with the group open is told now, instead of each at their own next look. This answer
     // already has it, so it gets the new mark.
     if (found.voiceMoved && groupMark(group.id) === mark) {
-      groupChanged(group.id);
+      groupChanged(group.id, { voice: true });
       return { group: detail, mark: groupMark(group.id) };
     }
     return { group: detail, mark };
@@ -5270,7 +5294,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     const moved = rooms.some((room, i) => { const was = voiceShown.get(room.id); return was ? was.sig !== sigs[i] : unknown; });
     // LiveKit didn't answer (or isn't set up): nothing to compare, so they're told, as before, and look themselves.
     const sure = rooms.every(room => liveKit.known?.(voiceRoom(room.id)) ?? true);
-    if (moved || !sure) groupChanged(group.id);
+    if (moved || !sure) groupChanged(group.id, { voice: true });
     const version = groupLives.value(group.id);
     rooms.forEach((room, i) => voiceShown.set(room.id, { sig: sigs[i], version }));
   }

@@ -12,7 +12,7 @@ import { sameClip } from './media.mjs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { pictureType, videoType, recordingType as audioType } from './core.mjs';
-import { liveEntries, writeMark } from './live.mjs';
+import { copyWrites, liveEntries, writeMark } from './live.mjs';
 import { shownName } from './db.mjs';
 import { BLOCKED_TEXT, hasBlockedWord, hasProfanity } from './word-filter.mjs';
 import { hasLink } from './links.mjs';
@@ -413,21 +413,14 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   // What someone sees in a channel can also change without the channel changing: when they block or unblock a person.
   const viewChanges = new Map(); // user id → the version from which their pages have to be new
   const viewChanged = userId => viewChanges.set(userId, lives.next());
-  // Another copy of the server (a live update runs two for a moment) writes messages this one doesn't hear about.
-  const copyWrites = db.prepare('PRAGMA data_version');
-  let copyMark = copyWrites.get().data_version, copyWrote = 0;
+  const copyWrote = copyWrites(db, lives);
   // What changed in a channel since the mark an app's page came with: who has read it since (`readers`), and whether
   // the messages are still the `same` for [userId], apart from who is typing. Null when that isn't known.
   function changesSince(id, userId, mark) {
     const [, boot, version] = /^([0-9a-f]+)\.(\d+)$/.exec(String(mark ?? '')) ?? [];
     if (boot !== bootId) return null;
-    const copyNow = copyWrites.get().data_version;
-    if (copyNow !== copyMark) {
-      copyMark = copyNow;
-      copyWrote = lives.next();
-    }
     const since = Number(version);
-    if (since < Math.max(lives.value(id, 'reads'), copyWrote)) return null;
+    if (since < Math.max(lives.value(id, 'reads'), copyWrote())) return null;
     return { same: since >= Math.max(lives.value(id, 'content'), viewChanges.get(userId) ?? 0),
       readers: [...(live.get(id)?.readers ?? [])].filter(([, at]) => at > since).map(([reader]) => reader) };
   }

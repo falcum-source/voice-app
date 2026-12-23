@@ -2168,7 +2168,7 @@ class AppState extends ChangeNotifier {
     live.followFrom('group:$id', mark, () async {
       if (group?.id != id || !signedIn) return null;
       try {
-        final (fresh, mark, raw) = await api.groupWhenChanged(id, '');
+        final (fresh, mark, raw) = await (live.announced ? api.groupUpdate(id) : api.groupWhenChanged(id, ''));
         if (group?.id != id || session != api.token) return null;
         // The check every 25 seconds mostly finds nothing new: then nothing is redrawn (the whole window would be).
         if (raw == _groupRaw) return mark;
