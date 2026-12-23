@@ -55,7 +55,8 @@ bool SetMicLevel(const std::wstring& name, double level);
 
 // Keeps Windows from turning other apps' sound down while the app is in a call (Windows' "Communications" setting,
 // 80% quieter by default, starts when a voice stream opens). Set on the app's sound on every sound device; called
-// at startup and again before joining a voice channel (a device may have been plugged in since).
+// at startup and again before joining a voice channel (a device may have been plugged in since). Always from the same
+// thread, one that stays: opening each device's sessions can take long, so not the window's (flutter_window.cpp).
 void DontDuckOtherSounds();
 // [keep] false: set, but not held (from a thread whose COM ends with it).
 void DontDuckOtherSounds(bool keep);
@@ -66,7 +67,8 @@ void DontDuckOtherSounds(bool keep);
 int WindowsDucking();
 
 // For the performance report: what's playing on each sound output now, with each program's own volume ("Speakers:
-// Spotify.exe 100%, destinova.exe 100%"; "" for nothing). Programs that turn others down show here.
+// Spotify.exe 100%, destinova.exe 100%"; "" for nothing). Programs that turn others down show here. Asks every device
+// too, so on that same thread.
 std::wstring SoundSessions();
 // Each time Windows turned other sounds down for a call (and back up) since last asked, with the program whose
 // stream made it do so. Watched from startup (DontDuckOtherSoundsSoon).

@@ -157,6 +157,13 @@ std::wstring WideArgument(const flutter::EncodableMap& args, const char* name) {
   return wide;
 }
 
+// Goes through the sound devices' sessions, which can take long to open (Bluetooth headsets especially). What it keeps
+// of them (desktop::DontDuckOtherSounds) stays on this thread.
+worker::Thread& SoundThread() {
+  static worker::Thread* const thread = new worker::Thread(L"sound devices", COINIT_MULTITHREADED);
+  return *thread;
+}
+
 flutter::EncodableValue UsageDetailAnswer(const desktop::UsageDetail& detail) {
   flutter::EncodableList threads;
   for (const desktop::ThreadUse& thread : detail.threads) {
@@ -415,8 +422,11 @@ bool FlutterWindow::OnCreate() {
         } else if (method == "micLevel") {
           result->Success(flutter::EncodableValue(desktop::MicLevel(WideArgument(args, "name"))));
         } else if (method == "dontDuck") {
-          desktop::DontDuckOtherSounds();
-          result->Success();
+          // The app opens the call's sound once this is answered, so only when it's done.
+          SoundThread().Ask(std::move(result), [] {
+            desktop::DontDuckOtherSounds();
+            return flutter::EncodableValue();
+          });
         } else if (method == "defaultDeviceId") {
           const bool input = IntArgument(args, "input") != 0;
           result->Success(flutter::EncodableValue(Utf8FromUtf16(desktop::DefaultDeviceId(input).c_str())));
@@ -464,7 +474,9 @@ bool FlutterWindow::OnCreate() {
         } else if (method == "setRunAsAdmin") {
           result->Success(flutter::EncodableValue(admin::SetWanted(BoolArgument(args, "on"))));
         } else if (method == "soundSessions") {
-          result->Success(flutter::EncodableValue(Utf8FromUtf16(desktop::SoundSessions().c_str())));
+          SoundThread().Ask(std::move(result), [] {
+            return flutter::EncodableValue(Utf8FromUtf16(desktop::SoundSessions().c_str()));
+          });
         } else if (method == "soundLog") {
           flutter::EncodableList lines;
           for (const std::wstring& line : desktop::TakeSoundLog()) {
