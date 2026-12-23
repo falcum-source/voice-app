@@ -221,7 +221,14 @@ export function createPush({ db, now, sessionCutoff, sender, fcm, fail }) {
     try {
       tellEach(recipients, told);
     } finally {
-      for (const [target, userIds] of told) q.show.run(target, JSON.stringify([...userIds]));
+      for (const [target, userIds] of told) {
+        // They're on their way by now. When this can't be noted (the other server of a live update is writing), the
+        // message mustn't look as if it failed: sent again, all their phones would ring twice. All that's lost is that
+        // reading it on another device leaves the notification on the phone.
+        try { q.show.run(target, JSON.stringify([...userIds])); } catch (error) {
+          note({ event: 'error', kind: 'shown', reason: error.message });
+        }
+      }
     }
   }
   function tellEach(recipients, told) {
