@@ -257,4 +257,21 @@ void main() {
       }, () => MockClient((_) => result.future));
     }
   });
+
+  test('a lost voice message to the server passes quietly where nobody waits for its answer', () async {
+    final api = Api('https://test.invalid', token: 'test');
+    for (final request in [
+      () => api.droppedVoice('room', call: false),
+      () => api.stayInVoice('room'),
+      () => api.voiceState('room', micOff: true, deafened: false),
+      () => api.reportPicture('report', Uint8List(1)),
+    ]) {
+      // As state.dart does it. This used to fail with 'Invalid argument(s) (onError)', and what came after it (your DMs
+      // and the server loaded again when you leave a room) was skipped.
+      await http.runWithClient(
+        () => request().catchError((Object _) {}),
+        () => MockClient((_) async => http.Response('{"error":"no"}', 400)),
+      );
+    }
+  });
 }

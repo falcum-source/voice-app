@@ -4705,17 +4705,19 @@ class Api {
         'deafened': initial.deafened,
       });
 
+  // `async` on these: without it the caller gets the request's own future, which holds the answer, and an error handler
+  // that gives nothing back (as in state.dart) then fails itself instead of letting a lost request pass.
   /// This device closed a room or call, including an interrupted join.
   /// Remove it from that room only and update the people who can see it.
-  Future<void> droppedVoice(String id, {required bool call}) =>
-      _send('POST', call ? '/api/dms/$id/call/left' : '/api/rooms/$id/left', {'device': device});
+  Future<void> droppedVoice(String id, {required bool call}) async =>
+      await _send('POST', call ? '/api/dms/$id/call/left' : '/api/rooms/$id/left', {'device': device});
 
   /// "Stay" in the "Still there?" popup: the server's own time alone in [roomId] starts again too (server/alone.mjs).
-  Future<void> stayInVoice(String roomId) => _send('POST', '/api/rooms/$roomId/stay');
+  Future<void> stayInVoice(String roomId) async => await _send('POST', '/api/rooms/$roomId/stay');
 
   /// Whether your microphone is off or you're deafened in a room's voice, for the people who aren't in it.
-  Future<void> voiceState(String roomId, {required bool micOff, required bool deafened}) =>
-      _send('POST', '/api/rooms/$roomId/state', {'micOff': micOff, 'deafened': deafened});
+  Future<void> voiceState(String roomId, {required bool micOff, required bool deafened}) async =>
+      await _send('POST', '/api/rooms/$roomId/state', {'micOff': micOff, 'deafened': deafened});
 
   // ---------- Soundboard plays in voice rooms (see room_sounds.dart) ----------
 
@@ -4803,8 +4805,8 @@ class Api {
   Future<void> reportScreenshot(String reportId, Uint8List bytes) =>
       _bytes('POST', '/api/reports/$reportId/screenshots', body: bytes, type: 'application/octet-stream');
 
-  Future<void> reportPicture(String reportId, Uint8List bytes) =>
-      _bytes('POST', '/api/reports/$reportId/picture', body: bytes, type: 'application/octet-stream');
+  Future<void> reportPicture(String reportId, Uint8List bytes) async =>
+      await _bytes('POST', '/api/reports/$reportId/picture', body: bytes, type: 'application/octet-stream');
 
   /// Your reports, and your pictures and videos the check removed from servers (with your appeals).
   Future<(List<MyReport>, List<RemovedPicture>)> myReportsAndRemoved() async {
