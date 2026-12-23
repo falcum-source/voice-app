@@ -641,13 +641,17 @@ class AppState extends ChangeNotifier {
   /// The sign-in the app last sent its card styles for (see loadShop).
   String? _cardsSent;
 
+  // The shop as asked for last, and the one shown: an older answer that comes in later isn't put over a newer one.
+  int _shopAsked = 0, _shopTaken = 0;
+
   /// Loads the shop again (after signing in, and when it's opened).
   Future<void> loadShop() async {
     final session = api.token;
+    final asked = ++_shopAsked;
     try {
       final json = await api.shopJson();
       if (session != api.token || _disposed) return;
-      _takeShop(json);
+      if (asked >= _shopTaken) _takeShop(json, asked);
     } catch (error) {
       if (session == api.token) _loadLater(loadShop, error);
       return;
@@ -668,7 +672,8 @@ class AppState extends ChangeNotifier {
   }
 
   /// Puts in GET /api/shop's answer (or one like it).
-  void _takeShop(Map<String, dynamic> json) {
+  void _takeShop(Map<String, dynamic> json, [int? asked]) {
+    _shopTaken = asked ?? ++_shopAsked;
     shop = ShopInfo.maybe(json);
     final until = json['supporterUntil'];
     _updateSupporter(until is num ? DateTime.fromMillisecondsSinceEpoch(until.toInt()) : null);
@@ -2490,13 +2495,13 @@ class AppState extends ChangeNotifier {
 
   /// Picks up: opens the conversation and joins its call.
   Future<void> answerCall(IncomingCall call) async {
-    incomingCalls = incomingCalls.where((c) => c.chatId != call.chatId).toList();
-    notifyListeners();
     var dm = dms.where((d) => d.id == call.chatId).firstOrNull;
     if (dm == null) {
-      await loadDms().catchError((Object _) {});
+      await loadDms(); // when it can't, it goes on ringing, to try again
       dm = dms.where((d) => d.id == call.chatId).firstOrNull;
     }
+    incomingCalls = incomingCalls.where((c) => c.chatId != call.chatId).toList();
+    notifyListeners();
     if (dm == null) return;
     openDmChat(dm);
     await callDm(dm);
