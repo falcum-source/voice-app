@@ -258,6 +258,18 @@ class _Paintings {
     }
   }();
 
+  /// How many cards, banners and samples on screen may be drawn with them.
+  static int _users = 0;
+
+  static void hold() {
+    _users++;
+    stay();
+  }
+
+  static void release() {
+    if (--_users == 0) leave();
+  }
+
   /// Something is drawn with them again.
   static void stay() {
     _leaving?.cancel();

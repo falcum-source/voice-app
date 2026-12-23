@@ -475,6 +475,38 @@ void main() {
     await _gone(tester);
   });
 
+  testWidgets('small samples of painted cards let go of the paintings when they close', (tester) async {
+    tester.view.devicePixelRatio = 3;
+    addTearDown(tester.view.reset);
+    await _gone(tester);
+    final painted = {for (final b in paintedComBanners) 'claude2-${b.id}'};
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Material(
+          child: Wrap(
+            children: [
+              for (final style in allCardStyles)
+                if (painted.contains(style.id))
+                  CardStyleSample(style: style, banner: Colors.indigo, selected: false, still: true, onTap: () {}),
+            ],
+          ),
+        ),
+      ),
+    );
+    expect(find.byType(CardStyleSample), findsNWidgets(painted.length));
+    // All nine, 69 MB.
+    for (int i = 0; i < 500 && comPaintingBytes < 68000000; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump();
+    }
+    expect(comPaintingBytes, greaterThan(68000000));
+    // Nothing else is drawn with them: they go with the samples, all of them a minute later.
+    await tester.pumpWidget(const SizedBox());
+    expect(comPaintingBytes, lessThanOrEqualTo(10 << 20));
+    await tester.pump(const Duration(seconds: 61));
+    expect(comPaintingBytes, 0);
+  });
+
   test('a profile shows the banner picked, else the one the server gives, else the plain one', () {
     expect(comBannerOf('sigil', or: 'com-tide').id, 'sigil');
     expect(comBannerOf(null, or: 'com-tide').id, 'com-tide');
