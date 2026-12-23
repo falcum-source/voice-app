@@ -436,7 +436,6 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     dropFriends: db.prepare('DELETE FROM friends WHERE (user_id = ? AND friend_id = ?) OR (user_id = ? AND friend_id = ?)'),
     avatar: db.prepare('SELECT a.image, a.type, a.updated_at FROM avatars a JOIN users u ON u.id = a.user_id WHERE u.username = ?'),
     avatarAt: db.prepare('SELECT a.user_id, a.updated_at FROM avatars a JOIN users u ON u.id = a.user_id WHERE u.username = ?'),
-    hasAvatar: db.prepare('SELECT 1 AS yes FROM avatars a JOIN users u ON u.id = a.user_id WHERE u.username = ?'),
     putAvatar: db.prepare(`INSERT INTO avatars (user_id, image, type, updated_at) VALUES (?, ?, ?, ?)
       ON CONFLICT(user_id) DO UPDATE SET image = excluded.image, type = excluded.type, updated_at = excluded.updated_at`),
     dropAvatar: db.prepare('DELETE FROM avatars WHERE user_id = ?'),
@@ -2990,19 +2989,23 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   const pushPictureKey = randomBytes(32);
   const pushPictureSig = (username, until) =>
     createHmac('sha256', pushPictureKey).update(`${username}\n${until}`).digest('base64url');
+  // The link is the same for the whole hour, so a phone that gets several messages can show the picture it has. Rounded
+  // down: it's never good for longer than a day. `v` makes it another one once the picture changes.
   function pushPicture(username) {
-    if (!q.hasAvatar.get(username)) return null;
-    const until = now() + 24 * 3600e3;
-    return `/api/push-pictures/${encodeURIComponent(username)}?until=${until}&sig=${pushPictureSig(username, until)}`;
+    const avatar = q.avatarAt.get(username);
+    if (!avatar) return null;
+    const until = Math.floor(now() / 3600e3) * 3600e3 + 24 * 3600e3;
+    return `/api/push-pictures/${encodeURIComponent(username)}?until=${until}&sig=${pushPictureSig(username, until)}&v=${avatar.updated_at.toString(36)}`;
   }
-  app.get('/api/push-pictures/:username', (req, res, next) => {
+  app.get('/api/push-pictures/:username', async (req, res) => {
     const until = Number(req.query.until);
     const sig = Buffer.from(String(req.query.sig ?? ''));
     const want = Buffer.from(pushPictureSig(req.params.username, String(req.query.until ?? '')));
-    if (!(until > now()) || sig.length !== want.length || !timingSafeEqual(sig, want)) return next(new ApiError(404, 'No picture.'));
-    const avatar = q.avatar.get(req.params.username);
-    if (!avatar) return next(new ApiError(404, 'No picture.'));
-    res.set({ 'cache-control': 'private, max-age=3600', 'content-type': avatar.type }).end(asBuffer(avatar.image));
+    if (!(until > now()) || sig.length !== want.length || !timingSafeEqual(sig, want)) fail(404, 'No picture.');
+    // A moving one as its first frame, all iOS shows of it: the notification waits for the download.
+    const avatar = await avatarNow(req.params.username, true);
+    if (!avatar) fail(404, 'No picture.');
+    res.set({ 'cache-control': 'private, max-age=3600', 'content-type': avatar.type }).end(avatar.bytes);
   });
 
   // ---------- Bio and banner ----------
