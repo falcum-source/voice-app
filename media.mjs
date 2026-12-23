@@ -17,7 +17,7 @@
 // (signed, for one person, for a few hours) and plays that.
 import { spawn } from 'node:child_process';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { createWriteStream, mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, createReadStream, createWriteStream, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 const LINK_MS = 6 * 3600e3;
@@ -91,13 +91,16 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
   const retired = new Map();
 
   // Writes a request's body to a new file, up to `limit` bytes; { name, size, head, hash } (head: its first bytes, to
-  // tell what it is; hash: its sha256, hex, the fingerprint an appeal against the picture check goes by). Too big: the error from `tooBig` (straight away when the request says its length).
+  // tell what it is; hash: its sha256, hex, the fingerprint an appeal against the picture check goes by; not there for one
+  // that came in pieces: see hashOf). Too big: the error from `tooBig` (straight away when the request says its length).
   function receive(req, id, limit, tooBig) {
     return new Promise((resolve, reject) => {
       if (Number(req.get('content-length')) > limit) {
-        req.resume();
+        if (!req.uploaded) req.resume();
         return reject(tooBig());
       }
+      const moved = req.uploaded && moveIn(req.uploaded, id);
+      if (moved) return resolve(moved);
       const name = newName(id);
       const part = pathOf(name + '.part');
       const out = createWriteStream(part);
@@ -140,11 +143,43 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
     });
   }
 
+  // A body that came in pieces is in a file already (see replay in pieces.mjs): that file becomes the video, without
+  // reading and writing it all again. undefined when it's on another disk than the videos (then it's copied after all).
+  function moveIn({ path, size }, id) {
+    const name = newName(id), to = pathOf(name);
+    try {
+      renameSync(path, to);
+    } catch (error) {
+      if (error.code === 'EXDEV') return undefined;
+      throw error;
+    }
+    try {
+      // Its last piece may have come a while ago, and sweep takes old files that aren't any message's.
+      const at = new Date();
+      utimesSync(to, at, at);
+      const head = Buffer.alloc(64), fd = openSync(to, 'r');
+      try {
+        return { name, size, head: head.subarray(0, readSync(fd, head, 0, head.length, 0)) };
+      } finally { closeSync(fd); }
+    } catch (error) {
+      remove(name);
+      throw error;
+    }
+  }
+  // The sha256 (hex) of a file here, the same as receive's, for one that came in pieces.
+  async function hashOf(name) {
+    const sha = createHash('sha256');
+    for await (const chunk of createReadStream(pathOf(name), { highWaterMark: 512 * 1024 })) sha.update(chunk);
+    return sha.digest('hex');
+  }
+
   // ---------- Signed links ----------
   const sign = (id, userId, file, expires) =>
     createHmac('sha256', key).update(`${id}\n${userId}\n${file}\n${expires}`).digest('base64url');
+  // The same link for the whole hour, so whoever plays a video again gets it from their browser's or player's cache. Rounded
+  // down (a link lasts 5 to 6 hours): it may not outlive a file that a smaller copy took the place of (see retired).
   const signed = (id, userId, file) => {
-    const expires = now() + LINK_MS;
+    const expires = Math.floor((now() + LINK_MS) / 3600e3) * 3600e3;
     return `u=${encodeURIComponent(userId)}&f=${file}&e=${expires}&k=${sign(id, userId, file, expires)}`;
   };
   // A link that plays picture/video `id` for `userId` (who may see it: checked by the caller) without signing in.
@@ -162,8 +197,10 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
   function send(req, res, next, { file, image, type }) {
     res.set({ 'content-type': type, 'accept-ranges': 'bytes' });
     if (file) {
-      return res.sendFile(pathOf(file), { cacheControl: false, lastModified: false }, error => {
+      // dotfiles: the data folder itself may be a hidden one (~/.destinova, the default).
+      return res.sendFile(pathOf(file), { cacheControl: false, lastModified: false, dotfiles: 'allow' }, error => {
         if (!error || res.headersSent) return;
+        res.set('cache-control', 'no-store'); // the same link is asked for again within the hour: an error mustn't be kept with it
         if (error.code !== 'ENOENT' && error.status !== 404) return next(error);
         try {
           fail(404, 'That video is gone.');
@@ -626,5 +663,5 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
     setInterval(age, 6 * 3600e3).unref();
   }
 
-  return { receive, link, signed, opened, send, frames, look, shrinkStory, pathOf, fingerprint, makePoster, hideKillFeed, hidesKillFeed: compress, postersForOld, compressLater, age, sweep, start, remove, moveOldVideos, idle: () => !busy && !queue.length, dir };
+  return { receive, hashOf, link, signed, opened, send, frames, look, shrinkStory, pathOf, fingerprint, makePoster, hideKillFeed, hidesKillFeed: compress, postersForOld, compressLater, age, sweep, start, remove, moveOldVideos, idle: () => !busy && !queue.length, dir };
 }

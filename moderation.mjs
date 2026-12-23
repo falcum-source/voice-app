@@ -46,7 +46,8 @@ export const REPORT_CATEGORIES = {
   other: 'Something else',
 };
 
-// What the admins see of a report (the queue, and a person's log).
+// What the admins see of a report (the queue, and a person's log). Whether its picture is still up is only compared when
+// both have the same size: with CASE, as SQLite reads both pictures (up to 10 MB) for an AND too.
 const REPORT_FIELDS = `SELECT r.id, r.source, r.category, r.reason, r.created_at, r.target_id, r.target_name, r.group_id, r.message_id,
     r.content, r.evidence IS NOT NULL AS has_picture, r.refused_for, r.resolved_at, r.action, r.note,
     r.resolved_by, handler.username AS handler, r.decision_history, r.allowed_hash, u.username AS reporter, g.name AS group_name,
@@ -54,8 +55,10 @@ const REPORT_FIELDS = `SELECT r.id, r.source, r.category, r.reason, r.created_at
     (SELECT deleted = 0 FROM messages m WHERE m.id = r.message_id) AS message_there,
     (SELECT COUNT(*) FROM report_pictures p WHERE p.report_id = r.id) AS screenshots,
     (SELECT COUNT(*) FROM report_media x WHERE x.report_id = r.id) AS media, r.held, r.target_email, r.appeal, r.appealed_at,
-    (SELECT a.image = r.evidence FROM avatars a WHERE a.user_id = r.target_id) AS is_avatar,
-    (SELECT b.image = r.evidence FROM banners b WHERE b.user_id = r.target_id) AS is_banner,
+    (SELECT CASE WHEN length(a.image) = length(r.evidence) THEN a.image = r.evidence ELSE 0 END
+      FROM avatars a WHERE a.user_id = r.target_id) AS is_avatar,
+    (SELECT CASE WHEN length(b.image) = length(r.evidence) THEN b.image = r.evidence ELSE 0 END
+      FROM banners b WHERE b.user_id = r.target_id) AS is_banner,
     EXISTS (SELECT 1 FROM blocked_pictures b WHERE b.report_id = r.id) AS blocked_here
   FROM reports r LEFT JOIN users u ON u.id = r.reporter_id LEFT JOIN groups g ON g.id = r.group_id LEFT JOIN users t ON t.id = r.target_id
     LEFT JOIN users handler ON handler.id = r.resolved_by`;
@@ -76,7 +79,7 @@ export function userByName(db, fail, input) {
 }
 
 export function createModeration({ db, now, fail, text, mail = { ready: false }, adminEmails = [], contactEmail = '', scanner = null, testersBefore = 0,
-  mediaDir = null, evidenceDir = null, canSee = () => true }) {
+  mediaDir = null, evidenceDir = null, canSee = () => true, suspended = () => {} }) {
   const q = {
     insert: db.prepare(`INSERT INTO reports (id, reporter_id, target_id, target_name, group_id, reason, created_at, message_id,
       channel_id, content, evidence, evidence_type, source, category, target_email) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
@@ -596,7 +599,7 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
         if (!m) fail(404, 'Not kept.');
         const headers = { 'content-type': m.enc ? 'application/octet-stream' : m.type, 'cache-control': 'private, no-store' };
         if (!m.file) return res.set(headers).end(Buffer.from(m.image));
-        res.sendFile(join(evidenceDir, m.file), { headers }, error => {
+        res.sendFile(join(evidenceDir, m.file), { headers, dotfiles: 'allow' }, error => {
           if (error && !res.headersSent) next(error);
         });
       } catch (error) {
@@ -668,6 +671,7 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
         const until = days < 0 ? FOREVER : now() + Math.min(days, 3650) * 864e5;
         q.suspend.run(until, note || 'breaking the community rules', report.id, report.target_id);
         q.endSessions.run(report.target_id);
+        suspended(report.target_id);
         done.push(days < 0 ? 'banned the account' : `suspended the account for ${days} day${days === 1 ? '' : 's'}`);
         changed(report.target_id);
       }

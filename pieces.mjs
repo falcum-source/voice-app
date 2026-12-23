@@ -223,13 +223,29 @@ export function createPieces({ dir = join(tmpdir(), 'destinova-uploads'), now = 
       delete headers['transfer-encoding'];
       whole.headers = headers;
       whole.rawHeaders = Object.entries(headers).flatMap(([k, v]) => [k, String(v)]);
-      const file = createReadStream(upload.path);
-      file.on('data', chunk => { if (!whole.push(chunk)) file.pause(); });
-      file.on('end', () => { whole.complete = true; whole.push(null); });
-      file.on('error', error => whole.destroy(error));
-      file.on('close', () => rmSync(upload.path, { force: true }));
-      whole._read = () => file.resume();
-      res.on('close', () => { file.destroy(); rmSync(upload.path, { force: true }); });
+      // The file is only opened once something reads the bytes: a video's is moved to its place instead, as it is (see
+      // receive in media.mjs).
+      whole.uploaded = { path: upload.path, size: upload.size };
+      let file, closed = false;
+      const open = () => {
+        file = createReadStream(upload.path);
+        file.on('data', chunk => { if (!whole.push(chunk)) file.pause(); });
+        file.on('end', () => { whole.complete = true; whole.push(null); });
+        file.on('error', error => whole.destroy(error));
+        file.on('close', () => rmSync(upload.path, { force: true }));
+      };
+      whole._read = () => {
+        if (file) file.resume();
+        else if (!closed) open();
+      };
+      res.on('close', () => {
+        closed = true;
+        file?.destroy();
+        rmSync(upload.path, { force: true });
+        // The app went away: whatever is still reading the bytes hears so, as with an ordinary request, instead of
+        // waiting for the rest for good (and leaving its half-written file open).
+        if (!res.writableFinished) whole.destroy();
+      });
       // Express points res.req at `whole`; Node 24's server checks on finish that it is the request it parsed, and
       // otherwise never answers (the request hangs). Put the real one back first.
       res.prependListener('finish', () => { res.req = req; });

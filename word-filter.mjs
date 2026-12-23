@@ -39,7 +39,8 @@ function entriesFor(words) {
   const key = words.join('\n');
   let entries = cache.get(key);
   if (entries === undefined) {
-    entries = words.map(word => ({
+    // Written the same way as the message they're looked for in (hasBlockedWord): one saved with an accent apart matches too.
+    entries = words.map(word => word.normalize('NFKC')).map(word => ({
       start: word.startsWith('*'), end: word.endsWith('*'),
       core: word.replace(/^\*+|\*+$/g, '').trim().split(' ').filter(Boolean).join(' ').toLowerCase(),
     })).filter(entry => entry.core);
@@ -180,20 +181,24 @@ function profanity() {
     const end = word.endsWith('*');
     // An inner * (sh*t) stands for one letter someone starred out.
     const core = [...word.replace(/\*+$/, '')].map(ch => (ch === '*' ? '[*]' : letter(ch))).join(gap);
-    return `(?<![\\p{L}\\p{N}_])${core}${end ? '' : '(?![\\p{L}\\p{N}_])'}`;
+    return `${core}${end ? '' : '(?![\\p{L}\\p{N}_])'}`;
   });
-  return (profanityPattern = new RegExp(parts.join('|'), 'giu'));
+  // Where a word may start is asked once, in front of the whole list, not again for each word in it.
+  return (profanityPattern = new RegExp(`(?<![\\p{L}\\p{N}_])(?:${parts.join('|')})`, 'giu'));
 }
 
 /// Whether [text] has any swearing or slurs from [PROFANITY] in it.
 export function hasProfanity(text) {
   if (!text) return false;
   const pattern = profanity();
-  pattern.lastIndex = 0;
+  pattern.lastIndex = 0; // it still says where the last text's word ended
   // Only stand-ins and no real letter ("455", "$55") is a number or a price, not a word.
   const plain = String(text).normalize('NFKC');
   if (plain.length > MAX_CHECKED) return true;
   // "fuuuuuuck" reads as "fuuck": the same word to the pattern, without the long run.
-  for (const [match] of plain.replace(/(.)\1{2,}/gsu, '$1$1').matchAll(pattern)) if (/\p{L}/u.test(match)) return true;
+  const squeezed = plain.replace(/(.)\1{2,}/gsu, '$1$1');
+  // Always with exec on the kept pattern itself: matchAll (and split) make a copy of it each time, which is compiled
+  // all over again once the engine has dropped it, a few tenths of a second in which the whole server waits.
+  for (let match; (match = pattern.exec(squeezed));) if (/\p{L}/u.test(match[0])) return true;
   return false;
 }

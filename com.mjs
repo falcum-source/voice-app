@@ -5,10 +5,12 @@ import { createHash, randomUUID } from 'node:crypto';
 import { setImmediate as yieldToLoop } from 'node:timers/promises';
 import { matchFill, matchTeams, nextWidening, searchLimit, spread } from './com-queue.mjs';
 import { createComPoll } from './com-poll.mjs';
-import { createHosts, performanceElo, readResult } from './com-host.mjs';
+import { accountTooNew, createHosts, performanceElo, readResult } from './com-host.mjs';
 import { createComAdmin, offences } from './com-admin.mjs';
 import { createReady } from './com-ready.mjs';
-import { createMissions, divisionOf, legend } from './com-missions.mjs';
+import { createMissions, divisionOf, isComCard, legend } from './com-missions.mjs';
+import { bannerCard, christmasBanners, comBanners, wornBanner } from './com-banners.mjs';
+import { createChristmas } from './com-christmas.mjs';
 import { createParties } from './com-party.mjs';
 import { createComBoost } from './com-boost.mjs';
 import { createComStaff } from './com-staff.mjs';
@@ -31,7 +33,8 @@ function rank(row, place) {
 }
 
 export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, text, q, chat, dashboard, inviteCode,
-  groupChanged, closeRoom, leaveRooms, nameOf, maxRooms, mutedUntil, canBan, protectedMember, onComBan, profileShape, cardChoice, shownCardStyle, hidesFrom, withStatus,
+  groupChanged, closeRoom, leaveRooms, nameOf, maxRooms, mutedUntil, canBan, protectedMember, onComBan, profileShape, cardChoice, shownCardStyle,
+  knownCardStyle, seesAllCards, ownedCardStyles, hidesFrom, withStatus,
   wake = () => {}, canPush = () => false, pushMatch = () => {} }) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS com_setup (
@@ -59,6 +62,10 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     CREATE TABLE IF NOT EXISTS com_looks (
       user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
       card_style TEXT, keep_banner_effect INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS com_banners (
+      user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      banner TEXT NOT NULL
     );
   `);
   if (!db.prepare('PRAGMA table_info(com_setup)').all().some(c => c.name === 'paused')) {
@@ -234,6 +241,30 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     const cardStyle = shownCardStyle(id, row.card_style, viewer);
     return { ...(cardStyle && { cardStyle }), ...(row.keep_banner_effect && { keepBannerEffect: true }) };
   }
+  const bannerOf = db.prepare('SELECT banner FROM com_banners WHERE user_id=?');
+  const setBanner = db.prepare(`INSERT INTO com_banners VALUES (?,?)
+    ON CONFLICT(user_id) DO UPDATE SET banner=excluded.banner`);
+  const clearBanner = db.prepare('DELETE FROM com_banners WHERE user_id=?');
+  const christmas = createChristmas({ db, now });
+  /** Whether they have [banner], and [viewer] may see it: collected, or its card is really theirs. A card the owner hides
+   * hides its banner too, except from the owners and Destinova's admins, who have them all. */
+  function bannerShown(id, banner, viewer = null) {
+    if (christmas.has(id, banner)) return true;
+    const card = bannerCard(banner), all = seesAllCards(id);
+    // One the owner's app hasn't told the server about yet is hidden as well.
+    if (!isComCard(card) && !knownCardStyle(card)) return all && (!viewer || seesAllCards(viewer.id));
+    return (all || ownedCardStyles(id).has(card)) && Boolean(shownCardStyle(id, card, viewer));
+  }
+  /** The banners they can put up, for their own app; the owners' and admins' apps know they have them all. */
+  function bannersOf(id) {
+    const cards = ownedCardStyles(id), collected = christmas.status(id)?.banners ?? [];
+    return [...new Set([...collected, ...comBanners.filter(banner => cards.has(bannerCard(banner))), ...cards])];
+  }
+  /** The banner they picked for their COM profile, as [viewer] may see it. Null leaves the choice to the app. */
+  function comBanner(id, viewer = null) {
+    const banner = bannerOf.get(id)?.banner;
+    return banner && bannerShown(id, banner, viewer) ? banner : null;
+  }
   const boosts = createComBoost({ db, now, fail });
   const missions = createMissions({ db, q, fail, now, profileShape, comCard, setLook, lookOf, xpBoost: () => boosts.running()?.xp ?? 1 });
   const penalty = db.prepare('SELECT * FROM com_penalties WHERE user_id=?');
@@ -358,7 +389,8 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     return why === 'expired' && match.get(id).created >= startedAt ? unanswered(id) : [];
   }
   // Everyone else searches on, with the time they had already waited: solo players, and parties in which nobody
-  // declined or let the time run out. One that's no longer complete (someone left the server) doesn't.
+  // declined, let the time run out or was timed out or banned by staff. One that's no longer complete (someone left
+  // the server) doesn't.
   const seats = db.prepare(`SELECT user_id id, leader, party_size size, started FROM com_players WHERE match_id=?`);
   const requeue = db.prepare(`UPDATE com_players SET match_id=NULL,team=NULL,captain=NULL,seen=max(seen,?)
     WHERE leader=? AND match_id=?`);
@@ -366,7 +398,7 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     const { created } = match.get(id), at = now();
     // After the server was down for longer, nobody may be there any more.
     if (why === 'paused' || at - created >= queueLease) return;
-    const out = new Set(why === 'declined' ? [by] : why === 'expired' ? unanswered(id) : []);
+    const out = new Set(why === 'declined' || why === 'restricted' ? [by] : why === 'expired' ? unanswered(id) : []);
     for (const [leader, party] of Map.groupBy(seats.all(id), p => p.leader)) {
       if (party.length !== party[0].size || party[0].started <= at - searchLimit || party.some(p => out.has(p.id))) continue;
       requeue.run(created, leader, id);
@@ -385,9 +417,11 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     if (!me.match_id) leave.run(me.leader);
     else if (ready.pending(me.match_id)) {
       logCancelled(me.match_id, 'restricted', id);
+      for (const p of roster.all(me.match_id)) parties.pulse(p.id);
+      searchOn(me.match_id, 'restricted', id);
       dropMatch.run(me.match_id);
     } else if (banned) finish(match.get(me.match_id), closed, { cause: 'banned', cheater: reason === 'cheating' ? id : null });
-  }, onAction: (...a) => staff.action(...a) });
+  }, onAction: (...a) => staff.action(...a), onVoid: details => staff.write('revert', details) });
   const staff = createComStaff({ db, now });
   // A result waiting to be looked at, or a notice that the room failed, no longer says how the game ended.
   const results = createComResults({ db, fail, ranks, gameId: id => id && hosts.account(id)?.game_id,
@@ -488,8 +522,12 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
   function profile(id, viewer, person, server) {
     if (!config || !q.member.get(config.group_id, viewer) || !q.member.get(config.group_id, id)
         || !chat.canView(config.channel_id, config.group_id, viewer)) return {};
-    const card = comCard(id, person);
-    return { ...(server === config.group_id && { comRanks: ranks(id) }), ...(card && { comCard: card }) };
+    const card = comCard(id, person), banner = comBanner(id, person);
+    // Without a pick it's the banner of the card they wear in COM, if that's theirs too. The app draws what it's told.
+    const worn = wornBanner((card ?? profileShape(id, person)).cardStyle);
+    return { ...(server === config.group_id && { comRanks: ranks(id) }), ...(card && { comCard: card }),
+      ...(banner && { comBanner: banner }), ...(worn && bannerShown(id, worn, person) && { comBannerAuto: worn }),
+      ...(viewer === id && !seesAllCards(id) && { comBanners: bannersOf(id) }) };
   }
 
   // Use the random match id as its private channel id. No server role, including owner, confers access to
@@ -713,8 +751,9 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
   // Only invalidate the affected profile in a mounted lineup. Keep the actual
   // style (including any hidden style) behind the normal profile permissions.
   const appearance = db.prepare(`SELECT u.card_style, u.banner_color, u.keep_banner_effect, b.updated_at,
-      l.user_id AS own, l.card_style AS com_style, l.keep_banner_effect AS com_keep
-    FROM users u LEFT JOIN banners b ON b.user_id=u.id LEFT JOIN com_looks l ON l.user_id=u.id WHERE u.id=?`);
+      l.user_id AS own, l.card_style AS com_style, l.keep_banner_effect AS com_keep, c.banner AS com_banner
+    FROM users u LEFT JOIN banners b ON b.user_id=u.id LEFT JOIN com_looks l ON l.user_id=u.id
+      LEFT JOIN com_banners c ON c.user_id=u.id WHERE u.id=?`);
   const versionSalt = randomUUID();
   function appearanceVersions(id, status) {
     const ids = new Set([id, ...status.party.map(p => p.id), ...status.pending.map(p => p.id)]);
@@ -736,8 +775,8 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     // 2255 already disables search when readyCheck is false. Later builds
     // can also explain why, without treating a pause as a player timeout.
     const paused = Boolean(setup.get().paused);
-    const partyChatId = parties.chatId(id);
-    const common = { partyChatId, partyUnread: partyChatId ? chat.unreadIn(partyChatId, id) : 0, partyVoiceId: parties.roomId(id), queues, roomNotice, isAdmin: role === 'admin', isStaff: role === 'staff', canReview: reviewer(group, id), paused, readyCheck: !paused, boost: boosts.running() };
+    const partyChatId = parties.chatId(id), gifts = christmas.status(id);
+    const common = { partyChatId, partyUnread: partyChatId ? chat.unreadIn(partyChatId, id) : 0, partyVoiceId: parties.roomId(id), queues, roomNotice, isAdmin: role === 'admin', isStaff: role === 'staff', canReview: reviewer(group, id), paused, readyCheck: !paused, boost: boosts.running(), ...(gifts && { christmas: gifts }) };
     if (!me?.match_id) {
       const elapsed = me && now() - me.started;
       const status = parties.status(id);
@@ -806,7 +845,7 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     VALUES (?,?,?,?,'com-report','',?,?)`);
   const ticketChannel = db.prepare("SELECT category_id,position FROM channels WHERE group_id=? AND kind='com-ticket'");
   const reportOf = db.prepare('SELECT reporter,target FROM com_reports WHERE chat_id=? AND closed_by IS NULL');
-  const reportChat = db.prepare(`SELECT r.reporter,r.target,r.game,r.context,t.username,u.username reportedBy FROM com_reports r
+  const reportChat = db.prepare(`SELECT r.reporter,r.target,r.game,r.context,r.reason,t.username,u.username reportedBy FROM com_reports r
     JOIN users t ON t.id=r.target JOIN users u ON u.id=r.reporter WHERE r.chat_id=?`);
   const gameOf = db.prepare('SELECT match_id,ended,summary FROM com_history WHERE user_id=? AND match_id=?');
   function seesReport(chatId, id) {
@@ -978,11 +1017,14 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     app.get('/api/groups/:groupId/com/reports/:chatId', auth, limiter(60, 60e3, req => req.user.id), route(req => {
       const group = check(req), viewer = req.user.id, { chatId } = req.params;
       if (!seesReport(chatId, viewer)) fail(404, 'COM report unavailable.');
-      const r = reportChat.get(chatId), played = gameOf.get(r.target, r.game);
+      const r = reportChat.get(chatId), played = gameOf.get(r.target, r.game), live = Boolean(match.get(r.game));
       return { target: { id: r.target, username: r.username, gameName: hosts.account(r.target)?.name ?? null },
         reporter: { id: r.reporter, username: r.reportedBy }, game: JSON.parse(r.context),
         // Reported during the game: its stats come once it's over.
-        live: Boolean(match.get(r.game)),
+        live, reason: r.reason,
+        // COM admins change its result or void it from here.
+        canCorrect: !live && admin.role(group, viewer) === 'admin' && results.known(r.game)
+          && (group.owner_id === viewer || !results.playedIn(r.game, viewer)),
         result: played ? publicGame(played, viewer, group.id, r.target) : null };
     }));
     app.get('/api/groups/:groupId/com/opponents', auth, limiter(45, 60e3, req => req.user.id), route(req => {
@@ -1054,12 +1096,13 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
         canCorrect: admin.role(group, req.user.id) === 'admin' };
     }));
     // The result of a game that's over. Only its id: the game as it stands. With a result: what that would change,
-    // then the same again with `confirm` to set it.
+    // then the same again with `confirm` to set it. With `void` instead of a result: nobody won or lost it.
     app.post('/api/groups/:groupId/com/staff/result', auth, limiter(45, 60e3, req => req.user.id), route(req => {
       const group = staffOnly(req), id = req.user.id, body = req.body ?? {};
       if (admin.role(group, id) !== 'admin') fail(403, 'Only COM admins can change a result.');
       return transaction(() => {
         if (group.owner_id !== id && results.playedIn(body.matchId, id)) fail(403, 'You can’t change a game you played in.');
+        if (body.void === true) return admin.voidGame(group, id, body);
         return body.winner === undefined ? results.read(body.matchId) : results.correct(group, id, body);
       });
     }));
@@ -1140,6 +1183,24 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       else setLook.run(req.user.id, ...cardChoice(req));
       return { comCard: comCard(req.user.id) };
     }));
+    // The banner over your COM profile: one you collected, or the one of a card that's yours. Null leaves it to the
+    // app, which goes by the card you wear.
+    app.put('/api/groups/:groupId/com/banner', auth, limiter(120, 3600e3, req => req.user.id), route(req => {
+      check(req);
+      const banner = req.body?.banner;
+      if (banner === null) clearBanner.run(req.user.id);
+      else {
+        if (typeof banner !== 'string' || !(comBanners.includes(banner) || isComCard(banner) || knownCardStyle(banner))) {
+          fail(400, 'Unknown banner.');
+        }
+        if (!bannerShown(req.user.id, banner)) {
+          fail(403, christmasBanners.includes(banner) ? 'You don’t have this banner.'
+            : isComCard(banner) ? 'Earn its COM card first.' : 'Get its card first.');
+        }
+        setBanner.run(req.user.id, banner);
+      }
+      return { comBanner: comBanner(req.user.id) };
+    }));
     app.get('/api/groups/:groupId/com/profiles/:userId', auth, limiter(60, 60e3, req => req.user.id), route(req => {
       const group = check(req);
       const id = req.params.userId, viewer = req.user.id;
@@ -1158,8 +1219,9 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       const queues = ranks(id).map(r => ({ ...r, place: ranked && r.wins+r.losses > 0
         ? place(group.id, id, r) : null }));
       const games = viewer === id ? [] : encounters(viewer,id);
+      const gifts = viewer === id && christmas.status(id);
       return { queues, gameName: hosts.account(id)?.name ?? null, history:recent,
-        ...(games.length && { encounters:games }) };
+        ...(games.length && { encounters:games }), ...(gifts && { christmas:gifts }) };
     }));
     app.get('/api/groups/:groupId/com/history', auth, route(req => {
       const group = check(req);
@@ -1193,6 +1255,7 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     app.get('/api/groups/:groupId/com', auth, route(req => {
       const group = check(req);
       clean();
+      christmas.open(req.user.id);
       return state(req.user.id, group);
     }));
     app.post('/api/groups/:groupId/com/player', auth, limiter(6, 60e3, req => req.user.id), route(async req => {
@@ -1211,7 +1274,7 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       }
       return state(id, check(req));
     }));
-    app.post('/api/groups/:groupId/com', auth, limiter(60, 60e3, req => req.user.id), route(req => {
+    app.post('/api/groups/:groupId/com', auth, limiter(60, 60e3, req => req.user.id), route(async req => {
       const { size, matchId, vote } = req.body ?? {};
       // New clients send a distinct action that pre-ready-check servers cannot
       // interpret as an immediate room request. Older TEST clients still work.
@@ -1234,6 +1297,10 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
         });
         groupChanged(group.id);
         return state(id, group);
+      }
+      if (action === 'join' && !setup.get().paused && !player.get(id) && parties.leader(id) === id) {
+        // The party and their place in the server can change while Critical Ops answers.
+        while (await hosts.checkAges([id, ...parties.members(id).map(m => m.id)])) check(req, true);
       }
       clean();
       if (req.body?.reach === true) reachable.add(id);
@@ -1294,6 +1361,7 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
           };
           refuse('A party member is unavailable.', m => mutedUntil(group.id, m) || player.get(m) || parties.away(m));
           refuse('Your party has a matchmaking timeout.', cooldown);
+          refuse(accountTooNew, hosts.tooNew);
           for (const member of members) {
             hosts.joining(member.id, member.username);
             parties.clear(member.id);

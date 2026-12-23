@@ -2,8 +2,9 @@
 // Kept in one SQLite file (DATA_DIR/destinova.db) so the server needs no separate database.
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { Worker } from 'node:worker_threads';
 
 export function openDatabase(dataDir) {
   let file = ':memory:';
@@ -15,6 +16,15 @@ export function openDatabase(dataDir) {
   if (file !== ':memory:') {
     for (const suffix of ['', '-wal', '-shm', '-journal']) if (existsSync(file + suffix)) chmodSync(file + suffix, 0o600);
   }
+  // A live update opens the database while the server it replaces is still writing to it: changes made here wait for
+  // such a write to end instead of failing. Put back at the end, so requests never hold everyone up waiting.
+  const wait = db.prepare('PRAGMA busy_timeout').get().timeout;
+  db.exec('PRAGMA busy_timeout = 3000');
+  // The first gigabyte of the file is read through the system's own file cache (a memory map) instead of being copied
+  // into SQLite's 2 MB cache again for almost every request. That memory shows up as the server's, but it's the file
+  // cache's: the system takes it back when something else needs it. In exchange, a disk that fails to read ends the
+  // server (systemd starts it again) rather than one request.
+  if (file !== ':memory:') db.exec('PRAGMA mmap_size = 1073741824');
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA foreign_keys = ON;
@@ -451,6 +461,8 @@ export function openDatabase(dataDir) {
     created_by TEXT,
     created_at INTEGER NOT NULL
   )`);
+  // All a server's list of sounds shows, so every look at a server doesn't read through the audio of every sound.
+  db.exec('CREATE INDEX IF NOT EXISTS sounds_by_group ON group_sounds(group_id, created_at, id, name, emoji, key, duration)');
   // Join and leave notices are messages too, shown differently: kind 'join' or 'leave' (normal messages: NULL).
   if (!db.prepare('PRAGMA table_info(messages)').all().some(column => column.name === 'kind')) {
     db.exec('ALTER TABLE messages ADD COLUMN kind TEXT');
@@ -1143,6 +1155,20 @@ export function openDatabase(dataDir) {
   db.exec('CREATE INDEX IF NOT EXISTS messages_by_send_time ON messages(channel_id, user_id, created_at) WHERE kind IS NULL');
   db.exec('CREATE INDEX IF NOT EXISTS messages_by_time ON messages(created_at)');
   db.exec('CREATE INDEX IF NOT EXISTS users_by_created ON users(created_at)');
+  // For each message, picture or channel deleted, SQLite looks for the replies, messages, hidden messages and pictures
+  // that point to it. Without these it read whole tables each time (deleting a channel held the server up for seconds).
+  // One at a time, so a server still running during an update can write in between.
+  db.exec('CREATE INDEX IF NOT EXISTS messages_by_reply ON messages(reply_to) WHERE reply_to IS NOT NULL');
+  db.exec('CREATE INDEX IF NOT EXISTS messages_by_picture ON messages(picture_id) WHERE picture_id IS NOT NULL');
+  db.exec('CREATE INDEX IF NOT EXISTS hidden_by_message ON hidden_messages(message_id)');
+  db.exec('CREATE INDEX IF NOT EXISTS pictures_by_channel ON pictures(channel_id)');
+  // Someone's sign-ins: looked up for each person a message notifies, and when one is trimmed or signed out.
+  db.exec('CREATE INDEX IF NOT EXISTS sessions_by_user ON sessions(user_id, used_at)');
+  // Calls still open when the server starts (see app.mjs, whose query needs these very words to use it): a call's words
+  // change once it's over, so hardly anything is in here.
+  db.exec(`CREATE INDEX IF NOT EXISTS messages_open_calls ON messages(created_at)
+    WHERE kind = 'call' AND text = 'started a call'`);
+  db.exec(`PRAGMA busy_timeout = ${wait}`);
   return db;
 }
 
@@ -1168,26 +1194,43 @@ export function handleFor(db, name, keepTag = null, selfId = '') {
 
 // A full copy of the database every day in DATA_DIR/backups (the last 14 are kept). A day's copy is never replaced:
 // a restart later that day would otherwise swap it for one made after whatever it was needed to undo (a deleted
-// account was lost that way on 2026-12-17).
+// account was lost that way on 2026-12-17). The copying itself (seconds, with every picture in it) happens in a thread
+// of its own, so nobody waits for it.
 export function startBackups(db, dataDir, { delayMs = 60e3 } = {}) {
   const folder = join(dataDir, 'backups');
   mkdirSync(folder, { recursive: true, mode: 0o700 });
   chmodSync(folder, 0o700);
   for (const name of readdirSync(folder)) if (/^destinova-.*\.sqlite$/.test(name)) chmodSync(join(folder, name), 0o600);
-  const backUp = () => {
+  const { file } = db.prepare('PRAGMA database_list').all().find(d => d.name === 'main');
+  const copyTo = part => {
+    // A database in memory can't be opened a second time.
+    if (!file) return db.exec(`VACUUM INTO '${part.replaceAll("'", "''")}'`);
+    return new Promise((resolve, reject) => {
+      const worker = new Worker(new URL('./backup-worker.mjs', import.meta.url), { workerData: { file, copy: part } });
+      worker.once('error', reject);
+      worker.once('exit', code => (code === 0 ? resolve() : reject(new Error(`it ended with code ${code}`))));
+    });
+  };
+  const makeCopy = async () => {
+    const name = `destinova-${new Date().toISOString().slice(0, 10)}.sqlite`;
+    // Made under another name and renamed, so a copy cut short (a restart midway) isn't taken for the day's.
+    const part = join(folder, `${name}.part`);
     try {
-      const name = `destinova-${new Date().toISOString().slice(0, 10)}.sqlite`;
       if (existsSync(join(folder, name))) return;
-      rmSync(join(folder, `${name}.part`), { force: true });
-      // Made under another name and renamed, so a copy cut short (a restart midway) isn't taken for the day's.
-      db.exec(`VACUUM INTO '${join(folder, `${name}.part`).replaceAll("'", "''")}'`);
-      chmodSync(join(folder, `${name}.part`), 0o600);
-      renameSync(join(folder, `${name}.part`), join(folder, name));
+      rmSync(part, { force: true });
+      writeFileSync(part, '', { mode: 0o600 }); // private from the start: SQLite fills an empty file that is there
+      await copyTo(part);
+      chmodSync(part, 0o600);
+      renameSync(part, join(folder, name));
       for (const old of readdirSync(folder).filter(f => f.endsWith('.sqlite')).sort().slice(0, -14)) rmSync(join(folder, old));
     } catch (error) {
       console.error('Backup failed:', error.message);
+      try { rmSync(part, { force: true }); } catch { /* removed before the next try */ }
     }
   };
+  // One at a time: asked again while a copy is being made, it's the same copy.
+  let running = null;
+  const backUp = () => (running ??= makeCopy().finally(() => { running = null; }));
   setTimeout(backUp, delayMs).unref();
   // Checked every hour, so a day isn't skipped when the server started late the day before.
   setInterval(backUp, 3600e3).unref();

@@ -18,7 +18,7 @@ import http2 from 'node:http2';
 const HOSTS = { production: 'https://api.push.apple.com', sandbox: 'https://api.sandbox.push.apple.com' };
 
 /// Sends to Apple: `send(token, sandbox, payload, headers)` → { status, reason }. Off (null) without a key.
-export function apnsSender({ keyId, teamId, key, keyFile, topic = 'com.destinovacall.app', connect = http2.connect } = {}) {
+export function apnsSender({ keyId, teamId, key, keyFile, topic = 'com.destinovacall.app', connect = http2.connect, timeoutMs = 15e3 } = {}) {
   keyId = keyId?.trim();
   teamId = teamId?.trim();
   let pem = key?.trim();
@@ -53,9 +53,11 @@ export function apnsSender({ keyId, teamId, key, keyFile, topic = 'com.destinova
   };
   return {
     send: (token, sandbox, payload, headers = {}) => new Promise(resolve => {
-      let req;
+      const host = sandbox ? HOSTS.sandbox : HOSTS.production;
+      let s, req;
       try {
-        req = session(sandbox ? HOSTS.sandbox : HOSTS.production).request({
+        s = session(host);
+        req = s.request({
           ':method': 'POST', ':path': `/3/device/${token}`, authorization: `bearer ${bearer()}`,
           'apns-topic': topic, 'apns-push-type': 'alert', 'apns-priority': '10', ...headers,
         });
@@ -65,7 +67,14 @@ export function apnsSender({ keyId, teamId, key, keyFile, topic = 'com.destinova
       }
       let status = 0;
       let body = '';
-      req.setTimeout(15e3, () => req.close());
+      // No answer: the connection may have died without a word, and would swallow every push after this one too. The
+      // next push opens a new one.
+      req.setTimeout(timeoutMs, () => {
+        if (sessions[host] === s) delete sessions[host];
+        resolve({ status: 0, reason: 'No answer from Apple' });
+        req.close();
+        s.close();
+      });
       req.on('response', h => { status = h[':status']; });
       req.on('data', chunk => { body += chunk; });
       req.on('end', () => {
@@ -110,7 +119,7 @@ export function createPush({ db, now, sessionCutoff, sender, fcm, fail }) {
   function deliver(device, data) {
     fcm(device.token, { ...data, binding: device.binding }).then(status => {
       if (status === 'gone') removeAndroid.run(device.session, device.token);
-    }).catch(() => note({ event: 'Android delivery failed' }));
+    }).catch(error => note({ event: 'Android delivery failed', reason: error.message }));
   }
   const q = {
     save: db.prepare(`INSERT INTO push_devices (token, user_id, session, sandbox, created_at) VALUES (?, ?, ?, ?, ?)
@@ -122,10 +131,11 @@ export function createPush({ db, now, sessionCutoff, sender, fcm, fail }) {
       (SELECT token FROM push_devices WHERE user_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 10)`),
     forget: db.prepare('DELETE FROM push_devices WHERE token = ? AND session = ? AND created_at = ? AND sandbox = ?'),
     // Only tokens whose sign-in is still there: signing out (or a password change ending it) stops them.
+    // From the person's iPhones (CROSS JOIN keeps that order), not from each of their sign-ins: most people have none.
     devices: db.prepare(`SELECT d.token, d.sandbox, d.session, d.created_at, u.username, u.status, u.settings FROM push_devices d
-      JOIN sessions s ON s.token_hash = d.session JOIN users u ON u.id = d.user_id WHERE d.user_id = ? AND s.user_id = d.user_id AND s.used_at >= ?`),
+      CROSS JOIN sessions s ON s.token_hash = d.session JOIN users u ON u.id = d.user_id WHERE d.user_id = ? AND s.user_id = d.user_id AND s.used_at >= ?`),
     name: db.prepare('SELECT username FROM users WHERE id = ?'),
-    show: db.prepare('INSERT OR IGNORE INTO push_shown (user_id, target) VALUES (?, ?)'),
+    show: db.prepare('INSERT OR IGNORE INTO push_shown (user_id, target) SELECT value, ? FROM json_each(?)'),
     shown: db.prepare('SELECT 1 FROM push_shown WHERE user_id = ? AND target = ?'),
     unshow: db.prepare('DELETE FROM push_shown WHERE user_id = ? AND target = ?'),
     // Every saved iPhone, for the admins' check: whether its sign-in is still there (gone: it gets nothing).
@@ -205,13 +215,35 @@ export function createPush({ db, now, sessionCutoff, sender, fcm, fail }) {
   /// `seconds` (a match): how long it's any use. It has its own sound, and isn't shown once that's over.
   function tell(recipients) {
     if (!sender && !fcm) return;
+    // Who was sent a push about each target, noted in one go: noted one by one, each person tagged by an @everyone
+    // made everyone else wait for the disk.
+    const told = new Map();
+    try {
+      tellEach(recipients, told);
+    } finally {
+      for (const [target, userIds] of told) {
+        // They're on their way by now. When this can't be noted (the other server of a live update is writing), the
+        // message mustn't look as if it failed: sent again, all their phones would ring twice. All that's lost is that
+        // reading it on another device leaves the notification on the phone.
+        try { q.show.run(target, JSON.stringify([...userIds])); } catch (error) {
+          note({ event: 'error', kind: 'shown', reason: error.message });
+        }
+      }
+    }
+  }
+  function tellEach(recipients, told) {
+    const noteTold = r => {
+      if (r.kind === 'match') return;
+      if (!told.has(r.target)) told.set(r.target, new Set());
+      told.get(r.target).add(r.userId);
+    };
     for (const r of recipients) {
       if (!KINDS.includes(r.kind)) continue;
       if (fcm && r.kind !== 'alert') {
         for (const d of android.all(r.userId, sessionCutoff())) {
           const choice = pushChoice(d, r.kind, r.groupId);
           if (!choice) continue;
-          if (r.kind !== 'match') q.show.run(r.userId, r.target);
+          noteTold(r);
           deliver(d, { target: r.target, kind: r.kind, sound: String(choice.sound),
             ...(r.channelId && { channelId: r.channelId, messageId: r.messageId }), ...(r.call && { call: '1' }) });
         }
@@ -256,7 +288,7 @@ export function createPush({ db, now, sessionCutoff, sender, fcm, fail }) {
       }
       if (tooBig()) delete payload.e;
       if (tooBig()) delete payload.aps.alert.subtitle;
-      if (r.kind !== 'match') q.show.run(r.userId, r.target);
+      noteTold(r);
       const headers = r.seconds ? { 'apns-expiration': String(Math.floor(now() / 1000) + r.seconds) } : {};
       for (const d of devices) {
         sender.send(d.token, d.sandbox === 1, payload, headers).then(answered(d, { event: 'sent', kind: r.kind }), () => {});

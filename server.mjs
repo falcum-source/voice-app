@@ -24,6 +24,7 @@ import { apnsSender } from './push.mjs';
 import { pictureScanner } from './scanner.mjs';
 import { reviewAccounts } from './review-account.mjs';
 import { securityAlerts, securityKey } from './security.mjs';
+import { hasProfanity } from './word-filter.mjs';
 
 process.umask(0o077);
 const env = process.env;
@@ -172,6 +173,9 @@ process.on('SIGUSR2', () => {
   console.log('Server update starting: telling the apps.');
   app.locals.serverUpdating?.();
 });
+// The swearing filter's pattern is made ready before anyone is let in (about a tenth of a second), instead of holding
+// everyone up at the first messages it reads: once for plain text and once for text with emoji or Turkish letters.
+for (const text of ['Hello there', 'Hello again', 'Merhaba şu 🎵']) hasProfanity(text);
 const port = Number(env.PORT) || 8080;
 app.listen(port, () => {
   // Wait for the primary to settle. The rollout bridge must never rewrite
