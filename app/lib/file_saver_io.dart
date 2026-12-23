@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'playback_files.dart' show writeInParts;
 import 'video_source.dart' show withKeptVideo;
 
 /// What came of saving a file: where it went (null when you cancelled), and what to tell you.
@@ -29,7 +30,7 @@ Future<SavedFile> saveFile(String name, String type, Uint8List bytes) async {
     final downloads = await getDownloadsDirectory().catchError((Object _) => null);
     final place = await getSaveLocation(suggestedName: name, initialDirectory: downloads?.path);
     if (place == null) return (path: null, message: null, canOpen: false);
-    await File(place.path).writeAsBytes(bytes, flush: true);
+    await writeInParts(File(place.path), bytes, flush: true);
     return (path: place.path, message: 'Saved to ${place.path}', canOpen: true);
   }
   if (Platform.isAndroid) {
@@ -98,7 +99,7 @@ Future<String?> saveMedia(int count, Future<MediaFile> Function(int index) load)
     if (file.kept != null && await withKeptVideo(file.kept!, (path, _) => add(path, file))) continue;
     final kept = File('${temporary.path}/${file.name}');
     try {
-      await kept.writeAsBytes(await file.bytes(), flush: true);
+      await writeInParts(kept, await file.bytes(), flush: true);
       await add(kept.path, file);
     } finally {
       await kept.delete().catchError((Object _) => kept);
@@ -114,11 +115,11 @@ Future<void> _put(MediaFile file, File place) async {
     await place.setLastModified(DateTime.now()).catchError((Object _) {});
     return;
   }
-  await place.writeAsBytes(await file.bytes(), flush: true);
+  await writeInParts(place, await file.bytes(), flush: true);
 }
 
 Future<File> saveUniqueFile(Directory folder, String name, Uint8List bytes) =>
-    _unique(folder, name, (file) => file.writeAsBytes(bytes, flush: true));
+    _unique(folder, name, (file) => writeInParts(file, bytes, flush: true));
 
 /// Reserve atomically so concurrent downloads cannot truncate one another.
 /// Keep a byte budget even for names from older servers and encrypted DMs.

@@ -105,7 +105,7 @@ Future<File> _write(String id, Uint8List bytes) async {
   // write instead of opening a truncated MP4 or downloading another copy.
   final partial = File('${file.path}.part');
   try {
-    await partial.writeAsBytes(bytes);
+    await writeInParts(partial, bytes);
     return await _publish(partial, file.path);
   } catch (_) {
     await partial.delete().catchError((Object _) => partial);

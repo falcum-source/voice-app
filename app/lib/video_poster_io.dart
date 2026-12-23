@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 
 import 'core/pixels.dart';
 import 'pictures.dart' show pictureSizeOf, pictureType;
+import 'playback_files.dart' show writeInParts;
 
 /// The longest side of a video's first frame.
 const posterSide = 640;
@@ -28,7 +29,7 @@ Future<Uint8List?> videoPoster(Uint8List video, String type) async {
       _ => 'mp4',
     };
     file = File('${(await getTemporaryDirectory()).path}/first-frame-${DateTime.now().microsecondsSinceEpoch}.$ending');
-    await file.writeAsBytes(video);
+    await writeInParts(file, video);
     final args = {'path': file.path, 'size': posterSide};
     final got = await (Platform.isWindows ? _desktop : _files)
         .invokeMethod<Object?>('videoFrame', args)

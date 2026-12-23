@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
+import 'dart:typed_data';
 
 /// Keep the next session out of a playback directory until the old files are
 /// gone. Wait only for active file operations, never an app download callback.
@@ -48,3 +50,21 @@ class PlaybackFiles {
     }
   }
 }
+
+/// Writes [bytes] a part at a time: in one go a big video is first copied whole in memory, while the screen waits.
+Future<File> writeInParts(File file, Uint8List bytes, {bool flush = false}) async {
+  if (bytes.length <= _part) return file.writeAsBytes(bytes, flush: flush);
+  final out = await file.open(mode: FileMode.write);
+  try {
+    for (var at = 0; at < bytes.length; at += _part) {
+      // A view of each part: given a range of [bytes], dart:io would still copy all of it, every time.
+      await out.writeFrom(Uint8List.sublistView(bytes, at, math.min(at + _part, bytes.length)));
+    }
+    if (flush) await out.flush();
+  } finally {
+    await out.close();
+  }
+  return file;
+}
+
+const _part = 1 << 20;
