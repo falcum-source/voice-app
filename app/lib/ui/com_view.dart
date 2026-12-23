@@ -89,10 +89,12 @@ bool openComProfile(BuildContext context, User user, {int? mode}) {
 void showComProfile(BuildContext context, AppState state, String groupId, User user, {int? mode}) {
   if (openComProfile(context, user, mode: mode)) return;
   final member = state.group?.memberById(user.id) ?? user;
-  Widget profile(BuildContext page) =>
-      _ComProfile(state, groupId, null, mode ?? 5, () => Navigator.pop(page), member: member);
+  Widget profile(BuildContext page, [Animation<double>? sliding]) =>
+      _ComProfile(state, groupId, null, mode ?? 5, () => Navigator.pop(page), member: member, sliding: sliding);
   if (MediaQuery.sizeOf(context).width < 820) {
-    Navigator.push(context, SwipeBackRoute<void>(builder: (page) => Scaffold(body: profile(page))));
+    late final SwipeBackRoute<void> route;
+    route = SwipeBackRoute<void>(builder: (page) => Scaffold(body: profile(page, route.animation)));
+    Navigator.push(context, route);
   } else {
     showAppDialog<void>(
       context: context,

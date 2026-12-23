@@ -235,6 +235,14 @@ abstract final class Motion {
 
   static Duration time(BuildContext context, [int milliseconds = 180]) =>
       MediaQuery.disableAnimationsOf(context) ? Duration.zero : Duration(milliseconds: milliseconds);
+
+  /// Under another page: what changes there is best shown as it ends up. Its motion would wait, and take its first and
+  /// last step as that page slides away. (Looked at, not listened to: what asks isn't built again for it.)
+  static bool unseen(BuildContext context) => !TickerMode.getValuesNotifier(context).value.enabled;
+
+  /// [time], for a change that can come under another page ([unseen]): none there.
+  static Duration seen(BuildContext context, [int milliseconds = 180]) =>
+      unseen(context) ? Duration.zero : time(context, milliseconds);
 }
 
 /// Animate just the incoming content. Keeping an outgoing chat or form alive
@@ -272,7 +280,7 @@ class _MotionInState extends State<MotionIn> with SingleTickerProviderStateMixin
   @override
   void didUpdateWidget(MotionIn oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.change != oldWidget.change && _controller.duration != Duration.zero) {
+    if (widget.change != oldWidget.change && _controller.duration != Duration.zero && !Motion.unseen(context)) {
       _controller.forward(from: 0);
     }
   }
@@ -370,7 +378,7 @@ class MotionSurface extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => TweenAnimationBuilder<Color?>(
-    duration: Motion.time(context, 150),
+    duration: Motion.seen(context, 150),
     curve: Motion.enter,
     tween: ColorTween(end: color),
     builder: (context, fill, child) => Material(color: fill, shape: shape, child: child),

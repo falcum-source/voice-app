@@ -3,8 +3,12 @@ part of 'com_view.dart';
 /// The queue stays mounted under this panel. Load private history and standings
 /// on demand, independently of matchmaking's four-second heartbeat.
 class _ComProfile extends StatefulWidget {
-  const _ComProfile(this.state, this.groupId, this.data, this.mode, this.close, {this.member, super.key});
+  const _ComProfile(this.state, this.groupId, this.data, this.mode, this.close, {this.member, this.sliding, super.key});
   final User? member;
+
+  /// How far it is in as a page of its own that slides in on a phone. Its banner and card start to move once it's there,
+  /// as they do inside COM: each step of them is a new picture to draw. (All else shows and turns as ever.)
+  final Animation<double>? sliding;
   final AppState state;
   final String groupId;
   final ComState? data;
@@ -90,6 +94,11 @@ class _ComProfileState extends State<_ComProfile> {
     );
   }
 
+  Widget _still(Widget moving) => switch (widget.sliding) {
+    final sliding? => AnimateAfterTransition(animation: sliding, child: moving),
+    _ => moving,
+  };
+
   Widget _content(ComMemberStats? peer) {
     final s = context.l10n;
     final user = widget.member ?? widget.state.user;
@@ -170,7 +179,7 @@ class _ComProfileState extends State<_ComProfile> {
                             final card = Column(
                               crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
-                                _Identity(widget.state, user, profile, compact: !wide),
+                                _still(_Identity(widget.state, user, profile, compact: !wide)),
                                 if (mine) ...[
                                   SizedBox(height: gap),
                                   _box(
@@ -193,17 +202,19 @@ class _ComProfileState extends State<_ComProfile> {
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.stretch,
                                   children: [
-                                    _ComHero(
-                                      widget.state,
-                                      user,
-                                      profile,
-                                      banner,
-                                      rank: q,
-                                      gameName: gameName,
-                                      inset: inset,
-                                      wide: wide,
-                                      settled: settled,
-                                      onChange: mine && settled ? () => _pickBanner(profile, data.christmas) : null,
+                                    _still(
+                                      _ComHero(
+                                        widget.state,
+                                        user,
+                                        profile,
+                                        banner,
+                                        rank: q,
+                                        gameName: gameName,
+                                        inset: inset,
+                                        wide: wide,
+                                        settled: settled,
+                                        onChange: mine && settled ? () => _pickBanner(profile, data.christmas) : null,
+                                      ),
                                     ),
                                     SizedBox(height: wide ? 26 : 18),
                                     Center(

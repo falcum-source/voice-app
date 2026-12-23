@@ -1,5 +1,6 @@
 // Swiping in and out of chats on a phone from anywhere on the screen, not just from its very edge.
 
+import 'dart:async';
 import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/foundation.dart';
@@ -66,8 +67,11 @@ class SwipeBackRoute<T> extends PhonePageRoute<T> {
     );
     if (!Appearance.instance.glassy) return page;
     // With the glass look the page is see-through: the page under it would show through it as it slides. So the
-    // page under it is blurred and covered by the app's own background as this one comes in, and only clears near
-    // the end as you swipe it away (it stays mostly hidden for the first half of the swipe, so it doesn't look cheap).
+    // page under it is covered by the app's own background as this one comes in, and only clears near the end as you
+    // swipe it away (it stays mostly hidden for the first half of the swipe, so it doesn't look cheap). Under a finger,
+    // which can hold it halfway, what is still to be seen of that page is blurred too. A page that opens or closes by
+    // itself covers it in a moment: blurring as well there had the graphics chip draw the whole screen some four times
+    // over for each frame, the first ones of a movement that's to start at once.
     final cover = animation.drive(CurveTween(curve: const Interval(0, .55, curve: Curves.easeOut)));
     return Stack(
       children: [
@@ -84,6 +88,8 @@ class SwipeBackRoute<T> extends PhonePageRoute<T> {
                 final background = Opacity(opacity: shown, child: const AppBackground(grain: false, child: SizedBox.expand()));
                 // The background covers it all: no blur needed (and none to pay for).
                 if (shown >= .999) return background;
+                // (A swipe let go is still one until the page is in its place, so it's blurred until then.)
+                if (!(navigator?.userGestureInProgress ?? false)) return background;
                 final sigma = 18 * Curves.easeOut.transform(animation.value.clamp(0, 1).toDouble());
                 return ClipRect(
                   child: BackdropFilter(
@@ -188,6 +194,37 @@ class PhonePageRoute<T> extends MaterialPageRoute<T> {
   final VoidCallback? onWide;
   bool _closingForWide = false;
 
+  bool _arrived = false;
+  Timer? _resting;
+
+  @override
+  void install() {
+    super.install();
+    // (Not [animation]: that one says the page is there already while its first frame is built out of sight.)
+    controller!
+      ..addListener(_stepped)
+      ..addStatusListener((_) => _stepped());
+  }
+
+  /// Every step of its slide, by itself or under a finger.
+  void _stepped() {
+    final status = controller!.status;
+    if (status.isCompleted) _arrived = true;
+    _resting?.cancel();
+    _resting = status.isAnimating && (navigator?.userGestureInProgress ?? false)
+        ? Timer(const Duration(milliseconds: 200), () => phonePages._set(this, false))
+        : null;
+    phonePages._set(this, status.isAnimating);
+  }
+
+  @override
+  void dispose() {
+    _resting?.cancel();
+    phonePages._pages.remove(this);
+    phonePages._set(this, false); // taken away in the middle of its slide
+    super.dispose();
+  }
+
   @override
   Widget buildContent(BuildContext context) {
     final page = super.buildContent(context);
@@ -202,6 +239,45 @@ class PhonePageRoute<T> extends MaterialPageRoute<T> {
       });
     }
     return page;
+  }
+}
+
+/// Whether one of the phone layout's pages ([PhonePageRoute]) is on the move: sliding in or away by itself, or under a
+/// finger (one that holds it still doesn't move it). A frame that takes long shows as a jump then, so what is a lot of
+/// work and can wait does: listen to it, and look at [moving] before doing it.
+final phonePages = PhonePages._();
+
+class PhonePages extends ChangeNotifier {
+  PhonePages._();
+  final _on = <PhonePageRoute<dynamic>>{};
+
+  bool get moving => _moving;
+  bool _moving = false;
+
+  /// There is one that slides (in the glass look some just appear), whether it moves now or not.
+  bool get open => _pages.isNotEmpty;
+  final _pages = <PhonePageRoute<dynamic>>{};
+
+  /// One of them is sliding in, over what is there.
+  bool get covering => _on.any((page) => !page._arrived && page.isActive);
+
+  void _set(PhonePageRoute<dynamic> page, bool moves) {
+    if (!(moves ? _on.add(page) : _on.remove(page))) return;
+    if (moves) {
+      _pages.add(page);
+      if (_moving) return;
+      _moving = true;
+      notifyListeners();
+      return;
+    }
+    // Said after the frame that shows the page in its place, so what waited for it doesn't hold up that one.
+    WidgetsBinding.instance
+      ..addPostFrameCallback((_) {
+        if (_on.isNotEmpty || !_moving) return;
+        _moving = false;
+        notifyListeners();
+      })
+      ..ensureVisualUpdate();
   }
 }
 
