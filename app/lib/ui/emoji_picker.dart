@@ -271,13 +271,19 @@ class _EmojiPickerState extends State<_EmojiPicker> {
   /// Which category shows: [_favorites], [_own] (the server's emojis), [_anywhere] (yours and your servers'), or one
   /// of [_categories].
   int? category;
-  final search = TextEditingController();
+  late final TextEditingController search = TextEditingController()
+    ..addListener(() => _query.value = search.text.trim());
+
+  /// What's searched for. (Not [search] itself: that also tells of the caret being put in the field, and every emoji
+  /// was made again for it right after opening.)
+  final _query = ValueNotifier('');
 
   List<CustomEmoji> get own => widget.group?.emojis ?? const [];
 
   @override
   void dispose() {
     search.dispose();
+    _query.dispose();
     super.dispose();
   }
 
@@ -285,7 +291,7 @@ class _EmojiPickerState extends State<_EmojiPicker> {
   Widget build(BuildContext context) {
     final state = AppScope.of(context);
     final content = ListenableBuilder(
-      listenable: Listenable.merge([state, search]),
+      listenable: Listenable.merge([state, _query]),
       builder: (context, _) {
         final favorites = [
           for (final code in state.favoriteEmojis)
@@ -310,7 +316,7 @@ class _EmojiPickerState extends State<_EmojiPicker> {
                 : sections.isNotEmpty
                 ? _anywhere
                 : 0);
-        final query = search.text.trim();
+        final query = _query.value;
         final (String name, List<Widget> cells) = query.isNotEmpty
             ? (
                 'Results',

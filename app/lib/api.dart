@@ -1130,6 +1130,13 @@ class MyEmojis {
   /// Every one of them: yours first.
   Iterable<CustomEmoji> get all => [...mine, for (final s in servers) ...s.emojis];
 
+  /// Whether [other] has the same emojis and servers, in the same order.
+  bool sameAs(MyEmojis other) => listEquals(_told, other._told);
+  List<Object> get _told => [
+    for (final e in mine) (e.id, e.name, e.savedFrom),
+    for (final s in servers) ...[(s.id, s.name, s.icon, null), for (final e in s.emojis) (e.id, e.name, e.savedFrom)],
+  ];
+
   /// Whether [emoji] (or the one it's a copy of) is already one of yours.
   bool has(CustomEmoji emoji) =>
       mine.any((e) => e.id == emoji.id || e.savedFrom == emoji.id || (emoji.savedFrom != null && e.id == emoji.savedFrom));

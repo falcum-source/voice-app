@@ -907,7 +907,9 @@ class AppState extends ChangeNotifier {
   Future<void> loadMyEmojis() async {
     final session = api.token;
     final loaded = await api.myEmojis();
-    if (session == api.token) setMyEmojis(loaded);
+    // Asked for each time the emoji picker opens, and mostly the same: then the chat behind it isn't built again while
+    // it slides in.
+    if (session == api.token && !loaded.sameAs(myEmojis)) setMyEmojis(loaded);
   }
 
   void setMyEmojis(MyEmojis emojis) {
