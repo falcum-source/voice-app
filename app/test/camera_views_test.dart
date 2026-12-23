@@ -58,6 +58,16 @@ void main() {
     await tester.pump();
   }
 
+  // A phone keeps them for a quick look at another page.
+  Future<void> left(WidgetTester tester) async {
+    if (defaultTargetPlatform != TargetPlatform.windows) {
+      for (var i = 0; i < 25; i++) {
+        await tester.pump(const Duration(seconds: 1));
+      }
+    }
+    await settle(tester);
+  }
+
   // Back within a few frames.
   Future<void> back(WidgetTester tester, List<String> cameras) async {
     for (var i = 0; i < 10 && !listEquals(asked(), cameras); i++) {
@@ -150,7 +160,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 50));
       expect(asked(), contains('bob'));
     }
-    await settle(tester);
+    await left(tester);
     expect(asked(), ['bob']);
     expect(drawn(), ['bob']);
     nav.currentState!.pop();
@@ -168,7 +178,7 @@ void main() {
     nav.currentState!.pop();
     await settle(tester);
     unawaited(nav.currentState!.push(MaterialPageRoute<void>(builder: (_) => const Scaffold(body: Text('Settings')))));
-    await settle(tester);
+    await left(tester);
     expect(asked(), isEmpty);
     expect(drawn(), isEmpty);
     nav.currentState!.pop();
@@ -177,6 +187,26 @@ void main() {
     expect(drawn(), ['ann', 'bob', 'cas']);
     await done(tester);
   }, variant: apps);
+
+  // On a phone they were let go of as soon as the page stood, and black on the way back until the sender's next picture.
+  testWidgets('a quick look at another page, or at one of them full screen, keeps them all', (tester) async {
+    await open(tester, size: const Size(400, 800));
+    for (final fullScreen in [false, true]) {
+      if (fullScreen) {
+        openCamera(nav.currentContext!, call.voice, call.voice.members.firstWhere((m) => m.id == 'bob'));
+      } else {
+        unawaited(nav.currentState!.push(MaterialPageRoute<void>(builder: (_) => const Scaffold(body: Text('Profile')))));
+      }
+      for (var i = 0; i < 100; i++) {
+        if (i == 60) nav.currentState!.pop();
+        await tester.pump(const Duration(milliseconds: 50));
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        expect(asked(), ['ann', 'bob', 'cas'], reason: '${i * 50} ms, full screen: $fullScreen');
+        expect(drawn().toSet(), {'ann', 'bob', 'cas'}, reason: '${i * 50} ms, full screen: $fullScreen');
+      }
+    }
+    await done(tester);
+  }, variant: const TargetPlatformVariant({TargetPlatform.android, TargetPlatform.iOS}));
 
   testWidgets('out of sight for a while they stop, and come back before anything is drawn', (tester) async {
     await open(tester);
@@ -233,7 +263,7 @@ void main() {
   testWidgets('a view put there just before the app went out of sight', (tester) async {
     await open(tester);
     unawaited(nav.currentState!.push(MaterialPageRoute<void>(builder: (_) => const Scaffold())));
-    await settle(tester);
+    await left(tester);
     final ready = Completer<void>();
     call.drawing = () => ready.future;
     nav.currentState!.pop();
@@ -295,7 +325,7 @@ void main() {
         unawaited(nav.currentState!.push(MaterialPageRoute<void>(builder: (_) => const Scaffold())));
         await tester.pump(const Duration(seconds: 1));
       });
-      await settle(tester);
+      await left(tester);
       expect(asked(), isEmpty);
       // It drops while nobody sees them, and shows again before it's back.
       await call.reconnect(full: full, meanwhile: () async {
