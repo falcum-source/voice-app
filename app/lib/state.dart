@@ -45,7 +45,7 @@ import 'voice_messages.dart';
 import 'ui/card_styles.dart' show cardRegistry;
 import 'ui/link_card.dart' show LinkCards;
 import 'ui/custom_emoji.dart' show iconPictures;
-import 'ui/window_active.dart' show windowActive;
+import 'ui/window_active.dart' show windowActive, windowShown;
 
 /// The server the phone and PC apps talk to. A different one can be set when building:
 /// flutter build apk --dart-define=API_URL=https://test.example.com
@@ -64,9 +64,11 @@ void _soon(String key, void Function() save) {
 
 class AppState extends ChangeNotifier {
   AppState(this._prefs, this.api, {this._connectivity}) {
-    // Phones in the background: polls slow down (see [_phoneAway]); coming back, everything catches up at once.
-    LiveWatch.away = () => _phoneAway;
+    // Phones in the background: polls slow down (see [_phoneAway]); coming back, everything catches up at once. On a
+    // computer some do while the window is out of sight (see [_unseen]).
+    LiveWatch.away = () => _unseen;
     windowActive.addListener(_backInFront);
+    windowShown.addListener(_shownOrHidden);
     // Both phone platforms report the current connection first. Later changes can happen with the app
     // still open. Keep the normal retries too, since having Wi-Fi doesn't guarantee internet access.
     _networks = _connectivity?.onConnectivityChanged.listen((routes) {
@@ -1414,6 +1416,12 @@ class AppState extends ChangeNotifier {
   /// arrives at once (the server wakes the calls watch for each), so notifications are as quick as before. Polls every
   /// few seconds kept the phone's radio from ever resting.
   static bool get _phoneAway => !kIsWeb && onPhone && !windowActive.value;
+
+  /// Nobody can see the app: a phone's is in the background, or a computer's (or the website's tab) is minimised, in
+  /// the tray or fully covered by other windows, like behind a game. The DM list is then checked every minute too, and
+  /// a quiet wait only fetches the calls again (see [LiveWatch.away]). New messages, pings and calls still come at once.
+  static bool get _unseen => _phoneAway || (!onPhone && !windowShown.value);
+
   // Group and friend lists share one clock. On current servers the live
   // subscription supplies changes while the phone is away.
   bool get _needFriends => _pollFriends && (api.lastFriends == null || (!_phoneAway && _friendsOnScreen > 0));
@@ -1433,7 +1441,9 @@ class AppState extends ChangeNotifier {
 
   void _scheduleDms() {
     _dmPoll?.cancel();
-    _dmPoll = Timer(_phoneAway ? const Duration(minutes: 1) : const Duration(seconds: 8), () {
+    // (A computer keeps to 8 s with a server too old to announce every change.)
+    final slow = _phoneAway || (_unseen && api.lastFriends != null && api.lastPings != null);
+    _dmPoll = Timer(slow ? const Duration(minutes: 1) : const Duration(seconds: 8), () {
       _dmPoll = null;
       if (signedIn) unawaited(loadDms(poll: true).catchError((Object _) {}));
     });
@@ -1479,6 +1489,29 @@ class AppState extends ChangeNotifier {
     _refreshAfterResume();
   }
 
+  // Runs for as long as a quiet wait can last after a computer's window went out of sight.
+  Timer? _justHidden;
+
+  /// A computer's window (or the website's tab) went out of sight, or can be seen again. That happens at every switch
+  /// between full-size windows, so coming back only checks the DMs; the open server and chat are fetched again only if
+  /// their regular check may have been skipped meanwhile.
+  void _shownOrHidden() {
+    if (onPhone) return; // see [_backInFront]
+    final checking = _dmPoll != null;
+    if (checking) _scheduleDms(); // at its new pace
+    final briefly = _justHidden?.isActive ?? false;
+    _justHidden?.cancel();
+    _justHidden = null;
+    if (!windowShown.value) {
+      if (checking) _justHidden = Timer(const Duration(seconds: 25), () {});
+      return;
+    }
+    // (Starting, or trying to: everything is on its way already.)
+    if (!signedIn || starting || _sessionRetry != null) return;
+    if (!briefly) live.reconnect();
+    unawaited(loadDms(poll: true).catchError((Object _) {}));
+  }
+
   void _refreshAfterResume() {
     // A previous wait can be stuck on the old network even when no chat is open.
     live.reconnect();
@@ -1498,6 +1531,8 @@ class AppState extends ChangeNotifier {
     _pollGroups = _pollFriends = false;
     _dmPoll?.cancel();
     _dmPoll = null;
+    _justHidden?.cancel();
+    _justHidden = null;
   }
 
   bool _disposed = false;
@@ -1511,6 +1546,7 @@ class AppState extends ChangeNotifier {
     _screenAdminRequest++;
     _stopPolls();
     windowActive.removeListener(_backInFront);
+    windowShown.removeListener(_shownOrHidden);
     unawaited(_networks?.cancel());
     Features.keys.removeListener(_thankBetaTester);
     MemoryTrim.trimRequests.removeListener(_trimInactive);
