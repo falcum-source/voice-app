@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data' show BytesBuilder;
 
+import 'package:crypto/crypto.dart' show sha1;
 import 'package:cryptography/cryptography.dart' show SecretKey;
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
@@ -2872,6 +2873,10 @@ class _GroupPage {
       (Group._fromJson(group, List.of(members), rest: _rest, lists: _lists), mark, raw);
 }
 
+// A big server as the app has it (see [Api.groupUpdate]): when all of it last came, the names as they were learned from it
+// then (see [namesTurn]), and the last time it was asked for that gave something new.
+typedef _BigServer = ({String server, String id, _GroupPage page, DateTime at, int names, int turn});
+
 typedef DmInbox = (List<DmChat>, List<DmChat>, String, List<DmChat>, List<Story>);
 
 class Api {
@@ -2921,7 +2926,11 @@ class Api {
   final _sidebar = _Poll<(List<GroupSummary>, String)>();
   final _server = _Poll<_GroupPage?>();
   // The last of those, when it's a big server: what changes in it is put into it (see groupUpdate).
-  ({String server, String id, _GroupPage page, DateTime at})? _bigServer;
+  _BigServer? _bigServer;
+  // For each time all of a server is being asked for: what changed in the big one since (the time that was asked, the mark
+  // and the answer).
+  final _meanwhile = <List<(int, String, String)>>[];
+  int _serverTurn = 0;
   final _chat = _Poll<_ChatPage>();
   final _com = _Poll<ComState>();
   final _friends = _Poll<(Friends, String)>();
@@ -4166,40 +4175,112 @@ class Api {
   }
 
   /// What [groupWhenChanged] gives without a mark, for the open server when the app was just told that it changed. In a
-  /// big one only the members something changed for are fetched, and put into the server as it last came. It still comes
-  /// whole now and then, for what nobody is told about.
+  /// big one only the members something changed for are fetched, and put into the server as it last came. For what
+  /// nobody is told about all of it still has to be asked for now and then: see [wholeDue].
   Future<(Group, String, String)> groupUpdate(String id) async {
-    final last = _bigServer;
-    final recent = last != null && last.server == baseUrl && last.id == id &&
-        DateTime.now().difference(last.at).abs() < wholeEvery;
-    final page = recent ? await _serverPage(id, last.page) : null;
+    final last = _bigServerOf(id);
+    final page = last == null ? null : await _serverPage(id, last);
     return page?.open() ?? await groupWhenChanged(id, '');
+  }
+
+  /// Whether the server [id] has only come as what changed in it for a while.
+  bool wholeDue(String id) {
+    final last = _bigServerOf(id);
+    return last != null && DateTime.now().difference(last.at).abs() >= wholeEvery;
   }
 
   @visibleForTesting
   static Duration wholeEvery = const Duration(seconds: 20);
 
-  /// The server [id]: whole, or the one the app has ([have]) with what changed since. Null when that isn't enough.
-  Future<_GroupPage?> _serverPage(String id, [_GroupPage? have]) async {
-    final server = baseUrl;
-    var whole = true;
-    // (`dots`: of a channel only whether anything is unread in it is shown. Counted, every message in one that has its
-    // dot already would bring all of the server again.)
-    final page = await _poll(_server, '/api/groups/$id?dots=1&mark=', (json, body) {
-      final group = json['group'] as Map<String, dynamic>, mark = json['mark'] as String? ?? '';
-      if (have == null || group['changedMembers'] is! List) return _GroupPage(group, mark, body); // older servers too
-      whole = false;
-      return have.changed(group, mark, body);
-    }, more: have == null ? '' : '&have=${Uri.encodeQueryComponent(have.mark)}', reusable: (_) => whole);
-    if (page == null) return null;
+  _BigServer? _bigServerOf(String id) {
     final last = _bigServer;
-    final same = last != null && last.server == server && last.id == id;
-    if (whole) {
-      _bigServer = page.big ? (server: server, id: id, page: page, at: DateTime.now()) : null;
-    } else if (same) {
-      _bigServer = (server: server, id: id, page: page, at: last.at);
+    return last != null && last.server == baseUrl && last.id == id ? last : null;
+  }
+
+  /// The server [id]: whole, or the one the app has ([have]) with what changed since. Null when that isn't enough.
+  Future<_GroupPage?> _serverPage(String id, [_BigServer? have]) async {
+    final server = baseUrl;
+    // `dots`: of a channel only whether anything is unread in it is shown. Counted, every message in one that has its
+    // dot already would bring all of the server again.
+    final path = '/api/groups/$id?dots=1&mark=';
+    final before = _bigServerOf(id), since = <(int, String, String)>[], turn = ++_serverTurn;
+    (Map<String, dynamic>, String, String)? some;
+    if (have == null) {
+      _expect(path, before);
+      _meanwhile.add(since);
     }
-    return page;
+    final _GroupPage? whole;
+    try {
+      whole = await _poll(_server, path, (json, body) {
+        final group = json['group'] as Map<String, dynamic>, mark = json['mark'] as String? ?? '';
+        if (have == null || group['changedMembers'] is! List) return _GroupPage(group, mark, body); // older servers too
+        some = (group, mark, body);
+        return null;
+      }, more: have == null ? '' : '&have=${Uri.encodeQueryComponent(have.page.mark)}', reusable: (page) => page != null);
+    } finally {
+      _meanwhile.remove(since);
+    }
+    // Another answer may have come first since this was asked. The app never goes back to an older one.
+    final last = _bigServerOf(id);
+    if (some case (final group, final mark, final body)?) {
+      // Put into that one, but not when it's from before the one this was asked with (that can come late too): what
+      // changed in between would be missing.
+      final from = last != null && (_order(last.page.mark, have!.page.mark) ?? -1) >= 0 ? last : have!;
+      if (_isBefore(mark, turn, from.page.mark, from.turn)) return from.page;
+      final page = from.page.changed(group, mark, body);
+      if (page != null && last != null) {
+        _bigServer = (server: server, id: id, page: page, at: from.at, names: from.names, turn: turn);
+        for (final since in _meanwhile) {
+          since.add((turn, mark, body));
+        }
+      }
+      return page;
+    }
+    if (last != null && _isBefore(whole!.mark, turn, last.page.mark, last.turn)) {
+      if (!identical(last.at, before?.at)) return last.page; // all of it has come since
+      // What changed while this was on its way is put into it. Otherwise what nobody is told about would never get
+      // here from a server where something changes all the time.
+      _GroupPage? page = whole;
+      for (final (asked, mark, body) in since) {
+        if (page == null || _isBefore(mark, asked, page.mark, turn)) continue;
+        page = page.changed(_decode(body, 200)['group'] as Map<String, dynamic>, mark, body);
+      }
+      if (page?.mark != last.page.mark) return last.page;
+      _bigServer = (server: server, id: id, page: page!, at: DateTime.now(), names: namesTurn, turn: last.turn);
+      return page;
+    }
+    final names = switch (_server.last) {
+      final answer? when identical(answer.result, whole) => answer.names,
+      _ => -1, // not known: learned again
+    };
+    _bigServer = whole!.big ? (server: server, id: id, page: whole, at: DateTime.now(), names: names, turn: turn) : null;
+    return whole;
+  }
+
+  /// Whether the server was at [mark] before it was at [other]. What only changed for you, like what's unread, doesn't
+  /// change the mark: then the one that was asked for last is the later one.
+  static bool _isBefore(String mark, int turn, String other, int otherTurn) {
+    final order = _order(mark, other);
+    return order == 0 ? turn < otherTurn : order != null && order < 0;
+  }
+
+  /// Which of two marks of a server came first (less than 0: [mark]). Not known when it restarted in between.
+  static int? _order(String mark, String other) {
+    if (mark == other) return 0;
+    final [a, b] = [mark.split('.'), other.split('.')];
+    if (a.length != 2 || b.length != 2 || a.first != b.first) return null;
+    return (int.tryParse(a.last) ?? 0).compareTo(int.tryParse(b.last) ?? 0);
+  }
+
+  // Before all of a big server is asked for at [path]: when what the app has of it was put together from changes, no
+  // answer came with that text, but the tag it would come with is known (Express's: its length and the start of its
+  // SHA-1). If nothing else changed, the server then says so in a few bytes.
+  void _expect(String path, _BigServer? last) {
+    if (last == null || identical(_server.last?.result, last.page)) return;
+    final page = last.page, body = '{"group":${page.raw},"mark":${jsonEncode(page.mark)}}', bytes = utf8.encode(body);
+    if (bytes.length > _server.maxBytes!) return;
+    final tag = 'W/"${bytes.length.toRadixString(16)}-${base64.encode(sha1.convert(bytes).bytes).substring(0, 27)}"';
+    _server.last = (server: last.server, path: path, etag: tag, body: body, names: last.names, result: page);
   }
 
   Future<Group> createGroup(String name) async =>

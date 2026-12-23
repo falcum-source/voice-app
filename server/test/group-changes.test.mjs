@@ -1,5 +1,6 @@
 // An app with a server open gets only the members something changed for (?have=), and ends up with the same server.
 import { test } from 'node:test';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -195,4 +196,38 @@ test('an app that only shows a dot for what’s unread isn’t sent the server a
   await api(cy, 'groups/join', { code: group.inviteCode });
   for (const title of ['First one', 'Second one']) await api(cy, `channels/${tickets}/tickets`, { title, body: 'words', kind: 'bug' });
   assert.deepEqual([await look(ben, '?dots=1&mark='), await look(ana, '?dots=1&mark='), await look(ana, '?mark=')].map(l => l[2]), [0, 1, 2]);
+});
+
+test('an app that put the changes into its own copy hears that it’s right without getting it again', async t => {
+  const { ask, api, signUp } = await setup(t);
+  const [ana, ben] = [await signUp('ana'), await signUp('ben')];
+  const { group } = await api(ana, 'groups', { name: 'Tëam 🎮 "and" ","mark":"x"}' });
+  await api(ben, 'groups/join', { code: group.inviteCode });
+  await api(ben, 'me/display-name', { displayName: 'Bén 日本 👩‍👩‍👧' }, 'PUT');
+  const path = `groups/${group.id}?dots=1&mark=`;
+  // The tag the app works out for the text all of the server would come with (see _tagOf in the app's api.dart).
+  const tagOf = body => `W/"${Buffer.byteLength(body).toString(16)}-${createHash('sha1').update(body).digest('base64').slice(0, 27)}"`;
+  const get = async (query, headers) => {
+    const response = await ask(ana, path + query, undefined, 'GET', { 'accept-encoding': 'identity', ...headers });
+    return { status: response.status, tag: response.headers.get('etag'), text: await response.text() };
+  };
+  const first = await get('');
+  assert.equal(first.tag, tagOf(first.text));
+  let kept = JSON.parse(first.text);
+  await api(ben, 'me/custom-status', { text: 'Læser 📚 "\\' }, 'PUT');
+  const some = JSON.parse((await get(`&have=${kept.mark}`)).text);
+  assert.deepEqual(some.group.changedMembers.map(m => m.id), [ben.id]);
+  // Its copy with that in it, as text.
+  const now = new Map(some.group.changedMembers.map(m => [m.id, m]));
+  const fields = Object.entries(some.group).filter(([key]) => key !== 'memberCount')
+    .map(([key, value]) => (key === 'changedMembers' ? ['members', kept.group.members.map(m => now.get(m.id) ?? m)] : [key, value]));
+  kept = JSON.stringify({ group: Object.fromEntries(fields), mark: some.mark });
+  const same = await get('', { 'if-none-match': tagOf(kept), 'cache-control': 'max-age=0' });
+  assert.deepEqual([same.status, same.text], [304, '']);
+  assert.equal((await get('')).text, kept);
+  // Anything else, also what nobody is told of: all of it.
+  await api(ben, `channels/${group.channels[0].id}/messages`, { text: 'hello' });
+  const after = await get('', { 'if-none-match': tagOf(kept), 'cache-control': 'max-age=0' });
+  assert.equal(after.status, 200);
+  assert.equal(JSON.parse(after.text).mark, some.mark);
 });
