@@ -287,10 +287,17 @@ jobs:
       # app and the fonts by name before Flutter's loader does, still names the ones that loader picks.
       - run: node --test ../tests/web-build.test.mjs
         env: { WEB_BUILD: build/web }
+      # Flutter's own engines, squeezed by an earlier build: the same files until Flutter or the script changes.
+      - uses: actions/cache@v4
+        if: inputs.phone_check != true && !inputs.ios_release && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && !(github.event_name == 'workflow_dispatch' && inputs.apps && inputs.app_tag)
+        with:
+          path: ${{ runner.temp }}/squeezed-engines
+          key: squeezed-engines-v1-${{ env.FLUTTER_VERSION }}-${{ hashFiles('.github/squeeze-web.mjs') }}
       # Here and not in deploy-site, so it's done while the tests are still running. Only for a run that deploys the site.
       - name: Squeeze the browser version
         if: inputs.phone_check != true && !inputs.ios_release && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && !(github.event_name == 'workflow_dispatch' && inputs.apps && inputs.app_tag)
         run: UV_THREADPOOL_SIZE=$(nproc) node ../.github/squeeze-web.mjs build/web
+        env: { SQUEEZE_CACHE: '${{ runner.temp }}/squeezed-engines' }
       - uses: actions/upload-artifact@v4
         with: { name: destinova-web, path: app/build/web, if-no-files-found: error }
 

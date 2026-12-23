@@ -73,12 +73,48 @@ test('the website is checked and squeezed before it is handed over, and checked 
     'node ../.github/squeeze-web.mjs build/web', 'name: destinova-web,'].map(text => web.indexOf(text));
   assert.ok(order[0] > 0);
   assert.deepEqual(order, order.toSorted((a, b) => a - b));
-  // Squeezed in exactly the runs that deploy the site.
-  const squeeze = web.split(/^      - /m).find(step => step.includes('squeeze-web.mjs'));
-  assert.equal(squeeze.match(/^        if: (.+)$/m)[1], site.match(/^    if: (.+)$/m)[1]);
+  // Squeezed in exactly the runs that deploy the site, with the engines' kept copies put back just before.
+  const steps = web.split(/^      - /m), at = steps.findIndex(step => step.includes('node ../.github/squeeze-web.mjs'));
+  for (const step of [steps[at - 1], steps[at]]) assert.equal(step.match(/^        if: (.+)$/m)[1], site.match(/^    if: (.+)$/m)[1]);
+  assert.match(steps[at - 1], /^uses: actions\/cache@v4\n[^]*\n          key: squeezed-engines-v1-\$\{\{ env\.FLUTTER_VERSION \}\}-\$\{\{ hashFiles\('\.github\/squeeze-web\.mjs'\) \}\}\n(?! {8})/);
+  const folder = steps[at - 1].match(/^          path: (.+)$/m)[1];
+  assert.ok(folder.startsWith('${{ runner.temp }}/') && steps[at].includes(`env: { SQUEEZE_CACHE: '${folder}' }`));
   const check = site.split(/^      - /m).find(step => step.includes('tests/web-build.test.mjs'));
   assert.match(check, /env: \{ WEB_BUILD: out\/web, SQUEEZED: 1 \}/);
   assert.ok(site.indexOf('name: destinova-web,') < site.indexOf(check) && site.indexOf(check) < site.indexOf('git push'));
+});
+
+test('squeezing keeps copies of Flutter\'s engines only, and never hands over a wrong one', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'squeeze-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const web = join(dir, 'web'), cache = join(dir, 'cache');
+  const engines = ['canvaskit/canvaskit.wasm', 'canvaskit/chromium/canvaskit.js'], own = ['main.dart.js', 'assets/canvaskit/own.json'];
+  mkdirSync(join(web, 'canvaskit/chromium'), { recursive: true });
+  mkdirSync(join(web, 'assets/canvaskit'), { recursive: true });
+  const text = name => Array.from({ length: 900 }, (_, i) => name + i * i).join('\n');
+  for (const file of [...engines, ...own]) writeFileSync(join(web, file), text(file));
+  writeFileSync(join(web, 'canvaskit/tiny.js'), 'x');
+  const squeeze = env => {
+    for (const file of globSync('**/*.br', { cwd: web })) rmSync(join(web, file));
+    const run = spawnSync('node', ['.github/squeeze-web.mjs', web], { encoding: 'utf8', env: { ...process.env, ...env } });
+    assert.equal(run.status, 0, run.stderr);
+    const files = globSync('**/*.br', { cwd: web }).sort();
+    assert.deepEqual(files, [...engines, ...own].map(file => file + '.br').sort());
+    return { kept: run.stdout.split(' (kept)\n').length - 1, files: files.map(file => readFileSync(join(web, file), 'base64')) };
+  };
+  const without = squeeze({ SQUEEZE_CACHE: '' });
+  assert.equal(without.kept, 0);
+  assert.deepEqual([squeeze({ SQUEEZE_CACHE: cache }), squeeze({ SQUEEZE_CACHE: cache })].map(run => run.kept), [0, 2]);
+  const copies = globSync('*', { cwd: cache });
+  assert.equal(copies.length, 2);
+  // A copy that broke, and another engine: squeezed again, and the same as without copies.
+  writeFileSync(join(cache, copies[0]), readFileSync(join(cache, copies[0])).subarray(0, 40));
+  assert.deepEqual(squeeze({ SQUEEZE_CACHE: cache }), { ...without, kept: 1 });
+  writeFileSync(join(cache, copies[0]), readFileSync(join(cache, copies[1])));
+  assert.deepEqual(squeeze({ SQUEEZE_CACHE: cache }), { ...without, kept: 1 });
+  assert.deepEqual(squeeze({ SQUEEZE_CACHE: cache }), { ...without, kept: 2 });
+  writeFileSync(join(web, engines[0]), text('another'));
+  assert.equal(squeeze({ SQUEEZE_CACHE: cache }).kept, 1);
 });
 
 test('Windows native cache covers the shared core and the standalone audio object', () => {
