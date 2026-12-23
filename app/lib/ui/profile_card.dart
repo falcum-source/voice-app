@@ -67,15 +67,17 @@ Future<void> showProfile(
   final wide = MediaQuery.sizeOf(context).width >= 820;
   // Begin before the route transition, including when opened from a menu.
   state.profileCards.prepare(person.id, server?.id);
-  final card = _ProfileCard(
+  _ProfileCard cardIn([Animation<double>? fade]) => _ProfileCard(
     state: state,
     person: person,
     server: server,
     groupChat: groupChat,
     sheet: !wide,
+    fade: fade,
   );
+  final card = cardIn();
   final next = wide && above != null
-      ? await _showAbove<_After>(context, above, card)
+      ? await _showAbove<_After>(context, above, cardIn)
       : wide
       ? await showAppDialog<_After>(
           context: context,
@@ -161,7 +163,7 @@ Future<void> showProfile(
 
 /// The card opening upwards out of [from]: its bottom left corner on [from]'s top left, growing up from there. Clicking
 /// anywhere else (or Escape) closes it.
-Future<T?> _showAbove<T>(BuildContext context, Rect from, Widget card) {
+Future<T?> _showAbove<T>(BuildContext context, Rect from, Widget Function([Animation<double>? fade]) card) {
   final screen = MediaQuery.sizeOf(context);
   const gap = 6.0, width = 360.0;
   final left = math.max(8.0, math.min(from.left, screen.width - width - 8));
@@ -176,13 +178,21 @@ Future<T?> _showAbove<T>(BuildContext context, Rect from, Widget card) {
     // Keep the barrier and screen-sized positioning layer out of the transform.
     transitionBuilder: (_, _, _, child) => child,
     pageBuilder: (context, animation, _) {
-      final panel = RepaintBoundary(
-        child: Material(
-          color: Colors.transparent,
+      final shape = RoundedRectangleBorder(borderRadius: BorderRadius.circular(16));
+      Widget panel([Animation<double>? fade]) => RepaintBoundary(
+        child: Stack(
+          fit: StackFit.passthrough,
           clipBehavior: Clip.none,
-          elevation: 12,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-          child: card,
+          children: [
+            // Its shadow, which fades as the card does.
+            Positioned.fill(
+              child: FadeTransition(
+                opacity: fade ?? kAlwaysCompleteAnimation,
+                child: Material(color: Colors.transparent, elevation: 12, shape: shape),
+              ),
+            ),
+            Material(color: Colors.transparent, clipBehavior: Clip.none, shape: shape, child: card(fade)),
+          ],
         ),
       );
       return Stack(
@@ -193,7 +203,17 @@ Future<T?> _showAbove<T>(BuildContext context, Rect from, Widget card) {
             width: width,
             child: ConstrainedBox(
               constraints: BoxConstraints(maxHeight: math.max(200.0, math.min(640.0, screen.height - bottom - 16))),
-              child: still ? panel : surfaceMotion(animation, panel, rise: 16, alignment: Alignment.bottomLeft),
+              child: still
+                  ? panel()
+                  : !Appearance.instance.glassy
+                  ? surfaceMotion(animation, panel(), rise: 16, alignment: Alignment.bottomLeft)
+                  // Its blur has to stay out of the fade.
+                  : surfaceFade(
+                      animation,
+                      (fade) => surfaceMotion(
+                        animation, panel(fade), rise: 16, alignment: Alignment.bottomLeft, fade: false,
+                      ),
+                    ),
             ),
           ),
         ],
@@ -676,10 +696,14 @@ class _ProfileCard extends StatefulWidget {
     this.server,
     this.groupChat,
     required this.sheet,
+    this.fade,
   });
 
   /// It lies against the bottom of a phone's screen.
   final bool sheet;
+
+  /// See [StyledCard.fade].
+  final Animation<double>? fade;
   final AppState state;
   final User person;
   final Group? server;
@@ -1370,7 +1394,7 @@ class _ProfileCardState extends State<_ProfileCard> {
         ],
       ),
     );
-    final card = RepaintBoundary(child: StyledCard(style: style, banner: banner, child: content));
+    final card = RepaintBoundary(child: StyledCard(style: style, banner: banner, fade: widget.fade, child: content));
     return Focus(
       autofocus: true,
       onKeyEvent: _typeIntoMessage,
