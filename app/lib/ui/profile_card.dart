@@ -8,6 +8,8 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show TargetPlatform, Uint8List, defaultTargetPlatform, kIsWeb;
+import 'package:flutter/rendering.dart' show PipelineOwner, RenderProxyBox;
+import 'package:flutter/scheduler.dart' show SchedulerBinding;
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart' show XFile;
 import 'package:material_ui/material_ui.dart';
@@ -67,23 +69,14 @@ Future<void> showProfile(
       (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows);
   // Begin before the route transition, including when opened from a menu.
   state.profileCards.prepare(person.id, server?.id);
-  final profile = _ProfileCard(
+  final card = _ProfileCard(
     state: state,
     person: person,
     server: server,
     groupChat: groupChat,
-    // Resizing the painted frame recalculates the entire rim and scene
-    // at each intermediate height while profile details are arriving.
-    animateSize: !deferEffects && !MediaQuery.disableAnimationsOf(context),
+    deferEffects: deferEffects,
+    sheet: !wide,
   );
-  final card = deferEffects
-      ? Builder(
-          builder: (context) => AnimateAfterTransition(
-            animation: ModalRoute.of(context)!.animation!,
-            child: profile,
-          ),
-        )
-      : profile;
   final next = wide && above != null
       ? await _showAbove<_After>(context, above, card)
       : wide
@@ -96,7 +89,7 @@ Future<void> showProfile(
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 380, maxHeight: 640),
-                child: RepaintBoundary(child: card),
+                child: card,
               ),
             );
             final animation = ModalRoute.of(context)?.animation;
@@ -113,7 +106,7 @@ Future<void> showProfile(
           // The card paints its own box and frame, so the whole of it moves when it's pulled down.
           backgroundColor: Colors.transparent,
           constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * .85),
-          builder: (context) => _PullToClose(child: deferEffects ? RepaintBoundary(child: card) : card),
+          builder: (context) => _PullToClose(child: card),
         );
   if (!context.mounted || next == null) return;
   try {
@@ -521,9 +514,158 @@ bool canMoveIn(Group server, String me, String personId) =>
     server.memberById(personId) != null &&
     server.outranks(me, personId);
 
+/// The card eases to its new height when the rest of the profile comes in, or something is added to it or goes: it did
+/// that in one frame, and its top edge jumped up the screen.
+///
+/// A sheet that grows is drawn once at its full height and only slides up further from under the edge of the screen.
+/// Anywhere else (and to shrink) the card is laid out again at each height on the way, so its bottom edge always shows.
+class _CardGrowth extends StatefulWidget {
+  const _CardGrowth({required this.sheet, required this.child});
+  final bool sheet;
+  final Widget child;
+
+  @override
+  State<_CardGrowth> createState() => _CardGrowthState();
+}
+
+class _CardGrowthState extends State<_CardGrowth> with SingleTickerProviderStateMixin {
+  late final _growth = AnimationController(vsync: this, duration: const Duration(milliseconds: 160), value: 1);
+
+  @override
+  void dispose() {
+    _growth.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => _GrowingCard(
+    growth: _growth,
+    opening: MediaQuery.disableAnimationsOf(context) ? null : ModalRoute.of(context)?.animation,
+    sheet: widget.sheet,
+    child: widget.child,
+  );
+}
+
+class _GrowingCard extends SingleChildRenderObjectWidget {
+  const _GrowingCard({required this.growth, required this.opening, required this.sheet, required super.child});
+  final AnimationController growth;
+
+  /// The transition that brings the card in; null with reduced motion.
+  final Animation<double>? opening;
+  final bool sheet;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) => _RenderGrowingCard(growth, opening, sheet);
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderGrowingCard renderObject) => renderObject.opening = opening;
+}
+
+class _RenderGrowingCard extends RenderProxyBox {
+  _RenderGrowingCard(this.growth, this.opening, this.sheet);
+  final AnimationController growth;
+  Animation<double>? opening;
+  final bool sheet;
+
+  /// The height the card wants, and the one it had when that last changed.
+  double? _full;
+  double _from = 0;
+  Duration _changedAt = Duration.zero;
+
+  /// Whether the card has to be asked again how tall it wants to be: not when only [growth] has moved on.
+  bool _ask = true;
+  BoxConstraints? _room;
+  bool _layingOut = false;
+
+  double get _shown => _full! + (_from - _full!) * (1 - Curves.easeOutCubic.transform(growth.value));
+
+  void _grown() {
+    // It's set off from within the layout below, which is already using it.
+    if (_layingOut) return;
+    if (growth.value == 1) _ask = true;
+    super.markNeedsLayout();
+  }
+
+  @override
+  void markNeedsLayout() {
+    _ask = true;
+    super.markNeedsLayout();
+  }
+
+  @override
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    growth.addListener(_grown);
+  }
+
+  @override
+  void detach() {
+    growth.removeListener(_grown);
+    super.detach();
+  }
+
+  /// Whether a new height is eased to now. A dialog that's still coming in takes it at once: it hardly shows there, and
+  /// drawing the card at every height on top of that would.
+  bool get _eases {
+    final opening = this.opening;
+    return opening != null && opening.value > (sheet ? 0 : .5);
+  }
+
+  void _changeTo(double height, {required bool sameRoom}) {
+    final before = _full;
+    if (before == height) return;
+    if (before == null) {
+      _full = _from = height;
+      return;
+    }
+    final now = SchedulerBinding.instance.currentFrameTimeStamp;
+    // A list in the card that opens or closes has a movement of its own: a new height every frame, followed as it is.
+    final alongside = now - _changedAt < const Duration(milliseconds: 40) && (before - _shown).abs() < 8;
+    _changedAt = now;
+    if (!_eases || !sameRoom || alongside) {
+      _full = _from = height;
+      growth.value = 1;
+    } else {
+      _from = _shown;
+      _full = height;
+      growth.forward(from: 0);
+    }
+  }
+
+  @override
+  void performLayout() {
+    final child = this.child!;
+    _layingOut = true;
+    if (_ask || constraints != _room) {
+      child.layout(constraints, parentUsesSize: true);
+      _changeTo(child.size.height, sameRoom: constraints == _room);
+      _ask = false;
+      _room = constraints;
+    }
+    _layingOut = false;
+    final shown = constraints.constrainHeight(_shown);
+    if (shown == _full || (sheet && shown < _full!)) {
+      child.layout(constraints, parentUsesSize: true);
+    } else {
+      child.layout(constraints.copyWith(minHeight: shown, maxHeight: shown), parentUsesSize: true);
+    }
+    size = constraints.constrain(Size(child.size.width, shown));
+  }
+}
+
 class _ProfileCard extends StatefulWidget {
-  const _ProfileCard({required this.state, required this.person, this.server, this.groupChat, required this.animateSize});
-  final bool animateSize;
+  const _ProfileCard({
+    required this.state,
+    required this.person,
+    this.server,
+    this.groupChat,
+    required this.deferEffects,
+    required this.sheet,
+  });
+  final bool deferEffects;
+
+  /// It lies against the bottom of a phone's screen.
+  final bool sheet;
   final AppState state;
   final User person;
   final Group? server;
@@ -787,6 +929,8 @@ class _ProfileCardState extends State<_ProfileCard> {
       type: MaterialType.transparency,
       child: Column(
         mainAxisSize: MainAxisSize.min,
+        // While the card eases to a lower height it's taller than all of this: the message bar stays at its bottom edge.
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
       Flexible(
@@ -1212,22 +1356,18 @@ class _ProfileCardState extends State<_ProfileCard> {
         ],
       ),
     );
-    // Resize inside the painted frame to keep the bottom edge anchored
-    // while a late profile response adds roles or changes the bio.
+    final card = RepaintBoundary(child: StyledCard(style: style, banner: banner, child: content));
     return Focus(
       autofocus: true,
       onKeyEvent: _typeIntoMessage,
-      child: StyledCard(
-        style: style,
-        banner: banner,
-        child: widget.animateSize
-            ? AnimatedSize(
-                alignment: Alignment.topLeft,
-                duration: const Duration(milliseconds: 160),
-                curve: Curves.easeOutCubic,
-                child: content,
+      // Around the card, not in it: another frame or effect arriving with the rest makes a new card inside.
+      child: _CardGrowth(
+        sheet: widget.sheet,
+        child: widget.deferEffects
+            ? Builder(
+                builder: (context) => AnimateAfterTransition(animation: ModalRoute.of(context)!.animation!, child: card),
               )
-            : content,
+            : card,
       ),
     );
   }
