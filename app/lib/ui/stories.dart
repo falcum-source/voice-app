@@ -353,7 +353,7 @@ class _StoryRowState extends State<StoryRow> {
               bubble(
                 shownName(list.first.username),
                 list.first.official
-                    ? ClipOval(child: Image.asset('assets/icon/icon.png', width: picture, height: picture))
+                    ? ClipOval(child: Image(image: _logo, width: picture, height: picture))
                     : face(list.first.username),
                 () => _watch(context, state, authors, i),
                 key: ValueKey('story-${list.first.author}'),
@@ -366,6 +366,9 @@ class _StoryRowState extends State<StoryRow> {
     );
   }
 }
+
+// Destinova's own picture, decoded at half its 1024 pixels (1 MB instead of 4). Much smaller would make its edges jagged.
+const _logo = ResizeImage(AssetImage('assets/icon/icon.png'), width: 512);
 
 /// Where the story row gets its pictures and videos; tests put their own in.
 @visibleForTesting
@@ -533,7 +536,11 @@ class _StoryReplyPreviewState extends State<StoryReplyPreview> {
                 else
                   StoryCanvas(
                     radius: 10,
-                    image: StoryPicture(bytes, cacheWidth: (81 * MediaQuery.devicePixelRatioOf(context)).round()),
+                    image: StoryPicture(
+                      bytes,
+                      cacheWidth: (81 * MediaQuery.devicePixelRatioOf(context)).round(),
+                      keep: true,
+                    ),
                     layers: result.data!.$2,
                   ),
                 if (story.video) const Center(child: Icon(Icons.play_circle_fill_rounded, color: Colors.white70, size: 30)),
@@ -982,6 +989,14 @@ class _ViewerState extends State<_Viewer> with TickerProviderStateMixin {
     }
   }
 
+  /// How wide to decode a story: twice the widest it can be here (as sharp as whole), not a photo's 2560 pixels in a
+  /// window where it shows 400. In steps, so dragging the window's edge doesn't decode it at every pixel.
+  int get _width {
+    final screen = MediaQuery.sizeOf(context);
+    final widest = math.min(screen.width, screen.height * 9 / 16) * MediaQuery.devicePixelRatioOf(context);
+    return math.max(1, (widest * 2 / 64).ceil()) * 64;
+  }
+
   /// A video's first frame is there: enough when it can't be played.
   void _posterDisplayed() {
     posterShown = true;
@@ -1077,7 +1092,7 @@ class _ViewerState extends State<_Viewer> with TickerProviderStateMixin {
             ),
             ListTile(
               leading: current.official
-                  ? const CircleAvatar(backgroundImage: AssetImage('assets/icon/icon.png'))
+                  ? const CircleAvatar(backgroundImage: _logo)
                   : Avatar(current.username),
               title: Text(current.username, style: const TextStyle(color: Colors.white)),
               trailing: Row(
@@ -1120,8 +1135,8 @@ class _ViewerState extends State<_Viewer> with TickerProviderStateMixin {
                       return StoryCanvas(
                         radius: 14,
                         image: current.video
-                            ? StoryVideo(clip, poster: bytes, onDisplayed: _posterDisplayed)
-                            : StoryPicture(bytes!, onDisplayed: () => _displayed(current)),
+                            ? StoryVideo(clip, poster: bytes, cacheWidth: _width, onDisplayed: _posterDisplayed)
+                            : StoryPicture(bytes!, cacheWidth: _width, onDisplayed: () => _displayed(current)),
                         layers: layers,
                         onLink: (url) async {
                           sheetOpen = true;

@@ -218,6 +218,7 @@ void main() {
     await tester.tapAt(tester.getTopRight(slider) + Offset(-26, tester.getSize(slider).height / 2));
     await tester.pump();
     expect(sent.last, 'custom:100');
+    await tester.pump(const Duration(milliseconds: 300)); // saved once the slider has stopped
     expect(state.prefs.getDouble('appearance.glassBlur'), 1);
     look.setGlassBlur(.2);
     expect(sent.last, 'custom:20');

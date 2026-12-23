@@ -23,6 +23,8 @@ import 'settings_sync.dart';
 import 'avatars.dart';
 import 'banners.dart';
 import 'chat.dart';
+import 'chat_files.dart';
+import 'chat_places.dart';
 import 'com_watch.dart';
 import 'desktop.dart';
 import 'beta_claims.dart';
@@ -35,6 +37,7 @@ import 'push.dart';
 import 'pending_logout.dart';
 import 'profile_cards.dart';
 import 'room_sounds.dart';
+import 'save_soon.dart';
 import 'server_update.dart';
 import 'soundboard.dart';
 import 'sounds.dart';
@@ -50,17 +53,6 @@ import 'ui/window_active.dart' show windowActive, windowShown;
 /// The server the phone and PC apps talk to. A different one can be set when building:
 /// flutter build apk --dart-define=API_URL=https://test.example.com
 const builtInServer = String.fromEnvironment('API_URL', defaultValue: 'https://destinovacall.com');
-
-/// Saves a volume a moment after its slider last moved, not at every step of the drag (the sound itself changes at
-/// once): each save writes the settings file.
-final _soonTimers = <String, Timer>{};
-void _soon(String key, void Function() save) {
-  _soonTimers.remove(key)?.cancel();
-  _soonTimers[key] = Timer(const Duration(milliseconds: 300), () {
-    _soonTimers.remove(key);
-    save();
-  });
-}
 
 class AppState extends ChangeNotifier {
   AppState(this._prefs, this.api, {this._connectivity}) {
@@ -337,6 +329,7 @@ class AppState extends ChangeNotifier {
   }
 
   static Future<AppState> load() async {
+    final chats = ChatFiles.open();
     final prefs = await SharedPreferences.getInstance();
     final server = kIsWeb ? Uri.base.origin : (prefs.getString('server') ?? builtInServer);
     final migrated = await DeviceSecrets.migrate(prefs);
@@ -350,6 +343,11 @@ class AppState extends ChangeNotifier {
     if (!kIsWeb && onPhone) unawaited(state._pendingLogout.retry());
     unawaited(state.alerts.start());
     ChatCache.prefs = prefs;
+    ChatCache.files = await chats;
+    // Signed out: a file Windows couldn't delete then (a virus scanner had it open) goes now. Not on phones, where the
+    // sign-in can't be read either while the phone is locked.
+    if (token == null && defaultTargetPlatform == TargetPlatform.windows) ChatCache.files?.clear();
+    ChatCache.moveOld();
     MemoryTrim.trimRequests.addListener(state._trimInactive);
     state.gameAudio = prefs.getBool('gameAudio') ?? true;
     // Hidden for now (showIphoneFixes): none is used, and the saved ones stay saved.
@@ -385,7 +383,7 @@ class AppState extends ChangeNotifier {
           e.key: (e.value as num).toDouble(),
       };
     } catch (_) {}
-    state.voice.onVolumesChanged = (volumes) => _soon('userVolumes', () => prefs.setString('userVolumes', jsonEncode(volumes)));
+    state.voice.onVolumesChanged = (volumes) => saveSoon('userVolumes', () => prefs.setString('userVolumes', jsonEncode(volumes)));
     // How loud each person's shared screen plays for you.
     try {
       state.voice.streamVolumes = {
@@ -393,15 +391,15 @@ class AppState extends ChangeNotifier {
           e.key: (e.value as num).toDouble(),
       };
     } catch (_) {}
-    state.voice.onStreamVolumesChanged = (volumes) => _soon('streamVolumes', () => prefs.setString('streamVolumes', jsonEncode(volumes)));
+    state.voice.onStreamVolumesChanged = (volumes) => saveSoon('streamVolumes', () => prefs.setString('streamVolumes', jsonEncode(volumes)));
     // People you muted for yourself in voice.
     state.voice.mutedForMe = (prefs.getStringList('mutedForMe') ?? const []).toSet();
     state.voice.onMutedForMeChanged = (ids) => prefs.setStringList('mutedForMe', ids.toList());
     state.voice.voiceVolume = prefs.getDouble('voiceVolume') ?? VoiceController.defaultVoiceVolume;
-    state.voice.onVoiceVolumeChanged = (volume) => _soon('voiceVolume', () => prefs.setDouble('voiceVolume', volume));
+    state.voice.onVoiceVolumeChanged = (volume) => saveSoon('voiceVolume', () => prefs.setDouble('voiceVolume', volume));
     state.voice.outputId = prefs.getString('speakerDevice');
     state.roomSounds.soundboard.volume = prefs.getDouble('soundboardVolume') ?? Soundboard.defaultVolume;
-    state.roomSounds.soundboard.onVolumeChanged = (volume) => prefs.setDouble('soundboardVolume', volume);
+    state.roomSounds.soundboard.onVolumeChanged = (volume) => saveSoon('soundboardVolume', () => prefs.setDouble('soundboardVolume', volume));
     final window = WidgetsBinding.instance.platformDispatcher.views.firstOrNull;
     if (window != null) {
       final width = window.physicalSize.width / window.devicePixelRatio;
@@ -611,10 +609,13 @@ class AppState extends ChangeNotifier {
   Future<void>? _finishing;
 
   /// The window and the app can both ask to quit. Both should wait for the last game interval and call.
-  Future<void> prepareForExit() => _finishing ??= Future.wait<void>([activityWatch.finish(), _leaveVoiceBeforeExit()])
-      .whenComplete(() {
-        _finishing = null;
-      });
+  Future<void> prepareForExit() {
+    saveWaiting();
+    ChatPlaces.instance.flush(_prefs);
+    return _finishing ??= Future.wait<void>([activityWatch.finish(), _leaveVoiceBeforeExit()]).whenComplete(() {
+      _finishing = null;
+    });
+  }
 
   Future<void> _leaveVoiceBeforeExit() async {
     if (!voice.connected && !voice.connecting) return;
@@ -937,10 +938,11 @@ class AppState extends ChangeNotifier {
 
   void noteEmojis(Iterable<String> used) {
     if (used.isEmpty) return;
+    final before = emojiHistory;
     emojiHistory = [
-      ...{...used.toList().reversed, ...emojiHistory},
+      ...{...used.toList().reversed, ...before},
     ].take(60).toList();
-    unawaited(_prefs.setStringList('emojiHistory', emojiHistory));
+    if (!listEquals(emojiHistory, before)) unawaited(_prefs.setStringList('emojiHistory', emojiHistory));
   }
 
   /// Your favourite emojis (standard ones, and servers' own as :name:), in the order you added them. Kept on your
@@ -2332,7 +2334,7 @@ class AppState extends ChangeNotifier {
     final sidebar = [g.id, min(g.channels.length, 12).toString(), min(g.rooms.length, 6).toString()];
     await Future.wait([
       if (_prefs.getString('lastGroup') != g.id) _prefs.setString('lastGroup', g.id),
-      if (_prefs.getString('lastView') != 'server') _prefs.setString('lastView', 'server'),
+      _keepView('server'),
       if (!listEquals(_prefs.getStringList('saved.sidebar'), sidebar)) _prefs.setStringList('saved.sidebar', sidebar),
     ]);
   }
@@ -2443,7 +2445,7 @@ class AppState extends ChangeNotifier {
   /// Opens one of the server's text channels.
   void openChannel(TextChannel channel) {
     _opening = null;
-    if (group?.channels.any((c) => c.id == channel.id) ?? false) {
+    if (lastChannelId != channel.id && (group?.channels.any((c) => c.id == channel.id) ?? false)) {
       unawaited(_prefs.setString('lastChannel.${group!.id}', channel.id));
     }
     if (chat?.channelId == channel.id) return;
@@ -2685,12 +2687,17 @@ class AppState extends ChangeNotifier {
   /// a phone's swipe into the chat on Home's list opens it again (as a server's last channel is for its list).
   String? get lastOpenedDmId => _prefs.getString('lastDm');
 
+  /// What to open the app on next time.
+  Future<void> _keepView(String view) async {
+    if (_prefs.getString('lastView') != view) await _prefs.setString('lastView', view);
+  }
+
   /// Opens a DM or group chat (in Home, next to Friends).
   void openDmChat(DmChat dm) {
     _opening = null;
     showFriends = true;
     _lastDmId = dm.id;
-    unawaited(_prefs.setString('lastView', 'dm:${dm.id}'));
+    unawaited(_keepView('dm:${dm.id}'));
     if (lastOpenedDmId != dm.id) unawaited(_prefs.setString('lastDm', dm.id));
     _dmOpened(dm);
     if (chat?.channelId != dm.channelId) {
@@ -3138,7 +3145,7 @@ class AppState extends ChangeNotifier {
     // left as the last check said until the next one.
     final left = showFriends ? null : group;
     showFriends = true;
-    unawaited(_prefs.setString('lastView', 'home'));
+    unawaited(_keepView('home'));
     closeChannel(notify: false);
     if (left != null) _leftGroup(left);
     unawaited(loadDms().catchError((Object _) {}));

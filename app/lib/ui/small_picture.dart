@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 
 import '../desktop.dart';
+import '../memory_trim.dart';
 import '../pictures.dart';
 
 bool get mobilePictures => defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS;
@@ -40,28 +41,140 @@ ResizeImage bannerPicture(BuildContext context, Uint8List bytes, double width) {
 
 /// Flutter counts the decoded frame, but a MemoryImage key also retains the
 /// entire file. A tiny thumbnail can pin a multi-megabyte GIF and its codec
-/// long after the download cache has evicted it.
+/// long after the download cache has evicted it. Photos on phones and the
+/// website stay in Flutter's cache, so they show at once on scrolling back.
 ResizeImage sizedPreview(Uint8List bytes, {required int width, required int height, bool? animated}) {
-  if (Desktop.available && (bytes.lengthInBytes >= 64 << 10 || (animated ?? mayAnimate(bytes)))) {
+  final moving = animated ?? mayAnimate(bytes);
+  // The apps always decode a moving picture at its own size. Asked for at one size everywhere, it is decoded once for
+  // all the places showing it. The website's decoder does make its frames smaller.
+  if (!kIsWeb && moving && _movingGif(bytes)) width = height = 1024;
+  if (moving || (Desktop.available && bytes.lengthInBytes >= 64 << 10)) {
     return _VisiblePreview(_LargeSource(bytes), width: width, height: height);
   }
   return ResizeImage(MemoryImage(bytes), width: width, height: height, policy: ResizeImagePolicy.fit);
 }
+
+/// Has a moving [preview] start over the next time it plays. Whatever still shows it carries on.
+void forgetPreview(ResizeImage preview) =>
+    preview.obtainKey(ImageConfiguration.empty).then((key) => _PreviewStream._current[key]?._forget());
+
+/// Lets go of previews out of view past what may be kept now (see [_PreviewStream]).
+void trimHiddenPreviews() => _PreviewStream._trim();
 
 class _VisiblePreview extends ResizeImage {
   const _VisiblePreview(super.imageProvider, {required super.width, required super.height})
       : super(policy: ResizeImagePolicy.fit);
 
   @override
-  ImageStreamCompleter loadImage(ResizeImageKey key, ImageDecoderCallback decode) {
-    final stream = super.loadImage(key, decode);
-    // Keep sharing the decode across visible widgets. A cache clear can
-    // also remove a pending listener, before the first frame was ready.
-    stream.addOnLastListenerRemovedCallback(() {
-      final cache = PaintingBinding.instance.imageCache;
-      if (cache.statusForKey(key).keepAlive) cache.evict(key, includeLive: false);
+  ImageStreamCompleter loadImage(ResizeImageKey key, ImageDecoderCallback decode) =>
+      (super.loadImage(key, decode) as _PreviewStream).._follow(key, (imageProvider as MemoryImage).bytes);
+}
+
+/// A preview that leaves Flutter's cache when nothing shows it any more: at
+/// once on Windows, on phones and the website once the ones hidden since take
+/// too much memory, so scrolling back a little shows them right away.
+///
+/// A picture that pauses (chat scrolling, another window in front) stops
+/// listening too, but keeps a handle on its stream. Count those, or a GIF
+/// still on screen would be decoded again and start over each time.
+class _PreviewStream extends MultiFrameImageStreamCompleter {
+  _PreviewStream({required super.codec, required super.scale});
+
+  // The stream the cache has for each preview, and the hidden ones, longest ago first.
+  static final _current = <Object, _PreviewStream>{};
+  static final _hidden = <_PreviewStream>{};
+  static int _hiddenBytes = 0;
+  static int get _limit => Desktop.available ? 0 : MemoryTrim.hiddenPreviews;
+
+  Object? _key;
+  int _cost = 0;
+  int _handles = 0;
+  bool _forgotten = false;
+
+  void _follow(Object key, Uint8List file) {
+    final (w, h) = pictureSizeOf(file) ?? (512, 512);
+    _key = key;
+    // The file here, the decoder's copy of it and a frame.
+    _cost = file.lengthInBytes * 2 + w * h * 4;
+    _current[key]?._shown(); // cleared from the cache meanwhile
+    _current[key] = this;
+  }
+
+  @override
+  void addListener(ImageStreamListener listener) {
+    _shown();
+    super.addListener(listener);
+  }
+
+  @override
+  void removeListener(ImageStreamListener listener) {
+    super.removeListener(listener);
+    // The cache lets go of its handle for pictures in use after this frame.
+    _check(1);
+  }
+
+  @override
+  ImageStreamCompleterHandle keepAlive() {
+    _handles++;
+    return _Handle(super.keepAlive(), () {
+      _handles--;
+      _check(0);
     });
-    return stream;
+  }
+
+  @override
+  void onDisposed() {
+    _shown();
+    if (identical(_current[_key], this)) _current.remove(_key);
+    super.onDisposed();
+  }
+
+  void _check(int leaving) {
+    if (hasListeners || !identical(_current[_key], this)) return;
+    final cache = PaintingBinding.instance.imageCache;
+    final status = cache.statusForKey(_key!);
+    if (_handles > leaving + (status.keepAlive ? 1 : 0) + (status.live ? 1 : 0)) return;
+    if (!status.keepAlive) {
+      // With animations off, a picture is looked up without being listened to. Flutter then counts it as in use for
+      // good, also once nothing shows it.
+      if (status.live) cache.evict(_key!);
+      return;
+    }
+    if (!_hidden.add(this)) return;
+    _hiddenBytes += _cost;
+    _forgotten ? _drop() : _trim();
+  }
+
+  void _forget() {
+    _forgotten = true;
+    if (_hidden.contains(this)) _drop();
+  }
+
+  void _shown() {
+    if (_hidden.remove(this)) _hiddenBytes -= _cost;
+  }
+
+  void _drop() {
+    _shown();
+    PaintingBinding.instance.imageCache.evict(_key!);
+  }
+
+  static void _trim() {
+    while (_hiddenBytes > _limit) {
+      _hidden.first._drop();
+    }
+  }
+}
+
+class _Handle implements ImageStreamCompleterHandle {
+  _Handle(this._handle, this._released);
+  final ImageStreamCompleterHandle _handle;
+  final VoidCallback _released;
+
+  @override
+  void dispose() {
+    _handle.dispose();
+    _released();
   }
 }
 
@@ -83,12 +196,17 @@ class _LargeSource extends MemoryImage {
     } else {
       _inUse++;
     }
-    return decode(await ui.ImmutableBuffer.fromUint8List(bytes));
+    return _decode(decode);
   }
+
+  Future<ui.Codec> _decode(ImageDecoderCallback decode) async =>
+      decode(await ui.ImmutableBuffer.fromUint8List(bytes));
 
   @override
   ImageStreamCompleter loadImage(MemoryImage key, ImageDecoderCallback decode) {
-    final stream = MultiFrameImageStreamCompleter(codec: _open(decode), scale: scale);
+    // Phones and the website start them all at once, like any other picture.
+    if (!Desktop.available) return _PreviewStream(codec: _decode(decode), scale: scale);
+    final stream = _PreviewStream(codec: _open(decode), scale: scale);
     late final ImageStreamListener listener;
     void ready() {
       stream.removeListener(listener);
@@ -126,4 +244,32 @@ bool mayAnimate(Uint8List bytes) {
     default:
       return true;
   }
+}
+
+// Whether this is a GIF with at least two whole frames. A picture with only one is decoded at the size asked for.
+final _twoFrames = Expando<bool>();
+bool _movingGif(Uint8List bytes) =>
+    pictureType(bytes) == 'image/gif' && (_twoFrames[bytes] ??= _hasTwoFrames(bytes));
+
+bool _hasTwoFrames(Uint8List b) {
+  int colours(int flags) => flags & 0x80 == 0 ? 0 : 3 << ((flags & 7) + 1);
+  if (b.length < 13) return false;
+  var i = 13 + colours(b[10]);
+  for (var frames = 0; i + 10 < b.length;) {
+    final block = b[i];
+    if (block == 0x2C) {
+      i += 11 + colours(b[i + 9]); // its place and size, its own colours, the code size
+    } else if (block == 0x21) {
+      i += 2;
+    } else {
+      return false;
+    }
+    // Then pieces of up to 255 bytes, until an empty one.
+    while (i < b.length && b[i] != 0) {
+      i += b[i] + 1;
+    }
+    if (++i > b.length) return false;
+    if (block == 0x2C && ++frames == 2) return true;
+  }
+  return false;
 }

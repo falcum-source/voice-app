@@ -140,6 +140,24 @@ void main() {
     expect((corner.r, corner.b), (0, 255), reason: 'blue: the right half');
   });
 
+  test('a moving WebP is cropped every frame into a GIF, anything else is refused', () async {
+    // 3 frames, 128x64: white on the left; red, then green, then blue on the right.
+    final webp = base64Decode(
+      'UklGRt4AAABXRUJQVlA4WAoAAAACAAAAfwAAPwAAQU5JTQYAAAAAAAAAAABBTk1GNgAAAAAAAAAAAH8AAD8AAGQAAAJWUDhMHQAAAC9/wA8A'
+      'DzD/8z//8x9aEAsm85cOoiei/1FVBbA7AEFOTUY2AAAAAAAAAAAAfwAAPwAAZAAAAlZQOEwdAAAAL3/ADwAPMP/zP//zH2kQCybzlw6iJ6L/'
+      'UVUFsDsAQU5NRjYAAAAAAAAAAAB/AAA/AABkAAACVlA4TB0AAAAvf8APAA8w//M///MfPBALJvOXDqInov9RVQWwOwA=',
+    );
+    final out = img.decodeGif(await cropMoving(webp, const Rect.fromLTWH(.5, 0, .5, 1), width: 32, height: 32))!;
+    expect((out.width, out.height), (32, 32));
+    expect((out.numFrames, out.frames[0].frameDuration), (3, 100));
+    for (final (i, wanted) in [(255, 0, 0), (0, 255, 0), (0, 0, 255)].indexed) {
+      final p = out.frames[i].getPixel(16, 16);
+      expect((p.r, p.g, p.b), wanted);
+    }
+    final still = img.encodePng(img.Image(width: 8, height: 8));
+    await expectLater(cropMoving(still, const Rect.fromLTWH(0, 0, 1, 1), width: 8, height: 8), throwsA(isA<String>()));
+  });
+
   test('cropping local palettes restores and clears just the visible part of each frame', () async {
     // Six 16x10 frames with local palettes. A temporary patch on blue uses
     // restore-previous, followed by a 7x5 patch with restore-background.

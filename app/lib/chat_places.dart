@@ -54,7 +54,8 @@ class ChatPlaces {
     return _places[key];
   }
 
-  /// Update in memory during the scroll. Batch disk writes across all channels.
+  /// Update in memory during the scroll. One disk write for all channels, once the scrolling has stopped: on
+  /// Windows it writes the whole settings file, which would show as a hitch while reading back.
   void record(
     SharedPreferences? prefs,
     String key,
@@ -66,7 +67,8 @@ class ChatPlaces {
     if (place != null) _places[key] = place;
     if (_places.length > 32) _places.remove(_places.keys.first);
     _dirty = true;
-    _timer ??= Timer(const Duration(seconds: 2), () => flush(prefs));
+    _timer?.cancel();
+    _timer = Timer(const Duration(seconds: 2), () => flush(prefs));
   }
 
   void flush(SharedPreferences? prefs) {

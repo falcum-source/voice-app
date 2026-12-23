@@ -472,8 +472,17 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
     final official = find.byKey(const ValueKey('story-destinova'));
     expect(tester.getCenter(official).dx, lessThan(tester.getCenter(find.text('Ari')).dx));
+    // Its logo is decoded once, at half its size, for the row and the viewer.
+    final logo = find.descendant(of: official, matching: find.byType(RawImage));
+    while (tester.widget<RawImage>(logo).image == null) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump();
+    }
+    expect(tester.widget<RawImage>(logo).image!.width, 512);
+    final small = tester.widget<Image>(find.descendant(of: official, matching: find.byType(Image))).image;
     await tester.tap(official);
     await tester.pumpAndSettle();
+    expect(tester.widget<CircleAvatar>(find.byType(CircleAvatar).last).backgroundImage, small);
     expect(find.widgetWithText(ListTile, 'Destinova'), findsOneWidget);
     expect(find.text('Send message'), findsNothing);
     await tester.dragFrom(tester.getCenter(find.byType(Scaffold).last), const Offset(0, -150));
