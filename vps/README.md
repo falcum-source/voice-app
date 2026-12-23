@@ -101,6 +101,17 @@ The updater doesn't update itself. After a change to `rolling-live.mjs`, put it 
 cd /usr/local/lib/destinova && curl -fsSL https://raw.githubusercontent.com/falcum-source/voice-app/main/vps/rolling-live.mjs -o new.mjs && node --check new.mjs && mv new.mjs rolling-live.mjs && echo "Updater installed"
 ```
 
+The test site gives way to the live one when both want the processor or the disk (`CPUWeight=20` against 100, in
+setup.sh). On a server set up before that, once, the first line below: it works at once, restarts nothing and stays
+after a reboot. Don't run setup.sh again for it: that restarts LiveKit, which drops everyone out of their calls.
+
+```sh
+systemctl set-property destinova@test.service CPUWeight=20 IOWeight=20
+systemctl show destinova@test destinova@live -p Id -p CPUWeight -p IOWeight
+```
+
+To undo it: `systemctl set-property destinova@test.service CPUWeight= IOWeight=`.
+
 In normal operation the bridge is inactive. If it is serving traffic, leave it running until the primary
 is healthy. Avoid running the old live updater by hand since that bypasses draining. The install and
 retry commands in this copy are pinned to the original rollout revisions. Review the host, units, port

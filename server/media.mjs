@@ -31,6 +31,8 @@ const STEPS = [
   { after: 7 * DAY, long: 1280, fps: 60, crf: 24, maxrate: '5M', preset: 'medium', audio: '128k' },
   { after: 30 * DAY, long: 854, fps: 30, crf: 27, maxrate: '1500k', preset: 'medium', audio: '96k' },
 ];
+// How often a video's first step is started when it's cut off each time (the server stopped, or ran out of memory).
+const TRIES = 3;
 // A story's video: watched once or twice for a day, mostly on phones, so it has to start at once on mobile data.
 const STORY = { long: 1920, fps: 30, crf: 23, maxrate: '6M', preset: 'faster', audio: '128k' };
 
@@ -70,6 +72,11 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
     row: db.prepare('SELECT id, file, type, enc, video, step, length(image) AS stored FROM pictures WHERE id = ?'),
     swap: db.prepare('UPDATE pictures SET file = ?, size = ?, type = ?, step = ? WHERE id = ? AND file = ?'),
     stepped: db.prepare('UPDATE pictures SET step = ? WHERE id = ? AND file = ?'),
+    // Before its first step a video counts how often that was started, below 0 (servers from before this take it as none).
+    tried: db.prepare('UPDATE pictures SET step = coalesce(step, 0) - 1 WHERE id = ? AND file = ? AND coalesce(step, 0) < 1'),
+    // Sent since `?`, and never made smaller.
+    lost: db.prepare(`SELECT id FROM pictures WHERE video = 1 AND attached = 1 AND file IS NOT NULL AND enc IS NULL
+      AND coalesce(step, 0) BETWEEN ${1 - TRIES} AND 0 AND created_at > ? ORDER BY created_at`),
     // Videos old enough for step `?` that haven't had it (a few at a time; the oldest first).
     due: db.prepare(`SELECT id FROM pictures WHERE video = 1 AND file IS NOT NULL AND enc IS NULL AND created_at < ?
       AND coalesce(step, 1) < ? ORDER BY created_at LIMIT 50`),
@@ -221,20 +228,27 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
 
   // ---------- Making videos smaller ----------
   let ffmpegHere = null;
+  // Starts ffmpeg for something nobody's request waits for: it gives way to the site's own work.
+  const inBackground = (args, stdio) => process.platform === 'linux'
+    ? spawn('nice', ['-n', '15', ffmpeg, ...args], { stdio }) : spawn(ffmpeg, args, { stdio });
+  // `cut`: stopped from outside (it says 255 when it's asked to stop); `refused`: it ended by itself, as it couldn't do it.
   const run = (args, timeoutMs) => new Promise(resolve => {
-    const command = process.platform === 'linux' ? 'nice' : ffmpeg;
-    const all = process.platform === 'linux' ? ['-n', '15', ffmpeg, ...args] : args;
     let child;
     try {
-      child = spawn(command, all, { stdio: ['ignore', 'ignore', 'pipe'] });
+      child = inBackground(args, ['ignore', 'ignore', 'pipe']);
     } catch {
       return resolve({ ok: false, error: 'ffmpeg could not start' });
     }
     let error = '';
     child.stderr.on('data', chunk => { error = (error + chunk).slice(-2000); });
-    const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
+    let late = false;
+    const timer = setTimeout(() => { late = true; child.kill('SIGKILL'); }, timeoutMs);
     child.on('error', e => { clearTimeout(timer); resolve({ ok: false, error: e.message, missing: e.code === 'ENOENT' }); });
-    child.on('close', code => { clearTimeout(timer); resolve({ ok: code === 0, error }); });
+    child.on('close', (code, signal) => {
+      clearTimeout(timer);
+      const cut = !late && (signal != null || code === 255);
+      resolve({ ok: code === 0, error, cut, refused: code > 0 && !cut && !/No space left/.test(error) });
+    });
   });
   const hasFfmpeg = async () => {
     ffmpegHere ??= run(['-hide_banner', '-version'], 20e3).then(r => {
@@ -278,6 +292,14 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
       for (const { id } of q.due.all(now() - STEPS[step].after, step)) compressLater(id, step);
     }
   }
+  // Videos whose first step was waiting or running when the server stopped (the queue is only in memory).
+  function pickUp() {
+    if (!compress) return;
+    for (const { id } of q.lost.all(now() - STEPS[2].after)) compressLater(id);
+  }
+  // Whether another copy of the server is making video `id` smaller now: during an update two run side by side for a while.
+  const madeElsewhere = id => readdirSync(dir).some(name => name.startsWith(id + '-') && name.endsWith('.part')
+    && Date.now() - (statSync(pathOf(name), { throwIfNoEntry: false })?.mtimeMs ?? 0) < 3 * 60e3);
   async function next() {
     if (busy || !queue.length) return;
     busy = true;
@@ -299,6 +321,7 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
   async function compressOne(id, step) {
     const row = q.row.get(id);
     if (!row?.file || row.enc || !row.video || (row.step ?? 0) >= step) return;
+    if (madeElsewhere(id)) return void setTimeout(() => compressLater(id, step), 3 * 60e3).unref();
     const input = pathOf(row.file);
     let before;
     try {
@@ -309,7 +332,13 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
     const name = newName(id);
     const out = pathOf(name + '.part');
     const minutes = Math.max(10, Math.ceil(before / (10 * 1024 * 1024)) * 2);
-    let made = await run(smaller(input, out, STEPS[step]), minutes * 60e3);
+    if (step === 1) q.tried.run(id, row.file);
+    const args = smaller(input, out, STEPS[step]);
+    // Over this size it's thrown away (see below), so ffmpeg may as well stop there.
+    args.splice(-3, 0, '-fs', String(Math.floor(before * 0.9) + 1));
+    let made = await run(args, minutes * 60e3);
+    // Cut off, there's nothing wrong with the video: it isn't done with its first step then (see pickUp).
+    const done = step === 1 && made.cut ? (row.step ?? 0) - 1 : step;
     let type = 'video/mp4';
     let size = made.ok ? statSync(out).size : 0;
     if ((!made.ok || size > before * 0.9) && step > 1) {
@@ -323,14 +352,18 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
       // Not worth it: the original, its index first when it's an MP4 or MOV (a WebM streams as it is).
       rmSync(out, { force: true });
       if (!made.ok) log.error(`Video ${id} couldn't be made smaller: ${made.error.trim().split('\n').pop()}`);
-      if (row.type === 'video/webm' || row.type === 'application/octet-stream') return q.stepped.run(step, id, row.file);
+      if (row.type === 'video/webm' || row.type === 'application/octet-stream') return q.stepped.run(done, id, row.file);
       made = await run(indexFirst(input, out), minutes * 60e3);
-      if (!made.ok) return rmSync(out, { force: true });
+      if (!made.ok) {
+        rmSync(out, { force: true });
+        if (made.refused) q.stepped.run(done, id, row.file); // it can't be read: not tried again
+        return;
+      }
       size = statSync(out).size;
       type = row.type;
     }
     renameSync(out, pathOf(name));
-    if (q.swap.run(name, size, type, step, id, row.file).changes === 0) return remove(name); // deleted (or changed) meanwhile
+    if (q.swap.run(name, size, type, done, id, row.file).changes === 0) return remove(name); // deleted (or changed) meanwhile
     retired.set(row.file, now() + LINK_MS);
     setTimeout(() => {
       if (retired.delete(row.file)) remove(row.file);
@@ -383,9 +416,9 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
     return new Promise(resolve => {
       let child;
       try {
-        child = spawn(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-nostdin', '-i', input, '-an', '-vf',
+        child = inBackground(['-hide_banner', '-loglevel', 'error', '-nostdin', '-i', input, '-an', '-vf',
           `fps=${FEED_FPS},crop=${w}:${h}:${x}:${y},scale=${FEED_W}:${FEED_H}`, '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'],
-        { stdio: ['ignore', 'pipe', 'ignore'] });
+        ['ignore', 'pipe', 'ignore']);
       } catch {
         return resolve(null);
       }
@@ -430,7 +463,8 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
     return turned ? { w: Number(h), h: Number(w) } : { w: Number(w), h: Number(h) };
   }
   // The clip, made as step 1 would make it, with the kill feed taken out in those spans: filled in from what's around
-  // it (ffmpeg's delogo), softened a little so the fill doesn't show.
+  // it (ffmpeg's delogo), softened a little so the fill doesn't show. In the result's own colours from the start: some
+  // recorders write full-range ones, and the filled-in part would come out lighter than the rest.
   const withoutFeed = (input, output, spans, { x, y, w, h }) => {
     const { long, fps, crf, maxrate, preset, audio } = STEPS[1];
     const side = `trunc(min(${long},max(iw,ih))/2)*2`;
@@ -438,7 +472,7 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
     const radius = Math.max(1, Math.min(12, Math.floor(h / 8)));
     return [
       '-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-i', input, '-sn', '-dn', '-map_metadata', '-1',
-      '-filter_complex', `[0:v:0]split[a][b];[b]delogo=x=${x}:y=${y}:w=${w}:h=${h},crop=${w}:${h}:${x}:${y},` +
+      '-filter_complex', `[0:v:0]format=yuv420p,split[a][b];[b]delogo=x=${x}:y=${y}:w=${w}:h=${h},crop=${w}:${h}:${x}:${y},` +
         `boxblur=luma_radius=${radius}:luma_power=2:chroma_radius=${Math.max(1, radius >> 1)}:chroma_power=2[c];` +
         `[a][c]overlay=x=${x}:y=${y}:enable='${when}',` +
         `scale=w='if(gte(iw,ih),${side},-2)':h='if(gte(iw,ih),-2,${side})':flags=lanczos[v]`,
@@ -503,11 +537,12 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
   }
 
   // ---------- Frames, for the picture check ----------
-  // Runs ffmpeg and gives what it wrote out (null when it failed).
-  const output = (args, timeoutMs) => new Promise(resolve => {
+  // Runs ffmpeg and gives what it wrote out (null when it failed). Someone waits for it, unless it's in the `background`.
+  const output = (args, timeoutMs, background = false) => new Promise(resolve => {
+    const stdio = ['ignore', 'pipe', 'pipe'];
     let child;
     try {
-      child = spawn(ffmpeg, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+      child = background ? inBackground(args, stdio) : spawn(ffmpeg, args, { stdio });
     } catch {
       return resolve({ out: null, error: '' });
     }
@@ -521,28 +556,34 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
   });
   // How long a video file is, in seconds (0 when it doesn't say): ffmpeg with no output says so (and fails, as it was
   // given nothing to do).
-  async function lengthOf(input) {
-    const probe = await output(['-hide_banner', '-nostdin', '-i', input], 20e3);
+  async function lengthOf(input, background) {
+    const probe = await output(['-hide_banner', '-nostdin', '-i', input], 20e3, background);
     const [, h, m, sec] = probe.error.match(/Duration: (\d+):(\d+):([\d.]+)/) ?? [];
     return h == null ? 0 : Number(h) * 3600 + Number(m) * 60 + Number(sec);
   }
   /**
-   * Up to `count` frames spread through a video file (JPEGs, 480 on the long side), for the picture check; [] when
-   * ffmpeg isn't here or can't read it.
+   * Up to `count` frames spread through a video file (JPEGs, 480 on the long side), for the picture check, one by one:
+   * the next is taken while the check looks at the one before. None when ffmpeg isn't here or can't read it. `length`:
+   * how long it is, when that's known already (see look).
    */
-  async function frames(name, count = 4) {
-    if (!(await hasFfmpeg())) return [];
+  async function* frames(name, { count = 4, length } = {}) {
+    if (!(await hasFfmpeg())) return;
     const input = pathOf(name);
-    const length = await lengthOf(input);
+    length ??= await lengthOf(input);
     const times = length > 0.5 ? Array.from({ length: count }, (_, i) => length * (i + 0.5) / count) : [0];
-    const shots = [];
-    for (const at of times) {
-      const { out } = await output(['-hide_banner', '-loglevel', 'error', '-nostdin', '-ss', at.toFixed(2), '-i', input,
-        '-frames:v', '1', '-vf', "scale='if(gte(iw,ih),480,-2)':'if(gte(iw,ih),-2,480)'", '-f', 'image2pipe', '-c:v', 'mjpeg',
-        '-q:v', '4', 'pipe:1'], 20e3);
-      if (out?.length) shots.push(out);
+    const take = at => output(['-hide_banner', '-loglevel', 'error', '-nostdin', '-ss', at.toFixed(2), '-i', input,
+      '-frames:v', '1', '-vf', "scale='if(gte(iw,ih),480,-2)':'if(gte(iw,ih),-2,480)'", '-f', 'image2pipe', '-c:v', 'mjpeg',
+      '-q:v', '4', 'pipe:1'], 20e3);
+    let next = take(times.shift());
+    try {
+      while (next) {
+        const { out } = await next;
+        next = times.length ? take(times.shift()) : null;
+        if (out?.length) yield out;
+      }
+    } finally {
+      await next; // the check saw enough: the file may only go once ffmpeg is done with it
     }
-    return shots;
   }
 
   // ---------- Fingerprints, for spotting the same clip sent twice ----------
@@ -550,17 +591,18 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
    * Video `id`'s fingerprint: how long it is and what five frames spread through it look like (each as 64 bits: which of
    * its neighbouring patches is the brighter, in a 9×8 grey miniature). The same clip made smaller, re-encoded or with
    * its kill feed taken out gives nearly the same one (see sameClip). null when ffmpeg isn't here or can't read it.
+   * `background`: nobody waits for it.
    */
-  async function fingerprint(id, count = 5) {
+  async function fingerprint(id, { count = 5, background = false } = {}) {
     const row = q.row.get(id);
     if (!row?.file || row.enc || !row.video || !(await hasFfmpeg())) return null;
     const input = pathOf(row.file);
-    const length = await lengthOf(input);
+    const length = await lengthOf(input, background);
     if (!(length > 0.5)) return null;
     const hashes = [];
     for (let i = 0; i < count; i++) {
       const { out } = await output(['-hide_banner', '-loglevel', 'error', '-nostdin', '-ss', (length * (i + 0.5) / count).toFixed(2),
-        '-i', input, '-frames:v', '1', '-vf', 'scale=9:8:flags=area,format=gray', '-f', 'rawvideo', 'pipe:1'], 20e3);
+        '-i', input, '-frames:v', '1', '-vf', 'scale=9:8:flags=area,format=gray', '-f', 'rawvideo', 'pipe:1'], 20e3, background);
       if (out?.length !== 72) return null;
       let bits = 0n;
       for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) bits = (bits << 1n) | (out[r * 9 + c] > out[r * 9 + c + 1] ? 1n : 0n);
@@ -658,10 +700,12 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
     setTimeout(sweep, 5 * 60e3).unref();
     setInterval(sweep, 3600e3).unref();
     setTimeout(() => moveOldVideos().catch(error => log.error('Moving old videos failed:', error.message)), 2 * 60e3).unref();
+    // Not at once: an update runs a copy of the server for a few minutes, which would start on them too and be stopped.
+    setTimeout(pickUp, 5 * 60e3).unref();
     setTimeout(age, 10 * 60e3).unref();
     setTimeout(() => postersForOld().catch(error => log.error('Video posters failed:', error.message)), 3 * 60e3).unref();
     setInterval(age, 6 * 3600e3).unref();
   }
 
-  return { receive, hashOf, link, signed, opened, send, frames, look, shrinkStory, pathOf, fingerprint, makePoster, hideKillFeed, hidesKillFeed: compress, postersForOld, compressLater, age, sweep, start, remove, moveOldVideos, idle: () => !busy && !queue.length, dir };
+  return { receive, hashOf, link, signed, opened, send, frames, look, shrinkStory, pathOf, fingerprint, makePoster, hideKillFeed, hidesKillFeed: compress, postersForOld, compressLater, pickUp, age, sweep, start, remove, moveOldVideos, idle: () => !busy && !queue.length, dir };
 }

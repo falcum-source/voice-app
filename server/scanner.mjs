@@ -112,10 +112,10 @@ const worse = (a, b) => {
 
 // The Rust program, one picture at a time: ask() answers like the worker does ({ backend } for 'load', the
 // worst frame's verdict for 'check', null when it fails or takes too long; a model that can't start calls off()).
-// [second]: nsfwjs's model, run on each frame too. A frame is only flagged as far as both models agree (the milder
-// verdict of the two): the ViT model scores plenty of harmless drawings and anime high (a smiling anime girl at
-// 0.94), where nsfwjs's model, which tells drawings from hentai, scores them near 0. Explicit pictures, drawn or not,
-// score high on both.
+// [second]: nsfwjs's model, asked about each frame the first has doubts about. A frame is only flagged as far as both
+// models agree (the milder verdict of the two): the ViT model scores plenty of harmless drawings and anime high (a
+// smiling anime girl at 0.94), where nsfwjs's model, which tells drawings from hentai, scores them near 0. Explicit
+// pictures, drawn or not, score high on both.
 function rustAsker(main, { log, off, second = null }) {
   const models = [main, second].filter(Boolean).map(spec => ({ spec, process: modelProcess(spec, { log }) }));
   let sharp = null;
@@ -145,6 +145,7 @@ function rustAsker(main, { log, off, second = null }) {
         // The first model's scores are the ones shown; the second can only make the verdict milder.
         frame = !frame ? result
           : SEVERITY[result.verdict] < SEVERITY[frame.verdict] ? { ...frame, verdict: result.verdict } : frame;
+        if (frame.verdict === 'ok') break; // nothing is milder
       }
       worst = worse(worst, frame);
     }
@@ -173,7 +174,7 @@ function rustAsker(main, { log, off, second = null }) {
  * A picture checker: `check(bytes)` gives { explicit, sexy, verdict }, or null when checking isn't available (the
  * picture is then let through). The model runs in a worker thread (scanner-worker.mjs), one picture at a time.
  */
-// [second]: nsfwjs's model in the Rust program, run alongside the ViT one (see rustAsker), when it's there.
+// [second]: nsfwjs's model in the Rust program, beside the ViT one (see rustAsker), when it's there.
 export function pictureScanner({ enabled = true, log = console, timeoutMs = 30e3, rust = findPictureCheck(),
   second = rust?.kind === 'vit' ? findPictureCheck('mobilenet') : null } = {}) {
   let worker = null;

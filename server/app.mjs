@@ -2602,7 +2602,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
       // A little over is fine: cameras stop a moment late.
       if (seen?.length > STORY_SECONDS + 1) fail(400, `Story videos can be up to ${STORY_SECONDS} seconds.`);
       if (seen && !seen.poster) fail(400, 'That video can’t be opened. Choose another one.');
-      await moderation.checkVideo(() => media.frames(got.name), req.user, { where: 'a story' });
+      await moderation.checkVideo(() => media.frames(got.name, { length: seen?.length }), req.user, { where: 'a story' });
       id = stories.saveVideo(req.user.id, type, media.pathOf(got.name), seen?.poster, layers, official);
     } catch (error) {
       media.remove(got.name);
