@@ -1322,11 +1322,25 @@ class _PostClipDialogState extends State<_PostClipDialog> {
   /// from being posted.
   void _onlyAClip() {
     if (draft.adding) return;
-    final clip = draft.added.where((p) => p.video).firstOrNull;
+    final old = _replacing;
+    final clip =
+        draft.added.where((p) => p.video && p != old).firstOrNull ?? draft.added.where((p) => p.video).firstOrNull;
     final rest = draft.added.where((p) => p != clip).toList();
     if (rest.isEmpty) return;
     rest.forEach(draft.removeAdded);
-    showMessage(context, 'Add one video clip.');
+    if (rest.any((p) => p != old)) showMessage(context, 'Add one video clip.');
+  }
+
+  /// The clip another is being picked for: it goes once there's a new one, and stays when none is picked.
+  OutgoingPicture? _replacing;
+
+  Future<void> _replace(OutgoingPicture clip) async {
+    _replacing = clip;
+    try {
+      await draft.pick(context);
+    } finally {
+      _replacing = null;
+    }
   }
 
   @override
@@ -1393,7 +1407,7 @@ class _PostClipDialogState extends State<_PostClipDialog> {
   @override
   Widget build(BuildContext context) {
     final check = widget.settings.checkCops;
-    return Dialog(
+    final dialog = Dialog(
       backgroundColor: Colors.transparent,
       elevation: 0,
       insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
@@ -1466,6 +1480,8 @@ class _PostClipDialogState extends State<_PostClipDialog> {
         ),
       ),
     );
+    // Closed by a click beside it while it's being posted, it would still be posted, without a word.
+    return PopScope(canPop: !sending, child: dialog);
   }
 
   Widget _header() => Container(
@@ -1538,10 +1554,7 @@ class _PostClipDialogState extends State<_PostClipDialog> {
         'Replace',
         sending
             ? null
-            : () {
-                draft.clear();
-                draft.pick(context);
-              },
+            : () => _replace(added),
       ),
       _Ghost('Remove', sending ? null : draft.clear),
     ];

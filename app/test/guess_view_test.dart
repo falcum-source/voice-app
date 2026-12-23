@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:destinova/api.dart';
@@ -16,9 +17,16 @@ class _Api extends Api {
   List<String> ranks = ['Iron', 'Bronze', 'Silver'];
   final posted = <(String, int)>[];
 
+  /// The sizes of what was uploaded; with [uploading], once that's done.
+  final uploads = <int>[];
+  Completer<void>? uploading;
+
   @override
-  Future<ChatPicture> uploadPicture(String channelId, OutgoingPicture picture) async =>
-      ChatPicture(picture.type, picture.width, picture.height, video: picture.video);
+  Future<ChatPicture> uploadPicture(String channelId, OutgoingPicture picture) async {
+    uploads.add(picture.bytes.length);
+    await uploading?.future;
+    return ChatPicture(picture.type, picture.width, picture.height, video: picture.video);
+  }
 
   @override
   Future<GuessClip> postGuessClip(
@@ -177,5 +185,61 @@ void main() {
       expect(tester.takeException(), isNull, reason: '$width wide');
       chat.dispose();
     }
+  });
+
+  testWidgets('Replace keeps the clip when no other is picked, and posts the other one', (tester) async {
+    final api = _Api();
+    final chat = _Chat();
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: GuessView(_State(api), chat))));
+    await tester.pumpAndSettle();
+    await pickFor(tester, [video.path]);
+    final other = File('${folder.path}/other.mp4')..writeAsBytesSync(Uint8List(80)..setAll(4, 'ftypisom'.codeUnits));
+    for (final files in [<String>[], [other.path]]) {
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('plugins.flutter.io/image_picker'),
+        (call) async => files,
+      );
+      await tester.runAsync(() async {
+        await tester.tap(find.text('Replace'));
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+      });
+      await tester.pumpAndSettle();
+      expect(find.text('Clip ready'), findsOneWidget);
+      expect(find.text('Add one video clip.'), findsNothing);
+    }
+    await tester.ensureVisible(find.text('Bronze').last);
+    await tester.tap(find.text('Bronze').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Post clip').last);
+    await tester.pumpAndSettle();
+    expect(api.uploads, [80]);
+    chat.dispose();
+  });
+
+  testWidgets('a clip being posted isn’t left by a click beside it', (tester) async {
+    final api = _Api()..uploading = Completer();
+    final chat = _Chat();
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: GuessView(_State(api), chat))));
+    await tester.pumpAndSettle();
+    await pickFor(tester, [video.path]);
+    await tester.ensureVisible(find.text('Bronze').last);
+    await tester.tap(find.text('Bronze').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Post clip').last);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tapAt(const Offset(4, 4));
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('Your rank stays hidden until someone guesses.'), findsOneWidget);
+    api.uploading!.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('Your rank stays hidden until someone guesses.'), findsNothing);
+    expect(api.posted, hasLength(1));
+    // Not being posted, it closes as any.
+    await tester.tap(find.text('Post clip').first);
+    await tester.pumpAndSettle();
+    await tester.tapAt(const Offset(4, 4));
+    await tester.pumpAndSettle();
+    expect(find.text('Your rank stays hidden until someone guesses.'), findsNothing);
+    chat.dispose();
   });
 }
