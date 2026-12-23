@@ -200,7 +200,7 @@ class PhonePageRoute<T> extends MaterialPageRoute<T> {
   @override
   void install() {
     super.install();
-    // (Not [animation]: that one says the page is there already while its first frame is built out of sight.)
+    // (Not [animation]: where Flutter looks for heroes, that one says the page is there already in its first frame.)
     controller!
       ..addListener(_stepped)
       ..addStatusListener((_) => _stepped());
