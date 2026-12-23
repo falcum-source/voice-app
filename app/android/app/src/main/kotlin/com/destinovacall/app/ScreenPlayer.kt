@@ -9,7 +9,6 @@ import android.util.Rational
 import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.FrameLayout
-import com.cloudwebrtc.webrtc.FlutterWebRTCPlugin
 import com.cloudwebrtc.webrtc.utils.EglUtils
 import org.webrtc.RendererCommon
 import org.webrtc.SurfaceViewRenderer
@@ -70,7 +69,7 @@ class ScreenPlayer(private val activity: Activity) {
     }
 
     private fun attach(background: FrameLayout, id: String) {
-        val video = FlutterWebRTCPlugin.sharedSingleton?.getTrackForId(id, null) as? VideoTrack ?: return
+        val video = VoiceEngine.plugin?.getTrackForId(id, null) as? VideoTrack ?: return
         val view = SurfaceViewRenderer(activity)
         renderer = view
         view.setZOrderMediaOverlay(true)

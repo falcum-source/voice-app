@@ -13,7 +13,6 @@ import android.os.Build;
 import android.os.Process;
 import android.util.Log;
 import androidx.annotation.RequiresApi;
-import com.cloudwebrtc.webrtc.FlutterWebRTCPlugin;
 import java.lang.reflect.Field;
 import java.util.Map;
 
@@ -141,7 +140,7 @@ final class ScreenSound {
    */
   private static MediaProjection projection() {
     try {
-      final Object handler = field(FlutterWebRTCPlugin.sharedSingleton, "methodCallHandler");
+      final Object handler = field(VoiceEngine.getPlugin(), "methodCallHandler");
       final Object media = field(handler, "getUserMediaImpl");
       final Object capturers = field(media, "mVideoCapturers");
       if (!(capturers instanceof Map)) return null;

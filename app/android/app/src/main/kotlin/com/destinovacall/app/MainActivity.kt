@@ -148,6 +148,7 @@ class MainActivity : FlutterActivity() {
         playerChannel?.setMethodCallHandler(null)
         playerChannel = null
         MicChainPlugin.stop()
+        VoiceEngine.detach(flutterEngine)
         mobileDisplay?.close()
         mobileDisplay = null
         super.cleanUpFlutterEngine(flutterEngine)
@@ -169,6 +170,7 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        VoiceEngine.attach(flutterEngine)
         AndroidPush.attach(this, MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "destinova/push"))
         playerChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "destinova/screenPlayer").also { channel ->
             channel.setMethodCallHandler { call, result ->
