@@ -2236,7 +2236,8 @@ class VoiceController extends ChangeNotifier {
           .catchError((Object e) => debugPrint('Voice state: $e')),
     );
     final id = roomId;
-    if (id != null && !again && micChanged) onAnnounce?.call(id, micOff: micOff, deafened: deafened);
+    // Also when it's told again: someone may come in between a mute and its turn here (see [_applyMic]).
+    if (id != null && micChanged) onAnnounce?.call(id, micOff: micOff, deafened: deafened);
   }
 
   /// Tells the room whose screens you watch now (see [_announce]).

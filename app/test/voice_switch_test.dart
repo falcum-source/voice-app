@@ -17,6 +17,11 @@ class _Api extends Api {
   Future<VoicePass> voicePass(String roomId) async => VoicePass('url', 'token', roomId);
 }
 
+class _Person extends Fake implements RemoteParticipant {
+  @override
+  String get identity => 'friend';
+}
+
 /// A call without a server: it's connected at once, and closes when told to.
 class _Room extends Room {
   _Room(RoomOptions options, this.log) : super(roomOptions: options);
@@ -162,6 +167,19 @@ void main() {
     rooms.first.closed.complete();
     await second;
     expect(log, ['microphone']);
+    await hangUp();
+  });
+
+  test('a mute is still told to the server when someone comes in before its turn', () async {
+    final second = await switching(TargetPlatform.windows);
+    unawaited(voice.toggleMic());
+    await settle();
+    rooms.last.events.emit(ParticipantConnectedEvent(participant: _Person()));
+    await settle();
+    rooms.first.closed.complete();
+    await second.join;
+    await settle();
+    expect(announced, ['two on', 'two muted']);
     await hangUp();
   });
 
