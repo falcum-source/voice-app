@@ -171,6 +171,10 @@ class _Api extends Api {
   @override
   Future<void> setStatus(String status) => (statuses..add(Completer())).last.future;
 
+  final names = <Completer<User>>[];
+  @override
+  Future<User> setDisplayName(String displayName) => (names..add(Completer())).last.future;
+
   final layouts = <(List<String>, Completer<Group>)>[];
   @override
   Future<Group> saveLayout(
@@ -751,6 +755,29 @@ void main() {
     state.user = User('other', 'other#0001');
     api.statuses.last.completeError(ApiException(0, 'Your sign-in has changed. Please try again.'));
     await expectLater(saving, throwsA(isA<ApiException>()));
+    expect(state.user!.id, 'other');
+    await state.signOut();
+  });
+
+  testWidgets('a status chosen while a new name is being saved stays', (tester) async {
+    final (state, api) = await _open(tester);
+    state.user = User('me', 'me#0001', status: 'online');
+    final naming = state.setDisplayName('Ana');
+    final choosing = state.setStatus('dnd');
+    api.statuses.last.complete();
+    await choosing;
+    api.names.last.complete(User('me', 'me#0001', displayName: 'Ana'));
+    await naming;
+    expect(state.user!.name, 'Ana');
+    expect(state.user!.status, 'dnd');
+
+    // Signed in as someone else by the time it's saved: theirs stays.
+    final late = state.setDisplayName('Bea');
+    await state.signOut();
+    api.token = 'second';
+    state.user = User('other', 'other#0001');
+    api.names.last.complete(User('me', 'me#0001', displayName: 'Bea'));
+    await late;
     expect(state.user!.id, 'other');
     await state.signOut();
   });

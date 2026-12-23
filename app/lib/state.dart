@@ -1546,16 +1546,19 @@ class AppState extends ChangeNotifier {
     final before = user;
     if (before == null) return;
     final now = await api.setName(name, tag: tag);
+    // As it is by now: a status chosen meanwhile stays.
+    final mine = user;
+    if (mine == null || mine.id != before.id) return;
     if (now.username != before.username) {
       Avatars.instance.put(now.username, Avatars.instance.of(before.username).value);
     }
     user = User(
       now.id,
       now.username,
-      email: now.email ?? before.email,
-      status: before.status,
+      email: now.email ?? mine.email,
+      status: mine.status,
       displayName: now.displayName,
-      customStatus: before.customStatus,
+      customStatus: mine.customStatus,
     );
     _save();
     notifyListeners();
@@ -1566,13 +1569,16 @@ class AppState extends ChangeNotifier {
     final before = user;
     if (before == null) return;
     final now = await api.setDisplayName(displayName);
+    // As it is by now: a status chosen meanwhile stays.
+    final mine = user;
+    if (mine == null || mine.id != before.id) return;
     user = User(
       now.id,
       now.username,
-      email: now.email ?? before.email,
-      status: before.status,
+      email: now.email ?? mine.email,
+      status: mine.status,
       displayName: now.displayName,
-      customStatus: before.customStatus,
+      customStatus: mine.customStatus,
     );
     _save();
     notifyListeners();
