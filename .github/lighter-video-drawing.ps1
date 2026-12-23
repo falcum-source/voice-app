@@ -1,8 +1,9 @@
 # Makes flutter_webrtc's Windows video drawing (common/cpp/src/flutter_video_renderer.cc) lighter while watching a
 # stream: it converted each frame to RGBA while holding the lock the decoder needs to hand over the next frame, so
 # decoding waited for every conversion (a few ms a frame at 1440p), and a frame drawn twice was converted twice. Now
-# the frame is taken under the lock and converted outside it, once. Run in app/ after `flutter pub get` (after
-# use-webrtc-h264.ps1, which runs it). If flutter_webrtc's code has changed, it warns and leaves it as it is.
+# the frame is taken under the lock and converted outside it, once, straight from the decoder's memory
+# (native/flutter_webrtc/i420_rgba.h). Run in app/ after `flutter pub get` (after use-webrtc-h264.ps1, which runs it).
+# If flutter_webrtc's code has changed, it warns and leaves it as it is.
 $ErrorActionPreference = 'Stop'
 
 $config = Get-Content .dart_tool\package_config.json -Raw | ConvertFrom-Json
@@ -55,8 +56,46 @@ function Update-TextureNotifications {
   Write-Host 'Video drawing: coalescing redraws for unread textures.'
 }
 
+# Also for a plugin from the CI cache. Reads the file again: the changes above write it without keeping it here.
+function Update-Conversion {
+  $ours = Join-Path $PSScriptRoot '..\native\flutter_webrtc\i420_rgba.h'
+  $theirs = Join-Path $root 'common\cpp\include\i420_rgba.h'
+  $drawing = Get-Content $source -Raw
+  $direct = @'
+  // Destinova: straight from the decoder's memory, which [frame] keeps. ConvertToARGB copies the whole picture twice
+  // before it converts, each time into fresh memory. It's still used for a turned picture (a phone's camera).
+  const uint8_t* y = frame->DataY();
+  const uint8_t* u = frame->DataU();
+  const uint8_t* v = frame->DataV();
+  if (frame->rotation() == RTCVideoFrame::kVideoRotation_0 && y && u && v) {
+    i420_rgba::Convert(y, frame->StrideY(), u, frame->StrideU(), v, frame->StrideV(), rgb_buffer_.get(),
+                       frame->width(), frame->height());
+  } else
+'@
+  # A cached plugin patched by a later version of this script, after a change to it was taken back: its code and its
+  # header belong together, and ours may lack what that code calls. Both stay as they are.
+  $patched = $drawing.Contains('i420_rgba::Convert(')
+  if ($patched -and -not $drawing.Replace("`r", '').Contains($direct.Replace("`r", ''))) {
+    Write-Host "::warning::flutter_webrtc's pictures are converted by another version of this script: left as it is."
+    return
+  }
+  # Only when it's another one: a newer file is compiled again.
+  if (-not (Test-Path $theirs) -or (Get-FileHash $ours).Hash -ne (Get-FileHash $theirs).Hash) {
+    Copy-Item $ours $theirs -Force
+  }
+  if ($patched) { return }
+  $include = '#include "flutter_video_renderer.h"'
+  $convert = '  frame->ConvertToARGB(RTCVideoFrame::Type::kABGR, rgb_buffer_.get(), 0,'
+  if (-not ($drawing.Contains($include) -and $drawing.Contains($convert))) {
+    throw 'Unexpected Windows picture conversion code'
+  }
+  Set-Content $source ($drawing.Replace($include, "$include`n`n#include `"i420_rgba.h`"").Replace($convert, "$direct`n$convert")) -NoNewline
+  Write-Host "Video drawing: pictures converted straight from the decoder's memory."
+}
+
 if ($h.Contains('EncodableMap TextureCounts() const')) {
   Update-TextureNotifications
+  Update-Conversion
   Write-Host 'Video drawing already patched.'
   exit 0
 }
@@ -173,4 +212,5 @@ if (-not $h.Contains('EncodableMap TextureCounts() const') -or -not $code.Contai
   throw 'Video frame counters missing from Windows renderer'
 }
 Update-TextureNotifications
+Update-Conversion
 Write-Host "Video drawing: frames converted outside the decoder's lock, once each."
