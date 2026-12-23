@@ -15,6 +15,7 @@ import '../l10n/language.dart';
 import '../api.dart';
 import '../audio_mode.dart';
 import '../banners.dart' show bannerAspect;
+import '../chat.dart' show ChannelChat;
 import '../incoming_links.dart';
 import '../main.dart';
 import '../perf_context.dart';
@@ -304,22 +305,36 @@ class _HeldChat extends StatefulWidget {
 
 class _HeldChatState extends State<_HeldChat> {
   Widget? _kept;
-  List<Object?> _from = const [];
-  final _settled = _Settled();
-
-  // Channels whose messages are all there is: who's online, in a room or what's unread elsewhere isn't in them. The
-  // others (COM, its reports and chats, tickets, guess the rank) look things up again whenever the server changed.
-  static const _messagesOnly = {'text', 'announcement', 'rules', 'updates', 'audit'};
+  final _around = ChatSurroundings();
 
   @override
   Widget build(BuildContext context) {
     final s = widget.state;
     final chat = s.chat;
     if (chat == null) return _kept ?? const SizedBox.shrink(); // on its way out
+    final kept = _kept;
+    if (!_around.changed(s, chat) && kept != null) return kept;
+    return _kept = ChatView(s, chat, key: ValueKey(chat.channelId));
+  }
+}
+
+/// What an open chat shows from the app's state, so from around its own messages, without listening to it. Whoever
+/// keeps a chat as it is has it built again once any of this changed. Something new a chat reads from there, when it
+/// doesn't listen to it itself, has to be added here.
+class ChatSurroundings {
+  // Channels whose messages are all there is: who's online, in a room or what's unread elsewhere isn't in them. The
+  // others (COM, its reports and chats, tickets, guess the rank) look things up again whenever the server changed.
+  static const _messagesOnly = {'text', 'announcement', 'rules', 'updates', 'audit'};
+
+  final _settled = _Settled();
+  List<Object?> _last = const [];
+
+  /// Whether any of it is different from the last time this was asked.
+  bool changed(AppState s, ChannelChat chat) {
     final group = chat.isServer ? s.group : null;
     final settled = _settled.of(group);
     final kind = group?.channels.where((c) => c.id == chat.channelId).firstOrNull?.kind;
-    final from = <Object?>[
+    final now = <Object?>[
       chat,
       _messagesOnly.contains(kind) ? settled : group,
       // Shown by the clock: that you're muted, and which messages are from today.
@@ -330,13 +345,14 @@ class _HeldChatState extends State<_HeldChat> {
       s.openRestricted,
       s.user,
       s.admin,
+      s.copsEnabled,
       s.myEmojis,
+      s.alerts.replyPing,
       namesTurn,
     ];
-    final kept = _kept;
-    if (kept != null && listEquals(from, _from)) return kept;
-    _from = from;
-    return _kept = ChatView(s, chat, key: ValueKey(chat.channelId));
+    if (listEquals(now, _last)) return false;
+    _last = now;
+    return true;
   }
 }
 

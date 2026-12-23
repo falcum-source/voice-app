@@ -27,6 +27,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../l10n/language.dart';
 import '../desktop.dart';
 import '../api.dart';
+import '../avatars.dart';
 import '../markdown.dart';
 import '../browser_pictures.dart';
 import '../chat.dart';
@@ -66,7 +67,7 @@ import 'onboarding.dart' show showOnboarding;
 import 'message_search.dart' show showMessageSearch, isFindKey, DoubleTapReply;
 import 'report_dialog.dart';
 import 'server_settings.dart' show showMemberMenu;
-import 'home_screen.dart' show MembersButton, channelIcon, channelLabel, openChannel;
+import 'home_screen.dart' show ChatSurroundings, MembersButton, channelIcon, channelLabel, openChannel;
 import 'font_choices.dart' show nameStyleOf;
 import 'role_name.dart';
 import 'voice_view.dart' show DmCallPanel, ReturnToCallBar;
@@ -167,10 +168,25 @@ class _ChatScreenState extends State<ChatScreen> {
     });
   }
 
+  // Anything that opens over this page or closes again (a page, a dialog, a menu) builds it, for [_check]: in the very
+  // frame that starts to move. The page and the whole chat in it are only made again then when something they show from
+  // around them changed; the rest of what they show listens for itself.
+  Widget? _page;
+  Object? _madeOf;
+  final _around = ChatSurroundings();
+
   @override
   Widget build(BuildContext context) {
     final (state, chat) = (widget.state, this.chat);
     final com = chat.isServer && state.group?.channels.any((c) => c.id == chat.channelId && c.isCom) == true;
+    final madeOf = (state, chat, com, chat.channelName);
+    final changed = _around.changed(state, chat);
+    if (_page case final page? when !changed && madeOf == _madeOf) return page;
+    _madeOf = madeOf;
+    return _page = _build(state, chat, com);
+  }
+
+  Widget _build(AppState state, ChannelChat chat, bool com) {
     final view = ChatView(state, chat, showHeader: false, key: ObjectKey(chat));
     final body = Column(
       children: [
@@ -655,6 +671,31 @@ class ChatView extends StatefulWidget {
   State<ChatView> createState() => _ChatViewState();
 }
 
+/// Tells the chat it's in that something opened over their page, or closed again: only this is built for that, not the
+/// chat.
+class _OnPage extends StatefulWidget {
+  const _OnPage({required this.onChange});
+  final VoidCallback onChange;
+
+  @override
+  State<_OnPage> createState() => _OnPageState();
+}
+
+class _OnPageState extends State<_OnPage> {
+  bool _known = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    ModalRoute.of(context);
+    if (_known) widget.onChange();
+    _known = true;
+  }
+
+  @override
+  Widget build(BuildContext context) => const SizedBox.shrink();
+}
+
 /// The room the chat has for its message box: whether its buttons go in the + menu, how many lines it grows to, and how
 /// tall the emoji panel may get (null: it isn't open).
 typedef _ComposerRoom = ({bool compact, int lines, double? panel});
@@ -1125,6 +1166,20 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     }
   }
 
+  Timer? _pageRests;
+
+  /// Something opened over the chat (a page, a dialog, a menu), or closed again (see [_OnPage]): whose picture is on
+  /// screen is looked up again, once that is still. (One that's a few minutes old is only asked for again then.)
+  void _pageChanged() {
+    _pageRests?.cancel();
+    _pageRests = Timer(const Duration(milliseconds: 600), () {
+      if (!mounted || Motion.unseen(context)) return; // (covered: again when it's back)
+      for (final m in chat.messages) {
+        if (!m.mine && _rows.containsKey(m.id)) Avatars.instance.of(m.username);
+      }
+    });
+  }
+
   // With a keyboard (PC and website), a channel opens ready to type in. Not on phones, where it would pop the
   // keyboard up over the messages.
   static bool get _hasKeyboard =>
@@ -1211,6 +1266,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     _dropAttached();
     _stopBrowserPictures?.call();
     _slowTick?.cancel();
+    _pageRests?.cancel();
     _dragScroll?.dispose();
     _open.remove(this);
     HardwareKeyboard.instance.removeHandler(_typedAnywhere);
@@ -3389,6 +3445,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       onDragDone: _dropped,
       child: Stack(
         children: [
+          _OnPage(onChange: _pageChanged),
           _chat(),
           if (dropping) const Positioned.fill(child: IgnorePointer(child: MotionIn(child: _DropHere()))),
         ],
