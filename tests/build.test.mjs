@@ -171,14 +171,25 @@ test('every job that keeps the Flutter SDK takes the unused Android engines out 
   assert.match(key(workflow), /:os:.*:version:.*:arch:.*:hash:-small/);
   const trim = /^      - (\*small-sdk|&small-sdk\n        name: .+|name: Leave Android's engine copies out of the kept SDK.*)\n/;
   for (const [file, jobs] of [[workflow, 7], [check, 1]]) {
-    const steps = file.split(/^      - uses: subosito\/flutter-action@.+\n/m).slice(1);
+    const steps = file.split(/^      - (?=uses: subosito|&windows-flutter\n|\*windows-flutter\n)/m).slice(1);
     assert.equal(steps.length, jobs);
     for (const step of steps) {
-      const [, own, next] = step.match(/^((?: {8}.+\n)+)([\s\S]*)$/);
-      assert.ok(own.includes("cache: true, cache-key: '${{ env.FLUTTER_SDK_KEY }}'"), own);
+      const [, own, next] = step.match(/^(.+\n(?: {8}.+\n)*)([\s\S]*)$/);
+      if (own !== '*windows-flutter\n') assert.match(own, /cache: true,?\s+cache-key: '\$\{\{ env\.FLUTTER_SDK_KEY \}\}'/);
       assert.match(next.replace(/^( {6}#.*\n)+/, ''), trim);
     }
     // Only the jars: the folders next to them hold the compilers for Android.
     for (const line of file.match(/^.*rm .*artifacts\/engine.*$/gm)) assert.match(line, /artifacts\/engine\/android-\*\/flutter\.jar$/);
   }
+});
+
+test('every Windows job keeps the SDK and the add-ons in the same folders, off the slow drive', () => {
+  const windowsJobs = workflow.split(/\n(?=  [\w-]+:\n)/).filter(body => body.includes('runs-on: windows-latest') && body.includes('flutter'));
+  assert.ok(windowsJobs.length >= 2);
+  for (const body of windowsJobs) assert.match(body, /^      - [&*]windows-flutter$/m);
+  const step = job('windows').split('- &windows-flutter\n')[1].split('\n      - ')[0];
+  assert.ok(step.includes("cache-path: '${{ runner.temp }}/flutter-sdk'"));
+  assert.ok(step.includes("pub-cache-path: '${{ runner.temp }}/pub-cache'"));
+  // The C++ build remembers those folders: nothing from before they moved may come back.
+  for (const name of workflow.match(/windows-build-.*/g)) assert.ok(name.startsWith('windows-build-v2-'), name);
 });
