@@ -765,12 +765,16 @@ class _OnboardingSettingsState extends State<OnboardingSettings> with UnsavedWor
                   ? null
                   : () => _change(() => questions.insert(i + 1, questions.removeAt(i))),
             ),
-            const Spacer(),
-            TextButton.icon(
-              style: TextButton.styleFrom(foregroundColor: danger),
-              icon: const Icon(Icons.delete_outline),
-              label: const Text('Delete question'),
-              onPressed: () => _change(() => questions.removeAt(i).dispose()),
+            Expanded(
+              child: Align(
+                alignment: Alignment.centerRight,
+                child: TextButton.icon(
+                  style: TextButton.styleFrom(foregroundColor: danger),
+                  icon: const Icon(Icons.delete_outline),
+                  label: const Text('Delete question'),
+                  onPressed: () => _change(() => questions.removeAt(i).dispose()),
+                ),
+              ),
             ),
           ],
         ),

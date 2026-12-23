@@ -1088,6 +1088,7 @@ class _LevelSettingsBodyState extends State<_LevelSettingsBody> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     DropdownButtonFormField<String>(
+                      isExpanded: true,
                       borderRadius: BorderRadius.circular(10),
                       dropdownColor: dialogColor.withValues(alpha: 1),
                       key: ValueKey('level-channel-$channelId'),
@@ -1095,7 +1096,7 @@ class _LevelSettingsBodyState extends State<_LevelSettingsBody> {
                       decoration: const InputDecoration(labelText: 'Channel'),
                       items: [
                         const DropdownMenuItem(value: '', child: Text('Where they wrote')),
-                        for (final c in group.channels) DropdownMenuItem(value: c.id, child: Text('# ${c.name}')),
+                        for (final c in group.channels) DropdownMenuItem(value: c.id, child: Text('# ${c.name}', overflow: TextOverflow.ellipsis)),
                       ],
                       onChanged: busy
                           ? null
@@ -1361,12 +1362,13 @@ class _FilterPunishSectionState extends State<_FilterPunishSection> {
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
       child: DropdownButtonFormField<int>(
+        isExpanded: true,
         borderRadius: BorderRadius.circular(10),
         dropdownColor: dialogColor.withValues(alpha: 1),
         key: ValueKey('$key-$value'),
         initialValue: value,
         decoration: InputDecoration(labelText: label),
-        items: [for (final (v, text) in all) DropdownMenuItem(value: v, child: Text(text))],
+        items: [for (final (v, text) in all) DropdownMenuItem(value: v, child: Text(text, overflow: TextOverflow.ellipsis))],
         onChanged: busy ? null : (v) => v == null || v == value ? null : _save({key: v}),
       ),
     );
@@ -1398,6 +1400,7 @@ class _FilterPunishSectionState extends State<_FilterPunishSection> {
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
           child: DropdownButtonFormField<String>(
+            isExpanded: true,
             borderRadius: BorderRadius.circular(10),
             dropdownColor: dialogColor.withValues(alpha: 1),
             key: ValueKey('growth-${p.growth}'),
@@ -1421,6 +1424,7 @@ class _FilterPunishSectionState extends State<_FilterPunishSection> {
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
             child: DropdownButtonFormField<String>(
+              isExpanded: true,
               borderRadius: BorderRadius.circular(10),
               dropdownColor: dialogColor.withValues(alpha: 1),
               key: ValueKey('removal-${p.removal}'),
@@ -1520,6 +1524,7 @@ class _RewardDialogState extends State<_RewardDialog> {
             ),
             const SizedBox(height: 12),
             DropdownButtonFormField<String>(
+              isExpanded: true,
               borderRadius: BorderRadius.circular(10),
               dropdownColor: dialogColor.withValues(alpha: 1),
               initialValue: roleId,
@@ -2765,9 +2770,11 @@ class _MutedChip extends StatelessWidget {
       children: [
         const Icon(Icons.volume_off_outlined, size: 12, color: danger),
         const SizedBox(width: 4),
-        Text(
-          'Muted until ${_MuteSettings._until(until)}',
-          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: danger),
+        Flexible(
+          child: Text(
+            'Muted until ${_MuteSettings._until(until)}',
+            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: danger),
+          ),
         ),
       ],
     ),
@@ -2800,7 +2807,13 @@ class RoleChip extends StatelessWidget {
             RoleIcon(role, size: 14),
             const SizedBox(width: 4),
           ],
-          Text(role.name, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+          Flexible(
+            child: Text(
+              role.name,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+            ),
+          ),
         ],
       ),
     );
@@ -2884,12 +2897,13 @@ class _NoticeSettingState extends State<_NoticeSetting> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   DropdownButtonFormField<String>(
+                    isExpanded: true,
                     borderRadius: BorderRadius.circular(10),
                     dropdownColor: dialogColor.withValues(alpha: 1),
                     key: ValueKey(widget.channelId),
                     initialValue: widget.channelId,
                     decoration: const InputDecoration(labelText: 'Channel'),
-                    items: [for (final c in group.channels) DropdownMenuItem(value: c.id, child: Text('# ${c.name}'))],
+                    items: [for (final c in group.channels) DropdownMenuItem(value: c.id, child: Text('# ${c.name}', overflow: TextOverflow.ellipsis))],
                     onChanged: busy ? null : (id) => _save({widget.channelKey: id}),
                   ),
                   const SizedBox(height: 12),
