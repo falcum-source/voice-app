@@ -17,13 +17,15 @@ async function setup(t, { dir = ':memory:' } = {}) {
   const server = createApp({ db, liveKit: voice, attemptsPerMinute: 1e4, messagesPer10s: 1e4, levelCooldownMs: 0 }).listen(0, '127.0.0.1');
   t.after(() => { server.closeAllConnections(); server.close(); });
   await once(server, 'listening');
-  async function api(user, path, body, method = body ? 'POST' : 'GET') {
-    const response = await fetch(`http://127.0.0.1:${server.address().port}/api/${path}`, {
-      method, headers: { 'content-type': 'application/json', ...(user && { authorization: 'Bearer ' + user.token }) },
+  const ask = (user, path, body, method = body ? 'POST' : 'GET', headers = {}) =>
+    fetch(`http://127.0.0.1:${server.address().port}/api/${path}`, {
+      method, headers: { 'content-type': 'application/json', ...(user && { authorization: 'Bearer ' + user.token }), ...headers },
       body: body && JSON.stringify(body),
     });
+  async function api(user, path, body, method) {
+    const response = await ask(user, path, body, method);
     const data = await response.json();
-    assert.equal(response.status, 200, `${method} ${path}: ${data.error}`);
+    assert.equal(response.status, 200, `${method ?? ''} ${path}: ${data.error}`);
     return data;
   }
   async function signUp(username) {
@@ -49,7 +51,7 @@ async function setup(t, { dir = ':memory:' } = {}) {
     };
     return viewer;
   }
-  return { db, api, signUp, inRooms, follower };
+  return { db, ask, api, signUp, inRooms, follower };
 }
 
 test('someone’s status or a voice room changing sends only that person, or nobody', async t => {
@@ -150,4 +152,47 @@ test('whatever happens in a server, the changes put together are the server as e
   copy.close();
   await api(dan, 'me/custom-status', { text: 'hey' }, 'PUT');
   assert.equal((await viewer.look()).group.members.find(m => m.id === cy.id).nickname, 'From the copy');
+});
+
+test('an app that only shows a dot for what’s unread isn’t sent the server again for each message', async t => {
+  const { ask, api, signUp } = await setup(t);
+  const [ana, ben] = [await signUp('ana'), await signUp('ben')];
+  const { group } = await api(ana, 'groups', { name: 'Team' });
+  await api(ben, 'groups/join', { code: group.inviteCode });
+  const path = `groups/${group.id}`, chat = `channels/${group.channels[0].id}`;
+  const tickets = (await api(ana, `${path}/channels`, { name: 'tickets', kind: 'tickets' })).channel.id;
+  await api(ana, `channels/${tickets}/ticket-settings`, { private: true }, 'PUT');
+  await api(ben, `${chat}/read`, {});
+  // As the app asks, and as one from before asks: the count and mentions of the chat, and the count of the tickets.
+  const look = async (user, query) => {
+    const { group } = await api(user, `${path}${query}`), of = id => group.channels.find(c => c.id === id);
+    return [of(chat.split('/')[1]).unread, of(chat.split('/')[1]).mentions, of(tickets).unread];
+  };
+  const still = async (query, tag) => (await ask(ben, `${path}${query}`, undefined, 'GET', { 'if-none-match': tag, 'cache-control': 'max-age=0' })).status === 304;
+  const tagOf = async query => { const response = await ask(ben, `${path}${query}`); await response.json(); return response.headers.get('etag'); };
+  const { mark } = await api(ben, `${path}?dots=1&mark=`);
+  const have = `?dots=1&mark=&have=${mark}`;
+  assert.deepEqual(await look(ben, '?dots=1&mark='), [0, 0, 0]);
+  const read = await tagOf('?dots=1&mark=');
+  await api(ana, `${chat}/messages`, { text: 'one' });
+  assert.ok(!await still('?dots=1&mark=', read));
+  const [dots, changes, counts] = [await tagOf('?dots=1&mark='), await tagOf(have), await tagOf('?mark=')];
+  assert.deepEqual([await look(ben, '?dots=1&mark='), await look(ben, have), await look(ben, '?mark=')], [[1, 0, 0], [1, 0, 0], [1, 0, 0]]);
+  await api(ana, `${chat}/messages`, { text: 'two' });
+  assert.deepEqual([await still('?dots=1&mark=', dots), await still(have, changes), await still('?mark=', counts)], [true, true, false]);
+  assert.deepEqual([await look(ben, '?dots=1&mark='), await look(ben, have), await look(ben, '?mark='), await look(ben, '')],
+    [[1, 0, 0], [1, 0, 0], [2, 0, 0], [2, 0, 0]]);
+  // Messages for you are still counted.
+  for (let i = 0; i < 3; i++) await api(ana, `${chat}/messages`, { text: `@${ben.username} ${i}` });
+  assert.deepEqual([await look(ben, '?dots=1&mark='), await look(ben, '?mark=')], [[1, 3, 0], [5, 3, 0]]);
+  // Reading takes the dot away, and what comes after brings the same dot back.
+  await api(ben, `${chat}/read`, {});
+  assert.deepEqual(await look(ben, '?dots=1&mark='), [0, 0, 0]);
+  await api(ana, `${chat}/messages`, { text: 'three' });
+  assert.deepEqual(await look(ben, '?dots=1&mark='), [1, 0, 0]);
+  // Others' private tickets are only new to those who look after them.
+  const cy = await signUp('cy');
+  await api(cy, 'groups/join', { code: group.inviteCode });
+  for (const title of ['First one', 'Second one']) await api(cy, `channels/${tickets}/tickets`, { title, body: 'words', kind: 'bug' });
+  assert.deepEqual([await look(ben, '?dots=1&mark='), await look(ana, '?dots=1&mark='), await look(ana, '?mark=')].map(l => l[2]), [0, 1, 2]);
 });

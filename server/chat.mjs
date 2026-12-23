@@ -1057,8 +1057,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     };
   }
   // A server's channels as you see them: only those you can see, whether you can write in them, and (for those who
-  // can manage channels) which roles they're limited to.
-  function channelsFor(groupId, userId) {
+  // can manage channels) which roles they're limited to. [cap]: how far to count what's unread in each.
+  function channelsFor(groupId, userId, cap) {
     const group = q.group.get(groupId);
     const snapshot = {};
     const send = new Map();
@@ -1068,7 +1068,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       return allowed.view;
     });
     const visible = new Set(send.keys());
-    const counts = new Map(unreadCounts(groupId, userId).map(row => [row.id, row.n]));
+    const counts = new Map(unreadCounts(groupId, userId, cap).map(row => [row.id, row.n]));
     const mentions = mentionCounts(groupId, userId, visible);
     const managing = group?.kind === 'server' && snapshot.manager;
     const roles = managing ? new Set(q.roleIds.all(groupId).map(r => r.id)) : null;

@@ -170,11 +170,11 @@ class _Server {
     ],
   };
 
-  Json _group(Json group) => {
+  Json _group(Json group, {required bool dots}) => {
     ...group,
     'channels': [
       for (final c in (group['channels'] as List).cast<Json>())
-        {...c, 'unread': _unread(c['id'] as String), 'canSend': true},
+        {...c, 'unread': min(_unread(c['id'] as String), dots ? 1 : 100), 'canSend': true},
     ],
   };
 
@@ -222,7 +222,8 @@ class _Server {
           ],
         };
       case ('GET', ['groups', final id]):
-        final key = 'group:$id', group = _group(groups[id]!), rows = (group['members'] as List).cast<Json>();
+        final key = 'group:$id', group = _group(groups[id]!, dots: url.queryParameters['dots'] == '1');
+        final rows = (group['members'] as List).cast<Json>();
         // With the members as they were at the mark it has, only the ones who changed.
         final before = _then['$key ${url.queryParameters['have']}'] as Map<String, String>?;
         final now = _then['$key ${_mark(key)}'] = {for (final m in rows) m['id'] as String: jsonEncode(m)};

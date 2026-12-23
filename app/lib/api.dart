@@ -1473,6 +1473,8 @@ class TextChannel {
   });
   final String id;
   final String name;
+
+  /// Whether anything is new in it (more than 0): the open server only says that much, see [Api._serverPage].
   final int unread;
 
   /// Slow mode: the seconds everyone has to wait between their messages here (0: off), and whether it leaves you out
@@ -4181,7 +4183,9 @@ class Api {
   Future<_GroupPage?> _serverPage(String id, [_GroupPage? have]) async {
     final server = baseUrl;
     var whole = true;
-    final page = await _poll(_server, '/api/groups/$id?mark=', (json, body) {
+    // (`dots`: of a channel only whether anything is unread in it is shown. Counted, every message in one that has its
+    // dot already would bring all of the server again.)
+    final page = await _poll(_server, '/api/groups/$id?dots=1&mark=', (json, body) {
       final group = json['group'] as Map<String, dynamic>, mark = json['mark'] as String? ?? '';
       if (have == null || group['changedMembers'] is! List) return _GroupPage(group, mark, body); // older servers too
       whole = false;

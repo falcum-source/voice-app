@@ -67,7 +67,7 @@ void main() {
         ..change(3, {'status': 'online'})
         ..change(117, {'status': 'online'});
       final (second, mark, text) = await api.groupUpdate('team');
-      expect(server.asked.last, {'mark': '', 'have': 'boot.1'});
+      expect(server.asked.last, {'dots': '1', 'mark': '', 'have': 'boot.1'});
       expect([online(second), mark], [['u3', 'u117'], 'boot.3']);
       expect([for (final m in second.members) m.id], [for (final m in opened.members) m.id]);
       expect(online(opened), isEmpty, reason: 'what was shown before stays as it was');
@@ -91,7 +91,7 @@ void main() {
       final (_, _, text) = await api.groupUpdate('team');
       for (var i = 0; i < 2; i++) {
         final (all, _, same) = await api.groupWhenChanged('team', '');
-        expect([server.asked.last, online(all), same], [{'mark': ''}, ['u3'], text]);
+        expect([server.asked.last, online(all), same], [{'dots': '1', 'mark': ''}, ['u3'], text]);
       }
       // Something nobody was told about, in a member or in the rest.
       server.members[7] = {...server.members[7], 'nickname': 'Seven'};
@@ -174,7 +174,7 @@ void main() {
       await api.groupWhenChanged('team', '');
       small.change(3, {'status': 'online'});
       expect(online((await api.groupUpdate('team')).$1), ['u3']);
-      expect(small.asked, [{'mark': ''}, {'mark': ''}]);
+      expect(small.asked, [{'dots': '1', 'mark': ''}, {'dots': '1', 'mark': ''}]);
     });
     final server = _Server(120)..old = true;
     await run(server, (api) async {
