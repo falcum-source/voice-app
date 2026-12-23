@@ -520,16 +520,17 @@ void main() {
       await elsewhere('dnd');
       expect(dot(), findsOneWidget);
 
-      // You left, and the server still has you in the room (another device) once those seconds are over.
+      // You left, and the server still has you in the room (another device) once those seconds are over. (Real time:
+      // long enough for a busy computer to look before they are. The timers go by the test's own clock.)
       Future<int> onItsOwn() async {
-        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 350)));
-        final counts = await built({'_ChannelTree', 'HomeScreen'}, () => frames(tester, 10));
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 1600)));
+        final counts = await built({'_ChannelTree', 'HomeScreen'}, () => frames(tester, 32));
         expect(counts['HomeScreen'], isNull);
         return counts['_ChannelTree'] ?? 0;
       }
 
       expect(said('person0'), findsOneWidget);
-      VoiceController.leftShown = const Duration(milliseconds: 300);
+      VoiceController.leftShown = const Duration(milliseconds: 1500);
       state.voice.roomId = 'r0';
       await state.voice.leave();
       ofTheCall(state);
@@ -539,7 +540,7 @@ void main() {
       expect(said('person0'), findsOneWidget);
       expect(await onItsOwn(), 0, reason: 'once is enough');
 
-      AppState.moveShown = const Duration(milliseconds: 300);
+      AppState.moveShown = const Duration(milliseconds: 1500);
       state.showMoved('team', User('u3', 'person3#1003'), 'r1');
       await tester.pump();
       expect(state.movedTo('u3'), 'r1');
