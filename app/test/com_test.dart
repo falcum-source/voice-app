@@ -1920,6 +1920,46 @@ void main() {
     });
   }
 
+  testWidgets('the keyboard sliding in over the banner picker makes none of its samples anew', (tester) async {
+    tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    CardAccess.take({'all': true});
+    addTearDown(CardAccess.clear);
+    await _open(tester, _Api()..comCard = const ComCard('com-tide', false), const Size(390, 840), phoneRoute: true);
+    await tester.tap(find.byTooltip('Profile'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Change banner'));
+    await tester.pumpAndSettle();
+    final samples = find.byWidgetPredicate((w) => w is ComBannerView && w.still);
+    final list = find.ancestor(of: samples.first, matching: find.byType(CustomScrollView));
+    final before = tester.widgetList(samples).toList();
+    final tall = tester.getSize(list).height;
+    for (int height = 40; height <= 320; height += 40) {
+      tester.view.viewInsets = FakeViewPadding(bottom: height * tester.view.devicePixelRatio);
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    await tester.pumpAndSettle();
+    expect(tester.getSize(list).height, lessThan(tall - 150));
+    final after = tester.widgetList(samples).toList();
+    expect(after, isNotEmpty);
+    for (final (i, sample) in after.indexed) {
+      expect(sample, same(before[i]));
+    }
+    tester.view.resetViewInsets();
+    await tester.pumpAndSettle();
+    // It's another list for another width and another size of text.
+    final first = samples.at(1);
+    final size = tester.getSize(first), name = tester.getSize(find.text('Automatic')).height;
+    tester.platformDispatcher.textScaleFactorTestValue = 1.5;
+    await tester.pumpAndSettle();
+    expect(tester.getSize(find.text('Automatic')).height, greaterThan(name));
+    tester.view.physicalSize = Size(360 * tester.view.devicePixelRatio, 840 * tester.view.devicePixelRatio);
+    await tester.pumpAndSettle();
+    expect(tester.getSize(first).width, size.width - 30);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('without a card that has a banner, a COM profile has the plain one and the picker says why', (
     tester,
   ) async {
