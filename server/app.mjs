@@ -60,6 +60,14 @@ const now = () => Date.now();
 const hashToken = token => createHash('sha256').update(token).digest('hex');
 // A picture or sound from the database, to send as it is (Buffer.from(blob) by itself makes another copy first).
 const asBuffer = blob => Buffer.from(blob.buffer, blob.byteOffset, blob.byteLength);
+// Puts a saved look's picture back (avatars or banners): run with who, the picture, its type, when the look was saved and
+// now. The apps know a picture by when it was set, so one that's up already is left as it is, and any other gets the
+// time that goes with its look: then nobody loads a picture again that they had before.
+const putBack = (db, table) => db.prepare(`INSERT INTO ${table} AS had (user_id, image, type, updated_at) VALUES (?1, ?2, ?3, ?4)
+  ON CONFLICT(user_id) DO UPDATE SET image = excluded.image, type = excluded.type,
+    updated_at = CASE WHEN had.updated_at = excluded.updated_at THEN ?5 ELSE excluded.updated_at END
+  -- CASE, as with AND both pictures are read even when their sizes differ.
+  WHERE CASE WHEN length(had.image) = length(excluded.image) THEN had.image != excluded.image OR had.type != excluded.type ELSE 1 END`);
 const sessionCutoff = () => now() - 90 * 864e5; // 90 days since last use
 const MAX_GROUPS_OWNED = 25;
 const MAX_GROUP_CHAT = 30; // people in a group chat, you included
@@ -446,6 +454,9 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     addProfileSave: db.prepare(`INSERT INTO profile_saves (id, user_id, avatar, avatar_type, banner, banner_type, card_style, created_at)
       SELECT ?, u.id, a.image, a.type, b.image, b.type, COALESCE(u.card_style, 'plain'), ? FROM users u
       LEFT JOIN avatars a ON a.user_id = u.id LEFT JOIN banners b ON b.user_id = u.id WHERE u.id = ?`),
+    lookAt: db.prepare('SELECT 1 AS yes FROM profile_saves WHERE user_id = ? AND created_at = ?'),
+    putBackAvatar: putBack(db, 'avatars'),
+    putBackBanner: putBack(db, 'banners'),
     dropProfileSave: db.prepare('DELETE FROM profile_saves WHERE id = ? AND user_id = ?'),
     lookCycle: db.prepare('SELECT look_cycle_minutes, look_cycle_next, look_cycle_last FROM users WHERE id = ?'),
     setLookCycle: db.prepare('UPDATE users SET look_cycle_minutes = ?, look_cycle_next = ? WHERE id = ?'),
@@ -2992,6 +3003,10 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     const etag = `"${banner.updated_at.toString(36)}"`;
     res.set({ etag, 'last-modified': new Date(banner.updated_at).toUTCString() });
     if (req.get('if-none-match') === etag) return res.status(304).end();
+    // The apps keep what they get as the version they asked for (?v=), for good. One that comes back with its saved look
+    // must not get the banner of a look that went up since: better none, until they load the profile again.
+    const asked = parseInt(req.query.v, 36);
+    if (asked && asked !== banner.updated_at && q.lookAt.get(req.params.userId, asked)) return next(new ApiError(404, 'No banner.'));
     const { image, type } = q.banner.get(req.params.userId);
     res.set('content-type', type).end(asBuffer(image));
   });
@@ -3040,9 +3055,9 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     if (save.banner) await moderation.checkPicture(Buffer.from(save.banner), save.banner_type, user, { where: 'a profile banner', ...check });
     const style = save.card_style === 'plain' ? null : save.card_style;
     transaction(() => {
-      if (save.avatar) q.putAvatar.run(user.id, save.avatar, save.avatar_type, now());
+      if (save.avatar) q.putBackAvatar.run(user.id, save.avatar, save.avatar_type, save.created_at, now());
       else q.dropAvatar.run(user.id);
-      if (save.banner) q.putBanner.run(user.id, save.banner, save.banner_type, now());
+      if (save.banner) q.putBackBanner.run(user.id, save.banner, save.banner_type, save.created_at, now());
       else q.dropBanner.run(user.id);
       if (save.card_style && (style === null || shop.cardStyleAllowed(user, style))) q.setCardStyle.run(style, null, user.id);
       q.setLookCycleLast.run(save.id, user.id);
