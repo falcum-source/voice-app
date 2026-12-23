@@ -27,7 +27,7 @@ import 'dart:ui'
         Vertices,
         instantiateImageCodecFromBuffer;
 
-import 'package:flutter/foundation.dart' show debugPrint, defaultTargetPlatform, visibleForTesting;
+import 'package:flutter/foundation.dart' show debugPrint, defaultTargetPlatform, kIsWeb, visibleForTesting;
 import 'package:flutter/rendering.dart' show BoxConstraints, PaintingContext, PipelineOwner, RenderBox, RenderProxyBox;
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:material_ui/material_ui.dart' hide Image;

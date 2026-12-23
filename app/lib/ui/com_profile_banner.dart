@@ -453,6 +453,11 @@ class _ComBannerPickerState extends State<_ComBannerPicker> {
             onSelected: (_) => _list(() => this.only = what),
           ),
     ];
+    final text = MediaQuery.textScalerOf(context);
+    // The list for this width. A phone's keyboard changes the height with every frame it slides, which the list sees to
+    // by itself: the same one again, and none of what's in it is made anew.
+    Widget? list;
+    double? listWidth;
     return Dialog(
       backgroundColor: pageDialogColor,
       clipBehavior: Clip.antiAlias,
@@ -494,9 +499,11 @@ class _ComBannerPickerState extends State<_ComBannerPicker> {
             Expanded(
               child: LayoutBuilder(
                 builder: (context, space) {
+                  if (listWidth == space.maxWidth) return list!;
+                  listWidth = space.maxWidth;
                   final columns = space.maxWidth < 560 ? 1 : 2;
                   final width = (space.maxWidth - 40 - 12 * (columns - 1)) / columns;
-                  return CustomScrollView(
+                  return list = CustomScrollView(
                     controller: _scroll,
                     slivers: [
                       if (only == null && search.isEmpty)
@@ -538,7 +545,7 @@ class _ComBannerPickerState extends State<_ComBannerPicker> {
                               crossAxisCount: columns,
                               crossAxisSpacing: 12,
                               mainAxisSpacing: 10,
-                              mainAxisExtent: width / 5 + 10 + MediaQuery.textScalerOf(context).scale(14) * 1.5,
+                              mainAxisExtent: width / 5 + 10 + text.scale(14) * 1.5,
                             ),
                             itemCount: banners.length,
                             itemBuilder: (_, i) => KeyedSubtree(

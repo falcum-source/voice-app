@@ -3,6 +3,7 @@ import 'dart:async';
 
 import 'package:destinova/ui/emoji_picker.dart';
 import 'package:destinova/ui/home_screen.dart' show HomeScreen;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -134,4 +135,31 @@ void main() {
       await frames(tester);
     });
   }, variant: windows);
+
+  testWidgets('on a phone the picker moves as a picture, and is itself again once it has opened', (tester) async {
+    final phone = defaultTargetPlatform != TargetPlatform.windows;
+    await withHome(tester, HomeServer(), (state) async {
+      final picked = pickEmoji(tester.element(find.byType(HomeScreen)));
+      await tester.pump();
+      final moving = find.ancestor(of: find.byType(GridView), matching: find.byType(MatrixTransition)).first;
+      final transform = find.descendant(of: moving, matching: find.byType(Transform)).first;
+      FilterQuality? quality() => tester.widget<Transform>(transform).filterQuality;
+      double scale() => tester.widget<Transform>(transform).transform.entry(0, 0);
+      await tester.pump(const Duration(milliseconds: 40));
+      expect(scale(), inExclusiveRange(.96, 1));
+      expect(quality(), phone ? FilterQuality.medium : isNull);
+      await frames(tester);
+      expect(scale(), 1);
+      expect(quality(), isNull);
+      // On the way out too.
+      Navigator.of(tester.element(find.byType(GridView))).pop('👍');
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 90));
+      expect(scale(), lessThan(1));
+      expect(quality(), phone ? FilterQuality.medium : isNull);
+      await frames(tester);
+      expect(await picked, '👍');
+      expect(find.byType(GridView), findsNothing);
+    });
+  }, variant: const TargetPlatformVariant({TargetPlatform.android, TargetPlatform.iOS, TargetPlatform.windows}));
 }

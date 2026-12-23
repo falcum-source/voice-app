@@ -7239,6 +7239,11 @@ class _HoldLayer extends StatelessWidget {
     final springy = Tween<double>(begin: .88, end: 1).animate(pop);
     // Avoid sampling the entire chat and then blurring it again under each moving panel on Android.
     final android = defaultTargetPlatform == TargetPlatform.android;
+    // Android draws the letters and emojis of a panel from their fonts again at every size it passes through, so there
+    // the panel is drawn at its own size and that picture grows. (Inside the fade, which then costs no layer of its
+    // own.) Not on the iPhone, where the panels blur what's behind them, and not for the message: a tall one would need
+    // a picture larger than the screen.
+    final asPicture = android && !kIsWeb ? FilterQuality.medium : null;
     final barWidth = (emojis.length + 1) * 44.0 + 12;
 
     return Material(
@@ -7297,11 +7302,12 @@ class _HoldLayer extends StatelessWidget {
             Positioned(
               left: side(barWidth),
               top: barTop,
-              child: ScaleTransition(
-                scale: springy,
-                alignment: mine ? Alignment.bottomRight : Alignment.bottomLeft,
-                child: FadeTransition(
-                  opacity: pop,
+              child: FadeTransition(
+                opacity: pop,
+                child: ScaleTransition(
+                  scale: springy,
+                  alignment: mine ? Alignment.bottomRight : Alignment.bottomLeft,
+                  filterQuality: asPicture,
                   child: Glass(
                     blur: !android,
                     radius: 26,
@@ -7335,11 +7341,12 @@ class _HoldLayer extends StatelessWidget {
               top: menuTop,
               width: _menuWidth,
               height: menuH < fullMenuH ? menuH - _gap : null,
-              child: ScaleTransition(
-                scale: springy,
-                alignment: Alignment(mine ? 1 : -1, menuAbove ? 1 : -1),
-                child: FadeTransition(
-                  opacity: pop,
+              child: FadeTransition(
+                opacity: pop,
+                child: ScaleTransition(
+                  scale: springy,
+                  alignment: Alignment(mine ? 1 : -1, menuAbove ? 1 : -1),
+                  filterQuality: asPicture,
                   child: Glass(
                     blur: !android,
                     radius: 16,

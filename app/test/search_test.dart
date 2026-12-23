@@ -12,6 +12,7 @@ import 'package:destinova/state.dart';
 import 'package:destinova/ui/message_search.dart';
 import 'package:destinova/ui/settings_screen.dart';
 import 'package:destinova/ui/theme.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -373,6 +374,53 @@ void main() {
     await _frames(tester);
     expect(find.text('Replying to yourself'), findsOneWidget);
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('holding a message: Android grows the two panels as pictures while they move, never the message', (tester) async {
+    final (state, context) = await _app(tester);
+    tester.view.physicalSize = const Size(400, 840);
+    final chat = ChannelChat(state.api, 'test', channelName: 'Test', myId: 'me', myName: 'Me', live: state.live)
+      ..loaded = true
+      ..messages = [
+        ChatMessage(id: '1', seq: 1, userId: 'me', username: 'Me', mine: true, text: 'Hold this', at: DateTime.now()),
+      ];
+    state.live.stop();
+    addTearDown(chat.dispose);
+    unawaited(Navigator.push<void>(context, MaterialPageRoute(
+      builder: (_) => Scaffold(body: ChatView(state, chat, showHeader: false, showCall: false)),
+    )));
+    await _frames(tester, 10);
+    final hold = await tester.startGesture(tester.getCenter(find.text('Hold this')));
+    await tester.pump(const Duration(milliseconds: 125));
+    await tester.pump(const Duration(milliseconds: 390));
+    await hold.up();
+    await _frames(tester, 2);
+    Finder panel(Finder part) =>
+        find.ancestor(of: find.ancestor(of: part, matching: find.byType(Glass)), matching: find.byType(ScaleTransition)).first;
+    FilterQuality? drawn(Finder moving) =>
+        tester.widget<Transform>(find.descendant(of: moving, matching: find.byType(Transform)).first).filterQuality;
+    final panels = [panel(find.byTooltip('More emoji')), panel(find.text('Reply'))];
+    final message = find.ancestor(of: find.text('Hold this').last, matching: find.byType(MatrixTransition)).first;
+    expect(tester.widget<MatrixTransition>(message), isNot(isA<ScaleTransition>()));
+    final android = defaultTargetPlatform == TargetPlatform.android;
+    for (final moving in panels) {
+      expect(tester.widget<ScaleTransition>(moving).scale.value, inExclusiveRange(.88, 1));
+      expect(drawn(moving), android ? FilterQuality.medium : isNull);
+      // The fade is right around it, or the picture would take a second layer.
+      final fade = find.ancestor(of: moving, matching: find.byType(FadeTransition)).first;
+      expect(tester.widget<FadeTransition>(fade).child, same(tester.widget(moving)));
+    }
+    expect(drawn(message), isNull);
+    await _frames(tester, 7);
+    for (final moving in panels) {
+      expect(tester.widget<ScaleTransition>(moving).scale.value, 1);
+      expect(drawn(moving), isNull);
+    }
+    await tester.tapAt(const Offset(10, 10));
+    await _frames(tester, 7);
+    expect(find.text('Reply'), findsNothing);
+    Navigator.pop(context);
+    await _frames(tester, 14);
+  }, variant: const TargetPlatformVariant({TargetPlatform.android, TargetPlatform.iOS}));
 
   testWidgets('a day picked after leaving the app closed the search does nothing', (tester) async {
     final (state, context) = await _app(tester);
