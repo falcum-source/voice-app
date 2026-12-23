@@ -140,6 +140,37 @@ void main() {
     expect(validators, [null, '"a.2"', '"a.2"', '"a.2"', null, null, '"b.2"', null]);
   });
 
+  test('the text of a server is the same exactly when nothing but its mark changed', () async {
+    final api = Api('https://test.invalid', token: 'first');
+    Map<String, dynamic> server({String name = 'Tëam 🎮 ","mark":"x"}', int unread = 2}) => {
+      'id': 'a', 'name': name, 'ownerId': 'u', 'isOwner': false, 'inviteCode': 'code', 'rooms': [],
+      'members': [{'id': 'u', 'username': 'me', 'status': 'online'}],
+      'channels': [{'id': 'c', 'name': 'general', 'unread': unread}],
+    };
+    final answers = [
+      {'group': server(), 'mark': 'a.1'},
+      {'group': server(), 'mark': 'a.2'},
+      {'group': server(unread: 3), 'mark': 'a.3'},
+      {'group': server(name: 'Other'), 'mark': 'a.4'},
+      // Put together in another way, and from a server that says more or no mark.
+      {'mark': 'a.5', 'group': server()},
+      {'group': server(), 'mark': 'a.6', 'more': 1},
+      {'group': server()},
+    ].map(jsonEncode).toList();
+    final texts = <String>[];
+    await http.runWithClient(() async {
+      while (answers.isNotEmpty) {
+        final (group, _, text) = await api.groupWhenChanged('a', '');
+        expect(jsonDecode(text), containsPair('name', group.name));
+        texts.add(text);
+      }
+    }, () => MockClient((req) async => http.Response.bytes(utf8.encode(answers.removeAt(0)), 200,
+        headers: {'content-type': 'application/json; charset=utf-8'})));
+    expect(texts[1], texts[0]);
+    expect({texts[0], texts[2], texts[3]}, hasLength(3));
+    expect(texts.sublist(4), everyElement(texts[0]));
+  });
+
   test('a late 304 uses its own snapshot without replacing a newer response', () async {
     final api = Api('https://test.invalid', token: 'first');
     final waiting = Completer<void>(), release = Completer<void>();

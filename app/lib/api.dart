@@ -2666,9 +2666,20 @@ class _Poll<T> {
 // Channel read markers and voice room occupants are updated optimistically.
 // Recreate those from the authoritative response, sharing only member models.
 class _GroupPage {
-  _GroupPage(this.group, this.mark) : raw = jsonEncode(group), members = Group._members(group) {
+  _GroupPage(this.group, this.mark, String body) : raw = _text(group, mark, body), members = Group._members(group) {
     group.remove('members');
   }
+
+  /// The server as text, without the mark, to tell whether anything in it changed: cut out of the answer itself, as
+  /// writing a big server out again takes longer than reading it did (only done when the answer isn't as expected).
+  static String _text(Map<String, dynamic> group, String mark, String body) {
+    const start = '{"group":';
+    final end = ',"mark":${jsonEncode(mark)}}';
+    return body.startsWith(start) && body.endsWith(end)
+        ? body.substring(start.length, body.length - end.length)
+        : jsonEncode(group);
+  }
+
   final Map<String, dynamic> group;
   final String mark, raw;
   final List<User> members;
@@ -3813,8 +3824,8 @@ class Api {
   Future<(Group, String, String)> groupWhenChanged(String id, String mark) async {
     final path = '/api/groups/$id?mark=${Uri.encodeQueryComponent(mark)}';
     if (mark.isEmpty) {
-      final page = await _poll(_server, path, (json, _) =>
-          _GroupPage(json['group'] as Map<String, dynamic>, json['mark'] as String? ?? ''));
+      final page = await _poll(_server, path, (json, body) =>
+          _GroupPage(json['group'] as Map<String, dynamic>, json['mark'] as String? ?? '', body));
       return page.open();
     }
     final json = await _send('GET', path, null, const Duration(seconds: 40));
