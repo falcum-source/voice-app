@@ -29,6 +29,10 @@ class _Room extends Room {
   LocalParticipant? get localParticipant => _me;
 
   @override
+  ConnectionState get connectionState =>
+      _me == null || closed.isCompleted ? ConnectionState.disconnected : ConnectionState.connected;
+
+  @override
   Future<void> connect(
     String url,
     String token, {
