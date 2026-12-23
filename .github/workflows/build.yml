@@ -227,7 +227,7 @@ jobs:
     if: inputs.phone_check != true && !inputs.ios_release
     strategy:
       fail-fast: false
-      matrix: { part: ['1/4', '2/4', '3/4', '4/4'] }
+      matrix: { part: ['1/5', '2/5', '3/5', '4/5', '5/5'] }
     runs-on: ubuntu-latest
     permissions: { contents: read }
     defaults: { run: { working-directory: app } }
