@@ -455,7 +455,7 @@ void main() {
     final result = Completer<String>();
     late void Function(double) report;
     var starts = 0;
-    Future<String> start(void Function(double) onProgress) {
+    Future<String> start(void Function(double) onProgress, Future<void> _) {
       starts++;
       report = onProgress;
       return result.future;
@@ -473,8 +473,113 @@ void main() {
     expect(dialog, [.25, .5], reason: 'the one who joins sees how far it is at once');
     expect(starts, 1);
     // Once it's over (well or not), the next one starts anew.
-    await expectLater(shareDownload(_sha, (_) {}, (_) async => throw Exception('Offline')), throwsException);
-    expect(await shareDownload(_sha, (_) {}, (_) async => '/again'), '/again');
+    await expectLater(shareDownload(_sha, (_) {}, (_, _) async => throw Exception('Offline')), throwsException);
+    expect(await shareDownload(_sha, (_) {}, (_, _) async => '/again'), '/again');
+  });
+
+  test('a quiet download is stopped, unless someone waits for it by then', () async {
+    var starts = 0;
+    late Completer<String> result;
+    Future<String> start(void Function(double) _, Future<void> stop) {
+      starts++;
+      final running = result = Completer<String>();
+      stop.then((_) => Future<void>.delayed(const Duration(milliseconds: 20)))
+          .then((_) => running.completeError(const HttpException('Stopped')));
+      return running.future;
+    }
+
+    // Nobody else: it ends.
+    var stop = Completer<void>();
+    var quiet = shareDownload(_sha, (_) {}, start, stop: stop.future);
+    var ended = expectLater(quiet, throwsA(isA<HttpException>()));
+    stop.complete();
+    await ended;
+    expect(starts, 1);
+
+    // "Check for updates" joined it: stopping it does nothing.
+    stop = Completer();
+    quiet = shareDownload(_sha, (_) {}, start, stop: stop.future);
+    var wanted = shareDownload(_sha, (_) {}, start);
+    stop.complete();
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+    expect(starts, 2);
+    result.complete('/installer');
+    expect(await wanted, '/installer');
+    expect(await quiet, '/installer');
+
+    // Asked for while it's being stopped: it goes on right after.
+    stop = Completer();
+    quiet = shareDownload(_sha, (_) {}, start, stop: stop.future);
+    ended = expectLater(quiet, throwsA(isA<HttpException>()));
+    stop.complete();
+    await Future<void>.delayed(Duration.zero);
+    wanted = shareDownload(_sha, (_) {}, start);
+    expect(starts, 3);
+    await ended;
+    await Future<void>.delayed(Duration.zero);
+    expect(starts, 4);
+    result.complete('/installer');
+    expect(await wanted, '/installer');
+  });
+
+  test('a stopped download ends at once and keeps what there is for the next one', () async {
+    final folder = await _folder();
+    final saved = File('${folder.path}/installer');
+    final bytes = List.generate(300000, (i) => i * 7 % 256);
+    final hash = sha256.convert(bytes).toString();
+    final asked = <String?>[];
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    server.listen((request) async {
+      final range = request.headers.value('range');
+      asked.add(range);
+      final from = range == null ? 0 : int.parse(RegExp(r'^bytes=(\d+)-$').firstMatch(range)![1]!);
+      final response = request.response..contentLength = bytes.length - from;
+      if (from > 0) {
+        response
+          ..statusCode = 206
+          ..headers.set('content-range', 'bytes $from-${bytes.length - 1}/${bytes.length}');
+      }
+      if (range == null) {
+        // The rest never comes.
+        response
+          ..add(bytes.sublist(0, 100000))
+          ..flush();
+        return;
+      }
+      response.add(bytes.sublist(from));
+      await response.close();
+    });
+    final url = Uri.parse('http://127.0.0.1:${server.port}/setup');
+    final stop = Completer<void>();
+    final since = Stopwatch()..start();
+    await expectLater(
+      downloadApart(saved, url, hash, (progress) {
+        if (progress > .3 && !stop.isCompleted) stop.complete();
+      }, stop: stop.future),
+      throwsA(isA<Exception>()),
+    );
+    expect(since.elapsed, lessThan(const Duration(seconds: 10)), reason: 'not after the 30 seconds of a stall');
+    expect(await saved.exists(), isFalse);
+    final part = (await folder.list().toList()).single as File;
+    expect(await part.length(), 100000);
+    // Someone wants it now.
+    expect(await downloadApart(saved, url, hash, (_) {}), saved.path);
+    expect(asked, [null, 'bytes=100000-']);
+    expect(await saved.readAsBytes(), bytes);
+  });
+
+  test('a saved build that is no longer offered is never the one installed', () async {
+    final folder = await _folder();
+    final saved = File('${folder.path}/installer');
+    final held = [1, 2, 3], released = [4, 5, 6];
+    await _Site(held).download(saved, sha256.convert(held).toString());
+    // The server now names another build for this person.
+    final path = await _Site(released).download(saved, sha256.convert(released).toString());
+    expect(await File(path).readAsBytes(), released);
+    // Or none at all: nothing is installed, and the saved one goes.
+    await clearFor(saved);
+    expect(await folder.list().isEmpty, isTrue);
   });
 
   test('an installed update takes its installer and unfinished downloads along', () async {

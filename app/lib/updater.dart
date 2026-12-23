@@ -5,6 +5,8 @@
 // until the owner greenlights it, and the server answers each with the build they may have (server/releases.mjs).
 //   - Windows, like Discord: runs the installer silently and closes; the installer reopens the new version. The app
 //     gets ready while it waits for the answer (see main.dart), so it opens as soon as the answer comes.
+//     While nobody is at the computer the running app fetches it already (quiet_update.dart), so that start only has
+//     to check and install it.
 //   - Android: the app opens at once and checks in the background (see android_update.dart). Android doesn't let an
 //     app replace itself unasked, so once the update is downloaded the person taps Install, and Android asks them to
 //     confirm.
@@ -177,6 +179,14 @@ typedef UpdateDownload = Future<String?> Function(AvailableUpdate update, void F
 /// Downloads the installer or APK (checking its fingerprint; one already downloaded is used again). Returns where it was saved, to [runUpdate] it.
 Future<String?> downloadUpdate(AvailableUpdate update, [void Function(double progress)? onProgress]) =>
     install.download(update.url, update.sha256, onProgress ?? (_) {});
+
+/// The same with nobody waiting for it (quiet_update.dart): [stop] ends it until the next time, unless someone wants
+/// the update meanwhile ("Check for updates"), who then gets this download.
+Future<String?> downloadQuietly(AvailableUpdate update, Future<void> stop) =>
+    install.download(update.url, update.sha256, (_) {}, stop: stop);
+
+/// Whether a whole update is saved here (not which one).
+Future<bool> updateSaved() => install.isSaved();
 
 /// Windows: starts a downloaded installer and closes the app; the installer reopens the new version.
 /// Android: opens Android's own "update this app?" screen for the downloaded APK.

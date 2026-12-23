@@ -27,6 +27,7 @@
 #include "overlay.h"
 #include "capture_guard.h"
 #include "perf_graph.h"
+#include "quiet.h"
 #include "tray.h"
 #include "utils.h"
 #include "voice_plugins.h"
@@ -696,6 +697,13 @@ bool FlutterWindow::OnCreate() {
           result->Success(flutter::EncodableValue(apps));
         } else if (method == "spotifyTitle") {
           result->Success(flutter::EncodableValue(Utf8FromUtf16(desktop::SpotifyTitle().c_str())));
+        } else if (method == "quietMoment") {
+          const quiet::Moment moment = quiet::Read();
+          result->Success(flutter::EncodableValue(flutter::EncodableMap{
+              {flutter::EncodableValue("idle"), flutter::EncodableValue(moment.idle_seconds)},
+              {flutter::EncodableValue("fullScreen"), flutter::EncodableValue(moment.full_screen)},
+              {flutter::EncodableValue("metered"), flutter::EncodableValue(moment.metered)},
+          }));
         } else if (method == "installedFonts") {
           flutter::EncodableList fonts;
           for (const std::wstring& font : desktop::InstalledFonts()) {

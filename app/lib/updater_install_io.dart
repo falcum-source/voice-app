@@ -28,18 +28,40 @@ Future<String> _sha256Of(File file) async => (await sha256.bind(file.openRead())
 /// Downloads the update and checks it is exactly the file the server announced. Returns where it was saved.
 /// One downloaded earlier (the person tapped "Later") is used again. One still coming in is waited for: it goes on
 /// after its window was closed, and two of them would write to the same file.
-Future<String?> download(Uri url, String sha256Expected, void Function(double progress) onProgress) =>
+/// [stop] ends it with what there is kept for the next time, unless someone waits for it by then who gave none.
+Future<String?> download(
+  Uri url,
+  String sha256Expected,
+  void Function(double progress) onProgress, {
+  Future<void>? stop,
+}) =>
     shareDownload(sha256Expected, onProgress,
-        (onProgress) async => downloadApart(await _file(), url, sha256Expected, onProgress));
+        (onProgress, stop) async => downloadApart(await _file(), url, sha256Expected, onProgress, stop: stop),
+        stop: stop);
+
+/// Whether a whole update is saved. Which one, only its fingerprint can tell.
+Future<bool> isSaved() async => (await _file()).exists();
 
 /// [downloadTo] on a thread of its own: some 60 MB coming in and being checked held up the app's own, which on Android
 /// is loading the first chats then.
 /// Windows' temp folder is open to every program, so there the file is checked as it is on the disk, right before it's
 /// run. Android's is the app's own.
 @visibleForTesting
-Future<String> downloadApart(File file, Uri url, String sha256Expected, void Function(double) onProgress) async {
+Future<String> downloadApart(
+  File file,
+  Uri url,
+  String sha256Expected,
+  void Function(double) onProgress, {
+  Future<void>? stop,
+}) async {
   final reports = ReceivePort();
-  reports.listen((progress) => onProgress(progress as double));
+  reports.listen((report) {
+    if (report is SendPort) {
+      stop?.then((_) => report.send(null));
+    } else {
+      onProgress(report as double);
+    }
+  });
   try {
     return await _apart(file.path, url, sha256Expected, reports.sendPort, readBack: Platform.isWindows);
   } finally {
@@ -49,10 +71,20 @@ Future<String> downloadApart(File file, Uri url, String sha256Expected, void Fun
 
 /// Apart from [downloadApart], so that nothing of the app's own is sent along.
 Future<String> _apart(String path, Uri url, String sha256Expected, SendPort reports, {required bool readBack}) =>
-    Isolate.run(
-      () => downloadTo(File(path), url, sha256Expected, spaced(reports.send), readBack: readBack),
-      debugName: 'update',
-    );
+    Isolate.run(() async {
+      final stop = Completer<void>();
+      final stops = ReceivePort()..listen((_) => stop.complete());
+      reports.send(stops.sendPort);
+      try {
+        return await downloadTo(
+          File(path), url, sha256Expected, spaced(reports.send),
+          readBack: readBack,
+          stop: stop.future,
+        );
+      } finally {
+        stops.close();
+      }
+    }, debugName: 'update');
 
 /// Passes on each whole percent, and on a slow line what came in at least every second: the start's window takes a
 /// number that stays the same for a download that's stuck.
@@ -73,6 +105,8 @@ final _running = <String, _Running>{};
 
 class _Running {
   final listeners = <void Function(double)>[];
+  final stop = Completer<void>();
+  bool wanted = false; // by someone who doesn't stop it
   late final Future<String> done;
   double? progress;
 }
@@ -82,9 +116,15 @@ class _Running {
 Future<String> shareDownload(
   String fingerprint,
   void Function(double) onProgress,
-  Future<String> Function(void Function(double) onProgress) start,
-) {
+  Future<String> Function(void Function(double) onProgress, Future<void> stop) start, {
+  Future<void>? stop,
+}) {
   var running = _running[fingerprint];
+  if (running != null && running.stop.isCompleted) {
+    // Just being stopped, as nobody waited for it: it goes on as soon as that's done.
+    Future<String> again() => shareDownload(fingerprint, onProgress, start, stop: stop);
+    return running.done.then((_) => again(), onError: (_) => again());
+  }
   if (running == null) {
     final started = running = _running[fingerprint] = _Running();
     started.done = start((progress) {
@@ -92,7 +132,15 @@ Future<String> shareDownload(
       for (final listener in started.listeners) {
         listener(progress);
       }
-    }).whenComplete(() => _running.remove(fingerprint));
+    }, started.stop.future).whenComplete(() => _running.remove(fingerprint));
+  }
+  final joined = running;
+  if (stop == null) {
+    joined.wanted = true;
+  } else {
+    stop.then((_) {
+      if (!joined.wanted && !joined.stop.isCompleted) joined.stop.complete();
+    });
   }
   running.listeners.add(onProgress);
   if (running.progress case final progress?) onProgress(progress);
@@ -113,6 +161,7 @@ Future<String> downloadTo(
   void Function(double) onProgress, {
   List<Duration> waits = _waits,
   bool readBack = false,
+  Future<void>? stop,
 }) async {
   if (await file.exists() && await _sha256Of(file) == sha256Expected) return file.path;
   await file.parent.create(recursive: true);
@@ -126,11 +175,17 @@ Future<String> downloadTo(
   // Held bytes of more than one connection: a wrong fingerprint can then mean they don't belong together.
   var pieced = false;
   var startedOver = false;
+  var stopped = false;
+  stop?.then((_) {
+    stopped = true;
+    client.close(); // an answer being waited for ends now
+  });
   try {
     // All of it is there when the app was closed just before the file got its name.
     var complete = part.length > 0 && await part.matches(sha256Expected);
     while (!complete) {
       try {
+        if (stopped) throw const _Refused('Download stopped');
         final request = http.Request('GET', url);
         if (part.length > 0) request.headers.addAll({'range': 'bytes=${part.length}-', 'accept-encoding': 'identity'});
         final response = await client.send(request).timeout(Duration(seconds: answered ? 10 : 20));
@@ -152,6 +207,7 @@ Future<String> downloadTo(
         final length = response.contentLength;
         final total = length == null ? 0 : part.length + length;
         await for (final chunk in response.stream.timeout(const Duration(seconds: 30))) {
+          if (stopped) throw const _Refused('Download stopped');
           if (elapsed.elapsed > const Duration(minutes: 10)) throw const _Refused('Download timed out');
           await part.add(chunk);
           if (total > 0) onProgress((part.length / total).clamp(0, 1));
@@ -159,11 +215,11 @@ Future<String> downloadTo(
         if (part.length < total) throw const HttpException('Connection closed while receiving data');
       } catch (e) {
         // The first connection failing is said at once, and trying again doesn't help a full disk.
-        if (!answered || e is _Refused || e is FileSystemException) rethrow;
+        if (!answered || stopped || e is _Refused || e is FileSystemException) rethrow;
         tries = part.length > most ? 0 : tries + 1;
         most = math.max(most, part.length);
         if (tries >= waits.length) rethrow;
-        await Future<void>.delayed(waits[tries]);
+        await Future.any([Future<void>.delayed(waits[tries]), ?stop]);
         continue;
       }
       complete = await part.matches(sha256Expected);

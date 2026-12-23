@@ -633,6 +633,12 @@ final _notGamesAnywhere = RegExp(
   r'wmplayer|video\.ui|microsoft\.media\.player|powerpnt|obs64|obs32|discord|destinova|steamwebhelper)\.exe$',
 );
 
+/// Whether a game is open, also one played with a controller, which Windows doesn't count as using the computer.
+Future<bool> gameRunning() async => [
+  for (final app in await Desktop.runningApps())
+    ?gameName(app.path, app.title, windowsSaysGame: app.game, ownName: app.name),
+].isNotEmpty;
+
 /// The game [path] (a program's full path) is, with its window titled [title]; null when it isn't one.
 /// [windowsSaysGame]: Windows itself takes it for a game (Game Bar's list, or full screen with DirectX in front);
 /// such a game anywhere else is named by [ownName] (the program's own name for itself), the window's title or its

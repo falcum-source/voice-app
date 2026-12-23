@@ -19,6 +19,7 @@ import 'graphics_cache.dart';
 import 'incoming_links.dart';
 import 'idle.dart';
 import 'l10n/language.dart';
+import 'quiet_update.dart';
 import 'sounds.dart';
 import 'start_time.dart';
 import 'start_with_windows.dart';
@@ -198,6 +199,8 @@ Future<void> launch(AppState state) async {
   refreshStartWithWindows();
   // Windows: "Check for updates" in the tray icon's menu.
   if (hasCustomTitleBar) CloseToTray.setCheckUpdates(app.checkForUpdates);
+  // Windows: fetches an update while nobody is at the computer, for the next start to install.
+  fetchUpdatesQuietly(state);
   // Windows: who's in your call, over the game you're playing.
   GameOverlay.instance.start(state.prefs, state.voice);
   // Windows: its shortcut opens your messages over the game.

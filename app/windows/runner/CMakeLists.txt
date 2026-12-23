@@ -22,6 +22,7 @@ add_executable(${BINARY_NAME} WIN32
   "overlay.cpp"
   "perf_graph.cpp"
   "phone_video.cpp"
+  "quiet.cpp"
   "tray.cpp"
   "usage.cpp"
   "utils.cpp"
