@@ -1115,4 +1115,97 @@ void main() {
       expect(above.mounted, isTrue);
     });
   });
+
+  group('reactions spring in when someone reacts, and are simply there otherwise', () {
+    Map<String, dynamic> by(List<String> who, [String emoji = '👍']) => {
+      'reactions': [{'emoji': emoji, 'users': who}],
+    };
+    final glyphs = find.byWidgetPredicate((w) => '${w.runtimeType}' == 'EmojiGlyph');
+    Finder glyph(int i) => find.descendant(of: _row(i), matching: glyphs);
+    double wide(WidgetTester tester, Finder one) => tester.getRect(one).width;
+    final open = ValueNotifier(true);
+
+    for (final platform in [TargetPlatform.iOS, TargetPlatform.android, TargetPlatform.windows]) {
+      _roomTest(
+        'opening and scrolling a chat, ${platform.name}',
+        platform: platform,
+        more: {for (var i = 1; i <= 40; i++) i: by(['u1'])},
+        around: (chat) => ValueListenableBuilder(
+          valueListenable: open,
+          builder: (_, on, _) => on ? chat : const SizedBox.shrink(),
+        ),
+        (tester, room) async {
+          final whole = wide(tester, glyph(40));
+          expect(whole, greaterThan(5));
+          open.value = false;
+          await tester.pump();
+          expect(glyphs, findsNothing);
+          open.value = true;
+          var seen = 0;
+          for (var frame = 0; frame < 60; frame++) {
+            await tester.pump(const Duration(microseconds: 8333));
+            if (frame > 10) room.scroll.jumpTo(math.min(room.scroll.pixels + 60, room.scroll.maxScrollExtent));
+            for (final one in glyphs.evaluate()) {
+              seen++;
+              expect((one.renderObject! as RenderBox).size.width, whole);
+              expect(wide(tester, find.byElementPredicate((e) => e == one)), closeTo(whole, .01));
+            }
+          }
+          expect(seen, greaterThan(300));
+        },
+      );
+    }
+
+    // From nothing, past its size, and back to it, in 360 ms.
+    Future<void> springs(WidgetTester tester, _Room room, int i) async {
+      await tester.pump();
+      final wides = [wide(tester, glyph(i)), ...await room.frames(60, () => wide(tester, glyph(i)))];
+      expect(wides.first, lessThan(.1));
+      expect(wides.reduce(math.max), greaterThan(wides.last * 1.01));
+      expect(wides[20], isNot(closeTo(wides.last, .0001)));
+      expect(wides.sublist(45), everyElement(closeTo(wides.last, .0001)));
+    }
+
+    _roomTest('the first one, another one, and one after none', platform: TargetPlatform.iOS, (tester, room) async {
+      await room.change(39, by(['u1']));
+      await springs(tester, room, 39);
+      await room.change(39, by(['u1', 'u2']));
+      await springs(tester, room, 39);
+      await room.change(39, by(['u1', 'u2'], '🎉'));
+      await springs(tester, room, 39);
+      // Something else about the chat changes: it stays as it is.
+      final whole = wide(tester, glyph(39));
+      await room.change(38, {'text': 'changed', 'editedAt': 1767225600000 + 30000 * 60});
+      expect(await room.frames(30, () => wide(tester, glyph(39))), everyElement(whole));
+      await room.change(39, {'reactions': <Object>[]});
+      await tester.pump(_second);
+      expect(glyph(39), findsNothing);
+      await room.change(39, by(['u2']));
+      await springs(tester, room, 39);
+    });
+
+    _roomTest('a message that is held', platform: TargetPlatform.iOS, more: {39: by(['u1'])}, (tester, room) async {
+      final whole = wide(tester, glyph(39));
+      await tester.longPress(find.text('message 39'));
+      for (var i = 0; i < 40; i++) {
+        await tester.pump(const Duration(microseconds: 8333));
+        for (final one in glyphs.evaluate().where((e) => (e.renderObject! as RenderBox).size.width == whole)) {
+          // The copy that is lifted out grows a little with its bubble.
+          expect(wide(tester, find.byElementPredicate((e) => e == one)), greaterThan(whole * .94));
+        }
+      }
+      expect(find.text('message 39'), findsNWidgets(2));
+      await tester.tapAt(const Offset(5, 5));
+      await tester.pump(_second);
+    });
+
+    _roomTest('without animations', platform: TargetPlatform.iOS, still: true, (tester, room) async {
+      await room.change(39, by(['u1']));
+      await tester.pump();
+      final whole = wide(tester, glyph(39));
+      expect(whole, greaterThan(5));
+      await room.change(39, by(['u1', 'u2']));
+      expect(await room.frames(30, () => wide(tester, glyph(39))), everyElement(whole));
+    });
+  });
 }

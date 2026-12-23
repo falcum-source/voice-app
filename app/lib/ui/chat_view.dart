@@ -5813,9 +5813,13 @@ class _MessageRowState extends State<_MessageRow> {
   late final bool _animateEntry = widget.arriving;
   late final _arrival = widget.arrival;
 
+  // It has been here without a reaction: the first one springs in.
+  bool _hadNone = false;
+
   Widget _build(BuildContext context) {
     final m = widget.message;
     final mine = m.mine;
+    if (m.reactions.isEmpty) _hadNone = true;
     final width = MediaQuery.sizeOf(context).width;
     // Pictures and videos may take up to 70% of the chat's width (they keep to their own preview size within it).
     final media = (m.hasPicture || m.hasVideo || m.filePicture != null) && !m.deleted;
@@ -5863,7 +5867,13 @@ class _MessageRowState extends State<_MessageRow> {
           ),
           child: ConstrainedBox(
             constraints: BoxConstraints(maxWidth: maxBubble),
-            child: _Bubble(m, chat: widget.chat, onReactions: widget.onReactions, onReact: widget.onReact),
+            child: _Bubble(
+              m,
+              chat: widget.chat,
+              firstReaction: _hadNone,
+              onReactions: widget.onReactions,
+              onReact: widget.onReact,
+            ),
           ),
         ),
       ),
@@ -6297,10 +6307,20 @@ class _TranslationNote extends StatelessWidget {
 }
 
 class _Bubble extends StatelessWidget {
-  const _Bubble(this.message, {required this.chat, this.lifted = false, this.onReactions, this.onReact});
+  const _Bubble(
+    this.message, {
+    required this.chat,
+    this.lifted = false,
+    this.firstReaction = false,
+    this.onReactions,
+    this.onReact,
+  });
   final ChatMessage message;
   final ChannelChat chat;
   final bool lifted;
+
+  /// It was here without reactions before: when it has some now, they're new.
+  final bool firstReaction;
   final VoidCallback? onReactions;
   final void Function(String emoji)? onReact;
 
@@ -6688,18 +6708,58 @@ class _Bubble extends StatelessWidget {
             bottom: -2,
             left: mine ? -4 : null,
             right: mine ? null : -4,
-            child: TweenAnimationBuilder<double>(
-              key: ValueKey(shown.join() + count.toString()),
-              tween: Tween(begin: 0, end: 1),
-              duration: Motion.time(context, 360),
-              curve: _spring,
-              builder: (context, scale, child) => Transform.scale(scale: scale, child: child),
-              child: badge,
-            ),
+            child: _ReactionPop(change: shown.join() + count.toString(), first: firstReaction, child: badge),
           ),
         ],
     );
   }
+}
+
+/// A message's reactions spring in when someone reacts ([change]) while it's there. One that's opened or scrolled to
+/// simply has them.
+class _ReactionPop extends StatefulWidget {
+  const _ReactionPop({required this.change, required this.first, required this.child});
+  final String change;
+
+  /// These are the first ones on a message that was already there.
+  final bool first;
+  final Widget child;
+
+  @override
+  State<_ReactionPop> createState() => _ReactionPopState();
+}
+
+class _ReactionPopState extends State<_ReactionPop> with SingleTickerProviderStateMixin {
+  late final _controller = AnimationController(vsync: this, value: 1);
+  late final _scale = _controller.drive(CurveTween(curve: _spring));
+  bool _made = false;
+
+  void _pop() {
+    _controller.duration = Motion.time(context, 360);
+    if (_controller.duration != Duration.zero) _controller.forward(from: 0);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_made && widget.first) _pop();
+    _made = true;
+  }
+
+  @override
+  void didUpdateWidget(_ReactionPop old) {
+    super.didUpdateWidget(old);
+    if (old.change != widget.change) _pop();
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => ScaleTransition(scale: _scale, child: widget.child);
 }
 
 /// The message a reply answers: who wrote it and its first line, inside the reply's bubble. Tapping it scrolls up to
