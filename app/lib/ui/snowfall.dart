@@ -35,6 +35,7 @@ import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatf
 import 'package:flutter/services.dart' show MethodChannel, MissingPluginException;
 import 'package:flutter/widgets.dart';
 
+import '../desktop.dart';
 import '../visible_timer.dart';
 import 'theme.dart';
 import '../device_heat.dart';
@@ -521,6 +522,7 @@ class _SnowfallState extends State<_Snowfall> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     Appearance.instance.addListener(_lookChanged);
     DeviceHeat.state.addListener(_heatChanged);
+    Desktop.covered.addListener(_applyLifecycle);
     _start();
   }
 
@@ -585,8 +587,8 @@ class _SnowfallState extends State<_Snowfall> with WidgetsBindingObserver {
     final state = _lifecycle;
     if (state == null) return;
     // Still shown while another window has focus (inactive), except at low quality or with "Only move while you're in
-    // the app" on (Settings → Appearance → Effects); stopped once hidden or in the background.
-    final keepGoing = _quality != 'low' && !Appearance.instance.effectsOnlyInFront;
+    // the app" on (Settings → Appearance → Effects); stopped once hidden, in the background or fully covered.
+    final keepGoing = _quality != 'low' && !Appearance.instance.effectsOnlyInFront && !Desktop.covered.value;
     _shown = state == AppLifecycleState.resumed || (state == AppLifecycleState.inactive && keepGoing);
     if (_shown) {
       if (_onPhone) _woke(); // just opened: counts as a touch
@@ -648,6 +650,7 @@ class _SnowfallState extends State<_Snowfall> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     Appearance.instance.removeListener(_lookChanged);
     DeviceHeat.state.removeListener(_heatChanged);
+    Desktop.covered.removeListener(_applyLifecycle);
     if (_active == this) _active = null;
     super.dispose();
   }

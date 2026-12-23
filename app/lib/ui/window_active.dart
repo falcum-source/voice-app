@@ -264,7 +264,8 @@ class EffectBudget {
 /// something shows it and the app is the window you're using, so all of them move together for little CPU.
 ///
 /// An [effect] (sliding role names, moving profile cards) only stops behind other windows while "Only move while
-/// you're in the app" is on (Settings → Appearance → Effects); turned off, it keeps moving until the app is hidden.
+/// you're in the app" is on (Settings → Appearance → Effects); turned off, it keeps moving until the app is hidden or
+/// fully covered.
 class SlowClock extends ChangeNotifier {
   SlowClock(this.period, {this.fps = 30, this.effect = false, this.displaySync = false});
   final Duration period;
@@ -301,6 +302,7 @@ class SlowClock extends ChangeNotifier {
         chatScrolling.addListener(_sync);
         _lifecycle ??= AppLifecycleListener(onStateChange: (_) => _sync());
         Appearance.instance.addListener(_sync);
+        Desktop.covered.addListener(_sync);
       }
       _sync();
     }
@@ -319,6 +321,7 @@ class SlowClock extends ChangeNotifier {
         _lifecycle?.dispose();
         _lifecycle = null;
         Appearance.instance.removeListener(_sync);
+        Desktop.covered.removeListener(_sync);
       }
       _sync();
     }
@@ -326,10 +329,12 @@ class SlowClock extends ChangeNotifier {
 
   AppLifecycleListener? _lifecycle;
 
-  /// On screen, even if another window has focus (an effect with "Only move while you're in the app" off).
+  /// On screen, even if another window has focus (an effect with "Only move while you're in the app" off), but not
+  /// with other windows over all of it.
   static bool get _shown {
     final state = WidgetsBinding.instance.lifecycleState;
-    return state == null || state == AppLifecycleState.resumed || state == AppLifecycleState.inactive;
+    return (state == null || state == AppLifecycleState.resumed || state == AppLifecycleState.inactive) &&
+        !Desktop.covered.value;
   }
 
   // Keep display sync at 60 Hz. On faster Android screens use a timer at
