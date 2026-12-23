@@ -29,7 +29,8 @@ constexpr UINT_PTR kRedrawTimer = 2;
 // Redrawn at most this often: each redraw makes Windows put the screen together again over the game, and speaking
 // rings can flicker on and off many times a second.
 constexpr ULONGLONG kRedrawGapMs = 100;
-constexpr size_t kMostRows = 10;  // more people than this: the rest as "+3 more"
+// More people than this: the rest as "+3 more". lib/ui/game_overlay.dart (_mostRows) has the same number.
+constexpr size_t kMostRows = 10;
 constexpr size_t kMostPictures = 150;
 constexpr wchar_t kMoveHint[] = L"Drag it anywhere, then Done in Settings";
 

@@ -62,15 +62,21 @@ enum OverlaySize {
   };
 }
 
+/// The most people the overlay draws a row for: of more, the first nine and "+3 more". Must be the same as kMostRows in
+/// windows/runner/overlay.cpp.
+const _mostRows = 10;
+
+/// Whether the overlay looks the same with [next] as with [previous], so there's nothing to send. Who's in it always
+/// counts. Whether someone talks, is muted or deafened only for the people who get a row: not for those in "+3 more",
+/// nor, with [onlyTalking], for someone who's silent in both.
 @visibleForTesting
-bool sameOverlayMembers(List<VoiceMember> previous, List<VoiceMember> next) {
+bool sameOverlayMembers(List<VoiceMember> previous, List<VoiceMember> next, {bool onlyTalking = false}) {
   if (previous.length != next.length) return false;
   for (var i = 0; i < next.length; i++) {
     final a = previous[i], b = next[i];
-    if (a.name != b.name || a.speaking != b.speaking || a.muted != b.muted ||
-        a.deafened != b.deafened || a.isYou != b.isYou) {
-      return false;
-    }
+    if (a.name != b.name || a.isYou != b.isYou) return false;
+    final hidden = onlyTalking ? !a.speaking && !b.speaking : next.length > _mostRows && i >= _mostRows - 1;
+    if (!hidden && (a.speaking != b.speaking || a.muted != b.muted || a.deafened != b.deafened)) return false;
   }
   return true;
 }
@@ -191,7 +197,9 @@ class GameOverlay extends ChangeNotifier {
     final title = inCall ? voice.roomName ?? '' : (sample ? 'Voice channel' : '');
     // Preferences, placement and picture callbacks always send their own
     // changes. Ignore unrelated voice events before building any payload.
-    if (voiceUpdate && title == _lastTitle && sameOverlayMembers(_lastMembers, members)) return;
+    // (Being placed, everyone is shown.)
+    final talking = onlyTalking && !moving;
+    if (voiceUpdate && title == _lastTitle && sameOverlayMembers(_lastMembers, members, onlyTalking: talking)) return;
     _lastMembers = members;
     _lastTitle = title;
     _watchPictures(inCall ? members : const []);
