@@ -271,6 +271,7 @@ bool FlutterWindow::OnCreate() {
   crash::Start(flutter_controller_->engine()->messenger());
   crash::Watch(GetHandle());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
+  SetWindowSubclass(flutter_controller_->view()->GetNativeWindow(), ViewTouched, 2, reinterpret_cast<DWORD_PTR>(this));
 
   glass_channel_ = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
       flutter_controller_->engine()->messenger(), "destinova/glass",
@@ -932,6 +933,12 @@ constexpr UINT_PTR kTrimMemoryTimer = 0x44544D;
 // The timer that checks, while another window is in use, whether this one can still be seen (see MessageHandler).
 constexpr UINT_PTR kCoveredTimer = 0x44434F;
 bool window_covered = false;
+// Flutter's own timer on its view, which moves a touchpad's two-finger scroll and pinch along. It sets it once and
+// never stops it, so it woke the app 64 times a second, also in the tray or behind a game (see SetTouchpadTimer).
+// From flutter_window.cc in Flutter 3.50's engine (kDirectManipulationTimer, SetTimer in InitializeChild): look
+// there again when Flutter is updated.
+constexpr UINT_PTR kTouchpadTimer = 1;
+constexpr UINT kTouchpadTimerMs = 14;
 
 // The window's visible bounds: without the invisible resize borders Windows 10 and 11 add around a window.
 RECT VisibleBounds(HWND window) {
@@ -976,6 +983,26 @@ void FlutterWindow::SetCovered(bool covered) {
   }
 }
 
+void FlutterWindow::SetTouchpadTimer(bool on) {
+  if (on == touchpad_timer_ || !flutter_controller_ || !flutter_controller_->view()) return;
+  HWND view = flutter_controller_->view()->GetNativeWindow();
+  if (on) {
+    if (!SetTimer(view, kTouchpadTimer, kTouchpadTimerMs, nullptr)) return;  // still off: the next call tries again
+  } else {
+    KillTimer(view, kTouchpadTimer);
+    SetTimer(GetHandle(), kCoveredTimer, 1000, nullptr);  // off only while this looks whether the window is back
+  }
+  touchpad_timer_ = on;
+}
+
+LRESULT CALLBACK FlutterWindow::ViewTouched(HWND window, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR,
+                                            DWORD_PTR self) {
+  // Fingers on a touchpad, over this window: the timer is needed now, whatever was thought.
+  if (message == 0x0250 /* DM_POINTERHITTEST */) reinterpret_cast<FlutterWindow*>(self)->SetTouchpadTimer(true);
+  if (message == WM_NCDESTROY) RemoveWindowSubclass(window, ViewTouched, 2);
+  return DefSubclassProc(window, message, wparam, lparam);
+}
+
 LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
@@ -1006,21 +1033,28 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   }
   // Behind another window, it's checked every second whether any of it still shows: pictures that keep moving behind
   // other windows ("Keep profile pictures moving") stop while it's fully covered, e.g. by a game. Back in front (or
-  // minimised: Flutter stops them then anyway), it counts as seen again.
+  // minimised: Flutter stops them then anyway), it counts as seen again. The same check stops the touchpad's timer
+  // while nothing of the window shows, minimised or in the tray too; whatever brings it back starts it at once.
   if (message == WM_ACTIVATE) {
     if (LOWORD(wparam) == WA_INACTIVE) {
       SetTimer(hwnd, kCoveredTimer, 1000, nullptr);
     } else {
       KillTimer(hwnd, kCoveredTimer);
       SetCovered(false);
+      SetTouchpadTimer(true);
     }
   }
+  if ((message == WM_SHOWWINDOW && wparam) || (message == WM_SIZE && wparam != SIZE_MINIMIZED)) SetTouchpadTimer(true);
   if (message == WM_TIMER && wparam == kCoveredTimer) {
     if (GetForegroundWindow() == hwnd) {
       KillTimer(hwnd, kCoveredTimer);
       SetCovered(false);
+      SetTouchpadTimer(true);
     } else {
-      SetCovered(IsWindowVisible(hwnd) && !IsIconic(hwnd) && FullyCovered(hwnd));
+      const bool shown = IsWindowVisible(hwnd) && !IsIconic(hwnd);
+      const bool covered = shown && FullyCovered(hwnd);
+      SetCovered(covered);
+      SetTouchpadTimer(shown && !covered);
     }
     return 0;
   }

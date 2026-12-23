@@ -46,6 +46,12 @@ class FlutterWindow : public Win32Window {
   void ReapplyGlass(bool reset = false);
   // Tells the app whether the window is fully covered by other windows ("windowCovered"), when that changes.
   void SetCovered(bool covered);
+  // Lets Flutter look for a touchpad's gestures, or not while nothing of the window can be seen. Fingers on the
+  // touchpad over the view (ViewTouched) start it whatever was thought.
+  void SetTouchpadTimer(bool on);
+  static LRESULT CALLBACK ViewTouched(HWND window, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR id,
+                                      DWORD_PTR self);
+  bool touchpad_timer_ = true;  // Flutter starts it with its view
 
   // True full screen while watching a stream or camera big (lib/ui/screen_share.dart): the window covers the whole
   // monitor, taskbar included, without its frame; off puts the window back where and how it was. The glass is put
