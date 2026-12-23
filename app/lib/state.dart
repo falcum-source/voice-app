@@ -2612,7 +2612,9 @@ class AppState extends ChangeNotifier {
     open.dispose();
     for (final g in {group, ..._seen.values}.nonNulls) {
       final i = g.channels.indexWhere((c) => c.id == open.channelId);
-      if (i >= 0) g.channels[i] = g.channels[i].read();
+      if (i < 0) continue;
+      g.channels[i] = g.channels[i].read();
+      if (identical(g, group)) _groupRaw = null; // a new message can bring back the answer from before this
     }
   }
 
@@ -2637,8 +2639,11 @@ class AppState extends ChangeNotifier {
     if (id == null) return;
     final session = api.token;
     try {
-      final fresh = await api.group(id);
-      if (session == api.token && group?.id == id) _applyGroup(id, fresh);
+      final (fresh, _, raw) = await api.groupWhenChanged(id, '');
+      // What changed (you joined a room, say) usually came through _watchGroup already: then nothing is redrawn.
+      if (session != api.token || group?.id != id || raw == _groupRaw) return;
+      _groupRaw = raw;
+      _applyGroup(id, fresh);
     } on ApiException catch (e) {
       if (session != api.token) return;
       if (e.status == 404) {
@@ -2652,7 +2657,10 @@ class AppState extends ChangeNotifier {
   }
 
   /// Shows a server as the server just sent it back after a change.
-  void setGroup(Group fresh) => _applyGroup(fresh.id, fresh);
+  void setGroup(Group fresh) {
+    if (group?.id == fresh.id) _groupRaw = null; // this one came without its text: the next answer is applied
+    _applyGroup(fresh.id, fresh);
+  }
 
   final Map<String, ({String roomId, DateTime at})> _moved = {};
 
