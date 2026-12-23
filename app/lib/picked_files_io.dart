@@ -5,6 +5,7 @@ import 'package:path_provider/path_provider.dart';
 
 import 'sending_video_io.dart' show sweepSendingVideos;
 import 'sound_files_io.dart' show sweepSoundFiles;
+import 'voice_files_io.dart' show sweepRecordings;
 
 const _uuid = r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 final _pickedFolder = RegExp('^$_uuid\$');
@@ -76,6 +77,7 @@ Future<void> sweepTemporaryFiles() async {
     if (_phone && await saving.exists()) await sweep(saving, (entry, _) => entry is File);
     await sweepSendingVideos();
     await sweepSoundFiles(before);
+    await sweepRecordings(before);
   } catch (_) {
     // Tried again the next time the app runs.
   }
