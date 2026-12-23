@@ -226,6 +226,79 @@ test('DeepFilterNet for the iPhone is built behind the Flutter steps, and the ap
   assert.match(late.stdout, /compiling\n::error::DeepFilterNet isn't built \(it is still busy\)/);
 });
 
+test('the Android jobs get their tools and check the microphone bridge behind the other steps, and neither can go wrong unseen', t => {
+  const android = job('android'), play = job('play');
+  const step = name => android.split('name: ' + name + '\n')[1].split('\n      - ')[0].replace(/\n {6}#[^]*$/, '');
+  const script = name => step(name).split('        run: |\n')[1].replace(/^ {10}/gm, '');
+  const inOrder = (body, texts) => {
+    const at = texts.map(text => body.indexOf(text));
+    assert.ok(at[0] > 0, texts[0]);
+    assert.deepEqual([...at].sort((a, b) => a - b), at);
+  };
+  const checking = ['Start checking the Android microphone bridge in the background', 'Verify the Android microphone bridge and fallbacks'];
+  inOrder(android, ['uses: actions/checkout@', '- &android-tools-start\n', "name: Older release's app code", 'uses: actions/setup-java@', 'name: ' + checking[0],
+    'uses: subosito/flutter-action@', 'name: DeepFilterNet for Android', 'name: ' + checking[1], 'name: Packages', '- &android-tools\n', 'flutter build apk']);
+  inOrder(play, ['uses: actions/checkout@', '- *android-tools-start\n', "name: Live release's app code", 'name: Packages', '- *android-tools\n', 'flutter build appbundle']);
+  // An older release's app code can be without the check: neither step then, never one of them.
+  for (const name of checking) assert.match(step(name), /^        if: hashFiles\('app\/native\/test\/run_android_chain\.sh'\) != ''$/m);
+
+  // All of it for real, with stand-ins for sdkmanager and the check that aren't done until told (or after 20 s).
+  const [ndk, cmake] = workflow.match(/^  ANDROID_TOOLS: '(ndk;[\d.]+) (cmake;[\d.]+)'$/m).slice(1).map(tool => tool.replace(';', '/'));
+  const waitForGo = 'for _ in {1..200}; do if [ -e "$RUNNER_TEMP/go" ]; then break; fi; sleep .1; done';
+  const set = (behaviour, flutterNdk = ndk.slice(4)) => {
+    const dir = mkdtempSync(join(tmpdir(), 'android-tools-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const [app, sdk, bin, flutter] = ['app', 'sdk', 'sdk/cmdline-tools/latest/bin', 'flutter/packages/flutter_tools/gradle/src/main/kotlin'].map(name => {
+      mkdirSync(join(dir, name), { recursive: true });
+      return join(dir, name);
+    });
+    mkdirSync(join(sdk, 'ndk/27.3.13750724'), { recursive: true });
+    writeFileSync(join(bin, 'sdkmanager'), `#!/bin/bash\necho "sdkmanager $*"; ${waitForGo}\ncd "$ANDROID_HOME"; mkdir -p ${ndk} ${cmake} .temp/PackageOperation01\n${behaviour}\n`, { mode: 0o755 });
+    writeFileSync(join(flutter, 'FlutterExtension.kt'), `    val ndkVersion: String = "${flutterNdk}"\n`);
+    const env = { ...process.env, RUNNER_TEMP: dir, ANDROID_HOME: sdk, ANDROID_TOOLS: `${ndk} ${cmake}`.replaceAll('/', ';'), FLUTTER_ROOT: join(dir, 'flutter') };
+    const run = text => spawnSync('bash', ['-e', '-c', text], { cwd: app, env, encoding: 'utf8' });
+    return { dir, sdk, app, run, there: name => existsSync(join(sdk, name)) };
+  };
+  const [startTools, waitTools] = ['Start installing the Android tools in the background', 'Android tools'].map(script);
+  const install = `echo x | tee ${ndk}/package.xml ${cmake}/package.xml > /dev/null; rm -r .temp`;
+  for (const { behaviour, left, warned, limit, flutterNdk } of [
+    { behaviour: install, left: true },
+    { behaviour: install, left: true, flutterNdk: '29.0.1', warned: /^::warning::This Flutter wants another NDK than [\d.]+: change ANDROID_TOOLS/m },
+    // A download that failed, a licence that isn't accepted (sdkmanager ends with 0) and one that doesn't end: nothing
+    // half done may be left, as Gradle stops at that instead of downloading it itself.
+    { behaviour: 'exit 1', left: false, warned: /^::warning::The Android tools aren't installed \(1, no ndk;[\d.]+, no cmake;[\d.]+\)/m },
+    { behaviour: `echo x > ${cmake}/package.xml`, left: false, warned: /^::warning::The Android tools aren't installed \(0, no ndk;[\d.]+\)/m },
+    { behaviour: `while :; do mkdir -p ${ndk} .temp; echo x > ${ndk}/file; sleep .01; done`, limit: 1, left: false, warned: /^::warning::.*\(still busy, no ndk/m },
+  ]) {
+    const { dir, run, there } = set(behaviour, flutterNdk);
+    const first = run(startTools);
+    assert.equal(first.status, 0, first.stderr);
+    assert.ok(!there(ndk) && !existsSync(join(dir, 'android-tools.exit')), 'the first step must not wait for the download');
+    writeFileSync(join(dir, 'go'), '');
+    const second = run(limit ? waitTools.replace(/s < 120/, 's < ' + limit) : oftener(waitTools));
+    // Never a reason to stop: Gradle can do it.
+    assert.equal(second.status, 0, second.stderr);
+    assert.ok(second.stdout.startsWith(`sdkmanager --install ${ndk} ${cmake}\n`.replaceAll('/', ';')), second.stdout);
+    if (warned) assert.match(second.stdout, warned);
+    else assert.doesNotMatch(second.stdout, /::/);
+    assert.deepEqual([ndk, cmake, '.temp', 'ndk/27.3.13750724'].map(there), [left, left, false, true]);
+  }
+
+  // The check, with a script that passes, fails, or never says how it went.
+  const [startCheck, waitCheck] = checking.map(script);
+  for (const [code, limit, expected] of [['exit 0', 0, 0], ['exit 134', 0, 134], ['sleep 3', 1, 1]]) {
+    const { dir, app, run } = set('');
+    mkdirSync(join(app, 'native/test'), { recursive: true });
+    writeFileSync(join(app, 'native/test/run_android_chain.sh'), `echo checking; ${waitForGo}\n${code}\n`);
+    assert.equal(run(startCheck).status, 0);
+    assert.ok(!existsSync(join(dir, 'mic-check.exit')), 'the first step must not wait for the check');
+    writeFileSync(join(dir, 'go'), '');
+    const second = run(limit ? waitCheck.replace(/s < 300/, 's < ' + limit) : oftener(waitCheck));
+    assert.equal(second.status, expected, second.stderr);
+    assert.match(second.stdout, expected ? /^checking\n::error::The Android microphone bridge isn't right \(/ : /^checking\n$/);
+  }
+});
+
 test('preparing cached DeepFilterNet sources preserves timestamps after the first patch', t => {
   const dir = mkdtempSync(join(tmpdir(), 'dfn-prep-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

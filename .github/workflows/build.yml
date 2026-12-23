@@ -112,6 +112,10 @@ concurrency:
 
 env:
   FLUTTER_VERSION: 3.50.2
+  # What Gradle asks for to build the Android app: the NDK named in this Flutter (packages/flutter_tools/gradle, in
+  # FlutterExtension.kt) and the Android plugin's own CMake. Update them together with Flutter: with an old number here
+  # the build still works, but Gradle downloads the right one itself again ("Android tools" says so).
+  ANDROID_TOOLS: 'ndk;28.2.13676358 cmake;3.22.1'
   # The Flutter SDK is kept between runs without what we never use (the small-sdk step after each flutter-action), under
   # a name of its own so nobody gets, or saves, a whole one. The colons are flutter-action's. As in ios-check.yml. (Not
   # in the iPhone builds here: see there.)
@@ -632,6 +636,20 @@ jobs:
     defaults: { run: { working-directory: app } }
     steps:
       - uses: actions/checkout@v4
+      # GitHub's machines have other versions, so Gradle downloaded these halfway through the build, while everything
+      # else waited (18 to 26 s). Now they come in behind the next steps; "Android tools" waits for them.
+      - &android-tools-start
+        name: Start installing the Android tools in the background
+        shell: bash
+        working-directory: . # the app's folder may be replaced meanwhile
+        run: |
+          set -euo pipefail
+          # setsid: a group of processes of its own, so that all of it can be stopped.
+          setsid nohup bash -c '
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install $ANDROID_TOOLS
+            echo $? > "$RUNNER_TEMP/android-tools.exit"
+          ' > "$RUNNER_TEMP/android-tools.log" 2>&1 < /dev/null &
+          echo $! > "$RUNNER_TEMP/android-tools.pid"
       - name: Older release's app code
         if: env.APP_TAG != ''
         shell: bash
@@ -659,6 +677,15 @@ jobs:
       - uses: actions/setup-java@v4
         # Keeps Gradle's downloads between runs.
         with: { distribution: temurin, java-version: 21, cache: gradle }
+      # It needs nothing but Java, a C++ compiler and Rust, so it runs behind the next steps; "Verify the Android
+      # microphone bridge and fallbacks" waits for it, and fails with it.
+      - name: Start checking the Android microphone bridge in the background
+        if: hashFiles('app/native/test/run_android_chain.sh') != ''
+        run: |
+          nohup bash -c '
+            bash native/test/run_android_chain.sh
+            echo $? > "$RUNNER_TEMP/mic-check.exit"
+          ' > "$RUNNER_TEMP/mic-check.log" 2>&1 < /dev/null &
       - uses: subosito/flutter-action@v2
         with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true, cache-key: '${{ env.FLUTTER_SDK_KEY }}' }
       - *small-sdk
@@ -704,21 +731,50 @@ jobs:
             app/native/dfn/target
             app/native/dfn/vendor
           key: dfn-android-${{ hashFiles('app/native/dfn/Cargo.lock', 'app/native/dfn/build-apps.sh') }}
-      - name: Verify the Android microphone bridge and fallbacks
-        if: hashFiles('app/native/test/run_android_chain.sh') != ''
-        run: bash native/test/run_android_chain.sh
       - name: DeepFilterNet for Android
         if: hashFiles('app/native/dfn/build-apps.sh') != ''
         timeout-minutes: 30
         run: |
           native/dfn/build-apps.sh android
           echo "DESTINOVA_REQUIRE_DFN=1" >> "$GITHUB_ENV"
+      - name: Verify the Android microphone bridge and fallbacks
+        if: hashFiles('app/native/test/run_android_chain.sh') != ''
+        timeout-minutes: 6
+        run: |
+          for ((s = 0; s < 300; s++)); do if [ -s "$RUNNER_TEMP/mic-check.exit" ]; then break; fi; sleep 1; done
+          cat "$RUNNER_TEMP/mic-check.log"
+          code=$(cat "$RUNNER_TEMP/mic-check.exit" 2>/dev/null || true)
+          if [ "$code" != 0 ]; then
+            echo "::error::The Android microphone bridge isn't right (${code:-its check is still busy})."
+            exit "${code:-1}"
+          fi
       # Phones only (ARM). The deploy branch keeps a copy of the APK even when there's also a GitHub release.
       # An older release brings its own patch of LiveKit for 32-bit phones; since then app/packages/livekit_ffi does it.
       - name: Packages
         run: |
           flutter pub get
           if [ -f android/livekit_arm.py ]; then python3 android/livekit_arm.py; fi
+      - &android-tools
+        name: Android tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          for ((s = 0; s < 120; s++)); do if [ -s "$RUNNER_TEMP/android-tools.exit" ]; then break; fi; sleep 1; done
+          tr '\r' '\n' < "$RUNNER_TEMP/android-tools.log" | grep -v '^\[.*%' || true # without its progress bar
+          code=$(cat "$RUNNER_TEMP/android-tools.exit" 2>/dev/null || true)
+          # package.xml is written last. And sdkmanager also ends with 0 when it didn't install anything (a new licence).
+          for tool in $ANDROID_TOOLS; do if [ ! -s "$ANDROID_HOME/${tool/;//}/package.xml" ]; then code="${code:-still busy}, no $tool"; fi; done
+          if [ "$code" != 0 ]; then
+            # Gradle downloads a tool that isn't there, as it always did, but stops at one that's only half there.
+            echo "::warning::The Android tools aren't installed ($code). Gradle does it during the build, which then takes a little longer."
+            kill -9 -- "-$(cat "$RUNNER_TEMP/android-tools.pid")" 2>/dev/null || true
+            sleep 1
+            for tool in $ANDROID_TOOLS; do rm -rf "${ANDROID_HOME:?}/${tool/;//}"; done
+            rm -rf "${ANDROID_HOME:?}/.temp"
+          fi
+          ndk=${ANDROID_TOOLS%% *}
+          grep -qs "ndkVersion.*\"${ndk#*;}\"" "$FLUTTER_ROOT/packages/flutter_tools/gradle/src/main/kotlin/FlutterExtension.kt" ||
+            echo "::warning::This Flutter wants another NDK than ${ndk#*;}: change ANDROID_TOOLS in build.yml."
       - run: flutter build apk --release --no-pub --target-platform android-arm,android-arm64 --build-name=${{ env.BUILD_NAME }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }} --dart-define=API_URL=${{ env.API_URL }} --dart-define=TEST_APP=${{ env.TEST_APP }}
         # Read by android/app/build.gradle.kts: the test app gets its own app id and name.
         env: { ORG_GRADLE_PROJECT_testApp: '${{ env.TEST_APP }}' }
@@ -1252,6 +1308,7 @@ jobs:
       TEST_APP: 'false'
     steps:
       - uses: actions/checkout@v4
+      - *android-tools-start
       - name: Live release's app code
         if: ${{ !inputs.release }}
         shell: bash
@@ -1328,6 +1385,7 @@ jobs:
         run: |
           flutter pub get
           if [ -f android/livekit_arm.py ]; then python3 android/livekit_arm.py; fi
+      - *android-tools
       - run: flutter build appbundle --release --no-pub --target-platform android-arm,android-arm64 --build-name=${{ env.BUILD_NAME }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }} --dart-define=API_URL=${{ env.API_URL }} --dart-define=TEST_APP=false --dart-define=STORE_APP=true
         env: { ORG_GRADLE_PROJECT_testApp: 'false' }
       - run: cp build/app/outputs/bundle/release/app-release.aab build/Destinova.aab
