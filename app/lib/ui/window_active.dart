@@ -300,6 +300,7 @@ class SlowClock extends ChangeNotifier {
   // frame before it was on screen.
   Duration _elapsed = Duration.zero;
   int? _rate; // ticks a second by the beat, while it does
+  int _least = 1; // and never closer together than this many refreshes
   Duration? _seen; // the beat's last frame
   int _users = 0;
 
@@ -367,7 +368,8 @@ class SlowClock extends ChangeNotifier {
     final run = _users > 0 && moving &&
         !(effect && (DeviceHeat.pauseEffects || (_mobile && chatScrolling.value))) &&
         !(inCall && (DeviceHeat.call.idle || DeviceHeat.call.value >= 2));
-    final reduced = effect && (DeviceHeat.state.value >= 1 || EffectBudget.shared.reduced.value);
+    final warm = effect && DeviceHeat.state.value >= 1, slow = effect && EffectBudget.shared.reduced.value;
+    final reduced = warm || slow;
     final full = displaySync && !reduced && !inCall;
     final android = defaultTargetPlatform == TargetPlatform.android && !kIsWeb;
     if (!run || !full || android) {
@@ -384,13 +386,19 @@ class SlowClock extends ChangeNotifier {
         ? null
         : inCall
         ? math.min(fps, DeviceHeat.call.warm ? 10 : 15)
-        : reduced
-        ? math.min(fps, DeviceHeat.hot ? 10 : 20)
-        : full
+        : warm && DeviceHeat.hot
+        ? math.min(fps, 10)
+        : slow
+        ? math.min(fps, _mobile ? 30 : 20)
+        : displaySync
         ? 60
         : fps;
-    if (rate == _rate) return;
+    // A warm phone moves a card at every second refresh: 60 a second on a screen of 120, 30 on one of 60. Fewer save
+    // more, but are seen as jumps: at 20 a second a light that goes around a card takes some 20 points at a time.
+    final least = warm ? 2 : 1;
+    if (rate == _rate && least == _least) return;
     _rate = rate;
+    _least = least;
     if (rate == null) {
       _seen = null;
       _Beat.shared.drop(this);
@@ -400,7 +408,7 @@ class SlowClock extends ChangeNotifier {
   }
 
   /// How many refreshes of a screen that has [hz] a second there are from one tick to the next.
-  int _every(double hz) => math.max(1, (hz / _rate! - .05).ceil());
+  int _every(double hz) => math.max(_least, (hz / _rate! - .05).ceil());
 
   void _frame(Duration now, {required bool due}) {
     _elapsed += now - (_seen ?? now);

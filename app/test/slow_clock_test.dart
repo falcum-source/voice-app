@@ -83,6 +83,7 @@ void main() {
   _screen.pass(const Duration(seconds: 1));
 
   tearDown(() {
+    _screen.drawing = () => Duration.zero;
     _screen.run(() {
       DeviceHeat.state.value = 0;
       DeviceHeat.call.stop();
@@ -164,6 +165,55 @@ void main() {
       }
       card.stop();
       name.stop();
+    }
+  });
+
+  // How many refreshes a moving card and a name stay in place, each on its own.
+  (int, int) steps() {
+    int step(SlowClock clock) {
+      final moving = _Moving(clock);
+      _screen.pass(const Duration(seconds: 2));
+      moving.seen.clear();
+      _screen.pass(_long);
+      final steps = _screen.steps.keys;
+      expect(moving.speeds, everyElement(inInclusiveRange(.6, 1.4)));
+      moving.stop();
+      return steps.single;
+    }
+
+    return (step(_card(effect: true)), step(_name()));
+  }
+
+  test('on a warm phone a card still glides, at every second refresh, and on a hot one it saves', () {
+    for (final (platform, hz, warm, hot) in [
+      (TargetPlatform.iOS, 60, (2, 2), (6, 6)),
+      (TargetPlatform.iOS, 120, (2, 4), (12, 12)),
+      (TargetPlatform.android, 60, (2, 2), null),
+      (TargetPlatform.android, 90, (2, 3), null),
+      (TargetPlatform.android, 120, (2, 4), null),
+      (TargetPlatform.android, 144, (3, 5), null),
+    ]) {
+      real(platform, hz);
+      _screen.run(() => DeviceHeat.state.value = 1);
+      expect(steps(), warm, reason: '$platform, $hz Hz, warm');
+      if (hot == null) continue; // it stops
+      _screen.run(() => DeviceHeat.state.value = 2);
+      expect(steps(), hot, reason: '$platform, $hz Hz, hot');
+    }
+  });
+
+  test('a phone that takes long for its frames gets fewer, as many as a name needs, and a computer fewer still', () {
+    for (final (platform, hz, step) in [
+      (TargetPlatform.iOS, 60, 2),
+      (TargetPlatform.iOS, 120, 4),
+      (TargetPlatform.android, 60, 2),
+      (TargetPlatform.android, 90, 3),
+      (TargetPlatform.android, 120, 4),
+      (TargetPlatform.windows, 60, 3),
+    ]) {
+      real(platform, hz);
+      _screen.drawing = () => const Duration(milliseconds: 18);
+      expect(steps(), (step, step), reason: '$platform, $hz Hz');
     }
   });
 

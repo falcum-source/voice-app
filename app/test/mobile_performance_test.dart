@@ -117,7 +117,7 @@ void main() {
           EffectBudget.shared.record(i % 4 == 0 ? 13000 : 4000);
         }
         await tester.pump();
-        expect(await second(), closeTo(20, 2), reason: '$hz Hz');
+        expect(await second(), closeTo(30, 2), reason: '$hz Hz');
         for (var i = 0; i < 96; i++) {
           EffectBudget.shared.record(4000);
         }
