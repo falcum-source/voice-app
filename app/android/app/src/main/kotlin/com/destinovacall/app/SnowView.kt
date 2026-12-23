@@ -14,6 +14,19 @@ import kotlin.math.sin
 import kotlin.random.Random
 
 /**
+ * Whether one of [shields] (left, top, right, bottom for each, in dp) covers the whole view of [w] by [h] pixels. Dart
+ * rounds them outwards, to whole dp.
+ */
+internal fun snowCovered(shields: FloatArray, density: Float, w: Float, h: Float): Boolean {
+    for (s in 0..shields.size - 4 step 4) {
+        if (shields[s] * density <= 1f && shields[s + 1] * density <= 1f &&
+            shields[s + 2] * density >= w - 1f && shields[s + 3] * density >= h - 1f
+        ) return true
+    }
+    return false
+}
+
+/**
  * The falling snow on phones and tablets, drawn by Android itself in a see-through view over the app
  * (lib/ui/snowfall.dart sets it through the "destinova/snow" channel). Drawn by Flutter, every snow frame redrew the
  * whole screen (with its blurs): that is what made the snow dear on a phone. Here a frame only draws the flakes.
@@ -87,6 +100,12 @@ class SnowView(context: Context) : View(context) {
         val w = width.toFloat()
         val h = height.toFloat()
         if (w <= 0f || h <= 0f) return
+        // A stream fills the screen: no flake would show, so nothing is drawn until [set] tells that it closed (Dart
+        // looks twice a second). The flakes wait where they are.
+        if (snowCovered(shields, density, w, h)) {
+            last = 0L
+            return
+        }
         val now = SystemClock.uptimeMillis()
         val step = if (last == 0L) 0f else min(.1f, (now - last) / 1000f)
         last = now
