@@ -1109,4 +1109,42 @@ void main() {
       await tester.pump();
     },
   );
+
+  testWidgets('servers and friends you share open and show what is pointed at', (tester) async {
+    mockDevices(tester);
+    final api = _Api();
+    final state = AppState(await SharedPreferences.getInstance(), api)..user = User('me', 'me#0001');
+    await tester.pumpWidget(
+      AppScope(
+        state: state,
+        child: MaterialApp(
+          theme: buildTheme(),
+          home: const Scaffold(body: Text('open')),
+        ),
+      ),
+    );
+    unawaited(showProfile(tester.element(find.text('open')), state, friend));
+    await tester.pump();
+    api.requests.single.complete(
+      Profile(
+        look: const ProfileLook(),
+        user: friend,
+        joinedAt: DateTime(2023),
+        mutualServers: [GroupSummary('g', 'Shared server', false)],
+        mutualFriends: [User('bea', 'Bea#0002')],
+        friend: null,
+        blocked: false,
+      ),
+    );
+    await tester.pumpAndSettle();
+    for (final (header, row) in [('MUTUAL SERVERS — 1', 'Shared server'), ('MUTUAL FRIENDS — 1', 'Bea')]) {
+      await tester.ensureVisible(find.text(header));
+      await tester.tap(find.text(header));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull); // (Flutter says so when a row's effects would be hidden)
+      expect(find.text(row), findsOneWidget);
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 1));
+  });
 }

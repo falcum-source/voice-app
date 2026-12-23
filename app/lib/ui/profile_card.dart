@@ -1607,7 +1607,11 @@ class _ProfileCardState extends State<_ProfileCard> {
     width: double.infinity,
     padding: const EdgeInsets.all(14),
     decoration: BoxDecoration(color: _boxColor, borderRadius: BorderRadius.circular(12)),
-    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: children),
+    // (its own Material: without it, what shows a row is pointed at or pressed is drawn behind the box)
+    child: Material(
+      type: MaterialType.transparency,
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: children),
+    ),
   );
 
   Widget _buttons(Profile p) {
