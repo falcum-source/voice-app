@@ -42,6 +42,12 @@ test('a server that starts finds the calls still open without reading every mess
   assert.match(serverPlan(/WHERE m.kind = 'call' AND m.text = 'started a call'/)[0], /USING INDEX messages_open_calls/);
 });
 
+test('the inbox only goes through the stretch of messages it asks for', () => {
+  const look = serverPlan(/m\.seq >= @from AND m\.seq < @before/).join(' | ');
+  assert.match(look, /SEARCH m USING INDEX messages_by_mention \(channel_id=\? AND seq>\? AND seq<\?\)/);
+  assert.match(serverPlan(/FROM json_each\(@seqs\) j CROSS JOIN messages m ON m\.seq = j\.value JOIN users/).join(' | '), /SEARCH m USING INTEGER PRIMARY KEY/);
+});
+
 test('a reply and a message keep standing when what they point to is deleted', () => {
   const db = openDatabase(':memory:');
   db.exec(`INSERT INTO users (id, email, username, password, created_at) VALUES ('u', 'u@example.com', 'u#0001', 'x', 1);
