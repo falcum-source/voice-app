@@ -44,6 +44,7 @@ export function createEarnings({ db, now, listPrice }) {
     add: db.prepare(`INSERT OR IGNORE INTO shop_sales (source, payment, user_id, kind, item, amount, currency, estimated, at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`),
     refund: db.prepare('UPDATE shop_sales SET refunded_at = ? WHERE source = ? AND payment = ? AND refunded_at IS NULL'),
+    unrefund: db.prepare('UPDATE shop_sales SET refunded_at = NULL WHERE source = ? AND payment = ?'),
     all: db.prepare('SELECT * FROM shop_sales ORDER BY at'),
   };
 
@@ -60,14 +61,21 @@ export function createEarnings({ db, now, listPrice }) {
     if (payment) q.refund.run(at, source, String(payment));
   };
 
+  const unrefund = (source, payment) => {
+    if (payment) q.unrefund.run(source, String(payment));
+  };
+
   // Payments from before the ledger, once (INSERT OR IGNORE: what's already written stays as it is).
   const hasTable = name => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name));
   const paid = (table, where) => (hasTable(table) ? db.prepare(`SELECT price FROM ${table} WHERE ${where}`) : null);
   const stripePrice = paid('shop_checkouts', 'user_id = ? AND kind = ? AND item = ? AND started = ?');
   const paypalPrice = paid('paypal_orders', 'capture = ?');
   const backfill = hasTable('shop_items') && db.prepare('PRAGMA table_info(shop_items)').all().some(c => c.name === 'ref');
-  // Supporter started after the ledger. A store subscription reference can differ from its payment IDs.
-  if (backfill) for (const r of db.prepare(`SELECT * FROM shop_items WHERE ref IS NOT NULL AND kind != 'supporter' AND source IN (${PAID_SOURCES.map(() => '?').join(',')})`)
+  // Supporter started after the ledger. A store subscription reference can differ from its payment IDs, so what has a
+  // sale written already isn't added again (Google Play's memberships are kept under the purchase, not its orders).
+  if (backfill) for (const r of db.prepare(`SELECT * FROM shop_items WHERE ref IS NOT NULL AND kind != 'supporter' AND source IN (${PAID_SOURCES.map(() => '?').join(',')})
+    AND NOT EXISTS (SELECT 1 FROM shop_sales s WHERE s.source = shop_items.source AND s.user_id = shop_items.user_id
+      AND s.kind = shop_items.kind AND s.item = shop_items.item)`)
     .all(...PAID_SOURCES)) {
     const price = r.source === 'stripe' ? stripePrice?.get(r.user_id, r.kind, r.item, r.created_at)?.price
       : r.source === 'paypal' ? paypalPrice?.get(r.ref)?.price : null;
@@ -149,5 +157,5 @@ export function createEarnings({ db, now, listPrice }) {
     };
   }
 
-  return { record, refund, report, split };
+  return { record, refund, unrefund, report, split };
 }

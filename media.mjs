@@ -162,7 +162,8 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
   function send(req, res, next, { file, image, type }) {
     res.set({ 'content-type': type, 'accept-ranges': 'bytes' });
     if (file) {
-      return res.sendFile(pathOf(file), { cacheControl: false, lastModified: false }, error => {
+      // dotfiles: the data folder itself may be a hidden one (~/.destinova, the default).
+      return res.sendFile(pathOf(file), { cacheControl: false, lastModified: false, dotfiles: 'allow' }, error => {
         if (!error || res.headersSent) return;
         if (error.code !== 'ENOENT' && error.status !== 404) return next(error);
         try {

@@ -177,6 +177,7 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
     user: db.prepare('SELECT * FROM users WHERE id = ?'),
     noteRefund: db.prepare('INSERT OR IGNORE INTO shop_refunds (source, ref, at) VALUES (?, ?, ?)'),
     refunded: db.prepare('SELECT 1 FROM shop_refunds WHERE source = ? AND ref = ?'),
+    forgetRefund: db.prepare('DELETE FROM shop_refunds WHERE source = ? AND ref = ?'),
     preview: db.prepare('SELECT shop_preview, shop_preview_at FROM users WHERE id = ?'),
     setPreview: db.prepare('UPDATE users SET shop_preview = ?, shop_preview_at = ? WHERE id = ?'),
     owners: db.prepare(`SELECT kind, item, count(DISTINCT user_id) AS n FROM shop_items WHERE kind IN ('style', 'claim', 'bundle')
@@ -509,9 +510,9 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
   /**
    * Records one App Store transaction (the payload of its JWS) for [userId] (null: whoever it was recorded for
    * before, or its appAccountToken's account). A refunded or revoked one is taken back; a renewal moves the
-   * membership's end. Gives whether anything was recorded.
+   * membership's end. [reversed]: Apple took its refund back, so it counts again. Gives whether anything was recorded.
    */
-  function applyApple(tx, userId = null) {
+  function applyApple(tx, userId = null, reversed = false) {
     if (tx.bundleId !== appleBundleId) fail(400, 'That purchase is for another app.');
     if (tx.environment !== 'Production' && tx.environment !== 'Sandbox') fail(400, 'That purchase can\'t be used.');
     const what = storeItem(tx.productId);
@@ -532,7 +533,10 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
     const recurring = subscription(what.kind);
     const refundKey = recurring ? `${ref}:${tx.transactionId ?? ''}` : ref;
     const renewal = recurring && latest.get(source, ref);
-    if (tx.revocationDate) {
+    if (reversed) {
+      q.forgetRefund.run(source, refundKey);
+      if (source === 'apple') earnings.unrefund('apple', tx.transactionId ?? ref);
+    } else if (tx.revocationDate) {
       q.noteRefund.run(source, refundKey, now());
       if (source === 'apple') earnings.refund('apple', tx.transactionId ?? ref, Number(tx.revocationDate) || now());
       if (renewal && renewal.payment !== String(tx.transactionId)) return false;
@@ -724,7 +728,7 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
       const notice = verifyApple(req.body?.signedPayload);
       const data = notice.data ?? {};
       if (data.bundleId && data.bundleId !== appleBundleId) fail(400, 'That notice is for another app.');
-      if (data.signedTransactionInfo) applyApple(verifyApple(data.signedTransactionInfo));
+      if (data.signedTransactionInfo) applyApple(verifyApple(data.signedTransactionInfo), null, notice.notificationType === 'REFUND_REVERSED');
       return { ok: true };
     }));
     // Admins: memberships given without payment (for now, while people can't pay everywhere). Any admin gives ({ name:

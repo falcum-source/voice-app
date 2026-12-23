@@ -99,10 +99,11 @@ export function paypalRoutes(app, { db, now, fail, auth, limit, route, quote, gr
     if (verified.verification_status !== 'SUCCESS') fail(400, 'Invalid PayPal signature.');
     const { event_type: type, resource } = event;
     const related = resource.supplementary_data?.related_ids;
-    if (type === 'PAYMENT.CAPTURE.REVERSED') return refund(resource.id);
+    const up = resource.links?.find(l => l.rel === 'up')?.href;
+    const ref = related?.capture_id ?? up?.match(/\/captures\/([A-Z0-9]+)$/)?.[1];
+    // Its resource is a refund of the capture (which links up to it), or the capture itself.
+    if (type === 'PAYMENT.CAPTURE.REVERSED') return refund(ref ?? resource.id);
     if (type === 'PAYMENT.CAPTURE.REFUNDED') {
-      const up = resource.links?.find(l => l.rel === 'up')?.href;
-      const ref = related?.capture_id ?? up?.match(/\/captures\/([A-Z0-9]+)$/)?.[1];
       if (!ref) fail(400, 'Missing PayPal capture.');
       const capture = await call('/v2/payments/captures/' + encodeURIComponent(ref));
       if (capture.id === ref && capture.status === 'REFUNDED') refund(ref);

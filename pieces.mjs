@@ -229,7 +229,13 @@ export function createPieces({ dir = join(tmpdir(), 'destinova-uploads'), now = 
       file.on('error', error => whole.destroy(error));
       file.on('close', () => rmSync(upload.path, { force: true }));
       whole._read = () => file.resume();
-      res.on('close', () => { file.destroy(); rmSync(upload.path, { force: true }); });
+      res.on('close', () => {
+        file.destroy();
+        rmSync(upload.path, { force: true });
+        // The app went away: whatever is still reading the bytes hears so, as with an ordinary request, instead of
+        // waiting for the rest for good (and leaving its half-written file open).
+        if (!res.writableFinished) whole.destroy();
+      });
       // Express points res.req at `whole`; Node 24's server checks on finish that it is the request it parsed, and
       // otherwise never answers (the request hangs). Put the real one back first.
       res.prependListener('finish', () => { res.req = req; });

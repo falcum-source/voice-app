@@ -32,7 +32,8 @@ function rank(row, place) {
 }
 
 export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, text, q, chat, dashboard, inviteCode,
-  groupChanged, closeRoom, leaveRooms, nameOf, maxRooms, mutedUntil, canBan, protectedMember, onComBan, profileShape, cardChoice, shownCardStyle, hidesFrom, withStatus,
+  groupChanged, closeRoom, leaveRooms, nameOf, maxRooms, mutedUntil, canBan, protectedMember, onComBan, profileShape, cardChoice, shownCardStyle,
+  knownCardStyle, hidesFrom, withStatus,
   wake = () => {}, canPush = () => false, pushMatch = () => {} }) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS com_setup (
@@ -372,7 +373,8 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     return why === 'expired' && match.get(id).created >= startedAt ? unanswered(id) : [];
   }
   // Everyone else searches on, with the time they had already waited: solo players, and parties in which nobody
-  // declined or let the time run out. One that's no longer complete (someone left the server) doesn't.
+  // declined, let the time run out or was timed out or banned by staff. One that's no longer complete (someone left
+  // the server) doesn't.
   const seats = db.prepare(`SELECT user_id id, leader, party_size size, started FROM com_players WHERE match_id=?`);
   const requeue = db.prepare(`UPDATE com_players SET match_id=NULL,team=NULL,captain=NULL,seen=max(seen,?)
     WHERE leader=? AND match_id=?`);
@@ -380,7 +382,7 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     const { created } = match.get(id), at = now();
     // After the server was down for longer, nobody may be there any more.
     if (why === 'paused' || at - created >= queueLease) return;
-    const out = new Set(why === 'declined' ? [by] : why === 'expired' ? unanswered(id) : []);
+    const out = new Set(why === 'declined' || why === 'restricted' ? [by] : why === 'expired' ? unanswered(id) : []);
     for (const [leader, party] of Map.groupBy(seats.all(id), p => p.leader)) {
       if (party.length !== party[0].size || party[0].started <= at - searchLimit || party.some(p => out.has(p.id))) continue;
       requeue.run(created, leader, id);
@@ -399,6 +401,8 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     if (!me.match_id) leave.run(me.leader);
     else if (ready.pending(me.match_id)) {
       logCancelled(me.match_id, 'restricted', id);
+      for (const p of roster.all(me.match_id)) parties.pulse(p.id);
+      searchOn(me.match_id, 'restricted', id);
       dropMatch.run(me.match_id);
     } else if (banned) finish(match.get(me.match_id), closed, { cause: 'banned', cheater: reason === 'cheating' ? id : null });
   }, onAction: (...a) => staff.action(...a) });
@@ -1156,16 +1160,16 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       else setLook.run(req.user.id, ...cardChoice(req));
       return { comCard: comCard(req.user.id) };
     }));
-    // The banner over your COM profile: one that's for everyone, or the one of a COM card you have. Null leaves it to
-    // the app, which goes by the card you wear.
+    // The banner over your COM profile: one that's for everyone, or the one of a card style you may use. Null leaves it
+    // to the app, which goes by the card you wear.
     app.put('/api/groups/:groupId/com/banner', auth, limiter(120, 3600e3, req => req.user.id), route(req => {
       check(req);
       const banner = req.body?.banner;
       if (banner === null) clearBanner.run(req.user.id);
       else {
         if (!comBanners.includes(banner)) {
-          if (typeof banner !== 'string' || !isComCard(banner)) fail(400, 'Unknown banner.');
-          if (!shownCardStyle(req.user.id, banner)) fail(403, 'Earn its COM card first.');
+          if (typeof banner !== 'string' || !(isComCard(banner) || knownCardStyle(banner))) fail(400, 'Unknown banner.');
+          if (!shownCardStyle(req.user.id, banner)) fail(403, isComCard(banner) ? 'Earn its COM card first.' : 'Get its card first.');
         }
         setBanner.run(req.user.id, banner);
       }

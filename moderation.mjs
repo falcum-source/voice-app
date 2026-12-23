@@ -76,7 +76,7 @@ export function userByName(db, fail, input) {
 }
 
 export function createModeration({ db, now, fail, text, mail = { ready: false }, adminEmails = [], contactEmail = '', scanner = null, testersBefore = 0,
-  mediaDir = null, evidenceDir = null, canSee = () => true }) {
+  mediaDir = null, evidenceDir = null, canSee = () => true, suspended = () => {} }) {
   const q = {
     insert: db.prepare(`INSERT INTO reports (id, reporter_id, target_id, target_name, group_id, reason, created_at, message_id,
       channel_id, content, evidence, evidence_type, source, category, target_email) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
@@ -596,7 +596,7 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
         if (!m) fail(404, 'Not kept.');
         const headers = { 'content-type': m.enc ? 'application/octet-stream' : m.type, 'cache-control': 'private, no-store' };
         if (!m.file) return res.set(headers).end(Buffer.from(m.image));
-        res.sendFile(join(evidenceDir, m.file), { headers }, error => {
+        res.sendFile(join(evidenceDir, m.file), { headers, dotfiles: 'allow' }, error => {
           if (error && !res.headersSent) next(error);
         });
       } catch (error) {
@@ -668,6 +668,7 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
         const until = days < 0 ? FOREVER : now() + Math.min(days, 3650) * 864e5;
         q.suspend.run(until, note || 'breaking the community rules', report.id, report.target_id);
         q.endSessions.run(report.target_id);
+        suspended(report.target_id);
         done.push(days < 0 ? 'banned the account' : `suspended the account for ${days} day${days === 1 ? '' : 's'}`);
         changed(report.target_id);
       }
