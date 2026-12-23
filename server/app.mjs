@@ -2832,12 +2832,13 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   }));
 
   // Anyone signed in can see anyone's picture, by username (the app shows people by name everywhere). The answer has
-  // an ETag, so the app's regular re-checks get a short "not modified" instead of the whole picture again.
+  // an ETag, so the app's regular re-checks get a short "not modified" instead of the whole picture again. Browsers may
+  // keep it too, but have to ask before each use: a picture that was changed, or taken down, doesn't show again.
   app.get('/api/avatars/:username', auth, (req, res, next) => {
     const avatar = q.avatar.get(req.params.username);
     if (!avatar) return next(new ApiError(404, 'No picture.'));
     const etag = `"${avatar.updated_at.toString(36)}"`;
-    res.set({ etag, 'last-modified': new Date(avatar.updated_at).toUTCString() });
+    res.set({ etag, 'last-modified': new Date(avatar.updated_at).toUTCString(), 'cache-control': 'private, no-cache' });
     if (req.get('if-none-match') === etag) return res.status(304).end();
     res.set('content-type', avatar.type).end(Buffer.from(avatar.image));
   });
@@ -2948,8 +2949,10 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   app.get('/api/banners/:userId', auth, (req, res, next) => {
     const banner = q.banner.get(req.params.userId);
     if (!banner) return next(new ApiError(404, 'No banner.'));
-    const etag = `"${banner.updated_at.toString(36)}"`;
-    res.set({ etag, 'last-modified': new Date(banner.updated_at).toUTCString() });
+    const version = banner.updated_at.toString(36), etag = `"${version}"`;
+    // Asked for by its version (the apps do), it never changes: browsers needn't ask again. Else they ask each time.
+    res.set({ etag, 'last-modified': new Date(banner.updated_at).toUTCString(),
+      'cache-control': req.query.v === version ? 'private, max-age=31536000, immutable' : 'private, no-cache' });
     if (req.get('if-none-match') === etag) return res.status(304).end();
     res.set('content-type', banner.type).end(Buffer.from(banner.image));
   });

@@ -63,6 +63,51 @@ test('set, view, replace and remove a profile picture', async () => {
   assert.equal((await send('GET', anaPath, ben.token)).status, 404);
 });
 
+test('browsers keep pictures for themselves, and ask before showing them again', async () => {
+  const [dee, eli] = [await person('dee'), await person('eli')];
+  const get = (path, { etag, token = eli.token } = {}) => fetch(base + path, {
+    headers: { ...(token && { authorization: 'Bearer ' + token }), ...(etag && { 'if-none-match': etag }) } });
+  const kept = response => response.headers.get('cache-control');
+  const avatar = '/api/avatars/' + encodeURIComponent(dee.username);
+  assert.equal(kept(await get(avatar)), 'no-store'); // no picture: nothing to keep
+  assert.equal((await send('PUT', '/api/me/avatar', dee.token, png)).status, 200);
+  const first = await get(avatar), etag = first.headers.get('etag');
+  assert.equal(kept(first), 'private, no-cache');
+  assert.match(first.headers.get('vary'), /authorization/i);
+  const again = await get(avatar, { etag });
+  assert.deepEqual([again.status, kept(again)], [304, 'private, no-cache']);
+  // Without a sign-in there's no answer, not even that it's still the same.
+  const stranger = await get(avatar, { etag, token: null });
+  assert.deepEqual([stranger.status, kept(stranger)], [401, 'no-store']);
+  // Changed: in full. Taken away: gone, with nothing kept.
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal((await send('PUT', '/api/me/avatar', dee.token, jpeg, 'image/jpeg')).status, 200);
+  const changed = await get(avatar, { etag });
+  assert.equal(changed.status, 200);
+  assert.deepEqual(Buffer.from(await changed.arrayBuffer()), jpeg);
+  assert.equal((await send('DELETE', '/api/me/avatar', dee.token)).status, 200);
+  const gone = await get(avatar, { etag: changed.headers.get('etag') });
+  assert.deepEqual([gone.status, kept(gone)], [404, 'no-store']);
+
+  // A banner asked for by its version never changes; without one (or with another) it's asked for each time.
+  const id = (await (await send('GET', '/api/me', dee.token)).json()).user.id;
+  const banner = `/api/banners/${id}`;
+  assert.equal(kept(await get(banner)), 'no-store');
+  const { profile } = await (await send('PUT', '/api/me/banner', dee.token, png)).json();
+  const forever = 'private, max-age=31536000, immutable';
+  for (const [query, expected] of [[`?v=${profile.banner}`, forever], ['?v=old', 'private, no-cache'], ['', 'private, no-cache'],
+    [`?v=${profile.banner}&v=${profile.banner}`, 'private, no-cache']]) {
+    const answer = await get(banner + query);
+    assert.deepEqual([answer.status, kept(answer)], [200, expected], query);
+    const same = await get(banner + query, { etag: answer.headers.get('etag') });
+    assert.deepEqual([same.status, kept(same)], [304, expected], query);
+  }
+  assert.equal((await send('DELETE', '/api/me/banner', dee.token)).status, 200);
+  const none = await get(`${banner}?v=${profile.banner}`);
+  assert.deepEqual([none.status, kept(none)], [404, 'no-store']);
+  assert.equal(kept(await send('GET', '/api/me', dee.token)), 'no-store'); // every other answer as before
+});
+
 test('only pictures, and not huge ones', async () => {
   const cy = await person('cy');
   const notImage = await send('PUT', '/api/me/avatar', cy.token, Buffer.from('<script>alert(1)</script>'), 'text/html');
