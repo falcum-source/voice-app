@@ -1292,6 +1292,99 @@ void main() {
       });
     }
 
+    // Message [i] has its actions out.
+    bool acting(WidgetTester tester, int i) {
+      final portal = find.ancestor(of: find.descendant(of: _row(i), matching: find.byType(RowBand)), matching: find.byType(OverlayPortal));
+      return _row(i).evaluate().isNotEmpty && tester.widget<OverlayPortal>(portal.first).controller.isShowing;
+    }
+
+    for (final micros in [8333, 16667]) {
+      _roomTest('wait while a new message moves others under a still mouse, $micros', platform: TargetPlatform.windows, size: pc, messages: 50, (
+        tester,
+        room,
+      ) async {
+        const at = Offset(300, 420);
+        final mouse = TestPointer(7, PointerDeviceKind.mouse);
+        await tester.sendEventToBinding(mouse.addPointer(location: away));
+        await tester.sendEventToBinding(mouse.hover(at));
+        await tester.pump();
+        expect(reply, findsOneWidget);
+        // Slides in from below, and the ones above it go up by its height: the mouse doesn't move.
+        await room.arrive(List.filled(14, 'a line').join('\n'));
+        final passed = <int>[];
+        final shown = <int>{};
+        var still = 0;
+        for (var last = double.nan; still < 3; still = room.top(45) == last ? still + 1 : 0) {
+          last = room.top(45);
+          await tester.pump(Duration(microseconds: micros));
+          final over = under(tester, room, at);
+          if (!passed.contains(over)) passed.add(over);
+          // (The mouse is told where it is after each frame: the one that passed can have its actions for that frame.)
+          shown.addAll([for (final i in room.rows.keys) if (acting(tester, i)) i]);
+        }
+        expect(passed.length, greaterThan(3), reason: 'that many went by under the mouse');
+        // The one it was on first, and the one it is on at the end.
+        expect(shown.difference({passed.first, passed.last}), isEmpty);
+        expect([for (final i in room.rows.keys) if (acting(tester, i)) i], [passed.last]);
+        expect(reply, findsOneWidget);
+        await tester.pump(const Duration(milliseconds: 250));
+        expect((tester.getCenter(reply).dy - tester.getRect(_row(passed.last)).top).abs(), lessThan(30));
+
+        // Moved by hand it's there at once again.
+        final row = tester.getRect(_row(passed.last));
+        await tester.sendEventToBinding(mouse.hover(Offset(300, row.top - 5)));
+        await tester.pump();
+        expect(reply, findsOneWidget);
+        await tester.sendEventToBinding(mouse.hover(away));
+        await tester.pump(const Duration(milliseconds: 121));
+        await tester.pump();
+        expect(reply, findsNothing);
+        expect(tester.takeException(), isNull);
+      });
+    }
+
+    _roomTest('come after a message that is pushed on by the next one, or scrolled away', platform: TargetPlatform.windows, size: pc, messages: 50, (
+      tester,
+      room,
+    ) async {
+      const at = Offset(300, 420);
+      final mouse = TestPointer(7, PointerDeviceKind.mouse);
+      await tester.sendEventToBinding(mouse.addPointer(location: away));
+      await tester.sendEventToBinding(mouse.hover(at));
+      await tester.pump();
+      // The next one comes in while the first still slides: that has its place at once.
+      await room.arrive(List.filled(14, 'a line').join('\n'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 60));
+      await room.arrive('and one more');
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 60));
+      await room.arrive('the last');
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 210));
+      await tester.pump();
+      await tester.pump();
+      expect(reply, findsOneWidget);
+      // One that goes while it slides in: the next hover shows them at once.
+      await room.arrive(List.filled(14, 'a line').join('\n'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 60));
+      room.scroll.jumpTo(room.scroll.maxScrollExtent);
+      await tester.pump();
+      expect(_row(room.rows.length).evaluate(), isEmpty);
+      room.scroll.jumpTo(0);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 251)); // (that scrolled)
+      await tester.sendEventToBinding(mouse.hover(away));
+      await tester.pump(const Duration(milliseconds: 121));
+      await tester.pump();
+      expect(reply, findsNothing);
+      await tester.sendEventToBinding(mouse.hover(at));
+      await tester.pump();
+      expect(reply, findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
     _roomTest('do not come when the pointer has left before', platform: TargetPlatform.windows, size: pc, messages: 50, (
       tester,
       room,

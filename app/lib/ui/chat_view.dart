@@ -5850,23 +5850,28 @@ class _MessageRowState extends State<_MessageRow> {
     super.dispose();
   }
 
-  // The messages were scrolled under the pointer, which is over this one now: its actions wait until they stand still.
-  // Without this, every message that passed built a bar, only for it to be gone a frame or two later.
+  // The messages were scrolled under the pointer, which is over this one now, or a new one moves them up under it: its
+  // actions wait until they stand still. Without this, every message that passed built a bar, only for it to be gone a
+  // frame or two later.
+  static final _moving = [chatScrolling, messagesRising];
+  static bool get _still => !_moving.any((m) => m.value);
   bool _waiting = false;
 
   void _wait(bool on) {
     if (on == _waiting) return;
     _waiting = on;
-    on ? chatScrolling.addListener(_scrollChanged) : chatScrolling.removeListener(_scrollChanged);
+    for (final m in _moving) {
+      on ? m.addListener(_moved) : m.removeListener(_moved);
+    }
   }
 
-  void _scrollChanged() {
-    if (!chatScrolling.value && mounted) _hover(true);
+  void _moved() {
+    if (_still && mounted) _hover(true);
   }
 
   void _hover(bool on) {
     leaving?.cancel();
-    _wait(on && !widget.picking && chatScrolling.value && !toolsShown.isShowing);
+    _wait(on && !widget.picking && !_still && !toolsShown.isShowing);
     if (_waiting) {
       _shown?._unhover();
       return;
