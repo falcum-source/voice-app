@@ -31,7 +31,7 @@ import 'dialogs.dart';
 import 'dms_view.dart';
 import 'friends_view.dart';
 import 'inbox_view.dart';
-import 'font_choices.dart' show nameStyleOf;
+import 'font_choices.dart' show appFontFamily, nameStyleOf;
 import 'levels_view.dart';
 import 'loading.dart';
 import 'onboarding.dart' show offerOnboarding, showOnboarding;
@@ -4420,6 +4420,11 @@ class _AddServerChoice extends StatelessWidget {
 /// The group's members; tap someone to block, report or (for owners) remove them.
 class MembersView extends StatefulWidget {
   const MembersView(this.state, this.group, {super.key, this.showHeader = true, this.compact = false});
+
+  /// Fades everyone offline as a whole row, to compare with.
+  @visibleForTesting
+  static bool wholeRows = false;
+
   final AppState state;
   final Group group;
   final bool showHeader;
@@ -4449,15 +4454,42 @@ class _MembersViewState extends State<MembersView> {
     final kept = _rows[m.id];
     // Their own words can end at a time: that shows whenever the list is built, so such a row isn't kept.
     if (kept != null && kept.$1 == shows && custom?.until == null) return kept.$2;
-    final tile = _MemberTile(this, m);
-    final row = m.status == 'offline' ? Opacity(opacity: .45, child: tile) : tile;
+    final away = m.status == 'offline', parts = away && _fadesInParts(m, custom);
+    final tile = _MemberTile(this, m, faded: parts);
+    final row = away && !parts ? Opacity(opacity: _awayStrength, child: tile) : tile;
     _rows[m.id] = (shows, row);
     return row;
   }
 
+  /// Whether the parts of an offline person's row can each be see-through, instead of the row as a whole. A whole row is
+  /// drawn on a surface of its own first, in every frame in which the list moves, and in a big server most rows are
+  /// those. In parts only the picture is (its ring and dot lie over it), and it looks the same, but not everywhere:
+  /// a name in two colours or with a picture beside it stays whole, and so do letters that touch, which would be
+  /// darker there. Which ones do was measured in the app's own font, not bold and not small ([_sharp]).
+  bool _fadesInParts(User m, CustomStatus? custom) {
+    if (!_sharp || MembersView.wholeRows || nameFontOf(m.username) != null) return false;
+    if (group.topRoleOf(m.id)?.color2 != null || group.iconRoleOf(m.id) != null) return false;
+    if (ActivityLine.has(m.activity, m.streaming != null, m.live.firstOrNull, m.listening)) return false;
+    final words = '${group.nameOf(m.username)}\n${custom?.label ?? ''}';
+    return _apart.hasMatch(words) && !_touching.hasMatch(words) && !words.contains('<:');
+  }
+
+  // Letters of which only the pairs in [_touching] touch (not î or _, say, and none that aren't in the app's font).
+  static final _apart = RegExp(r'^[\n -"$-[\]^`-~ÀÁÂÃÄÅÇÈÉÊËÑÒÓÔÕÖÙÚÛÜàáâãäåçèéêëñòóôõöùúûüğĞıİşŞ’…]*$');
+  static final _touching = RegExp(r'[ft]{2}|T[t7]|’7');
+
+  /// Whether it's the app's own font, not bold, with the smallest letters in a row (12) at least 24 pixels of the screen
+  /// high, as on every phone.
+  bool _sharp = false;
+
   @override
   Widget build(BuildContext context) {
-    final from = [state.rev, namesTurn, _settled.of(group), compact];
+    _sharp =
+        (kIsWeb || defaultTargetPlatform != TargetPlatform.windows) && // (there, [StillPanel] keeps the whole list)
+        appFontFamily == 'Inter' &&
+        !MediaQuery.boldTextOf(context) &&
+        MediaQuery.textScalerOf(context).scale(12) * MediaQuery.devicePixelRatioOf(context) >= 24;
+    final from = [state.rev, namesTurn, _settled.of(group), compact, _sharp];
     if (!listEquals(from, _from)) {
       _from = from;
       _rows.clear();
@@ -4584,11 +4616,17 @@ class _MembersViewState extends State<MembersView> {
   }
 }
 
+/// How strongly someone offline shows in the member list.
+const _awayStrength = .45;
+
 /// One person in the member list, kept while nothing it shows has changed (see [_MembersViewState._row]).
 class _MemberTile extends StatelessWidget {
-  const _MemberTile(this.list, this.m);
+  const _MemberTile(this.list, this.m, {this.faded = false});
   final _MembersViewState list;
   final User m;
+
+  /// Each part of it see-through by itself, for someone offline ([_MembersViewState._fadesInParts]).
+  final bool faded;
 
   // A member's custom status (yours as you just set it), if they have one now.
   CustomStatus? _customStatus(User m) {
@@ -4606,6 +4644,8 @@ class _MemberTile extends StatelessWidget {
     final state = list.state;
     final group = list.group;
     final compact = list.compact;
+    Color seen(Color color) => faded ? color.withValues(alpha: _awayStrength) : color;
+    final picture = Avatar(m.username, size: compact ? 30 : 36, status: m.status, statusRing: surfaceColor);
     return GestureDetector(
             onSecondaryTapDown: (d) => showMemberMenu(list.context, state, list.group, _now, d.globalPosition),
             child: PlayGifsOnHover(
@@ -4618,7 +4658,7 @@ class _MemberTile extends StatelessWidget {
                 leading: SnowLedge(
                   radius: compact ? 15 : 18,
                   inset: compact ? 3.75 : 4.5,
-                  child: Avatar(m.username, size: compact ? 30 : 36, status: m.status, statusRing: surfaceColor),
+                  child: faded ? Opacity(opacity: _awayStrength, child: picture) : picture,
                 ),
                 title: Row(
                   children: [
@@ -4630,6 +4670,7 @@ class _MemberTile extends StatelessWidget {
                         group: group,
                         userId: m.id,
                         overflow: TextOverflow.ellipsis,
+                        strength: faded ? _awayStrength : 1,
                       ),
                     ),
                     if (m.id == group.ownerId)
@@ -4637,7 +4678,7 @@ class _MemberTile extends StatelessWidget {
                         padding: EdgeInsets.only(left: 6),
                         child: Tooltip(
                           message: 'Server owner',
-                          child: Icon(Icons.star_rounded, color: accent, size: 18),
+                          child: Icon(Icons.star_rounded, color: seen(accent), size: 18),
                         ),
                       ),
                   ],
@@ -4645,7 +4686,7 @@ class _MemberTile extends StatelessWidget {
                 // Their roles show on their profile card (tap them), not here. What they're doing now does (streaming,
                 // a game, an app they added), as under their name in a DM; else their custom status.
                 subtitle: state.isBlocked(m.id)
-                    ? const Text('Blocked', style: TextStyle(color: danger))
+                    ? Text('Blocked', style: TextStyle(color: seen(danger)))
                     : ActivityLine.has(m.activity, m.streaming != null, m.live.firstOrNull, m.listening)
                     ? ActivityLine(
                         activity: m.activity,
@@ -4657,8 +4698,11 @@ class _MemberTile extends StatelessWidget {
                       )
                     : _customStatus(m) == null
                     ? null
-                    : CustomStatusLine(_customStatus(m)),
-                trailing: m.id == state.user?.id || compact ? null : const Icon(Icons.more_vert),
+                    : CustomStatusLine(
+                        _customStatus(m),
+                        style: faded ? TextStyle(color: seen(mutedText), fontSize: 12, height: 1.2) : null,
+                      ),
+                trailing: m.id == state.user?.id || compact ? null : Icon(Icons.more_vert, color: seen(mutedText)),
                 onTap: _open,
                 onLongPress: _open,
               ),
