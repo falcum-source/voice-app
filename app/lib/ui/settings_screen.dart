@@ -1802,13 +1802,16 @@ class _MyReportsState extends State<_MyReports> {
 /// A settings page: its title in the bar, and its sections down the middle. [builder], when given, makes them afresh
 /// whenever the app's state changes.
 class SettingsPage extends StatelessWidget {
-  const SettingsPage({super.key, required this.title, this.children = const [], this.builder, this.actions});
+  const SettingsPage({super.key, required this.title, this.children = const [], this.builder, this.list, this.actions});
   final String title;
 
   /// Buttons on the right of the top bar, such as Save.
   final List<Widget>? actions;
   final List<Widget> children;
   final List<Widget> Function()? builder;
+
+  /// The page's last section, made with [builder], when it can hold hundreds of rows (a [SettingsListSection]).
+  final SettingsListSection? Function()? list;
 
   @override
   Widget build(BuildContext context) {
@@ -1821,16 +1824,27 @@ class SettingsPage extends StatelessWidget {
         builder: (context, _) {
           // Made out here: the space changes on every frame the keyboard slides, and only the padding needs it.
           final rows = builder?.call() ?? children;
+          final last = list?.call();
           return LayoutBuilder(
             // Glass pages skip the full route fade. Move only their contents.
-            builder: (context, box) => MotionIn(
-              onMount: Appearance.instance.glassy,
-              fade: false,
-              child: ListView(
-                padding: EdgeInsets.symmetric(horizontal: max(16, (box.maxWidth - 720) / 2), vertical: 16),
-                children: rows,
-              ),
-            ),
+            builder: (context, box) {
+              final padding = EdgeInsets.symmetric(horizontal: max(16, (box.maxWidth - 720) / 2), vertical: 16);
+              return MotionIn(
+                onMount: Appearance.instance.glassy,
+                fade: false,
+                child: list == null
+                    ? ListView(padding: padding, children: rows)
+                    : CustomScrollView(
+                        slivers: [
+                          SliverPadding(
+                            padding: padding.copyWith(bottom: 0),
+                            sliver: SliverList.list(children: rows),
+                          ),
+                          SliverPadding(padding: padding.copyWith(top: 0), sliver: last),
+                        ],
+                      ),
+              );
+            },
           );
         },
       ),
@@ -1881,20 +1895,11 @@ class SettingsSection extends StatelessWidget {
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
-          child: Text(
-            title,
-            style: const TextStyle(color: mutedText, fontWeight: FontWeight.w600, fontSize: 13),
-          ),
-        ),
+        _title(title),
         Material(
           color: _cardColor,
           clipBehavior: Clip.antiAlias,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(14),
-            side: const BorderSide(color: Colors.white10),
-          ),
+          shape: _shape,
           child: MotionSize(
             child: Column(
               children: [
@@ -1906,6 +1911,89 @@ class SettingsSection extends StatelessWidget {
       ],
     ),
   );
+
+  static Widget _title(String title) => Padding(
+    padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+    child: Text(
+      title,
+      style: const TextStyle(color: mutedText, fontWeight: FontWeight.w600, fontSize: 13),
+    ),
+  );
+
+  static const _shape = RoundedRectangleBorder(
+    borderRadius: BorderRadius.all(Radius.circular(14)),
+    side: BorderSide(color: Colors.white10),
+  );
+}
+
+/// A [SettingsSection] for a list that can get long, such as a server's members: it looks the same, but past 30 rows
+/// only the ones on screen are made. A sliver, for [SettingsPage.list].
+class SettingsListSection extends StatelessWidget {
+  const SettingsListSection(this.title, {super.key, required this.ids, required this.row, required this.empty});
+  final String title;
+
+  /// Whose rows these are, in order: a row stays the same person's when others come, go or are searched away.
+  final List<String> ids;
+  final Widget Function(int index) row;
+
+  /// What stands there without any rows.
+  final Widget empty;
+
+  @override
+  Widget build(BuildContext context) {
+    if (ids.length <= 30) {
+      return SliverToBoxAdapter(
+        child: SettingsSection(title, [if (ids.isEmpty) empty else for (var i = 0; i < ids.length; i++) row(i)]),
+      );
+    }
+    return SliverMainAxisGroup(
+      slivers: [
+        SliverToBoxAdapter(child: SettingsSection._title(title)),
+        // One card behind all the rows, so there are no seams between them, also where it's see-through.
+        DecoratedSliver(
+          decoration: ShapeDecoration(color: _cardColor, shape: SettingsSection._shape),
+          sliver: SliverList.builder(
+            itemCount: ids.length,
+            findChildIndexCallback: (key) {
+              final i = ids.indexOf((key as ValueKey<String>).value);
+              return i < 0 ? null : i;
+            },
+            itemBuilder: (context, i) =>
+                _ListRow(key: ValueKey(ids[i]), first: i == 0, last: i == ids.length - 1, child: row(i)),
+          ),
+        ),
+        const SliverToBoxAdapter(child: SizedBox(height: 20)),
+      ],
+    );
+  }
+}
+
+/// One row of a long [SettingsListSection], with the line under it. (The one the keyboard is on isn't thrown away when
+/// it's scrolled out of sight: anything that lights up for the keyboard sees to that itself.)
+class _ListRow extends StatelessWidget {
+  const _ListRow({super.key, required this.first, required this.last, required this.child});
+  final bool first;
+  final bool last;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    const corner = Radius.circular(14);
+    // The card doesn't clip its rows: what lights up under the mouse follows its round corners here.
+    return ClipRRect(
+      clipBehavior: first || last ? Clip.antiAlias : Clip.none,
+      borderRadius: BorderRadius.vertical(top: first ? corner : Radius.zero, bottom: last ? corner : Radius.zero),
+      child: Material(
+        type: MaterialType.transparency,
+        child: Column(
+          children: [
+            child,
+            if (!last) const Divider(height: 1, indent: 56),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 /// A row that opens another settings page.

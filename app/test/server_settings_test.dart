@@ -24,6 +24,7 @@ class _Api extends Api {
   Map<String, List<String>> answers = const {};
   List<TextChannel> channels = [];
   List<User> members = [User('me', 'me#0001')];
+  List<User> banned = [];
   ServerSettings? settings;
 
   Group get server => Group(
@@ -54,6 +55,15 @@ class _Api extends Api {
     roles = [for (final id in roleIds) roles.firstWhere((r) => r.id == id)];
     return server;
   }
+
+  @override
+  Future<List<User>> bans(String groupId) async => banned;
+
+  @override
+  Future<List<User>> unban(String groupId, String userId) async => banned = [
+    for (final u in banned)
+      if (u.id != userId) u,
+  ];
 
   /// The next role to make or change isn't saved.
   bool refusing = false;
@@ -151,6 +161,9 @@ Future<_Api> _open(WidgetTester tester, String page, {_Api? server, Size size = 
   await tester.pumpAndSettle();
   return api;
 }
+
+/// [n] people, person001 and up.
+List<User> _people(int n) => [for (var i = 1; i <= n; i++) User('u$i', 'person${'$i'.padLeft(3, '0')}#0001')];
 
 void main() {
   testWidgets('a role moved while the last move is being saved is the one that moves', (tester) async {
@@ -347,5 +360,187 @@ void main() {
     expect(name, findsNothing);
     expect(api.roles[1].name, 'Role B2');
     await tester.pump(const Duration(seconds: 8));
+  });
+
+  group('a server with hundreds of members', () {
+    final rows = find.descendant(of: find.byType(Scaffold).last, matching: find.byType(ListTile));
+    Finder person(int i) => find.descendant(of: rows, matching: find.text('person${'$i'.padLeft(3, '0')}'));
+    ScrollPosition position(WidgetTester tester) => tester
+        .state<ScrollableState>(find.descendant(of: find.byType(Scaffold).last, matching: find.byType(Scrollable)).first)
+        .position;
+    AppState appState(WidgetTester tester) => AppScope.of(tester.element(find.byType(Scaffold).last));
+
+    testWidgets('only makes the rows on screen, down to the last one', (tester) async {
+      await _open(tester, 'Members', server: _Api()..members = [User('me', 'me#0001'), ..._people(300)], size: const Size(900, 700));
+      expect(find.text('Members — 301 · tap someone to manage them'), findsOneWidget);
+      expect(rows.evaluate().length, inInclusiveRange(8, 25));
+      expect(person(1), findsOneWidget);
+      final seen = <int>{};
+      final scroll = position(tester);
+      while (true) {
+        for (final e in find.descendant(of: rows, matching: find.byType(Text)).hitTestable().evaluate()) {
+          if (((e.widget as Text).data ?? '').startsWith('person')) seen.add(int.parse((e.widget as Text).data!.substring(6)));
+        }
+        if (scroll.extentAfter == 0) break;
+        scroll.jumpTo(math.min(scroll.pixels + 400, scroll.maxScrollExtent));
+        await tester.pump();
+        expect(rows.evaluate().length, lessThan(30));
+      }
+      expect(seen, [for (var i = 1; i <= 300; i++) i]);
+      // The card ends right under its last row, and the page 36 further down as every settings page does.
+      expect(tester.getBottomLeft(rows.last).dy, closeTo(700 - 36, .5));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('finds someone far down, and typing goes on where the list turns short', (tester) async {
+      await _open(tester, 'Members', server: _Api()..members = [User('me', 'me#0001'), ..._people(300)], size: const Size(900, 700));
+      await tester.tap(find.byType(TextField));
+      await tester.pumpAndSettle();
+      final field = tester.state<EditableTextState>(find.byType(EditableText));
+      Future<void> type(String text) async {
+        tester.testTextInput.enterText(text);
+        await tester.pump();
+      }
+
+      await type('person2'); // person200 to person299
+      expect(find.text('Found 100 of 301'), findsOneWidget);
+      expect(person(200), findsOneWidget);
+      await type('person29');
+      expect(find.text('Found 10 of 301'), findsOneWidget);
+      await tester.pumpAndSettle();
+      expect(rows, findsNWidgets(10));
+      await type('person299');
+      expect(find.text('Found 1 of 301'), findsOneWidget);
+      await type('nobody');
+      expect(find.text('Nobody matches'), findsOneWidget);
+      await type('');
+      expect(find.text('Members — 301 · tap someone to manage them'), findsOneWidget);
+      // The same field all along, still being typed in.
+      expect(tester.state<EditableTextState>(find.byType(EditableText)), same(field));
+      expect(field.widget.focusNode.hasFocus, isTrue);
+    });
+
+    testWidgets('shows what changes in someone’s row, and stays where it was scrolled to', (tester) async {
+      final api = await _open(tester, 'Members', server: _Api()..members = [User('me', 'me#0001'), ..._people(300)], size: const Size(900, 700));
+      final state = appState(tester);
+      final scroll = position(tester)..jumpTo(8000);
+      await tester.pump();
+      final at = [for (var i = 1; i <= 300; i++) if (person(i).evaluate().isNotEmpty) i];
+      final one = at[at.length ~/ 2];
+      final top = tester.getTopLeft(person(one)).dy;
+      Future<void> change(User Function(User) to) async {
+        api.members = [for (final m in api.members) m.id == 'u$one' ? to(m) : m];
+        state.setGroup(api.server);
+        await tester.pump();
+      }
+
+      await change((m) => User(m.id, m.username, roleIds: ['A']));
+      expect(find.text('Role A'), findsOneWidget);
+      await change((m) => User(m.id, m.username, nickname: 'Renamed', roleIds: ['A']));
+      expect(find.text('Renamed'), findsOneWidget);
+      await change((m) => User(m.id, m.username, nickname: 'Renamed', mutedUntil: DateTime.now().add(const Duration(days: 1))));
+      expect(find.text('Role A'), findsNothing);
+      expect(find.descendant(of: rows, matching: find.byIcon(Icons.volume_off_outlined)), findsOneWidget);
+      expect(scroll.pixels, 8000);
+      expect(tester.getTopLeft(find.text('Renamed')).dy, closeTo(top, 20)); // (a row with a role or mute is taller)
+      // Someone else leaves: the page says so, and it's still there.
+      api.members = [for (final m in api.members) if (m.id != 'u300') m];
+      state.setGroup(api.server);
+      await tester.pump();
+      scroll.jumpTo(0);
+      await tester.pump();
+      expect(find.text('Members — 300 · tap someone to manage them'), findsOneWidget);
+    });
+
+    testWidgets('a role is picked for someone whose row went out of sight meanwhile', (tester) async {
+      await _open(tester, 'Members', server: _Api()..members = [User('me', 'me#0001'), ..._people(300)], size: const Size(900, 1400));
+      await tester.tap(person(14));
+      await tester.pumpAndSettle();
+      // The screen is turned: far fewer rows are on it.
+      tester.view.physicalSize = const Size(1400, 400);
+      await tester.pumpAndSettle();
+      expect(person(14), findsNothing);
+      await tester.tap(find.text('Roles…'));
+      await tester.pumpAndSettle();
+      expect(find.byType(CheckboxListTile), findsNWidgets(4));
+    });
+
+    testWidgets('the row the keyboard is on is still the one after scrolling away from it', (tester) async {
+      final api = await _open(tester, 'Members', server: _Api()..members = [User('me', 'me#0001'), ..._people(300)], size: const Size(900, 700));
+      bool on(int i) => Focus.of(tester.element(person(i))).hasFocus;
+      for (var i = 0; i < 40 && !(person(3).evaluate().isNotEmpty && on(3)); i++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pump();
+      }
+      expect(on(3), isTrue);
+      position(tester).jumpTo(6000);
+      await tester.pump();
+      expect(person(3).hitTestable(), findsNothing);
+      position(tester).jumpTo(0);
+      await tester.pump();
+      expect(on(3), isTrue);
+      // Someone comes in above it: it's still the same person's.
+      api.members = [User('new', 'new#0001'), ...api.members];
+      appState(tester).setGroup(api.server);
+      await tester.pump();
+      expect(find.text('Members — 302 · tap someone to manage them'), findsOneWidget);
+      expect(on(3), isTrue);
+      // And Tab walks on through the list, further than the rows there were.
+      for (var i = 4; i <= 40; i++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pumpAndSettle();
+        expect(on(i), isTrue, reason: 'person $i');
+        expect(person(i).hitTestable(), findsOneWidget);
+      }
+    });
+
+    testWidgets('is read out in the order it’s shown', (tester) async {
+      final semantics = tester.ensureSemantics();
+      await _open(tester, 'Members', server: _Api()..members = [User('me', 'me#0001'), ..._people(300)], size: const Size(900, 700));
+      final heading = find.semantics.byLabel('Members — 301 · tap someone to manage them');
+      final read = [
+        for (final node in tester.semantics.simulatedAccessibilityTraversal(startNode: heading))
+          ?RegExp('person([0-9]+)').firstMatch(node.label)?[1],
+      ];
+      expect(read.take(6), ['001', '002', '003', '004', '005', '006']);
+      semantics.dispose();
+    });
+
+    testWidgets('and its bans, where someone can be let back in', (tester) async {
+      final api = await _open(tester, 'Bans', server: _Api()..banned = _people(200), size: const Size(900, 700));
+      expect(find.text('Banned — 200'), findsOneWidget);
+      expect(rows.evaluate().length, inInclusiveRange(8, 25));
+      final scroll = position(tester);
+      while (scroll.extentAfter > 0) {
+        scroll.jumpTo(scroll.maxScrollExtent);
+        await tester.pump();
+      }
+      expect(person(200), findsOneWidget);
+      await tester.tap(find.text('Unban').last);
+      await tester.pumpAndSettle();
+      expect(find.text('Unban person200?'), findsOneWidget);
+      await tester.tap(find.text('Unban').last);
+      await tester.pumpAndSettle();
+      expect(api.banned, hasLength(199));
+      expect(person(200), findsNothing);
+      expect(person(199), findsOneWidget);
+    });
+  });
+
+  testWidgets('a short list of bans is one whole section', (tester) async {
+    await _open(tester, 'Bans', server: _Api()..banned = _people(3));
+    expect(find.text('Unban'), findsNWidgets(3));
+    await tester.tap(find.text('Unban').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Unban').last);
+    await tester.pumpAndSettle();
+    expect(find.text('Banned — 2'), findsOneWidget);
+    for (var i = 0; i < 2; i++) {
+      await tester.tap(find.text('Unban').first);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Unban').last);
+      await tester.pumpAndSettle();
+    }
+    expect(find.text('Nobody is banned'), findsOneWidget);
   });
 }
