@@ -1,6 +1,7 @@
 // Slow mode (a wait between someone's messages in a channel) and a server's word filter.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createApp } from '../app.mjs';
 import { openDatabase } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
@@ -189,6 +190,30 @@ test('profanity filter: catches Turkish swearing, with or without Turkish letter
     'pezevenk', 'puşt', 'oç']) assert.equal(hasProfanity(text), true, text);
   for (const text of ['I got it', 'nice pic', 'Amina', 'merhaba', 'teşekkürler', 'oc', 'pustule', 'sikh', 'am I late',
     'kaşar peyniri', 'Got it', 'sıkıldım', 'sık sık', 'sıkıştı', 'şık', 'çok güzel', 'öğretmen']) assert.equal(hasProfanity(text), false, text);
+});
+
+test('profanity filter: each text is read on its own, whatever the one before it was', () => {
+  // The pattern is kept between texts: where it stopped in one must not decide where it starts in the next.
+  for (let i = 0; i < 3; i++) {
+    assert.equal(hasProfanity('a long text that has it right at the end: fuck'), true);
+    assert.equal(hasProfanity('fuck'), true);
+    assert.equal(hasProfanity('455 then 455 and wtf'), true); // a number first, which isn't a word
+    assert.equal(hasProfanity('all fine here'), false);
+  }
+});
+
+test('profanity filter: its pattern stays ready, however long nobody needed it', () => {
+  // In a process of its own, whose memory can be cleaned up at will. The processor time of the checks after a few clean-ups
+  // against the very first ones, which have to compile the pattern: a busy machine changes both alike.
+  const script = `
+    const { hasProfanity } = await import(${JSON.stringify(new URL('../word-filter.mjs', import.meta.url).href)});
+    const spent = check => { const from = process.cpuUsage(); check(); const { user, system } = process.cpuUsage(from); return user + system; };
+    const checks = n => { for (const text of ['Hello there ', 'Hello again ', 'Merhaba şu 🎵 ']) hasProfanity(text + n); };
+    const first = spent(() => checks(0));
+    const later = [1, 2, 3].map(n => { for (let i = 0; i < 4; i++) gc(); return spent(() => checks(n)); });
+    console.log(JSON.stringify({ first, later: Math.min(...later) }));`;
+  const { first, later } = JSON.parse(execFileSync(process.execPath, ['--expose-gc', '--input-type=module', '-e', script], { encoding: 'utf8' }));
+  assert.ok(later < first / 10, `${later} µs after a clean-up, against ${first} µs the first time`);
 });
 
 test('profanity filter: a switch in server settings, blocks swearing for everyone when on', async () => {
