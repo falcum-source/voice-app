@@ -3193,6 +3193,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     shownCardStyle: (id, style, viewer) => shownCardStyle(q.profileOf.get(id) ?? {}, style, viewer),
     knownCardStyle: id => shop.catalog.view().known(id),
     seesAllCards: id => shop.seesAll(q.profileOf.get(id)),
+    ownedCardStyles: id => shop.ownedStyles({ id }),
     now, transaction, fail, text, q, chat, dashboard, inviteCode,
     groupChanged, mutedUntil, maxRooms: MAX_ROOMS,
     canBan: (group, id) => powers(group, id).perms.has('ban'),

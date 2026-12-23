@@ -136,7 +136,8 @@ test('only transient LiveKit downloads retry and repeated errors still fail', ()
 });
 
 test('every server test file runs once, those a busy machine can upset one at a time', () => {
-  const script = JSON.parse(readFileSync('server/package.json', 'utf8')).scripts.test;
+  const script = readFileSync('server/test/run.sh', 'utf8');
+  assert.ok(job('server-tests').includes('run: npm ci && bash test/run.sh'));
   const runs = [...script.matchAll(/node --test --test-concurrency=(\d+) "([^"]+)"/g)]
     .map(([, atOnce, files]) => ({ atOnce, files: globSync(files, { cwd: 'server' }) }));
   assert.deepEqual(runs.map(run => run.atOnce), ['4', '1']);

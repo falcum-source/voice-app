@@ -493,6 +493,10 @@ class _Api extends Api {
   String? peerStyle;
   ComCard? comCard, peerComCard;
   String? comBanner, peerComBanner;
+
+  /// The banners that are yours, and the ones the server gives without a pick.
+  Set<String> comBanners = {};
+  String? comBannerAuto, peerComBannerAuto;
   Map<String, dynamic>? christmas;
 
   @override
@@ -522,6 +526,8 @@ class _Api extends Api {
       look: ProfileLook(cardStyle: style, banner: bannerVersion),
       comCard: userId == 'me' ? comCard : userId == 'other' ? peerComCard : null,
       comBanner: userId == 'me' ? comBanner : userId == 'other' ? peerComBanner : null,
+      comBannerAuto: userId == 'me' ? comBannerAuto : userId == 'other' ? peerComBannerAuto : null,
+      comBanners: userId == 'me' ? {...comBanners, ...?(christmas?['banners'] as List?)?.cast<String>()} : const {},
     );
   }
 
@@ -938,6 +944,8 @@ Future<void> _open(
   await tester.pump(const Duration(milliseconds: 750)); // Let the voice controller finish its initial device check.
   await tester.pumpAndSettle();
 }
+
+const _freeCards = ['custom', 'midnight', 'sunset', 'ocean', 'forest'];
 
 void main() {
   // The card artwork animates continuously while visible.
@@ -1820,6 +1828,24 @@ void main() {
     });
   }
 
+  testWidgets('a COM profile without a pick has the banner the server gives, not the card’s by itself', (tester) async {
+    tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    CardAccess.take({'all': false});
+    addTearDown(CardAccess.clear);
+    for (final auto in [null, 'sakura', 'from-a-newer-app']) {
+      final api = _Api()
+        ..comCard = const ComCard('sakura', false)
+        ..comBannerAuto = auto;
+      await _open(tester, api, const Size(1400, 900), phoneRoute: false);
+      await tester.tap(find.byTooltip('Profile'));
+      await tester.pumpAndSettle();
+      final shown = tester.widget<ComBannerView>(find.byType(ComBannerView).first).banner.id;
+      expect(shown, auto == 'sakura' ? 'sakura' : plainComBanner.id);
+      await tester.pumpWidget(const SizedBox.shrink());
+    }
+  });
+
   for (final size in [const Size(320, 740), const Size(1540, 900)]) {
     testWidgets('your COM profile wears the banner you pick at ${size.width}', (tester) async {
       tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
@@ -1830,7 +1856,11 @@ void main() {
       });
       addTearDown(CardAccess.clear);
       final phone = size.width < 700;
-      final api = _Api()..comCard = const ComCard('com-tide', false);
+      // The cards that are yours, not all those you may wear: Sakura isn't.
+      final api = _Api()
+        ..comCard = const ComCard('com-tide', false)
+        ..comBannerAuto = 'com-tide'
+        ..comBanners = {'com-tide', 'com-neon', 'site-plan', 'sigil', for (final id in _freeCards) id};
       await _open(tester, api, size, phoneRoute: phone);
       await tester.tap(find.byTooltip('Profile'));
       await tester.pumpAndSettle();
@@ -1865,7 +1895,7 @@ void main() {
       await tester.tap(phone ? find.byTooltip('Change banner') : find.text('Change banner'));
       await tester.pumpAndSettle();
       // Those whose card you don't have don't show, nor does a kind you have none of.
-      for (final name in [cardStyleOf('com-legend').name, 'Jade Dragon', 'Christmas Village']) {
+      for (final name in [cardStyleOf('com-legend').name, cardStyleOf('sakura').name, 'Jade Dragon', 'Christmas Village']) {
         await tester.enterText(find.byType(TextField).last, name);
         await tester.pumpAndSettle();
         expect(find.text('No banner by that name.'), findsOneWidget, reason: name);

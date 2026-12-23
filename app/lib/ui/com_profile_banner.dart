@@ -39,14 +39,12 @@ class _ComPlayerState extends State<_ComPlayer> {
 ProfileLook? _comLook(AppState state, User user, Profile? profile) =>
     (user.id == state.user?.id ? state.profileCards.myComLook : null) ?? profile?.look.inCom(profile.comCard);
 
-ComBanner _bannerFor(AppState state, User user, Profile? profile, {bool automatic = false}) => comBannerOf(
-  automatic
-      ? null
-      : user.id == state.user?.id
-      ? state.profileCards.myComBanner
-      : profile?.comBanner,
-  cardStyle: _comLook(state, user, profile)?.cardStyle,
-);
+/// The banner over [user]'s COM profile: the one they picked, else the one the server gives. [automatic]: as if they
+/// hadn't picked one. Yours follows what you just picked.
+ComBanner _bannerFor(AppState state, User user, Profile? profile, {bool automatic = false}) {
+  final picked = user.id == state.user?.id ? state.profileCards.myComBanner : profile?.comBanner;
+  return comBannerOf(automatic ? null : picked, or: profile?.comBannerAuto);
+}
 
 /// Gives what's under it on the profile the [banner]'s colours: the boxes with their stats, the graph.
 class _BannerTone extends InheritedWidget {
@@ -67,11 +65,10 @@ class _BannerTone extends InheritedWidget {
   bool updateShouldNotify(_BannerTone old) => old.banner != banner;
 }
 
-/// Whether you can use [banner]: you collected it, or you may use the card it goes with. The owners and Destinova's
+/// Whether you can put up [banner]: the server says on your own [profile] which are yours. The owners and Destinova's
 /// admins have them all.
-bool _bannerMine(AppState state, ComChristmas? christmas, ComBanner banner) =>
-    christmas?.banners.contains(banner.id) == true ||
-    (cardStyleShown(banner.card) && shopAllows(state.shop, banner.card));
+bool _bannerMine(Profile? profile, ComBanner banner) =>
+    CardAccess.now.value.all || profile?.comBanners.contains(banner.id) == true;
 
 /// The top of a COM profile: the banner from edge to edge, with who it is and their Elo in [rank]'s mode below it.
 class _ComHero extends StatelessWidget {
@@ -386,7 +383,7 @@ class _ComBannerPickerState extends State<_ComBannerPicker> {
     final gifts = widget.christmas;
     List<ComBanner> mine(List<ComBanner> banners) => [
       for (final b in banners)
-        if (_bannerMine(widget.state, gifts, b)) b,
+        if (_bannerMine(widget.profile, b)) b,
     ];
     return [
       for (final kind in ComBannerKind.values)
