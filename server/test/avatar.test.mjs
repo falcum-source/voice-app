@@ -63,6 +63,49 @@ test('set, view, replace and remove a profile picture', async () => {
   assert.equal((await send('GET', anaPath, ben.token)).status, 404);
 });
 
+test('an app hears in one answer whose pictures changed', async () => {
+  const [ann, bob, cid, flo] = [await person('ann'), await person('bob'), await person('cid'), await person('flo')];
+  const put = (who, bytes) => send('PUT', '/api/me/avatar', who.token, bytes);
+  const etag = async who => (await send('GET', '/api/avatars/' + encodeURIComponent(who.username), flo.token)).headers.get('etag');
+  const ask = async (versions, token = flo.token) => {
+    const response = await send('POST', '/api/avatars/versions', token, JSON.stringify({ versions }), 'application/json');
+    return [response.status, (await response.json()).versions];
+  };
+  for (const who of [ann, bob]) assert.equal((await put(who, png)).status, 200);
+  const [one, two] = [await etag(ann), await etag(bob)];
+  // The same, also for someone without a picture and someone who doesn't exist: nothing to say.
+  assert.deepEqual(await ask({ [ann.username]: one, [bob.username]: two, [cid.username]: null, nobody: null }), [200, {}]);
+  // Changed, new, taken down and gone, by the name that was asked for, however it's written.
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal((await put(ann, jpeg)).status, 200);
+  assert.equal((await put(cid, png)).status, 200);
+  assert.equal((await send('DELETE', '/api/me/avatar', bob.token)).status, 200);
+  const upper = ann.username.toUpperCase();
+  assert.deepEqual(await ask({ [upper]: one, [bob.username]: two, [cid.username]: null, nobody: one }),
+    [200, { [upper]: await etag(ann), [bob.username]: null, [cid.username]: await etag(cid), nobody: null }]);
+  assert.notEqual(await etag(ann), one);
+  for (const nothing of [undefined, null, [], 'x', 5]) assert.equal((await ask(nothing))[0], 200, String(nothing));
+  assert.equal((await ask(Object.fromEntries(Array.from({ length: 201 }, (_, i) => ['p' + i, null]))))[0], 400);
+  assert.equal((await ask({}, 'wrong'))[0], 401);
+});
+
+test('asking whose pictures changed over and over leaves room for sending messages', async t => {
+  const usual = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}) }).listen(0); // with the real limits
+  t.after(() => { usual.closeAllConnections(); usual.close(); });
+  await new Promise(resolve => usual.once('listening', resolve));
+  const post = async (path, token, body) => {
+    const response = await fetch(`http://127.0.0.1:${usual.address().port}/api/${path}`, { method: 'POST',
+      headers: { 'content-type': 'application/json', ...(token && { authorization: 'Bearer ' + token }) }, body: JSON.stringify(body) });
+    return [response.status, await response.json()];
+  };
+  const [, { token }] = await post('signup', null, { username: 'gia', email: 'gia@example.com', password: 'password123' });
+  const [, { group }] = await post('groups', token, { name: 'Team' });
+  const answers = [];
+  for (let i = 0; i < 260; i++) answers.push((await post('avatars/versions', token, { versions: {} }))[0]);
+  assert.deepEqual([answers[0], answers.at(-1)], [200, 429]);
+  assert.equal((await post(`channels/${group.channels[0].id}/messages`, token, { text: 'hi' }))[0], 200);
+});
+
 test('browsers keep pictures for themselves, and ask before showing them again', async () => {
   const [dee, eli] = [await person('dee'), await person('eli')];
   const get = (path, { etag, token = eli.token } = {}) => fetch(base + path, {

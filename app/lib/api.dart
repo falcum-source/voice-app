@@ -3265,6 +3265,29 @@ class Api {
     return (response.bodyBytes, response.headers['etag']);
   }
 
+  /// Which of these people's profile pictures ([known]: the version the app has, null for "has none") aren't that any
+  /// more, with what they are now, all in one short request. Null when the server can't say, being from before it could:
+  /// then each is asked about by itself (see [avatar]).
+  Future<Map<String, String?>?> avatarVersions(Map<String, String?> known) async {
+    final server = baseUrl;
+    if (_noVersions == server) return null;
+    final response = await _fetch(
+      'POST',
+      Uri.parse('${server.replaceAll(RegExp(r'/$'), '')}/api/avatars/versions'),
+      {if (token != null) 'authorization': 'Bearer $token', 'content-type': 'application/json'},
+      utf8.encode(jsonEncode({'versions': known})),
+      const Duration(seconds: 30),
+    );
+    if (response.statusCode == 404) {
+      _noVersions = server;
+      return null;
+    }
+    if (response.statusCode != 200) throw ApiException(response.statusCode, 'Couldn’t check the pictures.');
+    return ((jsonDecode(response.body) as Map<String, dynamic>)['versions'] as Map).cast<String, String?>();
+  }
+
+  String? _noVersions; // the server that turned out not to know avatarVersions
+
   Future<void> postStory(OutgoingPicture picture, {String? layers, bool official = false}) =>
       _bytes('POST', '/api/${official ? 'destinova/' : ''}stories${picture.video ? '/videos' : ''}',
           body: picture.bytes, type: picture.type, storyLayers: layers,

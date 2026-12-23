@@ -423,6 +423,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     insertFriend: db.prepare('INSERT OR IGNORE INTO friends (user_id, friend_id, created_at) VALUES (?, ?, ?)'),
     dropFriends: db.prepare('DELETE FROM friends WHERE (user_id = ? AND friend_id = ?) OR (user_id = ? AND friend_id = ?)'),
     avatar: db.prepare('SELECT a.image, a.type, a.updated_at FROM avatars a JOIN users u ON u.id = a.user_id WHERE u.username = ?'),
+    avatarAt: db.prepare('SELECT a.updated_at FROM avatars a JOIN users u ON u.id = a.user_id WHERE u.username = ?'),
     hasAvatar: db.prepare('SELECT 1 AS yes FROM avatars a JOIN users u ON u.id = a.user_id WHERE u.username = ?'),
     putAvatar: db.prepare(`INSERT INTO avatars (user_id, image, type, updated_at) VALUES (?, ?, ?, ?)
       ON CONFLICT(user_id) DO UPDATE SET image = excluded.image, type = excluded.type, updated_at = excluded.updated_at`),
@@ -995,8 +996,9 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     const piece = (method === 'GET' && Boolean(req.headers.range)) || path === '/api/uploads/:id';
     let refused = check(piece ? pieceBudget : everything);
     // (Away and back has its own limit: apps out there say it again at every key press once it's been refused, and
-    // that mustn't use up what's left for sending messages.)
-    if (!refused && !piece && method !== 'GET' && path !== '/api/me/away') refused = check(changes);
+    // that mustn't use up what's left for sending messages. Asking whose pictures changed changes nothing, and has a
+    // limit of its own too.)
+    if (!refused && !piece && method !== 'GET' && path !== '/api/me/away' && path !== '/api/avatars/versions') refused = check(changes);
     const own = !refused && path && budgets.get(`${method} ${path}`);
     if (own) refused = check(own);
     if (!refused && method === 'GET' && (req.query?.mark != null || path === '/api/live')) {
@@ -2879,14 +2881,25 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   // Anyone signed in can see anyone's picture, by username (the app shows people by name everywhere). The answer has
   // an ETag, so the app's regular re-checks get a short "not modified" instead of the whole picture again. Browsers may
   // keep it too, but have to ask before each use: a picture that was changed, or taken down, doesn't show again.
+  const avatarVersion = avatar => (avatar ? `"${avatar.updated_at.toString(36)}"` : null);
   app.get('/api/avatars/:username', auth, (req, res, next) => {
     const avatar = q.avatar.get(req.params.username);
     if (!avatar) return next(new ApiError(404, 'No picture.'));
-    const etag = `"${avatar.updated_at.toString(36)}"`;
+    const etag = avatarVersion(avatar);
     res.set({ etag, 'last-modified': new Date(avatar.updated_at).toUTCString(), 'cache-control': 'private, no-cache' });
     if (req.get('if-none-match') === etag) return res.status(304).end();
     res.set('content-type', avatar.type).end(Buffer.from(avatar.image));
   });
+
+  // Which of these people's pictures aren't the ones an app has any more: given { name: the ETag it has, null for none },
+  // only the ones that differ come back, with what they are now. The apps check everyone on screen with this at once.
+  app.post('/api/avatars/versions', auth, limiter(240, 60e3, req => req.user.id), route(req => {
+    const asked = Object.entries(req.body?.versions ?? {});
+    if (asked.length > 200) fail(400, 'Ask about 200 people at most.');
+    const versions = asked.map(([name, version]) => [name, version, avatarVersion(q.avatarAt.get(name))])
+      .filter(([, had, has]) => had !== has).map(([name, , has]) => [name, has]);
+    return { versions: Object.fromEntries(versions) };
+  }));
 
   // A profile picture for an iPhone push notification: the app's notification extension shows the sender's picture
   // with the app's logo in its corner (an iOS "communication notification"), but it has no sign-in of its own, so the
