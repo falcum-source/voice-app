@@ -275,6 +275,8 @@ class ChannelChat extends ChangeNotifier {
   /// ask only for changes with (see _changesSince), null when the next page has to be a whole one.
   ({String around, Map<String, String> rows, String receipts, String? since})? _lastPage;
   DateTime _wholeAt = DateTime(0); // when a page last came whole
+  bool get _onlyKept => _wholeAt.year < 1; // nothing from the server yet, at most what this device kept
+  bool _refreshing = false;
 
   /// Goes up whenever messages may show something else while staying the same objects (a reaction, an edit, a vote).
   /// A page from the server doesn't raise it: it brings a new object for each message it changes (see [_mergePage]).
@@ -365,6 +367,7 @@ class ChannelChat extends ChangeNotifier {
   /// Fetches the newest page, for [live]: gives its mark (null once the channel is gone or closed).
   Future<String?> _refresh() async {
     if (!active) return null;
+    _refreshing = true;
     try {
       final startedAt = _lastDelivered;
       final since = _changesSince;
@@ -411,6 +414,8 @@ class ChannelChat extends ChangeNotifier {
       }
       notifyListeners();
       return null;
+    } finally {
+      _refreshing = false;
     }
   }
 
@@ -734,8 +739,12 @@ class ChannelChat extends ChangeNotifier {
   /// Without [seq] (a reply from an older server) it just pages back until it finds it, within the same limit.
   Future<bool> focusOn(String id, int? seq) async {
     final request = ++_focusRequest;
-    // A channel just opened waits for its first page.
-    for (var i = 0; i < 100 && !loaded && !_closed && error == null; i++) {
+    // A channel just opened waits for its first page. So does a message that may be newer than the ones here (one
+    // tapped in a notification) while the newest are on their way: older pages can't have it. (Without [live] a refresh
+    // under way is a wait for the next change.)
+    bool comes() => (seq == null || seq > _newestSeq) && messageById(id, seq) == null &&
+        (_onlyKept || (live != null && _refreshing));
+    for (var i = 0; i < 100 && (!loaded || comes()) && !_closed && request == _focusRequest && error == null; i++) {
       await Future<void>.delayed(const Duration(milliseconds: 100));
     }
     var pages = 0;
