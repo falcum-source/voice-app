@@ -37,17 +37,18 @@ void main() {
       ),
     );
 
-    // One second: how often the sliding names' clock ticked, and how many frames the snow asked for.
+    // One second, at 60 refreshes: how often the sliding names' clock ticked, and in how many frames the snow moved.
     Future<(int, int)> second() async {
       ticks = 0;
-      var frames = 0;
-      for (var i = 0; i < 100; i++) {
-        await tester.binding.delayed(const Duration(milliseconds: 10));
+      var snow = 0;
+      for (var i = 0; i < 60; i++) {
+        await tester.binding.delayed(const Duration(microseconds: 16667));
         if (!tester.binding.hasScheduledFrame) continue;
-        frames++;
+        final falling = find.descendant(of: find.byType(SeasonalOverlay), matching: find.byType(CustomPaint));
+        if (tester.renderObjectList(falling).any((painted) => painted.debugNeedsPaint)) snow++;
         await tester.pump();
       }
-      return (ticks, frames);
+      return (ticks, snow);
     }
 
     Future<void> state(AppLifecycleState state) async {

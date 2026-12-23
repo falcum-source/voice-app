@@ -87,6 +87,14 @@ class FakeScreen {
     _windows = count;
     run(() => platformDispatcher.onMetricsChanged?.call());
   }
+
+  /// The engine doesn't know the screen the window is on: on Windows for a moment, when one is unplugged or turned off.
+  bool unknown = false;
+}
+
+class _Nowhere extends Fake implements TestFlutterView {
+  @override
+  TestDisplay get display => throw StateError('no such display');
 }
 
 class _Engine extends TestPlatformDispatcher {
@@ -100,7 +108,7 @@ class _Engine extends TestPlatformDispatcher {
   ui.FrameData get frameData => _FrameData(_frame);
 
   @override
-  Iterable<TestFlutterView> get views => List.filled(screen.windows, implicitView!);
+  Iterable<TestFlutterView> get views => List.filled(screen.windows, screen.unknown ? _Nowhere() : implicitView!);
 
   @override
   void scheduleFrame() {

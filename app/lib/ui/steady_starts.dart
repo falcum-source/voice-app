@@ -27,6 +27,10 @@ mixin SteadyStarts on SchedulerBinding {
   // The next to start only carries on with a movement ([GlidesOn]).
   static bool _carriesOn = false;
 
+  /// Something slow goes on that waits with asking for its next frame until that is due (the names that slide, see
+  /// window_active.dart). It moves by the animations' clock too, so that can't catch up in between.
+  static bool goesOn = false;
+
   Duration? _last; // the frame before this one
   bool _atOnce = false; // it asked for this one straight away (one held back on purpose, for the caret, isn't late)
   bool _still = true; // nothing moved after it
@@ -101,7 +105,7 @@ mixin SteadyStarts on SchedulerBinding {
   void handleDrawFrame() {
     super.handleDrawFrame();
     _atOnce = hasScheduledFrame;
-    _still = transientCallbackCount == 0;
+    _still = transientCallbackCount == 0 && !goesOn;
   }
 }
 

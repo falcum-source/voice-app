@@ -143,6 +143,26 @@ void main() {
     });
   }
 
+  test('names that slide and someone typing move in the same frames as the caret', () {
+    for (final hz in [60, 120]) {
+      open(hz: hz);
+      void paint() => binding.ensureVisualUpdate();
+      final moving = [
+        SlowClock(const Duration(seconds: 4), effect: true),
+        SlowClock(const Duration(milliseconds: 1100)),
+      ];
+      for (final clock in moving) {
+        hold();
+        act(() => clock.addListener(paint));
+      }
+      _screen.pass(_second);
+      expect(_screen.pass(const Duration(seconds: 10)), inInclusiveRange(290, 310), reason: '$hz Hz');
+      for (final clock in moving) {
+        act(() => clock.removeListener(paint));
+      }
+    }
+  });
+
   test('other things that move while the box has the keyboard get every frame', () {
     for (final hz in [60, 120]) {
       open(hz: hz);

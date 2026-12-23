@@ -21,6 +21,8 @@ import 'package:image/image.dart' as img;
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'screen_refreshes.dart';
+
 class _PreviewApi extends Api {
   _PreviewApi() : super('http://localhost:1');
   @override
@@ -92,34 +94,39 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
   }, variant: phones);
 
-  testWidgets('fast Android displays pace decorations without a ticker and back off under load', (tester) async {
+  testWidgets('fast Android displays pace decorations without a frame at every refresh and back off under load', (tester) async {
     addTearDown(tester.view.display.resetRefreshRate);
     for (final (hz, rate) in [(90, 45), (120, 60), (144, 48)]) {
       tester.view.display.refreshRate = hz.toDouble();
       final clock = SlowClock(const Duration(seconds: 6), effect: true, displaySync: true);
       var frames = 0;
       void draw() => frames++;
+      // How often it moved in a second, in as many frames.
+      Future<int> second() async {
+        frames = 0;
+        final drawn = await tester.refresh(const Duration(seconds: 1), hz: hz);
+        expect(drawn, closeTo(frames, 1), reason: '$hz Hz');
+        return frames;
+      }
+
       clock.addListener(draw);
       try {
-        await tester.pump(const Duration(seconds: 1));
-        expect(frames, rate, reason: '$hz Hz');
-        expect(tester.binding.transientCallbackCount, 0);
+        await tester.pump();
+        expect(await second(), closeTo(rate, 1), reason: '$hz Hz');
         for (var i = 0; i < 24; i++) {
           EffectBudget.shared.record(i % 4 == 0 ? 13000 : 4000);
         }
-        await tester.pump(const Duration(seconds: 1));
-        expect(frames, rate + 20);
+        await tester.pump();
+        expect(await second(), closeTo(20, 2), reason: '$hz Hz');
         for (var i = 0; i < 96; i++) {
           EffectBudget.shared.record(4000);
         }
-        await tester.pump(const Duration(seconds: 1));
-        expect(frames, 2 * rate + 20);
+        await tester.pump();
+        expect(await second(), closeTo(rate, 1), reason: '$hz Hz');
       } finally {
         clock.removeListener(draw);
       }
-      final stopped = frames;
-      await tester.pump(const Duration(seconds: 1));
-      expect(frames, stopped);
+      expect(await second(), 0);
     }
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
@@ -141,20 +148,23 @@ void main() {
     role.addListener(name);
     decor.addListener(avatar);
     typing.addListener(tick);
+    // How often each moved in a second.
+    Future<List<int>> second() async {
+      await tester.pump();
+      roleFrames = decorFrames = dots = 0;
+      await tester.refresh(const Duration(seconds: 1));
+      return [roleFrames, decorFrames, dots];
+    }
+
     DeviceHeat.call.start();
-    await tester.pump(const Duration(seconds: 1));
-    expect([roleFrames, decorFrames, dots], [15, 15, 30]);
+    expect(await second(), [closeTo(15, 1), closeTo(15, 1), closeTo(30, 1)]);
     DeviceHeat.state.value = 1;
-    await tester.pump(const Duration(seconds: 1));
-    expect([roleFrames, decorFrames, dots], [25, 25, 60]);
+    expect(await second(), [closeTo(10, 1), closeTo(10, 1), closeTo(30, 1)]);
     DeviceHeat.state.value = 2;
-    await tester.pump(const Duration(seconds: 1));
-    expect([roleFrames, decorFrames, dots], [25, 25, 90]);
+    expect(await second(), [0, 0, closeTo(30, 1)]);
     DeviceHeat.state.value = 0;
     DeviceHeat.call.stop();
-    await tester.pump(const Duration(seconds: 1));
-    expect(roleFrames, 55);
-    expect(decorFrames, greaterThan(25));
+    expect(await second(), [closeTo(30, 1), greaterThan(30), closeTo(30, 1)]);
   }, variant: phones);
 
   testWidgets('warm calls pause decorative pictures without blocking chat previews', (tester) async {
@@ -220,10 +230,10 @@ void main() {
       typing.removeListener(tick);
     });
     noteChatScrolled();
-    await tester.pump(const Duration(milliseconds: 200));
+    await tester.refresh(const Duration(milliseconds: 200));
     expect(animated, 0);
     expect(dots, greaterThan(0));
-    await tester.pump(const Duration(milliseconds: 150));
+    await tester.refresh(const Duration(milliseconds: 150));
     expect(animated, greaterThan(0));
   }, variant: phones);
 

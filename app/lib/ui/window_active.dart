@@ -278,9 +278,10 @@ class EffectBudget {
   }
 }
 
-/// A shared clock for slow, endless animations (sliding role names), from 0 to 1 every [period]. It ticks a set
+/// A shared clock for slow, endless animations (sliding role names), from 0 to 1 every [period]. It ticks about a set
 /// number of times a second rather than on every screen refresh (144 a second on gaming monitors), only while
-/// something shows it and the app is the window you're using, so all of them move together for little CPU.
+/// something shows it and the app is the window you're using, so all of them move together for little CPU. All clocks
+/// tick by one [_Beat].
 ///
 /// An [effect] (sliding role names, moving profile cards) only stops behind other windows while "Only move while
 /// you're in the app" is on (Settings → Appearance → Effects); turned off, it keeps moving until the app is hidden or
@@ -291,19 +292,19 @@ class SlowClock extends ChangeNotifier {
   final int fps;
   final bool effect;
 
-  /// Use the display timestamp for continuous animation. All painters see
-  /// the same phase even when the frame takes a while to draw.
+  /// As smooth as the screen: a tick at each of its refreshes, in the Android app on a fast screen at every second or
+  /// third (90 → 45, 120 → 60, 144 → 48).
   final bool displaySync;
   Ticker? _ticker;
+  // By the frames' own time, not when they were drawn: all painters see the same phase, and each step is as long as the
+  // frame before it was on screen.
   Duration _elapsed = Duration.zero;
-  Duration? _interval;
-  Timer? _timer;
-  final _watch = Stopwatch();
+  int? _rate; // ticks a second by the beat, while it does
+  Duration? _seen; // the beat's last frame
   int _users = 0;
 
   double get value {
-    final micros = displaySync ? _elapsed.inMicroseconds : _watch.elapsedMicroseconds;
-    final t = (micros % period.inMicroseconds) / period.inMicroseconds;
+    final t = (_elapsed.inMicroseconds % period.inMicroseconds) / period.inMicroseconds;
     // Keep a continuous velocity at the loop seam, with a gentle acceleration
     // through the middle of a rotating frame or sliding gradient.
     return effect ? t - .05 * math.sin(2 * math.pi * t) : t;
@@ -357,17 +358,6 @@ class SlowClock extends ChangeNotifier {
         !inSystemPlayer.value;
   }
 
-  // Keep display sync at 60 Hz. On faster Android screens use a timer at
-  // a whole divisor of the refresh rate (90 → 45, 120 → 60, 144 → 48).
-  // A ticker skipping paints would still wake the engine on every refresh.
-  int? get _androidRate {
-    if (!displaySync || defaultTargetPlatform != TargetPlatform.android) return null;
-    final views = SchedulerBinding.instance.platformDispatcher.views;
-    if (views.isEmpty) return null;
-    final hz = views.first.display.refreshRate.round();
-    return hz > 60 ? hz ~/ (hz / 60).ceil() : null;
-  }
-
   void _sync() {
     final moving = windowActive.value || (effect && !Appearance.instance.effectsOnlyInFront && _shown);
     // Include the display-synchronised avatar decorations, but leave
@@ -378,37 +368,112 @@ class SlowClock extends ChangeNotifier {
         !(effect && (DeviceHeat.pauseEffects || (_mobile && chatScrolling.value))) &&
         !(inCall && (DeviceHeat.call.idle || DeviceHeat.call.value >= 2));
     final reduced = effect && (DeviceHeat.state.value >= 1 || EffectBudget.shared.reduced.value);
-    final capped = run && !reduced && !inCall ? _androidRate : null;
-    final tick = run && displaySync && capped == null && !reduced && !inCall;
-    final rate = inCall
-        ? math.min(fps, DeviceHeat.call.warm ? 10 : 15)
-        : reduced ? math.min(fps, DeviceHeat.hot ? 10 : 20) : capped ?? fps;
-    final interval = Duration(microseconds: 1000000 ~/ rate);
-    if (!tick) {
+    final full = displaySync && !reduced && !inCall;
+    final android = defaultTargetPlatform == TargetPlatform.android && !kIsWeb;
+    if (!run || !full || android) {
       _ticker?.dispose();
       _ticker = null;
-    }
-    if (!run || tick || _interval != interval) {
-      _watch.stop();
-      _timer?.cancel();
-      _timer = null;
-    }
-    if (tick && _ticker == null) {
+    } else if (_ticker == null) {
       final start = _elapsed;
       _ticker = Ticker((elapsed) {
         _elapsed = start + elapsed;
         notifyListeners();
       })..start();
-    } else if (run && !tick && _timer == null) {
-      _interval = interval;
-      final start = _elapsed;
-      if (displaySync) _watch.reset();
-      _watch.start();
-      _timer = Timer.periodic(interval, (_) {
-        if (displaySync) _elapsed = start + _watch.elapsed;
-        notifyListeners();
-      });
     }
+    final rate = !run || _ticker != null
+        ? null
+        : inCall
+        ? math.min(fps, DeviceHeat.call.warm ? 10 : 15)
+        : reduced
+        ? math.min(fps, DeviceHeat.hot ? 10 : 20)
+        : full
+        ? 60
+        : fps;
+    if (rate == _rate) return;
+    _rate = rate;
+    if (rate == null) {
+      _seen = null;
+      _Beat.shared.drop(this);
+    } else {
+      _Beat.shared.take(this);
+    }
+  }
+
+  /// How many refreshes of a screen that has [hz] a second there are from one tick to the next.
+  int _every(double hz) => math.max(1, (hz / _rate! - .05).ceil());
+
+  void _frame(Duration now, {required bool due}) {
+    _elapsed += now - (_seen ?? now);
+    _seen = now;
+    if (due) notifyListeners();
+  }
+}
+
+/// What the [SlowClock]s tick by: the screen's refreshes, counted by the frames' own time. Each ticks at every so many of
+/// them, so its steps are even, and those with the same rate tick in the same frames: names, typing dots and a spinner on
+/// screen together draw 30 frames a second, where each with a timer of its own they drew 60.
+///
+/// (A Dart timer of 60 a second goes off every 16 ms, as it only counts whole ones, where two refreshes at 120 Hz take
+/// 16.7. So it crept ahead of the screen, and five times a second a step of two refreshes was shown for one.)
+class _Beat {
+  static final shared = _Beat();
+
+  final _clocks = <SlowClock>{};
+  int _at = 0; // how many refreshes so far
+  Duration? _counted; // the frame up to which they are counted
+  int? _asked; // the frame it asked for
+  Timer? _wait;
+
+  void take(SlowClock clock) {
+    _clocks.add(clock);
+    SteadyStarts.goesOn = true;
+    _ask(); // begins with it, or finds out when it's due now
+  }
+
+  void drop(SlowClock clock) {
+    _clocks.remove(clock);
+    if (_clocks.isNotEmpty) return;
+    SteadyStarts.goesOn = false;
+    _wait?.cancel();
+    if (_asked case final asked?) SchedulerBinding.instance.cancelFrameCallbackWithId(asked);
+    _asked = _counted = null;
+  }
+
+  double get _hz {
+    try {
+      final rate = SchedulerBinding.instance.platformDispatcher.views.first.display.refreshRate;
+      return rate < 20 ? 60 : rate; // some phones say 0 or 1
+    } catch (_) {
+      return 60; // no window, or its screen was just unplugged
+    }
+  }
+
+  void _ask() {
+    _wait?.cancel();
+    _asked ??= SchedulerBinding.instance.scheduleFrameCallback(_frame);
+  }
+
+  void _frame(Duration now) {
+    _asked = null;
+    final hz = _hz, before = _at;
+    // More frames than that may come: a browser says 60 a second whatever the screen does.
+    final passed = ((now - (_counted ?? now)).inMicroseconds * hz / Duration.microsecondsPerSecond + .4).floor();
+    _at += passed;
+    if (passed > 0 || _counted == null) _counted = now;
+    for (final clock in _clocks.toList()) {
+      if (clock._rate == null) continue; // dropped by one before it
+      final every = clock._every(hz);
+      clock._frame(now, due: _at ~/ every > before ~/ every);
+    }
+    if (_clocks.isEmpty) return;
+    final left = _clocks.map((clock) => clock._every(hz)).map((every) => every - _at % every).reduce(math.min);
+    if (left == 1 && !kIsWeb) return _ask();
+    // Asked for in time for that refresh and not for the one before, also by a timer that's a little early or late. In a
+    // browser the screen may be up to four times as fast as it says, so that one is much closer.
+    final refresh = Duration.microsecondsPerSecond / hz;
+    final wait = kIsWeb ? left * refresh - 4000 : (left - 1) * refresh + math.max(1050, refresh / 4);
+    _wait?.cancel();
+    _wait = Timer(Duration(microseconds: wait.round()), _ask);
   }
 }
 

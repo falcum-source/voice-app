@@ -15,6 +15,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc;
 import 'package:livekit_client/livekit_client.dart';
 
+import 'screen_refreshes.dart';
+
 class _Stream extends Fake implements rtc.MediaStream {}
 
 class _Audio extends Fake implements rtc.MediaStreamTrack {
@@ -130,11 +132,12 @@ void main() {
     expect(updates.last, false);
     final before = frames;
     expect(before, greaterThan(0));
+    expect(await tester.refresh(const Duration(seconds: 5)), 0);
     await tester.pump(const Duration(minutes: 5));
     expect(frames, before);
     expect(tester.binding.transientCallbackCount, 0);
     await tester.tapAt(const Offset(10, 10));
-    await tester.pump(const Duration(seconds: 1));
+    await tester.refresh(const Duration(seconds: 1));
     expect(frames, greaterThan(before));
     expect(updates.last, 'low');
     DeviceHeat.call.stop();

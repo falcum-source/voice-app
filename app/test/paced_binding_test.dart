@@ -375,6 +375,31 @@ void main() {
     }
   });
 
+  test('names that slide, typing dots and a spinner share their frames, on every screen', () {
+    state(AppLifecycleState.resumed);
+    for (final (hz, step) in [(60, 2), (120, 4), (144, 5), (165, 6), (240, 8)]) {
+      real(hz: hz);
+      void paint() => binding.ensureVisualUpdate();
+      final clocks = [
+        SlowClock(const Duration(seconds: 4), effect: true),
+        SlowClock(const Duration(milliseconds: 1100)),
+        SlowClock(const Duration(milliseconds: 1800)),
+      ];
+      for (final clock in clocks) {
+        _screen.pass(const Duration(milliseconds: 11));
+        _screen.run(() => clock.addListener(paint));
+      }
+      _screen.pass(_second);
+      expect(_screen.pass(const Duration(seconds: 10)), closeTo(10 * hz / step, 1), reason: '$hz Hz');
+      expect(_screen.steps.keys, [step], reason: '$hz Hz');
+      for (final clock in clocks) {
+        _screen.run(() => clock.removeListener(paint));
+      }
+      _screen.pass(_second);
+      expect(_screen.pass(_second), 0, reason: 'nothing left to move');
+    }
+  });
+
   test('a GIF draws one frame of the window for each of its own, at the same speed or closer to its own', () {
     // The frames of a real computer start a little after each refresh.
     _screen.late = const Duration(milliseconds: 1);
