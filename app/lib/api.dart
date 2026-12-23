@@ -2834,8 +2834,9 @@ class Api {
     Map<String, dynamic>? body,
     Duration timeout = const Duration(seconds: 15),
     http.Client? client,
+    _Reuse reuse = _Reuse.reads,
   ]) => _request(method, path, (response) => _decode(_text(response), response.statusCode),
-      body: body, timeout: timeout, client: client);
+      body: body, timeout: timeout, client: client, reuse: reuse);
 
   Future<T> _request<T>(
     String method,
@@ -2846,6 +2847,7 @@ class Api {
     http.Client? client,
     String? etag,
     bool closeGiven = false,
+    _Reuse reuse = _Reuse.reads,
   }) async {
     final uri = Uri.parse(baseUrl.replaceAll(RegExp(r'/$'), '') + path);
     final sentWith = token, server = baseUrl;
@@ -2884,7 +2886,9 @@ class Api {
     // timed out (after sleep, or a network blip) otherwise kept its connection open for as long as the app was.
     // Reading (the polls every few seconds, opening a chat) goes over a connection kept from the last request when
     // that was moments ago: a connection of its own for each meant a new handshake with the server every time.
-    final kept = client == null && method == 'GET' ? _keptConnection() : null;
+    // The few things sent all the time while chatting may go over it too (see [_Reuse]).
+    final reads = method == 'GET';
+    final kept = client == null && (reads || reuse != _Reuse.reads) ? _keptConnection() : null;
     final own = client == null && kept == null ? newClient() : null;
     final took = Stopwatch()..start();
     try {
@@ -2897,7 +2901,7 @@ class Api {
         // dropped fails at once: asked once more over a new one, as before (reading twice changes nothing).
         kept.retire();
         if (identical(_kept, kept)) _kept = null;
-        if (e is! TimeoutException && kept.usedBefore) {
+        if (e is! TimeoutException && kept.usedBefore && (reads || reuse == _Reuse.again)) {
           current();
           return _request(method, path, read, body: body, timeout: timeout,
               client: newClient(), etag: etag, closeGiven: true);
@@ -2993,6 +2997,10 @@ class Api {
     kept.use(now);
     return kept;
   }
+
+  /// What a connection kept from one wait to the next (see LiveWatch) belongs to: this server on this network. Null
+  /// where connections aren't kept (see [_keptConnection]).
+  Object? get keepsConnection => kIsWeb || !_wholeNetworks.contains(_base) ? null : (_base, _network);
 
   // ---------- Pieces ----------
   // Some networks cut a connection to the server after its first few KB (Russia does this to many foreign servers):
@@ -4954,7 +4962,10 @@ class Api {
 
   Future<ChatMessage> _postMessage(String channelId, Map<String, dynamic> body) async {
     final session = token;
-    final json = await _send('POST', '/api/channels/$channelId/messages', body);
+    // The server answers a message it already has (by its tag) with that one, so it's never sent twice.
+    final once = body['sendTag'] != null && _retryServer == baseUrl;
+    final json = await _send('POST', '/api/channels/$channelId/messages', body, const Duration(seconds: 15), null,
+        once ? _Reuse.again : _Reuse.reads);
     final message = json['message'];
     if (message is! Map<String, dynamic> || message['id'] is! String) throw ApiException.unreachable();
     final chatId = e2ee.chatOf(channelId);
@@ -5153,14 +5164,15 @@ class Api {
   /// Marks everything read: every channel you can see in all your servers, DMs and group chats. [only] 'servers' or
   /// 'dms' (DMs and group chats) marks just those.
   Future<void> readAll({String? only}) => _send('POST', '/api/read-all', {'only': ?only});
-  Future<void> markRead(String channelId, int seq) => _send('POST', '/api/channels/$channelId/read', {'seq': seq});
+  Future<void> markRead(String channelId, int seq) =>
+      _send('POST', '/api/channels/$channelId/read', {'seq': seq}, const Duration(seconds: 15), null, _Reuse.again);
 
   /// Mark unread: from message [seq] on counts as unread again. Gives how far you've now read.
   Future<int> markUnread(String channelId, int seq) async =>
       ((await _send('POST', '/api/channels/$channelId/unread', {'seq': seq}))['readSeq'] as num?)?.toInt() ?? seq - 1;
   Future<void> setTyping(String channelId, bool typing) async {
     // Drop the JSON response so a failed typing notification can be ignored by the chat.
-    await _send('POST', '/api/channels/$channelId/typing', {'typing': typing});
+    await _send('POST', '/api/channels/$channelId/typing', {'typing': typing}, const Duration(seconds: 15), null, _Reuse.once);
   }
   Future<void> editMessage(String messageId, String text, {required String channelId}) async {
     final session = token;
@@ -6217,6 +6229,18 @@ class Gif {
     json['url'] as String,
     json['preview'] as String,
   );
+}
+
+/// Which requests go over the kept connection: only reads, unless said otherwise.
+enum _Reuse {
+  reads,
+
+  /// This write too, but it's never sent again: one more could undo what came after it.
+  once,
+
+  /// This write too, and like a read it's sent again when the kept connection turned out to be gone: a second one
+  /// changes nothing.
+  again,
 }
 
 /// A connection several requests share (see Api._keptConnection). Closed once it's retired and the last request on it
