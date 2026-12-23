@@ -31,6 +31,7 @@
 #include "tray.h"
 #include "utils.h"
 #include "voice_plugins.h"
+#include "worker.h"
 
 namespace phone_video {
 int64_t Open(FlutterDesktopPluginRegistrarRef plugin, bool hardware);
@@ -156,6 +157,29 @@ std::wstring WideArgument(const flutter::EncodableMap& args, const char* name) {
   return wide;
 }
 
+flutter::EncodableValue UsageDetailAnswer(const desktop::UsageDetail& detail) {
+  flutter::EncodableList threads;
+  for (const desktop::ThreadUse& thread : detail.threads) {
+    threads.push_back(flutter::EncodableValue(flutter::EncodableMap{
+        {flutter::EncodableValue("name"), flutter::EncodableValue(thread.name)},
+        {flutter::EncodableValue("percent"), flutter::EncodableValue(thread.percent)},
+    }));
+  }
+  return flutter::EncodableValue(flutter::EncodableMap{
+      {flutter::EncodableValue("threads"), flutter::EncodableValue(threads)},
+      {flutter::EncodableValue("threadCount"), flutter::EncodableValue(detail.thread_count)},
+      {flutter::EncodableValue("workingSetMb"), flutter::EncodableValue(detail.working_set_mb)},
+      {flutter::EncodableValue("privateMb"), flutter::EncodableValue(detail.private_mb)},
+      {flutter::EncodableValue("heapsMb"), flutter::EncodableValue(detail.heaps_mb)},
+      {flutter::EncodableValue("heapsUsedMb"), flutter::EncodableValue(detail.heaps_used_mb)},
+      {flutter::EncodableValue("bigBlocksMb"), flutter::EncodableValue(detail.big_blocks_mb)},
+      {flutter::EncodableValue("bigBlocks"), flutter::EncodableValue(detail.big_blocks)},
+      {flutter::EncodableValue("bigBlocksDetail"), flutter::EncodableValue(detail.big_blocks_detail)},
+      {flutter::EncodableValue("imageMb"), flutter::EncodableValue(detail.image_mb)},
+      {flutter::EncodableValue("mappedMb"), flutter::EncodableValue(detail.mapped_mb)},
+  });
+}
+
 const UINT kTaskbarButtonCreated = RegisterWindowMessageW(L"TaskbarButtonCreated");
 
 // The files in a WM_DROPFILES drop, as UTF-8 paths (no length limit). The drop is let go of here.
@@ -183,7 +207,10 @@ flutter::EncodableList DroppedPaths(HDROP drop) {
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
 
-FlutterWindow::~FlutterWindow() {}
+FlutterWindow::~FlutterWindow() {
+  // Quitting may only end the message loop, without OnDestroy.
+  worker::Stop();
+}
 
 bool FlutterWindow::OnCreate() {
   if (!Win32Window::OnCreate()) {
@@ -479,27 +506,10 @@ bool FlutterWindow::OnCreate() {
               {flutter::EncodableValue("gpu"), flutter::EncodableValue(gpu)},
           }));
         } else if (method == "usageDetail") {
-          const desktop::UsageDetail detail = desktop::ReadUsageDetail();
-          flutter::EncodableList threads;
-          for (const desktop::ThreadUse& thread : detail.threads) {
-            threads.push_back(flutter::EncodableValue(flutter::EncodableMap{
-                {flutter::EncodableValue("name"), flutter::EncodableValue(thread.name)},
-                {flutter::EncodableValue("percent"), flutter::EncodableValue(thread.percent)},
-            }));
-          }
-          result->Success(flutter::EncodableValue(flutter::EncodableMap{
-              {flutter::EncodableValue("threads"), flutter::EncodableValue(threads)},
-              {flutter::EncodableValue("threadCount"), flutter::EncodableValue(detail.thread_count)},
-              {flutter::EncodableValue("workingSetMb"), flutter::EncodableValue(detail.working_set_mb)},
-              {flutter::EncodableValue("privateMb"), flutter::EncodableValue(detail.private_mb)},
-              {flutter::EncodableValue("heapsMb"), flutter::EncodableValue(detail.heaps_mb)},
-              {flutter::EncodableValue("heapsUsedMb"), flutter::EncodableValue(detail.heaps_used_mb)},
-              {flutter::EncodableValue("bigBlocksMb"), flutter::EncodableValue(detail.big_blocks_mb)},
-              {flutter::EncodableValue("bigBlocks"), flutter::EncodableValue(detail.big_blocks)},
-              {flutter::EncodableValue("bigBlocksDetail"), flutter::EncodableValue(detail.big_blocks_detail)},
-              {flutter::EncodableValue("imageMb"), flutter::EncodableValue(detail.image_mb)},
-              {flutter::EncodableValue("mappedMb"), flutter::EncodableValue(detail.mapped_mb)},
-          }));
+          // Tens of milliseconds, and more the more memory the app uses. All on this one thread: each reading goes on
+          // from the one before.
+          static worker::Thread* const thread = new worker::Thread(L"performance report", COINIT_MULTITHREADED);
+          thread->Ask(std::move(result), [] { return UsageDetailAnswer(desktop::ReadUsageDetail()); });
         } else if (method == "perfGraphOpen") {
           perf_graph::Open([this]() {
             if (desktop_channel_) desktop_channel_->InvokeMethod("perfGraphClosed", nullptr);
@@ -874,6 +884,7 @@ void FlutterWindow::OnDestroy() {
   links::Stop();
   crash::Stop();
   phone_video::Close();
+  worker::Stop();
   if (GetHandle()) RemovePropW(GetHandle(), L"NonRudeHWND");
   desktop_channel_ = nullptr;
   glass_channel_ = nullptr;

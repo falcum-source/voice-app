@@ -28,6 +28,7 @@ add_executable(${BINARY_NAME} WIN32
   "utils.cpp"
   "webrtc_library.cpp"
   "win32_window.cpp"
+  "worker.cpp"
   "${FLUTTER_MANAGED_DIR}/generated_plugin_registrant.cc"
   "voice_plugins.cpp"
   "Runner.rc"
