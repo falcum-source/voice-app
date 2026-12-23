@@ -51,8 +51,9 @@ class MemoryTrim with WidgetsBindingObserver {
     trimHiddenPreviews();
   }
 
-  /// How many bytes of moving previews out of view may stay decoded (see small_picture.dart).
-  static int get hiddenPreviews => (_WebsiteTrim.away ? 0 : constrained ? 4 : 16) << 20;
+  /// How many bytes of moving previews out of view may stay decoded (see small_picture.dart). On phones enough for the
+  /// GIFs of the last two chats or so: going back to one shows them at once, not empty places that fill up.
+  static int get hiddenPreviews => (_WebsiteTrim.away ? 0 : constrained ? 6 : _WebsiteTrim.on ? 16 : 32) << 20;
 
   static void start() {
     if (_started) return;
@@ -76,6 +77,7 @@ class MemoryTrim with WidgetsBindingObserver {
   /// The website's own part (see [_WebsiteTrim]).
   @visibleForTesting
   static WidgetsBindingObserver startWebsite() {
+    _WebsiteTrim.on = true;
     final trim = _WebsiteTrim();
     WidgetsBinding.instance.addObserver(trim);
     return trim;
@@ -147,7 +149,7 @@ class MemoryTrim with WidgetsBindingObserver {
 /// The website's tab out of view for a while: only what costs no new download is let go, as a browser keeps none of the
 /// app's pictures on the device. Not [MemoryTrim.constrained], which also holds back fetching ahead.
 class _WebsiteTrim with WidgetsBindingObserver {
-  static bool away = false;
+  static bool on = false, away = false;
   Timer? _soon;
 
   @override

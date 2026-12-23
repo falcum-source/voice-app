@@ -82,9 +82,10 @@ class _VisiblePreview extends ResizeImage {
 class _PreviewStream extends MultiFrameImageStreamCompleter {
   _PreviewStream({required super.codec, required super.scale});
 
-  // The stream the cache has for each preview, and the hidden ones, longest ago first.
+  // The stream the cache has for each preview, the hidden ones, longest ago first, and those hidden just now.
   static final _current = <Object, _PreviewStream>{};
   static final _hidden = <_PreviewStream>{};
+  static final _leaving = <_PreviewStream>{};
   static int _hiddenBytes = 0;
   static int get _limit => Desktop.available ? 0 : MemoryTrim.hiddenPreviews;
 
@@ -96,8 +97,9 @@ class _PreviewStream extends MultiFrameImageStreamCompleter {
   void _follow(Object key, Uint8List file) {
     final (w, h) = pictureSizeOf(file) ?? (512, 512);
     _key = key;
-    // The file here, the decoder's copy of it and a frame.
-    _cost = file.lengthInBytes * 2 + w * h * 4;
+    // The file here, the decoder's copy of it, and three frames in the apps: the one shown, the next one, and the one
+    // the decoder goes on from.
+    _cost = file.lengthInBytes * 2 + w * h * 4 * (kIsWeb ? 1 : 3);
     _current[key]?._shown(); // cleared from the cache meanwhile
     _current[key] = this;
   }
@@ -142,17 +144,31 @@ class _PreviewStream extends MultiFrameImageStreamCompleter {
       if (status.live) cache.evict(_key!);
       return;
     }
-    if (!_hidden.add(this)) return;
-    _hiddenBytes += _cost;
-    _forgotten ? _drop() : _trim();
+    if (_leaving.contains(this) || _hidden.contains(this)) return;
+    // One that takes more than all of them may would only push the others out first.
+    if (_forgotten || _cost > _limit) return _drop();
+    if (_leaving.isEmpty) scheduleMicrotask(_left);
+    _leaving.add(this);
+  }
+
+  /// A page that closes hides all of its pictures at once, the first in its list first. Those are the ones in view when
+  /// it's opened again (a chat's list starts with the newest message), so they're the last to go.
+  static void _left() {
+    for (final stream in _leaving.toList().reversed) {
+      _hidden.add(stream);
+      _hiddenBytes += stream._cost;
+    }
+    _leaving.clear();
+    _trim();
   }
 
   void _forget() {
     _forgotten = true;
-    if (_hidden.contains(this)) _drop();
+    if (_leaving.contains(this) || _hidden.contains(this)) _drop();
   }
 
   void _shown() {
+    _leaving.remove(this);
     if (_hidden.remove(this)) _hiddenBytes -= _cost;
   }
 
