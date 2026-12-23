@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:destinova/api.dart';
+import 'package:destinova/audio_mode.dart' show audioEngineReady;
 import 'package:destinova/com.dart' show ComState;
 import 'package:destinova/e2ee.dart';
 import 'package:destinova/l10n/language.dart';
@@ -10,7 +11,7 @@ import 'package:destinova/pictures.dart';
 import 'package:destinova/ui/custom_emoji.dart' show iconPictures;
 import 'package:destinova/ui/link_card.dart' show LinkCards;
 import 'package:destinova/ui/app_links.dart' show joinFromInvite;
-import 'package:destinova/ui/chat_view.dart' show ChatScreen;
+import 'package:destinova/ui/chat_view.dart' show ChatScreen, ChatView;
 import 'package:destinova/ui/home_screen.dart' show HomeScreen;
 import 'package:destinova/ui/settings_screen.dart' show SettingsScreen;
 import 'package:destinova/ui/theme.dart' show buildTheme;
@@ -97,6 +98,7 @@ class _Api extends Api {
     super.networkChanged();
   }
 
+  List<IncomingCall> ringing = [];
   int dmLoads = 0;
   final storyFeed = <Story>[];
   final pendingView = Completer<void>();
@@ -140,7 +142,7 @@ class _Api extends Api {
   @override
   Future<(List<IncomingCall>, String)> incomingCalls(String mark) async {
     calls++;
-    return (<IncomingCall>[], '1');
+    return (ringing, '1');
   }
 
   @override
@@ -190,6 +192,13 @@ class _Api extends Api {
   @override
   Future<VoicePass> voicePass(String roomId) async => throw ApiException(409, 'Room full.');
 
+  final answered = <String>[];
+  @override
+  Future<VoicePass> callPass(String chatId) async {
+    answered.add(chatId);
+    throw ApiException(409, 'Over.');
+  }
+
   @override
   Future<(Group, String?)> joinGroup(String code) async => (await pending.future, 'welcome');
 
@@ -213,15 +222,25 @@ class _Api extends Api {
   Future<Map<String, String?>> live(Map<String, String> marks, http.Client client) =>
       Completer<Map<String, String?>>().future;
 
+  @override
+  Future<void> markRead(String channelId, int seq) async {}
+
   int pageLoads = 0;
   bool connected = false;
+
+  /// The newest message in every chat, and how far you've read (null: there are none).
+  (int newest, int read)? written;
   @override
   Future<ChannelPage> messages(String channelId, {int? before, String? mark}) async {
     if (!connected) return Completer<ChannelPage>().future;
     pageLoads++;
     return ChannelPage.fromJson({
-      'channel': {'kind': 'dm', 'name': 'Ana'},
-      'messages': [],
+      'channel': channelId == _dm.channelId ? {'kind': 'dm', 'name': 'Ana'} : {'kind': 'server', 'name': channelId},
+      'messages': [
+        for (var i = 1; i <= (written?.$1 ?? 0); i++)
+          {'id': 'm$i', 'seq': i, 'userId': 'ana', 'username': 'ana#0001', 'text': 'message $i', 'at': 1000 * i},
+      ],
+      'readSeq': ?written?.$2,
       'mark': 'page-$pageLoads',
     });
   }
@@ -510,6 +529,86 @@ void main() {
     });
   }
 
+  for (final server in [false, true]) {
+    testWidgets('tapping a notification of the ${server ? "channel" : "DM"} on screen keeps its page', (tester) async {
+      final (state, api) = await _open(tester);
+      addTearDown(() => windowActive.value = true);
+      api
+        ..connected = true
+        ..written = (3, 3)
+        ..pending.complete(Group(id: 'team', name: 'Team', isOwner: false, inviteCode: '', rooms: [], members: [],
+            channels: [TextChannel('main', 'main'), TextChannel('other', 'other')]));
+      await state.loadDms();
+      addTearDown(tester.view.reset);
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 800);
+      await tester.pumpWidget(
+        AppScope(
+          state: state,
+          child: MaterialApp(
+            theme: buildTheme(),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLanguage.names.keys,
+            home: const HomeScreen(),
+          ),
+        ),
+      );
+      Future<void> settle() async {
+        for (var i = 0; i < 8; i++) {
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+      }
+
+      void tap(int message) => state.alerts.onOpen!(server ? 'group:team:other:m$message' : 'dm:dm');
+      tap(3);
+      await settle();
+      final chat = state.chat!, view = tester.state(find.byType(ChatView)), loads = api.pageLoads;
+      expect(chat.channelId, server ? 'other' : 'private');
+      await tester.enterText(find.byType(TextField), 'half a sen');
+      await tester.pump();
+
+      // You leave the app, 25 messages come, and you tap the notification.
+      windowActive.value = false;
+      await tester.pump();
+      api.written = (28, 3);
+      tap(28);
+      windowActive.value = true;
+      await settle();
+      expect(state.chat, same(chat));
+      expect(tester.state(find.byType(ChatView)), same(view));
+      expect(find.text('half a sen'), findsOneWidget);
+      expect(find.textContaining('25 new messages'), findsOneWidget);
+      expect(find.text('message 28'), findsOneWidget);
+      expect(chat.focusId, server ? 'm28' : null);
+      expect(api.pageLoads, loads + 1); // what the app asks for anyway as it comes back
+
+      // Again, with nothing new.
+      windowActive.value = false;
+      await tester.pump();
+      api.written = (28, 28);
+      tap(28);
+      windowActive.value = true;
+      await settle();
+      expect(tester.state(find.byType(ChatView)), same(view));
+      expect(find.textContaining('new message'), findsNothing);
+
+      // With Settings over it, the chat opens again as from anywhere else.
+      final navigator = tester.state<NavigatorState>(find.byType(Navigator).first);
+      final settings = MaterialPageRoute<void>(builder: (_) => const SettingsScreen());
+      unawaited(navigator.push(settings));
+      await settle();
+      tap(28);
+      await settle();
+      expect(settings.isActive, isFalse);
+      expect(find.byType(ChatView), findsOneWidget);
+      expect(state.chat?.channelId, chat.channelId);
+      expect(state.chat, isNot(same(chat)));
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(seconds: 10));
+      await state.signOut();
+    });
+  }
+
   for (final wide in [true, false]) {
     testWidgets('a match found in a DM with Settings open shows Play on a ${wide ? "wide" : "narrow"} screen', (
       tester,
@@ -685,6 +784,37 @@ void main() {
     expect(state.voice.error, 'Room full.');
     expect(state.voice.connecting, isFalse);
     expect(state.chat, same(chat));
+    await state.signOut();
+  }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
+  testWidgets('answering a call from the chat on screen answers it', (tester) async {
+    final (state, api) = await _open(tester);
+    audioEngineReady = Future.value(); // the test before's belongs to its own clock
+    await state.loadDms();
+    addTearDown(tester.view.reset);
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 800);
+    await tester.pumpWidget(
+      AppScope(
+        state: state,
+        child: MaterialApp(theme: buildTheme(), home: const HomeScreen()),
+      ),
+    );
+    api
+      ..ringing = [IncomingCall('dm', 'Ana', false, 'ana', 'ana#0001')]
+      ..pending.complete(_group('Team'));
+    await state.resumeSession();
+    state.alerts.onOpen!('dm:dm');
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    final view = tester.state(find.byType(ChatView));
+    expect(api.answered, isEmpty);
+    state.alerts.onCallButton!('dm', true);
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(tester.state(find.byType(ChatView)), same(view));
+    expect(api.answered, ['dm']);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 10)); // the call that couldn't be joined is let go
     await state.signOut();
   }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
 

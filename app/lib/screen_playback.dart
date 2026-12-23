@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:livekit_client/livekit_client.dart';
 
 import 'screen_sound_room.dart' show syncTrackStats;
+import 'ui/window_active.dart' show inSystemPlayer;
 
 /// Camera tiles retain adaptive sizing underneath this upper bound.
 VideoQuality phoneCameraQuality(int heat) => switch (heat) {
@@ -88,15 +89,18 @@ class PhoneScreenPlayback {
     if (_selected == null) {
       _shown.addListener(_visibilityChanged);
       _channel?.setMethodCallHandler((call) async {
-        if (call.method != 'active' || _selected == null) return;
-        _inPlayer = call.arguments == true;
-        _visibilityChanged();
+        if (call.method != 'active') return;
+        final active = call.arguments == true;
+        // First what's in the player, then what that hides: a picture that's in neither for a moment would be stopped.
+        if (_selected != null) _inPlayer = active;
+        if (defaultTargetPlatform == TargetPlatform.android) inSystemPlayer.value = active;
+        if (_selected != null) _visibilityChanged();
       });
     }
     _selected = track;
     if (track == null) {
+      // (The handler stays: a share that ends in Android's small window leaves the app covered until that has closed.)
       _shown.removeListener(_visibilityChanged);
-      _channel?.setMethodCallHandler(null);
       _inPlayer = false;
     }
     _visibilityChanged();

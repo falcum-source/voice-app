@@ -2,7 +2,7 @@
 // Sending, reacting, editing and deleting show at once and are saved behind; a failure puts things back.
 import 'dart:async';
 import 'dart:convert';
-import 'dart:math' show Random;
+import 'dart:math' show Random, max;
 import 'dart:typed_data' show Uint32List;
 
 import 'package:flutter/foundation.dart';
@@ -141,6 +141,48 @@ class ChannelChat extends ChangeNotifier {
   /// The newest message when the chat opened: ones arriving while you're in the chat aren't counted as new.
   int _openedNewestSeq = 0;
 
+  void _newSince(int read) {
+    openedReadSeq = read;
+    final newest = _newestSeq;
+    _openedNewestSeq = newest > read ? newest : 0;
+  }
+
+  // How far you had read when the app last came in front with this chat on screen, and when that was.
+  (int, DateTime)? _cameBack;
+
+  /// The app came in front with this chat on screen, or went away: what arrived while you were away is read now.
+  void visibleChanged() {
+    if (!visible) return;
+    _cameBack = (_readSoFar, DateTime.now());
+    markRead();
+  }
+
+  /// Counts up each time the chat is opened again while it's the one on screen (see [reopened]).
+  int reopenedTurn = 0;
+
+  // How far you had read when it was, until the server's next answer.
+  int? _reopenedRead;
+
+  /// The chat on screen is opened again: you left the app in it, and tapped the notification of a new message. What
+  /// came since you last saw it is new, as it is when a chat opens.
+  void reopened() {
+    if (openedReadSeq == null || unavailable) return; // its first page is still on its way
+    // The app may have been in front for a moment already, and what was here has been read then.
+    final back = _cameBack;
+    final justBack = visible && back != null && DateTime.now().difference(back.$2).abs() < const Duration(seconds: 5);
+    final read = justBack ? back.$1 : _readSoFar;
+    _heldUnread = 0;
+    _newSince(read);
+    reopenedTurn++;
+    if (live != null) {
+      _reopenedRead = read;
+      // (Not in front yet: it's asked for as the app comes back.)
+      if (visible && !_refreshing) live!.retry('channel:$channelId');
+    }
+    markRead();
+    notifyListeners();
+  }
+
   /// Once you start typing (or send) in the chat, the "New messages" line goes: you've caught up.
   void clearUnread() {
     if (_openedNewestSeq == 0) return;
@@ -275,6 +317,8 @@ class ChannelChat extends ChangeNotifier {
   /// ask only for changes with (see _changesSince), null when the next page has to be a whole one.
   ({String around, Map<String, String> rows, String receipts, String? since})? _lastPage;
   DateTime _wholeAt = DateTime(0); // when a page last came whole
+  bool get _onlyKept => _wholeAt.year < 1; // nothing from the server yet, at most what this device kept
+  bool _refreshing = false;
 
   /// Goes up whenever messages may show something else while staying the same objects (a reaction, an edit, a vote).
   /// A page from the server doesn't raise it: it brings a new object for each message it changes (see [_mergePage]).
@@ -284,6 +328,7 @@ class ChannelChat extends ChangeNotifier {
   Timer? _retry;
   int _readSent = 0;
   int _readConfirmed = 0;
+  int get _readSoFar => max(_readSent, _readConfirmed);
   DateTime _typingSent = DateTime.fromMillisecondsSinceEpoch(0);
   static int _tempIds = 0;
   // One stable idempotency key per optimistic row, including manual retries.
@@ -365,6 +410,7 @@ class ChannelChat extends ChangeNotifier {
   /// Fetches the newest page, for [live]: gives its mark (null once the channel is gone or closed).
   Future<String?> _refresh() async {
     if (!active) return null;
+    _refreshing = true;
     try {
       final startedAt = _lastDelivered;
       final since = _changesSince;
@@ -411,6 +457,8 @@ class ChannelChat extends ChangeNotifier {
       }
       notifyListeners();
       return null;
+    } finally {
+      _refreshing = false;
     }
   }
 
@@ -471,6 +519,7 @@ class ChannelChat extends ChangeNotifier {
 
   /// The messages are still the ones on screen (see [ChannelPage.same]): only who is typing and who has read changed.
   void _applyChanges(ChannelPage page) {
+    _reopenedRead = null;
     if (page.raw?['retrySafe'] == true) unawaited(_replay());
     if (!listEquals(typing, page.typing)) _typing.value = page.typing;
     _mark = page.mark;
@@ -535,6 +584,7 @@ class ChannelChat extends ChangeNotifier {
           ChatCache.write(channelId, page.raw!);
           _receipts.value++;
         }
+        _reopenedRead = null;
         markRead();
         return;
       }
@@ -575,6 +625,12 @@ class ChannelChat extends ChangeNotifier {
     final confirmed = _matchSends(page.messages);
     messages = _mergePage(page, confirmed, same);
     loaded = true;
+    if (_reopenedRead case final read? when !fromCache) {
+      _reopenedRead = null;
+      // Read further on another device meanwhile, perhaps.
+      final server = page.readSeq ?? 0;
+      _newSince(server > _readSent ? max(read, server) : read);
+    }
     _receipts.value++; // "Seen by" is under a message which may stay as it is
     if (!_closed) super.notifyListeners(); // not this class's own: see [rowsTurn]
     if (!fromCache) markRead();
@@ -737,8 +793,12 @@ class ChannelChat extends ChangeNotifier {
   /// Without [seq] (a reply from an older server) it just pages back until it finds it, within the same limit.
   Future<bool> focusOn(String id, int? seq) async {
     final request = ++_focusRequest;
-    // A channel just opened waits for its first page.
-    for (var i = 0; i < 100 && !loaded && !_closed && error == null; i++) {
+    // A channel just opened waits for its first page. So does a message that may be newer than the ones here (one
+    // tapped in a notification) while the newest are on their way: older pages can't have it. (Without [live] a refresh
+    // under way is a wait for the next change.)
+    bool comes() => (seq == null || seq > _newestSeq) && messageById(id, seq) == null &&
+        (_onlyKept || _reopenedRead != null || (live != null && _refreshing));
+    for (var i = 0; i < 100 && (!loaded || comes()) && !_closed && request == _focusRequest && error == null; i++) {
       await Future<void>.delayed(const Duration(milliseconds: 100));
     }
     var pages = 0;

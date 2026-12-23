@@ -1,6 +1,8 @@
 // The apps' own use (see app_usage.dart): Windows from its counters, Android from /proc.
 import 'dart:io';
+import 'dart:math' show max;
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart';
 
 import 'airplay_stats.dart';
@@ -58,8 +60,9 @@ Future<AppUsage?> readAppUsage() async {
   return null;
 }
 
-Future<UsageDetail?> readUsageDetail() async {
-  if (Platform.isIOS || Platform.isAndroid) return _mobileMemory();
+Future<UsageDetail?> readUsageDetail({bool fresh = false}) async {
+  if (Platform.isIOS) return _mobileMemory();
+  if (Platform.isAndroid) return androidMemory(fresh: fresh);
   if (!Platform.isWindows) return null;
   final got = await Desktop.usageDetail();
   if (got == null) return null;
@@ -110,7 +113,54 @@ Future<AppUsage?> _fromIos() async {
 // before.
 ({int ticks, DateTime at})? _lastProc;
 
+// The app's memory at that reading, in MB.
+double? _lastRssMb;
+
+final _parts = PartsPace();
+
+/// Android: when to read again what the app's memory is made of, and what reading it cost. Android walks every piece
+/// of the app's memory for it, and with that every 2 s, most of an idle phone's "App processor" was the recorder's
+/// own work. So it's read again when the memory changed, or after 30 s (graphics memory, which often isn't in
+/// the app's own number, can change by itself).
+@visibleForTesting
+class PartsPace {
+  double? _at, _highest;
+  int _since = 0;
+  double _costMs = 0;
+
+  /// Whether the parts are read at this reading, with the memory at [rssMb]: 16 MB from the last time they were, or
+  /// 4 MB above the most they were read at, so "Memory at its highest" keeps its parts. [fresh]: nothing before counts.
+  bool due(double? rssMb, {bool fresh = false}) {
+    if (fresh) _at = _highest = null;
+    final at = _at, highest = _highest;
+    _since++;
+    if (rssMb != null && at != null && highest != null &&
+        _since < 15 && (rssMb - at).abs() < 16 && rssMb < highest + 4) {
+      return false;
+    }
+    _since = 0;
+    _at = rssMb;
+    if (rssMb != null) _highest = max(highest ?? 0, rssMb);
+    return true;
+  }
+
+  /// Reading the parts took [ms] of the app's processor time.
+  void cost(double ms) => _costMs += ms;
+
+  /// The app's processor time between two readings, [ms], without what reading the parts took of it.
+  double without(double ms) {
+    final own = _costMs;
+    _costMs = 0;
+    return max(0, ms - own);
+  }
+}
+
+@visibleForTesting
+Future<UsageDetail?> androidMemory({bool fresh = false}) async =>
+    _parts.due(_lastRssMb, fresh: fresh) ? _mobileMemory() : null;
+
 Future<AppUsage?> _fromProc() async {
+  _lastRssMb = null;
   try {
     final stat = await File('/proc/self/stat').readAsString();
     // The fields after the program's name (which is in brackets and may hold spaces): state, then 10 more, then
@@ -120,10 +170,6 @@ Future<AppUsage?> _fromProc() async {
     final now = DateTime.now();
     final before = _lastProc;
     _lastProc = (ticks: ticks, at: now);
-    if (before == null) return null;
-    final seconds = now.difference(before.at).inMicroseconds / 1e6;
-    if (seconds <= 0) return null;
-    final cores = Platform.numberOfProcessors;
     double? memoryMb;
     final status = await File('/proc/self/status').readAsLines();
     for (final line in status) {
@@ -132,8 +178,14 @@ Future<AppUsage?> _fromProc() async {
         if (kb != null) memoryMb = kb / 1024;
       }
     }
+    _lastRssMb = memoryMb;
+    final used = _parts.without((ticks - (before?.ticks ?? ticks)) * 10);
+    if (before == null) return null;
+    final seconds = now.difference(before.at).inMicroseconds / 1e6;
+    if (seconds <= 0) return null;
+    final cores = Platform.numberOfProcessors;
     return AppUsage(
-      cpu: (ticks - before.ticks) / 100 / seconds / cores * 100,
+      cpu: used / 1000 / seconds / cores * 100,
       cores: cores,
       memoryMb: memoryMb,
       heat: DeviceHeat.androidReading,
@@ -180,6 +232,7 @@ Future<UsageDetail?> _mobileMemory() async {
     } else {
       final got = await const MethodChannel('destinova/memory').invokeMapMethod<String, Object?>('parts');
       if (got == null) return null;
+      if (_number(got['cpu-ms']) case final ms?) _parts.cost(ms);
       add('graphics (what\'s drawn, pictures on screen, blurs)', got['graphics']);
       add('native code (Flutter\'s engine, voice engine, plugins)', got['native-heap']);
       add('Dart (the app\'s own) and other', got['private-other']);

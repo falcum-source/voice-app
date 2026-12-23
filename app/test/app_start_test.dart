@@ -5,8 +5,11 @@ import 'dart:convert';
 
 import 'package:cryptography/cryptography.dart';
 import 'package:destinova/api.dart';
+import 'package:destinova/chat.dart' show ChatCache;
 import 'package:destinova/e2ee.dart';
+import 'package:destinova/memory_trim.dart';
 import 'package:destinova/state.dart';
+import 'package:destinova/ui/window_active.dart' show windowActive;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -96,11 +99,32 @@ class _Server {
   /// What the apps waited on for changes: each request's marks.
   final waitedOn = <Map<String, dynamic>>[];
 
+  /// The marks the server gives with your calls, and what the apps are waiting for.
+  var callsMark = '1', pingsMark = '1';
+  final _waiting = <(Map<String, dynamic>, Completer<http.Response>)>[];
+
+  /// Someone may have pinged you, or the server has restarted: every app waiting hears that its marks changed.
+  void changed() {
+    callsMark = pingsMark = '${int.parse(pingsMark) + 1}';
+    for (final (marks, answer) in _waiting) {
+      answer.complete(http.Response(jsonEncode({'marks': {...marks, 'calls': callsMark}}), 200));
+    }
+    _waiting.clear();
+  }
+
   /// The server everyone is in, and one more of ana's.
   List<Map<String, dynamic>> groups = [
     {'id': 'g', 'name': 'Shared', 'isOwner': false},
     {'id': 'h', 'name': 'Other', 'isOwner': false},
   ];
+
+  /// The channels you can see in each server.
+  final channels = {
+    for (final id in ['g', 'h']) id: ['main', 'other'],
+  };
+
+  /// The last message of each chat, by channel (a DM's as it was sent, scrambled). The others can't be read.
+  final chats = <String, Map<String, dynamic>>{};
 
   int count(String request) => asked.where((a) => a.endsWith(request)).length;
 
@@ -118,7 +142,9 @@ class _Server {
     }
     if (path == '/api/live') {
       waitedOn.add(jsonDecode(request.url.queryParameters['w']!) as Map<String, dynamic>);
-      return Completer<http.Response>().future;
+      final wait = Completer<http.Response>();
+      _waiting.add((waitedOn.last, wait));
+      return wait.future;
     }
     http.Response answer(Object json, [int status = 200]) =>
         http.Response(jsonEncode(json), status, headers: {'content-type': 'application/json; charset=utf-8'});
@@ -144,7 +170,7 @@ class _Server {
         // What you may do there is your own.
         'permissions': [if (me.id == 'ana') 'manage_channels'],
         'channels': [
-          {'id': '$id-main', 'name': 'main', 'kind': 'text'},
+          for (final channel in channels[id]!) {'id': '$id-$channel', 'name': channel, 'kind': 'text'},
         ],
       },
     };
@@ -171,7 +197,7 @@ class _Server {
       case 'GET /api/friends':
         return answer({'friends': <Object>[], 'incoming': <Object>[], 'outgoing': <Object>[]});
       case 'GET /api/calls':
-        return answer({'calls': <Object>[], 'mark': '1', 'pings': '1', 'friends': '1', 'settings': '1'});
+        return answer({'calls': <Object>[], 'mark': callsMark, 'pings': pingsMark, 'friends': '1', 'settings': '1'});
       case 'GET /api/dms':
         return answer({
           'dms': [me.dm],
@@ -184,6 +210,21 @@ class _Server {
         'members': [member],
         'version': 1,
         'keys': [me.wrapped],
+      });
+    }
+    final channel = path.split('/').elementAtOrNull(3);
+    if (method == 'GET' && chats.containsKey(channel) && path.endsWith('/messages')) {
+      if (channel!.startsWith('dm-') && channel != 'dm-channel-${me.id}') return answer({'error': 'Not found.'}, 404);
+      return answer({
+        'channel': channel.startsWith('dm-')
+            ? {'name': 'Sam', 'kind': 'dm', 'groupId': 'dm-${me.id}'}
+            : {'name': 'main', 'kind': 'server'},
+        'messages': [
+          {'seq': 5, 'userId': 'sam', 'username': 'sam#0001', 'at': 5, ...chats[channel]!},
+        ],
+        'mark': 'page-$channel',
+        'readSeq': 4,
+        'more': true,
       });
     }
     if (method == 'POST' && path.endsWith('/messages')) {
@@ -635,5 +676,448 @@ void main() {
     expect(app.admin, isFalse);
     expect(server.count('GET /api/me'), 2);
     expect(app.pinnedDms, contains('pinned-by-ana'));
+  });
+
+  run('a new pings mark with the same servers redraws nothing, a mention still shows', () async {
+    final app = await open(account: ana);
+    await until(() => !app.starting && app.dms.isNotEmpty && server.waitedOn.isNotEmpty);
+    await settle();
+    var drawn = 0;
+    app.addListener(() => drawn++);
+    int asked() => server.count('GET /api/groups');
+    // The server has restarted, say.
+    final before = asked(), waits = server.waitedOn.length;
+    server.changed();
+    await until(() => asked() > before && server.waitedOn.length > waits);
+    await settle();
+    expect(drawn, 0);
+    // A server let go meanwhile is fetched ahead again.
+    expect(server.count('GET /api/groups/h'), 1);
+    final trims = server.count('GET /api/groups/h');
+    MemoryTrim.trimRequests.value++;
+    server.changed();
+    await until(() => server.count('GET /api/groups/h') > trims);
+    await settle();
+    expect(drawn, 0);
+
+    final unread = app.alerts.count;
+    server.groups[1]['mentions'] = 2;
+    server.changed();
+    await until(() => app.groups[1].mentions == 2);
+    expect(drawn, greaterThan(0));
+    expect(app.alerts.count, unread + 2);
+  });
+
+  group('a tapped notification opens the app', () {
+    const push = MethodChannel('destinova/push');
+    // The push the phone says opened the app, each time it's asked (the last one from then on).
+    late List<FutureOr<String?>> launched;
+    var asks = 0;
+
+    setUp(() {
+      launched = [null];
+      asks = 0;
+      binding.defaultBinaryMessenger.setMockMethodCallHandler(push, (call) async {
+        if (call.method != 'takeOpened') return null;
+        return asks < launched.length ? launched[asks++] : null;
+      });
+      binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('flutter.baseflow.com/permissions/methods'),
+        (call) async => call.method == 'requestPermissions' ? {17: 1} : 1,
+      );
+      server.chats.addAll({
+        'g-main': {'id': 'm-g', 'text': 'hello in g'},
+        'h-main': {'id': 'm-h', 'text': 'hello in h'},
+        'h-other': {'id': 'm-other', 'text': 'hello elsewhere'},
+        'dm-channel-ana': {'id': 'm-dm', 'text': '', 'cipher': ana.preview, 'enc': 1},
+      });
+    });
+    tearDown(() {
+      ChatCache.clear();
+      ChatCache.prefs = null;
+      push.setMethodCallHandler(null);
+    });
+
+    Future<void> tap(String target) => binding.defaultBinaryMessenger
+        .handlePlatformMessage(push.name, push.codec.encodeMethodCall(MethodCall('opened', target)), (_) {});
+
+    void phone(String name, Future<void> Function() body, {TargetPlatform on = TargetPlatform.android}) =>
+        test(name, () async {
+          debugDefaultTargetPlatformOverride = on;
+          try {
+            await http.runWithClient(body, () => server.client);
+          } finally {
+            debugDefaultTargetPlatformOverride = null;
+          }
+        });
+
+    /// Opens the app signed in as ana, with a home screen that opens what's tapped. Gives what it was told to open.
+    Future<(AppState, List<String>)> start({String? lastView = 'server', bool wide = false}) async {
+      final app = await open(account: ana, lastView: lastView, wide: wide);
+      final opened = <String>[];
+      app.showFromNotification = (target) {
+        opened.add(target);
+        app.openTarget(target);
+      };
+      return (app, opened);
+    }
+
+    for (final on in [TargetPlatform.android, TargetPlatform.iOS]) {
+      phone('a mention’s server and messages are asked for with who you are, and don’t wait for your DMs', () async {
+        launched = ['group:h:h-main:m-h'];
+        server
+          ..hold('GET /api/me')
+          ..hold('GET /api/dms');
+        final (app, opened) = await start();
+        final shown = watch(app);
+        await until(() => server.count('GET /api/channels/h-main/messages') == 1);
+        await until(() => server.count('GET /api/groups/h') == 1);
+        await settle();
+        expect(opened, isEmpty);
+        expect(app.chat, isNull);
+        expect(shown.toSet().difference({null}), isEmpty);
+        server.release('GET /api/me');
+        await until(() => app.chat?.messages.firstOrNull?.text == 'hello in h' && app.chat?.focusId == 'm-h');
+        expect(opened, ['group:h:h-main:m-h']);
+        expect(app.group?.id, 'h');
+        expect(shown.toSet().difference({null}), {'h'}); // not your last server first
+        expect(server.count('GET /api/channels/g-main/messages'), 0);
+        server.release('GET /api/dms');
+        await until(() => app.dms.isNotEmpty && !app.starting);
+        await settle();
+        // Each once, and it goes on waiting from there.
+        expect(server.count('GET /api/groups/h'), 1);
+        expect(server.count('GET /api/channels/h-main/messages'), 1);
+        await until(() => server.waitedOn.any((m) => m['group:h'] == 'mark-h' && m['channel:h-main'] == 'page-h-main'));
+        expect(opened, hasLength(1));
+        expect(app.chat?.channelId, 'h-main');
+      }, on: on);
+    }
+
+    phone('a DM’s messages are asked for with who you are once its channel is known, and open readable', () async {
+      final (first, _) = await start();
+      await until(() => first.dms.isNotEmpty && !first.starting);
+      final kept = first.prefs.getString('saved.dmChannels');
+      expect(jsonDecode(kept!), {'dm-ana': 'dm-channel-ana'});
+      first.dispose();
+      state = null;
+      server.asked.clear();
+
+      for (final known in [true, false]) {
+        launched = ['dm:dm-ana'];
+        asks = 0;
+        server
+          ..hold('GET /api/me')
+          ..hold('GET /api/me/keys');
+        FlutterSecureStorage.setMockInitialValues({'token': ana.token, 'e2ee.key': ana.saved});
+        SharedPreferences.resetStatic();
+        SharedPreferences.setMockInitialValues({
+          'server': 'http://test',
+          'device': 'd',
+          'alerts.notifications': false,
+          'saved.me': jsonEncode(ana.user),
+          'saved.groups': jsonEncode(server.groups),
+          if (known) 'saved.dmChannels': kept,
+        });
+        final app = state = await AppState.load();
+        app.wideLayout = false;
+        final opened = <(String, String?)>[];
+        app.showFromNotification = (target) {
+          opened.add((target, app.dms.firstOrNull?.lastText));
+          app.openTarget(target);
+        };
+        await until(() => server.count('GET /api/dms') == 1);
+        await settle();
+        expect(server.count('GET /api/channels/dm-channel-ana/messages'), known ? 1 : 0);
+        server.release('GET /api/me');
+        await settle();
+        expect(opened, isEmpty); // not before your keys are open
+        server.release('GET /api/me/keys');
+        await until(() => app.chat?.messages.firstOrNull?.text == 'Hello ana');
+        await until(() => !app.starting);
+        await settle();
+        expect(opened, [('dm:dm-ana', 'Hello ana')]);
+        expect(app.showFriends, isTrue);
+        expect(server.count('GET /api/dms'), 1);
+        expect(server.count('GET /api/channels/dm-channel-ana/messages'), 1);
+        await app.signOut();
+        expect(app.prefs.containsKey('saved.dmChannels'), isFalse);
+        app.dispose();
+        state = null;
+        server.asked.clear();
+      }
+    });
+
+    phone('the newest of two taps opens, in its own server', () async {
+      launched = ['group:g:g-main:m-g'];
+      server.hold('GET /api/me');
+      final (app, opened) = await start();
+      await until(() => server.count('GET /api/channels/g-main/messages') == 1);
+      await tap('group:h:h-other:m-other');
+      await until(() => server.count('GET /api/channels/h-other/messages') == 1);
+      server.release('GET /api/me');
+      await until(() => app.chat?.messages.firstOrNull?.text == 'hello elsewhere' && !app.starting);
+      await settle();
+      expect(opened, ['group:h:h-other:m-other']);
+      expect(app.group?.id, 'h');
+      expect(app.group?.name, 'Other');
+      expect(app.chat?.channelId, 'h-other');
+
+      // And one tapped while the app goes on opening.
+      await tap('group:g:g-main:m-g');
+      await until(() => app.chat?.messages.firstOrNull?.text == 'hello in g');
+      expect(app.group?.id, 'g');
+      expect(app.group?.name, 'Shared');
+    });
+
+    phone('a DM tapped after a mention opened the app is the one that opens', () async {
+      launched = ['group:h:h-main:m-h'];
+      server
+        ..hold('GET /api/me')
+        ..hold('GET /api/groups/h');
+      final (app, _) = await start();
+      await until(() => server.count('GET /api/groups/h') == 1);
+      server.release('GET /api/me');
+      await until(() => server.count('GET /api/calls') > 0);
+      await tap('dm:dm-ana');
+      await until(() => app.chat?.channelId == 'dm-channel-ana');
+      server.release('GET /api/groups/h');
+      await until(() => !app.starting);
+      await settle();
+      expect(app.chat?.channelId, 'dm-channel-ana');
+      expect(app.showFriends, isTrue);
+    });
+
+    phone('nothing shows when the sign-in is over', () async {
+      launched = ['group:h:h-main:m-h'];
+      server = _Server([joe])..hold('GET /api/me');
+      final (app, opened) = await start();
+      final shown = watch(app);
+      await settle();
+      server.release('GET /api/me');
+      await until(() => !app.signedIn && !app.starting);
+      await settle();
+      expect(opened, isEmpty);
+      expect(shown.toSet().difference({null}), isEmpty);
+      expect(app.chat, isNull);
+      expect(app.signInNote, isNotNull);
+    });
+
+    phone('signing out drops what was asked for: the next account gets its own', () async {
+      launched = ['group:h:h-main:m-h'];
+      final early = ['GET /api/me', 'GET /api/groups/h', 'GET /api/channels/h-main/messages'];
+      for (final request in early) {
+        server.hold('token-ana $request');
+      }
+      final (app, opened) = await start();
+      await until(() => server.count(early.last) == 1 && server.count(early[1]) == 1);
+      await app.signOut();
+      await app.signIn('joe', _password);
+      await until(() => app.group?.id == 'g' && !app.starting);
+      for (final request in early) {
+        server.release('token-ana $request');
+      }
+      await settle();
+      expect(opened, isEmpty);
+      expect(app.user?.id, 'joe');
+      app.openTarget('group:h:h-main:m-h');
+      await until(() => app.chat?.channelId == 'h-main' && app.chat!.loaded);
+      expect(app.group?.permissions.contains('manage_channels'), isFalse); // that was ana's
+      expect(server.count('token-joe GET /api/channels/h-main/messages'), 1);
+    });
+
+    phone('a server still opening for the last account doesn’t hold up the next one', () async {
+      launched = ['group:h:h-main:m-h'];
+      server.hold('token-ana GET /api/groups/h');
+      final (app, opened) = await start();
+      await until(() => opened.isNotEmpty);
+      await app.signOut();
+      await app.signIn('joe', _password);
+      await until(() => app.group?.id == 'g' && !app.starting);
+      server.release('token-ana GET /api/groups/h');
+      await settle();
+      expect(app.group?.id, 'g');
+      expect(app.chat, isNull);
+    });
+
+    phone('a phone that never says what opened the app doesn’t hold it up', () async {
+      launched = [Completer<String?>().future];
+      final (app, opened) = await start();
+      await until(() => !app.starting && app.dms.isNotEmpty);
+      expect(app.group?.id, 'g');
+      expect(opened, isEmpty);
+    });
+
+    phone('an iPhone that says it late still opens it', () async {
+      for (final told in [true, false]) {
+        // Told by itself, or only when asked again.
+        launched = told ? [null] : [null, 'group:h:h-main:m-h'];
+        asks = 0;
+        server.hold('GET /api/dms');
+        final (app, opened) = await start();
+        await until(() => app.group?.id == 'g');
+        if (told) await tap('group:h:h-main:m-h');
+        if (!told) server.release('GET /api/dms');
+        await until(() => app.chat?.messages.firstOrNull?.text == 'hello in h');
+        server.release('GET /api/dms');
+        await until(() => app.dms.isNotEmpty && !app.starting);
+        await settle();
+        expect(opened, ['group:h:h-main:m-h']);
+        expect(asks, told ? 1 : 2);
+        app.dispose();
+        state = null;
+      }
+    }, on: TargetPlatform.iOS);
+
+    phone('what failed early is asked for again', () async {
+      launched = ['group:h:h-main:m-h'];
+      server.failOnce.addAll({'/api/groups/h': 502, '/api/channels/h-main/messages': 502});
+      final (app, _) = await start();
+      await until(() => app.chat?.messages.firstOrNull?.text == 'hello in h' && !app.starting);
+      expect(server.count('GET /api/groups/h'), 2);
+      expect(server.count('GET /api/channels/h-main/messages'), 2);
+
+      app.dispose();
+      state = null;
+      launched = ['dm:dm-ana'];
+      asks = 0;
+      server.failOnce['/api/dms'] = 502;
+      final (again, _) = await start();
+      await until(() => again.chat?.messages.firstOrNull?.text == 'Hello ana' && !again.starting);
+    });
+
+    phone('an answer from too long ago is asked for again', () async {
+      AskedEarly.lasts = Duration.zero;
+      addTearDown(() => AskedEarly.lasts = const Duration(seconds: 10));
+      launched = ['group:h:h-main:m-h'];
+      server.hold('GET /api/me');
+      final (app, _) = await start();
+      await until(() => server.count('GET /api/channels/h-main/messages') == 1);
+      await settle();
+      server.release('GET /api/me');
+      await until(() => app.chat?.messages.firstOrNull?.text == 'hello in h');
+      expect(server.count('GET /api/channels/h-main/messages'), 2);
+      expect(server.count('GET /api/groups/h'), 2);
+    });
+
+    for (final (target, what) in [('group:gone:x:m', 'mention'), ('group:gone', 'server')]) {
+      phone('a $what of a server you’re no longer in leaves your last one', () async {
+        launched = [target];
+        server.hold('GET /api/groups/gone');
+        final (app, opened) = await start();
+        await until(() => opened.isNotEmpty && server.count('GET /api/groups/gone') == 1);
+        await until(() => app.dms.isNotEmpty);
+        await settle();
+        expect(app.starting, isTrue); // so it shows as loading, not as if you had no servers
+        expect(app.group, isNull);
+        server.refused['/api/groups/gone'] = 404;
+        server.release('GET /api/groups/gone');
+        await until(() => !app.starting);
+        expect(app.group?.id, 'g');
+        expect(app.chat, isNull); // (a phone: on its channels)
+      });
+    }
+
+    phone('a channel you can’t see any more leaves you in its server', () async {
+      launched = ['group:h:secret:m'];
+      final (app, opened) = await start();
+      await until(() => opened.isNotEmpty && !app.starting);
+      await settle();
+      expect(app.group?.id, 'h');
+      expect(app.chat, isNull);
+    });
+
+    phone('on a tablet a mention isn’t replaced by your last DM', () async {
+      launched = ['group:h:h-main:m-h'];
+      server.hold('GET /api/groups/h');
+      final (app, _) = await start(lastView: 'dm:dm-ana', wide: true);
+      await until(() => app.dms.isNotEmpty);
+      await settle();
+      expect(app.chat, isNull);
+      server.release('GET /api/groups/h');
+      await until(() => !app.starting);
+      await until(() => app.chat?.loaded ?? false);
+      expect(app.chat?.channelId, 'h-main');
+      expect(app.showFriends, isFalse);
+    });
+
+    phone('while the app runs, a channel it knows shows before any answer', () async {
+      final (app, _) = await start();
+      await until(() => !app.starting && server.count('GET /api/groups/h') == 1);
+      await settle(); // (the other server has been fetched ahead)
+      server.asked.clear();
+      server
+        ..hold('GET /api/groups/h')
+        ..hold('GET /api/channels/h-main/messages')
+        ..hold('GET /api/channels/h-other/messages');
+      await tap('group:h:h-main:m-h');
+      await until(() => app.chat?.channelId == 'h-main');
+      expect(app.group?.id, 'h');
+      await until(() => server.count('GET /api/channels/h-main/messages') == 1);
+      server.release('GET /api/channels/h-main/messages');
+      await until(() => app.chat!.messages.isNotEmpty);
+      expect(server.count('GET /api/groups/h'), 1); // and what's new in the server is on its way
+      await until(() => app.chat!.focusId == 'm-h');
+
+      // Another of its channels, in the server on screen.
+      await tap('group:h:h-other:m-other');
+      await until(() => app.chat?.channelId == 'h-other');
+      server
+        ..release('GET /api/groups/h')
+        ..release('GET /api/channels/h-other/messages');
+      await until(() => app.chat!.messages.firstOrNull?.text == 'hello elsewhere');
+      expect(server.count('GET /api/groups/h'), 1);
+    });
+
+    phone('a known channel that’s gone meanwhile closes again', () async {
+      final (app, _) = await start();
+      await until(() => !app.starting && server.count('GET /api/groups/h') == 1);
+      await settle();
+      server.channels['h'] = ['other'];
+      server.refused['/api/channels/h-main/messages'] = 404;
+      server.hold('GET /api/groups/h');
+      await tap('group:h:h-main:m-h');
+      await until(() => app.chat?.channelId == 'h-main');
+      server.release('GET /api/groups/h');
+      await until(() => app.chat == null);
+      expect(app.group?.id, 'h');
+      expect(app.group?.channels.map((c) => c.id), ['h-other']);
+    });
+
+    phone('a tap as the phone comes back asks for the server once', () async {
+      final (app, _) = await start();
+      await until(() => !app.starting && app.dms.isNotEmpty);
+      await settle();
+      addTearDown(() => windowActive.value = true);
+      windowActive.value = false;
+      server.channels['g'] = ['main', 'other', 'new'];
+      server.chats['g-new'] = {'id': 'm-new', 'text': 'hello in new'};
+      server.asked.clear();
+      server.hold('GET /api/groups/g');
+      await tap('group:g:g-new:m-new'); // (Android says so before the app is in front)
+      windowActive.value = true;
+      await until(() => server.count('GET /api/groups/g') > 0 && server.count('GET /api/channels/g-new/messages') > 0);
+      await settle();
+      expect(app.chat, isNull); // not before the server says it's there for you
+      server.release('GET /api/groups/g');
+      await until(() => app.chat?.messages.firstOrNull?.text == 'hello in new');
+      await settle();
+      expect(server.count('GET /api/groups/g'), 1);
+      expect(server.count('GET /api/channels/g-new/messages'), 1);
+    });
+
+    phone('without a connection it opens once there is one', () async {
+      launched = ['group:h:h-main:m-h'];
+      server.refused['/api/me'] = 502;
+      final (app, opened) = await start();
+      await until(() => app.reconnecting);
+      await settle();
+      expect(opened, isEmpty);
+      server.refused.clear();
+      app.retryConnection();
+      await until(() => app.chat?.messages.firstOrNull?.text == 'hello in h' && !app.starting);
+      await settle();
+      expect(opened, ['group:h:h-main:m-h']);
+    });
   });
 }

@@ -4,6 +4,8 @@
 import 'package:destinova/screen_playback.dart';
 import 'package:destinova/screen_sound_room.dart' show keepUnseenOff, syncTrackStats;
 import 'package:destinova/ui/screen_share.dart';
+import 'package:destinova/ui/theme.dart' show Appearance;
+import 'package:destinova/ui/window_active.dart';
 import 'package:destinova/voice.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/services.dart';
@@ -371,6 +373,123 @@ void main() {
     await b.dispose();
     await signalClient.dispose();
   });
+
+  testWidgets('what Android’s small window covers is not seen, while its stream keeps playing', (tester) async {
+    final android = defaultTargetPlatform == TargetPlatform.android;
+    watchWindowActive();
+    Future<void> state(AppLifecycleState state) async {
+      tester.binding.handleAppLifecycleStateChanged(state);
+      await tester.pump();
+    }
+
+    final onlyInFront = Appearance.instance.effectsOnlyInFront;
+    addTearDown(() {
+      inSystemPlayer.value = false;
+      Appearance.instance.effectsOnlyInFront = onlyInFront;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    });
+    await state(AppLifecycleState.resumed);
+    final socket = _Socket();
+    final peer = _Participant(_Room(socket));
+    await tester.runAsync(
+      () => peer.room.engine.signalClient.connect(
+        'wss://example.invalid',
+        'test',
+        connectOptions: const ConnectOptions(),
+        roomOptions: peer.room.roomOptions,
+      ),
+    );
+    final publication = RemoteTrackPublication<RemoteVideoTrack>(
+      participant: peer,
+      info: model.TrackInfo(sid: 'screen', type: model.TrackType.VIDEO, source: model.TrackSource.SCREEN_SHARE),
+    );
+    await publication.updateTrack(_track('screen'));
+    late final PhoneScreenPlayback playback;
+    playback = PhoneScreenPlayback(windowShown, () {
+      playback.apply(publication, watching: true, preference: null, heat: 0);
+    });
+    playback.select(publication.track);
+    final hide = playback.show(publication.track!, ScreenSurface.tile);
+    await tester.pump();
+    expect((publication.enabled, publication.videoQuality), (true, VideoQuality.MEDIUM));
+    // Sliding role names that may move behind other windows.
+    Appearance.instance.effectsOnlyInFront = false;
+    final names = SlowClock(const Duration(seconds: 4), effect: true);
+    var ticks = 0;
+    void tick() => ticks++;
+    names.addListener(tick);
+    addTearDown(() => names.removeListener(tick));
+    bool still() => socket.updates.any((u) => u.disabled);
+    List<bool> seen() => [windowActive.value, windowShown.value];
+
+    socket.updates.clear();
+    await state(AppLifecycleState.inactive);
+    expect(seen(), [true, true]);
+    await active(true);
+    await tester.pump();
+    expect(seen(), [!android, !android]);
+    expect(playback.inline.value, isFalse);
+    expect((publication.enabled, publication.videoQuality, still()), (true, VideoQuality.LOW, false));
+    ticks = 0;
+    await tester.pump(const Duration(seconds: 1));
+    expect(ticks, android ? 0 : greaterThan(0));
+
+    // The phone is locked and unlocked: the app is behind, then the small window is back.
+    if (android) {
+      await state(AppLifecycleState.hidden);
+      await state(AppLifecycleState.paused);
+      await active(false);
+      expect(seen(), [false, false]);
+      await active(true);
+      await state(AppLifecycleState.hidden);
+      await state(AppLifecycleState.inactive);
+      expect(seen(), [false, false]);
+      expect(publication.enabled, isTrue);
+      socket.updates.clear();
+    }
+
+    await active(false);
+    await state(AppLifecycleState.resumed);
+    expect(seen(), [true, true]);
+    expect(playback.inline.value, isTrue);
+    expect((publication.enabled, publication.videoQuality, still()), (true, VideoQuality.MEDIUM, false));
+    ticks = 0;
+    await tester.pump(const Duration(seconds: 1));
+    expect(ticks, greaterThan(0));
+
+    // Android's word that it's over got lost: a touch says so too.
+    await active(true);
+    await tester.tapAt(const Offset(10, 10));
+    expect(seen(), [true, true]);
+    // The share ends in the small window.
+    await active(true);
+    hide();
+    playback.select(null);
+    // Android closes that window next. Until it has, it still covers the app.
+    expect(seen(), [!android, !android]);
+    for (final next in [AppLifecycleState.inactive, AppLifecycleState.hidden, AppLifecycleState.paused]) {
+      await state(next);
+      if (android) expect(seen(), [false, false]);
+    }
+    for (final next in [AppLifecycleState.hidden, AppLifecycleState.inactive, AppLifecycleState.resumed]) {
+      await state(next);
+    }
+    expect(seen(), [true, true]);
+    // Or you open the app from it at that very moment.
+    playback.select(publication.track);
+    await active(true);
+    playback.select(null);
+    expect(seen(), [!android, !android]);
+    await active(false);
+    expect(seen(), [true, true]);
+    names.removeListener(tick);
+    await tester.pump();
+    await tester.runAsync(() async {
+      await publication.dispose().timeout(const Duration(seconds: 5));
+      await peer.room.engine.signalClient.dispose().timeout(const Duration(seconds: 5));
+    });
+    await tester.pump(const Duration(minutes: 1));
+  }, variant: const TargetPlatformVariant({TargetPlatform.android, TargetPlatform.iOS}));
 
   testWidgets('the phone keeps one renderer through resize, yields to PiP and follows track replacement', (
     tester,

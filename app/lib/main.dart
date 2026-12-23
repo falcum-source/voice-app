@@ -22,6 +22,7 @@ import 'l10n/flutter_texts.dart';
 import 'l10n/language.dart';
 import 'picked_files.dart';
 import 'quiet_update.dart';
+import 'sound_files.dart';
 import 'sounds.dart';
 import 'start_time.dart';
 import 'start_with_windows.dart';
@@ -71,6 +72,8 @@ Future<void> main(List<String> args) async {
   DeviceHeat.start();
   // Windows and phones adjust media caches for visibility and memory pressure.
   MemoryTrim.start();
+  // The chimes play from the same files in every run (sound_files.dart).
+  keepSoundFiles();
   // Installers must come from the release channel baked into this copy. A custom chat server
   // selected on the sign-in screen only provides the chat API.
   const server = builtInServer;

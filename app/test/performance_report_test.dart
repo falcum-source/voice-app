@@ -36,6 +36,7 @@ void main() {
             cpu: 5,
             gpu: [GpuUse('GPU', '3D', 25)],
           ),
+          detail: const UsageDetail(memoryParts: [('Java', 10)]),
           sent: const [
             SentCopy(rid: 'f', sending: false, fps: 90, encoder: 'OpenH264'),
           ],
@@ -100,6 +101,15 @@ void main() {
         text,
         contains(
           '5 frames dropped, 0 freezes, nothing decoded in 1 of 2 readings, no video arriving in 1 readings',
+        ),
+      );
+      // Android's reports say what's measured another way than in the ones from before.
+      expect(text, contains('(without reading what the memory is made of; older reports count that too, every 2 s)'));
+      expect(
+        text,
+        contains(
+          'Memory made of (average of 1 readings, taken when the memory changed and every 30 s; every 2 s in older'
+          ' reports): Java 10 MB',
         ),
       );
       expect(text, contains('60 fps average, encoded on graphics card'));

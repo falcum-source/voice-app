@@ -26,13 +26,13 @@ class _Api extends Api {
   final beforeSeqs = <int>[];
   bool offline = false;
   bool loseRead = false;
-  Completer<ChannelPage>? older;
+  Completer<ChannelPage>? older, newest;
   Completer<void>? deleting;
 
   @override
   Future<ChannelPage> messages(String channelId, {int? before, String? mark}) async {
     if (offline) throw ApiException(0, 'Connection lost');
-    if (before == null) return latest;
+    if (before == null) return newest?.future ?? latest;
     beforeSeqs.add(before);
     return older?.future ?? Future.value(_page([]));
   }
@@ -211,6 +211,99 @@ void main() {
     left.dispose();
     api.older!.complete(_page([2, 3], more: true));
     expect(await gone, isTrue);
+  });
+
+  group('a tapped message newer than the ones here', () {
+    Future<void> keep(List<int> seqs) async {
+      SharedPreferences.setMockInitialValues({
+        'flutter.chatCache.general': jsonEncode(_page(seqs, more: true).raw),
+      });
+      ChatCache.prefs = await SharedPreferences.getInstance();
+    }
+
+    /// Whether [focus] is still waiting once everything else had its turn.
+    Future<bool> waits(Future<bool> focus) async {
+      var done = false;
+      unawaited(focus.whenComplete(() => done = true));
+      await Future<void>.delayed(const Duration(milliseconds: 250)); // two looks of its own
+      return !done;
+    }
+
+    test('waits for the first page from the server, without loading older ones', () async {
+      await keep([5, 6]);
+      open();
+      api.newest = Completer();
+      final page = live.refresh();
+      final focus = chat.focusOn('m9', null);
+      expect(await waits(focus), isTrue);
+      api.newest!.complete(_page([8, 9], more: true, read: 6));
+      await page;
+      expect(await focus, isTrue);
+      expect(chat.focusId, 'm9');
+      expect(api.beforeSeqs, isEmpty);
+    });
+
+    test('waits for the page on its way in a chat that was already open', () async {
+      open();
+      api.latest = _page([5, 6], more: true);
+      await live.refresh();
+      api.newest = Completer();
+      final page = live.refresh();
+      final focus = chat.focusOn('m7', null);
+      expect(await waits(focus), isTrue);
+      api.newest!.complete(_page([5, 6, 7], more: true));
+      await page;
+      expect(await focus, isTrue);
+      expect(api.beforeSeqs, isEmpty);
+    });
+
+    test('is looked for in older pages once the newest page lacks it', () async {
+      open();
+      api.latest = _page([5, 6], more: true);
+      await live.refresh();
+      expect(await chat.focusOn('m1', null), isFalse);
+      expect(api.beforeSeqs, [5]);
+    });
+
+    test('ends the wait when the server can’t be reached', () async {
+      await keep([5, 6]);
+      open();
+      api.offline = true;
+      final page = live.refresh();
+      final focus = chat.focusOn('m9', null);
+      await page;
+      expect(chat.error, isNotNull);
+      expect(await focus, isFalse);
+      expect(chat.olderFailed, isTrue);
+    });
+
+    test('makes way for another one asked for meanwhile, and for the chat closing', () async {
+      await keep([5, 6]);
+      final kept = ChannelChat(api, 'general', channelName: 'general', myId: 'me', myName: 'Me', live: live);
+      final first = kept.focusOn('m9', null), second = kept.focusOn('m6', 6);
+      expect(await second, isTrue);
+      expect(await first, isTrue);
+      expect(kept.focusId, 'm6');
+      final third = kept.focusOn('m9', null);
+      kept.dispose();
+      expect(await third, isTrue);
+      expect(api.beforeSeqs, isEmpty);
+    });
+
+    test('doesn’t hold up an older one, like a search result', () async {
+      await keep([5, 6]);
+      open();
+      api
+        ..newest = Completer()
+        ..older = Completer();
+      final page = live.refresh();
+      final focus = chat.focusOn('m2', 2);
+      expect(api.beforeSeqs, [5]); // asked for at once
+      api.older!.complete(_page([2, 3], more: true));
+      expect(await focus, isTrue);
+      api.newest!.complete(_page([5, 6], more: true));
+      await page;
+    });
   });
 
   // Only different where the clocks change: run with TZ=Europe/Brussels to check that.

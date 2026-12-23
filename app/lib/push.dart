@@ -38,6 +38,19 @@ class Push {
   /// A push was tapped: opens its chat ('dm:…' or 'group:…').
   void Function(String target)? onOpen;
 
+  /// A push was tapped before [ready]: what its chat needs can be asked for already.
+  void Function(String target)? onWaiting;
+
+  /// The push whose chat still has to open once the app is ready: the one that opened the app, or one tapped since.
+  Future<String?> launchTarget() async {
+    if (!available || _ready) return null;
+    final launch = _launch;
+    final tap = await (_launchTap ??= _takeOpened());
+    if (launch != _launch) return null; // opened meanwhile, or signed out
+    if (tap != null && tap.isNotEmpty) _pending ??= tap;
+    return _pending;
+  }
+
   /// The server has this device's token and sends pushes (so the app doesn't show its own notifications as well).
   bool get active => _active;
   bool _active = false;
@@ -141,6 +154,7 @@ class Push {
       onOpen?.call(target);
     } else {
       _pending = target;
+      onWaiting?.call(target);
     }
   }
 
@@ -149,8 +163,15 @@ class Push {
     final session = api.token;
     if (!available || session == null || _ready) return;
     final launch = ++_launch;
-    final initial = await (_launchTap ?? _takeOpened());
-    if (launch != _launch || session != api.token) return;
+    String? initial;
+    // One known already opens right away.
+    if (_pending == null) {
+      final asked = _launchTap;
+      initial = await (asked ?? _takeOpened());
+      // iOS may not have known yet when it was first asked.
+      if (initial == null && _pending == null && asked != null && !_android) initial = await _takeOpened();
+      if (launch != _launch || session != api.token) return;
+    }
     _ready = true;
     // A live tap may have arrived while iOS was handing over the launch notification.
     final target = _pending ?? initial;

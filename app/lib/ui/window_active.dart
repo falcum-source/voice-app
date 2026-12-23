@@ -23,6 +23,11 @@ final windowActive = ValueNotifier<bool>(true);
 /// Windows app) fully covered by other windows (on a phone: in the background).
 final windowShown = ValueNotifier<bool>(true);
 
+/// Android: only a watched stream shows, in the system's small window (picture in picture). It covers all of the app,
+/// which Android still calls on screen, so nobody sees what moves in it or what arrives in a chat. (On the iPhone the
+/// app is in the background then.)
+final inSystemPlayer = ValueNotifier<bool>(false);
+
 AppLifecycleListener? _listener;
 AppLifecycleState? _state;
 
@@ -42,6 +47,8 @@ void _lifecycle(AppLifecycleState state) {
   _state = state;
   if (state == AppLifecycleState.resumed) DeviceHeat.call.noteActivity();
   _touchedInFront = false;
+  // The small window was closed, or the phone locked: with it there again, Android says so first.
+  if (state == AppLifecycleState.paused) inSystemPlayer.value = false;
   _syncActive();
   _syncShown();
 }
@@ -52,17 +59,24 @@ void _lifecycle(AppLifecycleState state) {
 void _syncActive() {
   final state = _state;
   windowActive.value =
-      _touchedInFront ||
-      state == null ||
-      state == AppLifecycleState.resumed ||
-      (_phone && state == AppLifecycleState.inactive);
+      (_touchedInFront ||
+          state == null ||
+          state == AppLifecycleState.resumed ||
+          (_phone && state == AppLifecycleState.inactive)) &&
+      !inSystemPlayer.value;
 }
 
 void _syncShown() {
   final state = _state;
   windowShown.value =
       (_touchedInFront || state == null || state == AppLifecycleState.resumed || state == AppLifecycleState.inactive) &&
-      !Desktop.covered.value;
+      !Desktop.covered.value &&
+      !inSystemPlayer.value;
+}
+
+void _syncPlayer() {
+  _syncActive();
+  _syncShown();
 }
 
 // A finger on a phone's screen means the app is in front, whatever the last lifecycle change said: if iOS never sent
@@ -74,6 +88,7 @@ void _touched(PointerEvent event) {
   final now = WidgetsBinding.instance.lifecycleState;
   if (now != null && now != _state) _state = now;
   _touchedInFront = true;
+  inSystemPlayer.value = false; // the small window's touches never come here
   _syncActive();
   _syncShown();
 }
@@ -83,6 +98,7 @@ void watchWindowActive() {
   if (_listener == null) {
     Desktop.watchCovered();
     Desktop.covered.addListener(_syncShown);
+    inSystemPlayer.addListener(_syncPlayer);
   }
   if (_listener == null && _mobile) GestureBinding.instance.pointerRouter.addGlobalRoute(_touched);
   _listener ??= AppLifecycleListener(onStateChange: _lifecycle);
@@ -335,7 +351,8 @@ class SlowClock extends ChangeNotifier {
   static bool get _shown {
     final state = WidgetsBinding.instance.lifecycleState;
     return (state == null || state == AppLifecycleState.resumed || state == AppLifecycleState.inactive) &&
-        !Desktop.covered.value;
+        !Desktop.covered.value &&
+        !inSystemPlayer.value;
   }
 
   // Keep display sync at 60 Hz. On faster Android screens use a timer at

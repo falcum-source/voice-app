@@ -611,7 +611,7 @@ class PerformanceRecorder extends ChangeNotifier {
     _sampling = true;
     try {
       final usage = await readAppUsage();
-      final detail = recording ? await readUsageDetail() : null;
+      final detail = recording ? await readUsageDetail(fresh: _lastDetail == null) : null;
       final mic = recording ? await readMicTiming() : null;
       final reports = await voice.callStats();
       final byId = {for (final r in reports) r.id: r};
@@ -809,6 +809,7 @@ class PerformanceRecorder extends ChangeNotifier {
   }
 
   UsageDetail? _lastDetail;
+  static bool get _android => !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
   // Which part of the memory changed between two readings (Windows: native heaps, big blocks, the rest; phones: the
   // parts that moved by 10 MB or more).
@@ -903,7 +904,8 @@ class PerformanceRecorder extends ChangeNotifier {
       }
     }
     String parts(Iterable<(String, double)> all) => all.map((p) => '${p.$1} ${p.$2.round()} MB').join('; ');
-    b.writeln('  Memory made of (average of ${some.length} readings): '
+    b.writeln('  Memory made of (average of ${some.length} readings'
+        '${_android ? ', taken when the memory changed and every 30 s; every 2 s in older reports' : ''}): '
         '${parts(total.entries.map((e) => (e.key, e.value / some.length)))}');
     final highest = some.reduce((a, c) => (c.usage?.memoryMb ?? 0) > (a.usage?.memoryMb ?? 0) ? c : a);
     if (highest.usage?.memoryMb != null) {
@@ -1399,6 +1401,9 @@ class PerformanceRecorder extends ChangeNotifier {
     } else {
       b.writeln('  App processor (one core = 100%): ${_avgTop(cpuOne)}');
       b.writeln('  App processor (whole processor = 100%, as Task Manager): ${_avgTop(cpuAll)}');
+      if (_android) {
+        b.writeln('    (without reading what the memory is made of; older reports count that too, every 2 s)');
+      }
       if (pc != null) b.writeln('  Whole computer\'s processor: ${_avgTop(pc)}');
       for (final engine in engines) {
         b.writeln('  App graphics card, $engine: ${_avgTop(_stats(list.map((s) => s.usage?.gpuEngine(engine))))}');
@@ -1422,7 +1427,9 @@ class PerformanceRecorder extends ChangeNotifier {
       final behind = list.where((s) => s.inFront == false).length;
       b.writeln(
         '  Frames drawn: ${frames.avg.round()} a second average, ${frames.top.round()} highest'
-        '${behind == 0 ? '' : '; not the window in use in $behind of ${list.length} readings'}',
+        '${behind == 0 ? '' : '; not the window in use in $behind of ${list.length} readings'}'
+        // (A stream in the small window: before, the app covered by it counted as in front.)
+        '${behind == 0 || !_android ? '' : ' (picture in picture counts as that, not in older reports)'}',
       );
     }
     if (due()) await pause();

@@ -17,6 +17,7 @@ import android.os.Build
 import android.os.Debug
 import android.os.Environment
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.Settings
 import android.view.MotionEvent
@@ -284,19 +285,22 @@ class MainActivity : FlutterActivity() {
             }
         }
         // What the app's memory is made of, for the performance report (lib/app_usage_io.dart): Android's own summary
-        // (as Android Studio shows it), in MB. Read off the main thread: it walks the app's memory map.
+        // (as Android Studio shows it), in MB. Read off the main thread: it walks the app's memory map. "cpu-ms": the
+        // processor time that took, which the report leaves out of the app's own.
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "destinova/memory").setMethodCallHandler { call, result ->
             if (call.method != "parts") return@setMethodCallHandler result.notImplemented()
             Thread {
                 val parts = try {
+                    val before = SystemClock.currentThreadTimeMillis()
                     val info = Debug.MemoryInfo()
                     Debug.getMemoryInfo(info)
+                    val cpu = (SystemClock.currentThreadTimeMillis() - before).toDouble()
                     val keys = listOf(
                         "total-pss", "java-heap", "native-heap", "code", "stack", "graphics", "private-other", "system"
                     )
                     keys.mapNotNull { key ->
                         info.getMemoryStat("summary.$key")?.toDoubleOrNull()?.let { key to it / 1024.0 }
-                    }.toMap()
+                    }.toMap() + ("cpu-ms" to cpu)
                 } catch (e: Exception) {
                     null
                 }
