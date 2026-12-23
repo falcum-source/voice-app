@@ -367,34 +367,39 @@ class _LinkCardState extends State<_LinkCard> {
       final shown = card;
       if (c == null || _pictureFailed) {
         final orElse = widget.orElse;
-        return orElse != null && snapshot.connectionState == ConnectionState.done ? orElse : const SizedBox.shrink();
+        if (snapshot.connectionState == ConnectionState.done) return orElse ?? const SizedBox.shrink();
+        // A GIF nearly always comes: the place its picture waits in, from the start, or the messages above it would
+        // jump up when its card is here, just after the chat opened.
+        return widget.gif && !_pictureFailed ? _bare(_emptyPicture(context, null, radius: 8)) : const SizedBox.shrink();
       }
       // A GIF's link shows only the GIF, never a page's card (title, words), whatever the site answered.
       if ((c.imageOnly || widget.gif) && c.image != null) {
-        return Padding(
-          padding: const EdgeInsets.only(top: 6),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 400, maxHeight: 320),
-            // Tapped, it opens big (to save or copy it), not the link: the big view has a button for the link.
-            child: widget.gif
-                ? GifFavouriteStar(
+        // Tapped, it opens big (to save or copy it), not the link: the big view has a button for the link.
+        return _bare(
+          widget.gif
+              ? GifFavouriteStar(
+                  api: widget.api,
+                  url: widget.url,
+                  child: _Picture(
                     api: widget.api,
-                    url: widget.url,
-                    child: _Picture(
-                      api: widget.api,
-                      path: c.image!,
-                      keep: widget.keep,
-                      onTapPicture: _openBig,
-                      radius: 8,
-                      onFailure: (broken) => _gifFailed(shown, broken: broken),
-                    ),
-                  )
-                : _Picture(api: widget.api, path: c.image!, keep: widget.keep, onTapPicture: _openBig, radius: 8),
-          ),
+                    path: c.image!,
+                    keep: widget.keep,
+                    onTapPicture: _openBig,
+                    radius: 8,
+                    onFailure: (broken) => _gifFailed(shown, broken: broken),
+                  ),
+                )
+              : _Picture(api: widget.api, path: c.image!, keep: widget.keep, onTapPicture: _openBig, radius: 8),
         );
       }
       return Padding(padding: const EdgeInsets.only(top: 6), child: _card(c));
     },
+  );
+
+  /// A picture without a card around it.
+  Widget _bare(Widget picture) => Padding(
+    padding: const EdgeInsets.only(top: 6),
+    child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 400, maxHeight: 320), child: picture),
   );
 
   Widget _card(LinkPreview c) {
@@ -572,7 +577,7 @@ class _Picture extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final ratio = MediaQuery.devicePixelRatioOf(context);
-    final width = (ratio * (quiet ? 16 : 420)).round();
+    final width = quiet ? (ratio * 16).round() : _across(context);
     return PreviewBytes(
       key: ValueKey((api, path)),
       available: LinkCards.instance._pictures.containsKey(path),
@@ -587,12 +592,7 @@ class _Picture extends StatelessWidget {
           if (snapshot.connectionState == ConnectionState.done) onFailure?.call(false);
           if (quiet || snapshot.connectionState == ConnectionState.done) return const SizedBox.shrink();
           // Loading again (it was seen before): the place it will take, so nothing moves when it comes.
-          final known = cover ? null : LinkCards.instance.sizeOf(path);
-          const empty = ColoredBox(color: Color(0x14FFFFFF));
-          return ClipRRect(
-            borderRadius: BorderRadius.circular(radius),
-            child: known == null ? const AspectRatio(aspectRatio: 16 / 9, child: empty) : _naturalSize(empty, known, width),
-          );
+          return _emptyPicture(context, cover ? null : LinkCards.instance.sizeOf(path), radius: radius);
         }
         final natural = switch (standIn?.$2) {
           final tile? => (tile.width, tile.height),
@@ -633,6 +633,18 @@ class _Picture extends StatelessWidget {
       },
     );
   }
+}
+
+/// How many pixels across a link's picture is decoded at most.
+int _across(BuildContext context) => (MediaQuery.devicePixelRatioOf(context) * 420).round();
+
+/// The place a picture takes while it's on its way: its own size, if that's [known].
+Widget _emptyPicture(BuildContext context, (int, int)? known, {required double radius}) {
+  const empty = ColoredBox(color: Color(0x14FFFFFF));
+  return ClipRRect(
+    borderRadius: BorderRadius.circular(radius),
+    child: known == null ? const AspectRatio(aspectRatio: 16 / 9, child: empty) : _naturalSize(empty, known, _across(context)),
+  );
 }
 
 /// [child] at a picture's own shape, decoded at most [width] across and never made bigger.
