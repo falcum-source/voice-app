@@ -1,6 +1,12 @@
-// The banners anyone can put over their COM profile. The app draws them (app/lib/ui/com_banners.dart and
-// com_banners_more.dart, the same ids in the same order); every card style also has one of its own, under the style's id,
-// for whoever may use that style. Ids are kept with people's profiles: never reuse or rename one.
+// The banners for the top of a COM profile. The app draws them (app/lib/ui/com_banners.dart and com_banners_more.dart,
+// the same ids in the same order). Every one is a card style's: these go with the cards of batch claude-2 (bannerCard),
+// and every other style has one under its own id. Whoever may use the card may use its banner; nobody else sees it in
+// the app. Ids are kept with people's profiles: never reuse or rename one.
+
+/** Also collected by opening COM around Christmas, one a day in this order (com-christmas.mjs). */
+export const christmasBanners = ['christmas-village', 'santa-flight', 'christmas-hearth', 'christmas-fir',
+  'christmas-cabin'];
+
 export const comBanners = ['clutch', 'sigil', 'starfall', 'panels', 'great-wave', 'jade-dragon', 'insert-coin',
   'last-train', 'site-plan', 'jelly-drift',
   'lantern-steps', 'first-snow', 'floating-lights', 'amber-valley', 'blossom-road', 'warm-cabin', 'storm-light',
@@ -19,4 +25,8 @@ export const comBanners = ['clutch', 'sigil', 'starfall', 'panels', 'great-wave'
   'sub-plan', 'star-map', 'radar-sweep', 'thermal', 'drone-view', 'circuit-heart', 'safe-cracker', 'sky-whale',
   'manta-night', 'coral-city', 'kraken', 'turtle-isle', 'mushroom-grove', 'firefly-river', 'hidden-falls', 'bonsai',
   'hummingbird', 'sleeping-giant', 'floating-isles', 'gryphon', 'potion-shelf', 'sword-stone', 'checkmate',
-  'ice-throne', 'sun-gate', 'grand-final', 'trophy-room', 'breach', 'ten-seconds', 'night-vision', 'paper-planes'];
+  'ice-throne', 'sun-gate', 'grand-final', 'trophy-room', 'breach', 'ten-seconds', 'night-vision', 'paper-planes',
+  ...christmasBanners];
+
+/** The card style a banner goes with. */
+export const bannerCard = banner => comBanners.includes(banner) ? 'claude2-' + banner : banner;

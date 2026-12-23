@@ -9,7 +9,8 @@ import { accountTooNew, createHosts, performanceElo, readResult } from './com-ho
 import { createComAdmin, offences } from './com-admin.mjs';
 import { createReady } from './com-ready.mjs';
 import { createMissions, divisionOf, isComCard, legend } from './com-missions.mjs';
-import { comBanners } from './com-banners.mjs';
+import { bannerCard, christmasBanners, comBanners } from './com-banners.mjs';
+import { createChristmas } from './com-christmas.mjs';
 import { createParties } from './com-party.mjs';
 import { createComBoost } from './com-boost.mjs';
 import { createComStaff } from './com-staff.mjs';
@@ -33,7 +34,7 @@ function rank(row, place) {
 
 export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, text, q, chat, dashboard, inviteCode,
   groupChanged, closeRoom, leaveRooms, nameOf, maxRooms, mutedUntil, canBan, protectedMember, onComBan, profileShape, cardChoice, shownCardStyle,
-  knownCardStyle, hidesFrom, withStatus,
+  knownCardStyle, seesAllCards, hidesFrom, withStatus,
   wake = () => {}, canPush = () => false, pushMatch = () => {} }) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS com_setup (
@@ -244,10 +245,20 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
   const setBanner = db.prepare(`INSERT INTO com_banners VALUES (?,?)
     ON CONFLICT(user_id) DO UPDATE SET banner=excluded.banner`);
   const clearBanner = db.prepare('DELETE FROM com_banners WHERE user_id=?');
+  const christmas = createChristmas({ db, now });
+  /** Whether they have [banner], and [viewer] may see it: collected, or its card is one they may use. A card the owner
+   * hides hides its banner too, except from the owners and Destinova's admins. */
+  function bannerShown(id, banner, viewer = null) {
+    if (christmas.has(id, banner)) return true;
+    const card = bannerCard(banner);
+    // One the owner's app hasn't told the server about yet is hidden as well.
+    if (!isComCard(card) && !knownCardStyle(card)) return seesAllCards(id) && (!viewer || seesAllCards(viewer.id));
+    return Boolean(shownCardStyle(id, card, viewer));
+  }
   /** The banner they picked for their COM profile, as [viewer] may see it. Null leaves the choice to the app. */
   function comBanner(id, viewer = null) {
     const banner = bannerOf.get(id)?.banner;
-    return banner && (comBanners.includes(banner) || shownCardStyle(id, banner, viewer)) ? banner : null;
+    return banner && bannerShown(id, banner, viewer) ? banner : null;
   }
   const boosts = createComBoost({ db, now, fail });
   const missions = createMissions({ db, q, fail, now, profileShape, comCard, setLook, lookOf, xpBoost: () => boosts.running()?.xp ?? 1 });
@@ -756,8 +767,8 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     // 2255 already disables search when readyCheck is false. Later builds
     // can also explain why, without treating a pause as a player timeout.
     const paused = Boolean(setup.get().paused);
-    const partyChatId = parties.chatId(id);
-    const common = { partyChatId, partyUnread: partyChatId ? chat.unreadIn(partyChatId, id) : 0, partyVoiceId: parties.roomId(id), queues, roomNotice, isAdmin: role === 'admin', isStaff: role === 'staff', canReview: reviewer(group, id), paused, readyCheck: !paused, boost: boosts.running() };
+    const partyChatId = parties.chatId(id), gifts = christmas.status(id);
+    const common = { partyChatId, partyUnread: partyChatId ? chat.unreadIn(partyChatId, id) : 0, partyVoiceId: parties.roomId(id), queues, roomNotice, isAdmin: role === 'admin', isStaff: role === 'staff', canReview: reviewer(group, id), paused, readyCheck: !paused, boost: boosts.running(), ...(gifts && { christmas: gifts }) };
     if (!me?.match_id) {
       const elapsed = me && now() - me.started;
       const status = parties.status(id);
@@ -1164,16 +1175,19 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       else setLook.run(req.user.id, ...cardChoice(req));
       return { comCard: comCard(req.user.id) };
     }));
-    // The banner over your COM profile: one that's for everyone, or the one of a card style you may use. Null leaves it
-    // to the app, which goes by the card you wear.
+    // The banner over your COM profile: one you collected, or the one of a card style you may use. Null leaves it to the
+    // app, which goes by the card you wear.
     app.put('/api/groups/:groupId/com/banner', auth, limiter(120, 3600e3, req => req.user.id), route(req => {
       check(req);
       const banner = req.body?.banner;
       if (banner === null) clearBanner.run(req.user.id);
       else {
-        if (!comBanners.includes(banner)) {
-          if (typeof banner !== 'string' || !(isComCard(banner) || knownCardStyle(banner))) fail(400, 'Unknown banner.');
-          if (!shownCardStyle(req.user.id, banner)) fail(403, isComCard(banner) ? 'Earn its COM card first.' : 'Get its card first.');
+        if (typeof banner !== 'string' || !(comBanners.includes(banner) || isComCard(banner) || knownCardStyle(banner))) {
+          fail(400, 'Unknown banner.');
+        }
+        if (!bannerShown(req.user.id, banner)) {
+          fail(403, christmasBanners.includes(banner) ? 'You don’t have this banner.'
+            : isComCard(banner) ? 'Earn its COM card first.' : 'Get its card first.');
         }
         setBanner.run(req.user.id, banner);
       }
@@ -1197,8 +1211,9 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       const queues = ranks(id).map(r => ({ ...r, place: ranked && r.wins+r.losses > 0
         ? place(group.id, id, r) : null }));
       const games = viewer === id ? [] : encounters(viewer,id);
+      const gifts = viewer === id && christmas.status(id);
       return { queues, gameName: hosts.account(id)?.name ?? null, history:recent,
-        ...(games.length && { encounters:games }) };
+        ...(games.length && { encounters:games }), ...(gifts && { christmas:gifts }) };
     }));
     app.get('/api/groups/:groupId/com/history', auth, route(req => {
       const group = check(req);
@@ -1232,6 +1247,7 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     app.get('/api/groups/:groupId/com', auth, route(req => {
       const group = check(req);
       clean();
+      christmas.open(req.user.id);
       return state(req.user.id, group);
     }));
     app.post('/api/groups/:groupId/com/player', auth, limiter(6, 60e3, req => req.user.id), route(async req => {
