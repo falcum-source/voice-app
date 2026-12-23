@@ -205,7 +205,7 @@ jobs:
           bash native/test/run_rs.sh
           bash native/test/screen_mixer.sh
           bash native/test/run_echo.sh --mix
-      - run: npm ci && npm test
+      - run: npm ci && bash test/run.sh
         working-directory: server
       - name: Check chart latency and event loop responsiveness under load
         run: node test/server-load.mjs

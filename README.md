@@ -226,7 +226,9 @@ RUSTUP_TOOLCHAIN=1.90.0 bash app/native/build-core.sh
 - `cd server && npm test`: the API (sign-up, servers, invites, bans, blocks, reports, account deletion, voice passes,
   text channels and messages, DMs, group chats and profiles).
   It also checks that LiveKit accepts the server's passes when a local LiveKit dev server is running.
-  Four test files run at a time. The few that a busy machine can upset (named in `server/package.json`) run after them, one by one.
+  `bash server/test/run.sh` runs the same files faster: four at a time, then the few that a busy machine can upset (named in it)
+  one by one. Keep `server/package.json` as it is unless a package changes: the live server's updater doesn't take a
+  release that changes it by itself (`vps/README.md`).
 - `node tests/voice-e2e.cjs`: two real browsers sign up, meet in a voice room and must actually hear each other.
   It also checks deafen and leave. It needs the server (with the web build) on port 8090 and LiveKit reachable.
 
