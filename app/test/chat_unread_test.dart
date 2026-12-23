@@ -15,6 +15,7 @@ import 'package:destinova/ui/chat_timeline.dart';
 import 'package:destinova/ui/chat_view.dart';
 import 'package:destinova/ui/role_name.dart';
 import 'package:destinova/ui/theme.dart';
+import 'package:destinova/ui/window_active.dart' show windowActive;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -112,6 +113,10 @@ class _Watch extends LiveWatch {
   @override
   void follow(String key, Future<String?> Function() refresh) =>
       this.refresh = refresh;
+
+  int retries = 0;
+  @override
+  void retry(String key) => retries++;
 }
 
 ChatMessage _message(int seq, {bool mine = false, bool deleted = false}) =>
@@ -162,6 +167,104 @@ void main() {
       live: watch,
     );
     addTearDown(chat.dispose);
+  });
+
+  group('its notification tapped with the chat still on screen', () {
+    tearDown(() => windowActive.value = true);
+    final before = [for (var i = 1; i < 4; i++) _message(i)];
+    final after = [for (var i = 1; i < 29; i++) _message(i)];
+
+    Future<void> away() async {
+      api.messagePage = _page(before, read: 3);
+      await watch.refresh();
+      windowActive.value = false;
+      chat.visibleChanged();
+    }
+
+    void back() {
+      windowActive.value = true;
+      chat.visibleChanged();
+    }
+
+    void stays() {
+      expect(chat.unread.count, 25);
+      expect(chat.unread.first?.seq, 4);
+      expect(chat.openedReadSeq, 3);
+    }
+
+    for (final (step, name) in [
+      (0, 'before the app is in front'),
+      (1, 'while the newest messages are on their way'),
+      (2, 'once they’re here'),
+    ]) {
+      test('what came while you were away is new ($name)', () async {
+        await away();
+        if (step == 0) chat.reopened();
+        back();
+        api.delayed = Completer();
+        final refreshing = watch.refresh();
+        if (step == 1) chat.reopened();
+        // The server may have heard already that these are read.
+        api.delayed!.complete(_page(after, read: 3));
+        await refreshing;
+        expect(api.marks, [28]);
+        if (step == 2) chat.reopened();
+        stays();
+        expect(chat.reopenedTurn, 1);
+        // Only asked for again when nothing was on its way.
+        expect(watch.retries, step == 2 ? 1 : 0);
+        api.delayed = null;
+        api.messagePage = _page([...after, _message(29)], read: 28);
+        if (step == 2) {
+          api.messagePage = _page(after, read: 28);
+          await watch.refresh();
+          stays();
+          api.messagePage = _page([...after, _message(29)], read: 28);
+        }
+        await watch.refresh(); // one that comes while you watch isn't
+        stays();
+        chat.clearUnread();
+        expect(chat.unread.count, 0);
+      });
+    }
+
+    test('nothing is when nothing came, nor what comes after', () async {
+      await away();
+      chat.reopened();
+      back();
+      await watch.refresh();
+      expect(chat.unread.count, 0);
+      api.messagePage = _page([...before, _message(4)], read: 3);
+      await watch.refresh();
+      expect(chat.unread.count, 0);
+    });
+
+    test('what you read on another device isn’t', () async {
+      await away();
+      chat.reopened();
+      back();
+      api.messagePage = _page(after, read: 27);
+      await watch.refresh();
+      expect(chat.unread, (count: 1, first: after.last));
+    });
+
+    test('the tapped message is waited for, not looked for in older pages', () async {
+      api.messagePage = _page(before, read: 3, more: true);
+      await watch.refresh();
+      windowActive.value = false;
+      chat.visibleChanged();
+      chat.reopened();
+      final focus = chat.focusOn('m28', null);
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      expect(chat.loadingOlder, isFalse);
+      expect(chat.messages, hasLength(3));
+      back();
+      api.messagePage = _page(after, read: 3, more: true);
+      await watch.refresh();
+      expect(await focus, isTrue);
+      expect(chat.focusId, 'm28');
+      expect(chat.messages.first.seq, 1);
+    });
   });
 
   test('a manual unread waits for outstanding receipts and holds through refresh', () async {

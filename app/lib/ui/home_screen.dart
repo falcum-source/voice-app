@@ -91,11 +91,23 @@ class _HomeScreenState extends State<HomeScreen> {
     if (!mounted) return;
     final state = AppScope.of(context);
     final navigator = Navigator.of(context);
+    // The chat you left the app in: its page stays, with what you were writing in it.
+    final open = state.chat;
+    final onTop = open != null && !open.unavailable && chatPageOnTop(open);
+    final parts = target.split(':');
     if (target.startsWith('dm:')) {
       final dm = state.dms.where((d) => d.id == target.substring(3)).firstOrNull;
       if (dm == null) return;
+      if (onTop && open.channelId == dm.channelId) {
+        open.reopened();
+        state.openDmChat(dm);
+        return;
+      }
       navigator.popUntil((route) => route.isFirst);
       openDm(context, state, dm);
+    } else if (onTop && open.isServer && parts.length > 2 && parts[1] == state.group?.id && parts[2] == open.channelId) {
+      open.reopened();
+      state.openTarget(target);
     } else {
       navigator.popUntil((route) => route.isFirst);
       state.openTarget(target, showChannel: (channel) {

@@ -114,21 +114,28 @@ class ChatScreen extends StatefulWidget {
   State<ChatScreen> createState() => _ChatScreenState();
 }
 
+/// Whether [chat] is the page on top, with nothing over it (on a phone).
+bool chatPageOnTop(ChannelChat chat) =>
+    _ChatScreenState._pages.any((p) => p.chat == chat && !p.closing && (ModalRoute.of(p.context)?.isCurrent ?? false));
+
 /// A chat page closes itself once its chat is no longer the open one (a server or a voice room opened, the chat was
 /// deleted or you were removed): a closed chat gets no new messages, so it mustn't be left on screen. A page that's
 /// under another one closes as soon as you come back to it.
 class _ChatScreenState extends State<ChatScreen> {
   bool closing = false;
   late ChannelChat chat = widget.chat; // the same chat opened again (encrypted messages unlocked) takes its place
+  static final _pages = <_ChatScreenState>{};
 
   @override
   void initState() {
     super.initState();
+    _pages.add(this);
     widget.state.addListener(_check);
   }
 
   @override
   void dispose() {
+    _pages.remove(this);
     widget.state.removeListener(_check);
     super.dispose();
   }
@@ -716,6 +723,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   final _newLine = GlobalKey();
   bool _newSeen = false;
   bool _jumpingToNew = false;
+  late int _reopenedTurn = chat.reopenedTurn;
 
   /// Pictures picked to send with the next message (up to 10), and whether more are being got ready.
   final attached = <OutgoingPicture>[];
@@ -1070,6 +1078,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       unawaited(recorder.cancel());
       _restoreDraft(widget.chat);
       _newSeen = false;
+      _reopenedTurn = widget.chat.reopenedTurn;
       _jumpingToNew = false;
       _restoring = false;
       _scrolledTo = null;
@@ -1215,7 +1224,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
 
   // Back in the app: what arrived while you were away is read now.
   void _activeChanged() {
-    if (windowActive.value) chat.markRead();
+    chat.visibleChanged();
   }
 
   @override
@@ -3301,6 +3310,10 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       listenable: chat,
       builder: (context, _) {
         _pruneLit();
+        if (_reopenedTurn != chat.reopenedTurn) {
+          _reopenedTurn = chat.reopenedTurn;
+          _newSeen = false; // the bar about the new messages comes again
+        }
         return _chatBody(chat.unread);
       },
     );
