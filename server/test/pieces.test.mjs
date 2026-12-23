@@ -3,8 +3,9 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import fs, { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { request } from 'node:http';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createApp } from '../app.mjs';
@@ -177,7 +178,15 @@ test('legacy piece overlap cannot fill a gap or overwrite an acknowledged block'
   })).status, 400);
 });
 
-test('closing the app while its pieces are put together leaves nothing behind', async () => {
+test('closing the app while its pieces are put together leaves nothing behind', async t => {
+  // A video is only copied when its folder is on another disk than the uploads.
+  const { renameSync } = fs;
+  t.after(() => { fs.renameSync = renameSync; syncBuiltinESMExports(); });
+  fs.renameSync = (from, to) => {
+    if (from.startsWith(join(dir, 'uploads'))) throw Object.assign(new Error('EXDEV'), { code: 'EXDEV' });
+    return renameSync(from, to);
+  };
+  syncBuiltinESMExports();
   const { token } = await person('piecestop');
   const group = (await api('POST', '/api/groups', { token, body: { name: 'Stopped' } })).body.group;
   // Big enough that copying it takes a moment.

@@ -14,6 +14,10 @@ const FONTS = { bold: fileURLToPath(new URL('./fonts/Inter-Bold.ttf', import.met
 const LETTER_COLOURS = ['#8B5CF6', '#3B82F6', '#10B981', '#F59E0B', '#EF4444', '#EC4899', '#14B8A6'];
 // A moving card: at most this many frames (about 6 seconds of a GIF), so it stays quick to draw and small to send.
 const MAX_FRAMES = 150;
+// Reading a moving picture and putting the card together holds frames unpacked: at most this many pixels of the picture at
+// a time, and this many bytes of the card (a longer one is packed frame by frame, which takes more work).
+const READ_PIXELS = 5e6;
+const MAX_UNPACKED = 128 * 1024 * 1024;
 
 // sharp is looked for once, when the server starts.
 let drawable = false;
@@ -52,20 +56,33 @@ async function text(sharp, words, { weight = 'bold', size, colour, max = Infinit
 const svg = (w, h, inner) => Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}">${inner}</svg>`);
 const rounded = (w, h, r, fill = '#fff') => svg(w, h, `<rect width="${w}" height="${h}" rx="${r}" ry="${r}" fill="${fill}"/>`);
 
-// A picture's frames (one for a still picture), cut to [w]×[h] (cover) with rounded corners, and how long each shows.
-// null if it can't be read.
+// A picture's frames (one for a still picture), cut to [w]×[h] (cover) with rounded corners, as pictures to lay on the
+// card, and how long each shows. null if it can't be read.
 async function frames(sharp, bytes, w, h, r, moving) {
   try {
     const input = Buffer.from(bytes);
     const meta = await sharp(input).metadata();
     const count = moving ? Math.min(meta.pages ?? 1, MAX_FRAMES) : 1;
-    const out = [];
-    for (let page = 0; page < count; page++) {
-      out.push(await sharp(input, { page }).resize(w, h, { fit: 'cover' })
-        .composite([{ input: rounded(w, h, r), blend: 'dest-in' }]).png().toBuffer());
+    if (count === 1) {
+      return { delays: [], pictures: [{ input: await sharp(input).resize(w, h, { fit: 'cover' })
+        .composite([{ input: rounded(w, h, r), blend: 'dest-in' }]).png().toBuffer() }] };
     }
-    const delays = count > 1 ? (meta.delay ?? []).slice(0, count).map(d => (d > 10 ? d : 100)) : [];
-    return { pictures: out, delays };
+    const raw = { width: w, height: h, channels: 4 };
+    const mask = { input: await sharp(rounded(w, h, r)).ensureAlpha().raw().toBuffer(), raw, blend: 'dest-in' };
+    // To get to a frame of a GIF, all the ones before it are drawn first, so several are read at a time. Each is still made
+    // smaller by itself, or their edges would run into each other.
+    const some = Math.max(1, Math.min(15, Math.floor(READ_PIXELS / (meta.width * (meta.pageHeight ?? meta.height)))));
+    const out = [];
+    for (let page = 0; page < count; page += some) {
+      const pages = Math.min(some, count - page);
+      const { data, info } = await sharp(input, { page, pages }).raw().toBuffer({ resolveWithObject: true });
+      const size = data.length / pages, whole = { width: info.width, height: info.height / pages, channels: info.channels };
+      for (let i = 0; i < pages; i++) {
+        out.push({ raw, input: await sharp(data.subarray(i * size, (i + 1) * size), { raw: whole }).resize(w, h, { fit: 'cover' })
+          .composite([mask]).raw().toBuffer() });
+      }
+    }
+    return { pictures: out, delays: (meta.delay ?? []).slice(0, count).map(d => (d > 10 ? d : 100)) };
   } catch { return null; }
 }
 
@@ -92,7 +109,7 @@ const pagesOf = async (sharp, bytes) => {
 
 /// The card, or null without sharp: { bytes, type } (a PNG, or a GIF when the banner or picture moves).
 /// [banner] and [icon]: the pictures' bytes, if the server has them. [button]: { color, effect } as the owner styled it.
-export async function inviteCard({ name, online = null, members, banner = null, icon = null, button = {} }) {
+export async function inviteCard({ name, online = null, members, banner = null, icon = null, button = {}, unpacked = MAX_UNPACKED }) {
   const sharp = await sharpLoaded;
   if (!sharp) return null;
   const moving = (await pagesOf(sharp, banner)) > 1 || (await pagesOf(sharp, icon)) > 1;
@@ -102,7 +119,7 @@ export async function inviteCard({ name, online = null, members, banner = null, 
 
   const layers = [];
   let y = PAD;
-  const bannerFrames = banner && await frames(sharp, banner, W - 2 * PAD, BANNER_H, u(8), moving);
+  let bannerFrames = banner && await frames(sharp, banner, W - 2 * PAD, BANNER_H, u(8), moving);
   const bannerTop = y;
   if (bannerFrames) y += BANNER_H + u(12);
   const rowTop = y;
@@ -112,9 +129,9 @@ export async function inviteCard({ name, online = null, members, banner = null, 
     const colour = LETTER_COLOURS[[...String(name)].join('').split('').reduce((a, c) => a + c.charCodeAt(0), 0) % LETTER_COLOURS.length];
     const letters = await text(sharp, [...String(name).trim()].slice(0, 2).join('').toUpperCase() || '?',
       { size: Math.round(ICON * .34), colour: '#FFFFFF' });
-    iconFrames = { delays: [], pictures: [await sharp(rounded(ICON, ICON, Math.round(ICON * .26), colour))
+    iconFrames = { delays: [], pictures: [{ input: await sharp(rounded(ICON, ICON, Math.round(ICON * .26), colour))
       .composite([{ input: letters.data, left: Math.round((ICON - letters.width) / 2), top: Math.round((ICON - letters.height) / 2) }])
-      .png().toBuffer()] };
+      .png().toBuffer() }] };
   }
 
   // The Join button, on the right.
@@ -156,19 +173,32 @@ export async function inviteCard({ name, online = null, members, banner = null, 
   }
 
   const H = rowTop + ICON + PAD;
-  const frame = async (b, c) => {
-    const moved = [];
-    if (bannerFrames) moved.push({ input: bannerFrames.pictures[b], left: PAD, top: bannerTop });
-    moved.push({ input: iconFrames.pictures[c], left: PAD, top: rowTop });
-    return sharp(rounded(W, H, u(12), BG)).composite([...moved, ...layers]);
-  };
+  const card = sharp(rounded(W, H, u(12), BG));
+  const moved = (b, c) => [...(bannerFrames ? [{ ...bannerFrames.pictures[b], left: PAD, top: bannerTop }] : []),
+    { ...iconFrames.pictures[c], left: PAD, top: rowTop }];
   // Each moving picture keeps its own speed: the card's frames change whenever either picture's frame does.
-  const moved = [bannerFrames, iconFrames].filter(f => f && f.pictures.length > 1);
-  if (!moved.length) return { bytes: await (await frame(0, 0)).png().toBuffer(), type: 'image/png' };
+  if (![bannerFrames, iconFrames].some(f => f && f.pictures.length > 1)) {
+    return { bytes: await card.composite([...moved(0, 0), ...layers]).png().toBuffer(), type: 'image/png' };
+  }
   const { bannerAt, iconAt, delays } = timeline(bannerFrames, iconFrames);
-  const pictures = [];
-  for (let i = 0; i < delays.length; i++) pictures.push(await (await frame(bannerAt[i], iconAt[i])).png().toBuffer());
-  const bytes = await sharp(pictures, { join: { animated: true } })
+  // What stands still is drawn once, and only the pictures again for each frame. (A name in letters tall enough to reach
+  // over the banner stays on top of it, with whatever comes after it.)
+  const overlaps = layers.findIndex(l => l.left < PAD + ICON || (bannerFrames && l.top < bannerTop + BANNER_H));
+  const onTop = overlaps < 0 ? [] : layers.splice(overlaps);
+  const still = await card.composite(layers).ensureAlpha().raw().toBuffer(), raw = { width: W, height: H, channels: 4 };
+  const frame = i => sharp(still, { raw }).composite([...moved(bannerAt[i], iconAt[i]), ...onTop]);
+  let input, options;
+  if (still.length * delays.length <= unpacked) {
+    input = Buffer.allocUnsafe(still.length * delays.length);
+    options = { raw: { ...raw, height: H * delays.length, pageHeight: H } };
+    for (let i = 0; i < delays.length; i++) (await frame(i).raw().toBuffer()).copy(input, i * still.length);
+  } else {
+    input = [];
+    options = { join: { animated: true } };
+    for (let i = 0; i < delays.length; i++) input.push(await frame(i).png().toBuffer());
+  }
+  bannerFrames = iconFrames = null; // tens of MB, not needed while the GIF is written
+  const bytes = await sharp(input, options)
     .gif({ delay: delays, loop: 0, effort: 1, reuse: false, interFrameMaxError: 8 }).toBuffer();
   return { bytes, type: 'image/gif' };
 }

@@ -525,6 +525,34 @@ test('a refused banner goes back up when the admins let them keep it', async () 
   assert.match((await reports()).find(r => r.id === maxReport.id).action, /removed the banner.*later unblocked the picture, let them keep the banner$/);
 });
 
+test('a report says whether its picture is still up', async () => {
+  const mod = (await api('POST', '/api/login', { body: { login: 'mod', password: 'password123' } })).body.token;
+  const [ida, noa] = [await person('stillida'), await person('stillnoa')];
+  verdicts.set(41, { explicit: 0.55, sexy: 0.1, verdict: 'review' });
+  for (const [who, kind, flag] of [[ida, 'avatar', 'profilePicture'], [noa, 'banner', 'banner']]) {
+    const put = async bytes => assert.equal((await fetch(`${base}/api/me/${kind}`,
+      { method: 'PUT', headers: { authorization: 'Bearer ' + who.token, 'content-type': 'image/png' }, body: bytes })).status, 200);
+    await put(picture(41));
+    const { id } = (await api('GET', '/api/admin/reports', { token: mod })).body.reports.find(r => r.target.id === who.id);
+    // In the queue and in the person's log.
+    const flags = async () => {
+      const lists = [(await api('GET', '/api/admin/reports?all=1', { token: mod })).body.reports,
+        (await api('GET', `/api/admin/users/${who.id}/log`, { token: mod })).body.reports];
+      return lists.map(reports => { const r = reports.find(x => x.id === id); return [r.profilePicture, r.banner]; });
+    };
+    const shown = flag === 'banner' ? [false, true] : [true, false];
+    assert.deepEqual(await flags(), [shown, shown]);
+    await put(picture(42)); // another one, just as big
+    assert.deepEqual(await flags(), [[false, false], [false, false]]);
+    await put(Buffer.concat([picture(41), picture(41)])); // a bigger one that starts the same
+    assert.deepEqual(await flags(), [[false, false], [false, false]]);
+    await put(picture(41));
+    assert.deepEqual(await flags(), [shown, shown]);
+    await api('DELETE', `/api/me/${kind}`, { token: who.token });
+    assert.deepEqual(await flags(), [[false, false], [false, false]]);
+  }
+});
+
 test('a flagged profile picture can be kept, and a blocked one unblocked', async () => {
   const mod = (await api('POST', '/api/login', { body: { login: 'mod', password: 'password123' } })).body.token;
   const [jon, kai] = [await person('pfpjon'), await person('pfpkai')];

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { Readable } from 'node:stream';
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { createApp } from '../app.mjs';
@@ -50,6 +50,32 @@ test('upload signatures are bounded and exact across chunk boundaries', async t 
     assert.deepEqual(readFileSync(join(dir, file.name)), body);
     media.remove(file.name);
   }
+});
+
+test('a link stays the same for an hour, for that person and file only, and runs out within six', t => {
+  const HOUR = 3600e3, start = Date.UTC(2026, 11, 1, 12, 10);
+  const db = openDatabase(':memory:');
+  t.after(() => db.close());
+  let time = start;
+  const media = createMedia({ db, dir, now: () => time });
+  const file = '00000000-0000-4000-8000-000000000000-0123abcd';
+  const at = (when, id = 'video', user = 'ana', name = file) => { time = when; return media.signed(id, user, name); };
+  const opens = (link, when, id = 'video') => { time = when; return media.opened(id, Object.fromEntries(new URLSearchParams(link))); };
+  const link = at(start);
+  for (const minutes of [1, 30, 49]) assert.equal(at(start + minutes * 60e3), link);
+  assert.notEqual(at(start + 50 * 60e3), link); // the next hour
+  assert.notEqual(at(start, 'video', 'ben'), link);
+  assert.notEqual(at(start, 'other'), link);
+  assert.notEqual(at(start, 'video', 'ana', file.slice(0, -1) + 'e'), link);
+  // Good for at least five hours, and never longer than the six a replaced file is kept.
+  for (const minutes of [0, 1, 25, 49, 50, 59]) {
+    const made = start + minutes * 60e3, one = at(made);
+    assert.equal(opens(one, made + 5 * HOUR), file);
+    assert.equal(opens(one, made + 6 * HOUR + 1), undefined);
+  }
+  assert.equal(opens(link, start, 'other'), undefined);
+  assert.equal(opens(link.replace('u=ana', 'u=ben'), start), undefined);
+  assert.equal(opens(link.replace(/e=\d+/, `e=${start + 9 * HOUR}`), start), undefined);
 });
 
 test('videos are kept as files, play in parts, through links, and get smaller', { skip: !hasFfmpeg && 'no ffmpeg' }, async () => {
@@ -190,4 +216,24 @@ test('simultaneous uploads remain independently playable before and after queued
     return video.id;
   }));
   assert.equal(new Set(ids).size, 4);
+});
+
+test('a video that can’t be read for a moment plays from the same link afterwards', async () => {
+  const ana = await person('mediagap');
+  const { group } = (await api('POST', '/api/groups', { token: ana.token, body: { name: 'Gap' } })).body;
+  const bytes = Buffer.concat([Buffer.from('0000001c667479706d703432000000006d70343269736f6d', 'hex'), Buffer.alloc(900, 5)]);
+  const { video } = await (await fetch(`${base}/api/channels/${group.channels[0].id}/videos`,
+    { method: 'POST', headers: { authorization: 'Bearer ' + ana.token, 'content-type': 'video/mp4' }, body: bytes })).json();
+  const { url } = (await api('GET', `/api/pictures/${video.id}/stream`, { token: ana.token })).body;
+  const file = join(dir, new URL(url, base).searchParams.get('f'));
+  const good = await fetch(base + url);
+  assert.deepEqual([good.status, good.headers.get('cache-control')], [200, 'private, max-age=21600']);
+  assert.deepEqual(Buffer.from(await good.arrayBuffer()), bytes);
+  renameSync(file, file + '.away');
+  const gone = await fetch(base + url);
+  // Kept by the browser, this answer would come back for that link for hours.
+  assert.deepEqual([gone.status, gone.headers.get('cache-control')], [404, 'no-store']);
+  await gone.arrayBuffer();
+  renameSync(file + '.away', file);
+  assert.equal((await fetch(base + url)).status, 200);
 });

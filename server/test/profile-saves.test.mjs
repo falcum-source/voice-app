@@ -1,6 +1,7 @@
 // Saved profile looks: a profile picture and banner kept aside to switch back to.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { createApp } from '../app.mjs';
 import { openDatabase } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
@@ -98,4 +99,78 @@ test('saved looks keep the card style, and can switch by themselves', async () =
   assert.ok(db.prepare('SELECT look_cycle_next AS n FROM users WHERE id = ?').get(ana.id).n > Date.now() + 50 * 60e3);
   // Off again.
   assert.equal((await api('PUT', '/api/me/profile-saves/cycle', { token: ana.token, body: { every: null } })).body.cycle, null);
+});
+
+test('switching looks leaves a picture they share alone, and gives each other one the same version every time', async () => {
+  const [ana, ben] = [await person('lana'), await person('lben')];
+  const later = () => new Promise(resolve => setTimeout(resolve, 3)); // the next version has another time
+  const banners = [Buffer.concat([Buffer.from('GIF89a'), Buffer.alloc(64, 1)]), Buffer.concat([Buffer.from('GIF89a'), Buffer.alloc(64, 2)])];
+  const look = async path => {
+    const answer = await fetch(base + path, { headers: { authorization: 'Bearer ' + ben.token } });
+    return { version: answer.headers.get('etag'), bytes: Buffer.from(await answer.arrayBuffer()) };
+  };
+  const avatar = () => look(`/api/avatars/${encodeURIComponent(ana.username)}`);
+  const banner = () => look(`/api/banners/${ana.id}`);
+
+  await api('PUT', '/api/me/avatar', { token: ana.token, raw: png });
+  const picture = await avatar();
+  const saves = [];
+  let uploaded;
+  for (const raw of banners) {
+    await later();
+    await api('PUT', '/api/me/banner', { token: ana.token, raw });
+    uploaded = (await banner()).version;
+    await later();
+    saves.push((await api('POST', '/api/me/profile-saves', { token: ana.token })).body.save.id);
+  }
+  const use = id => api('POST', `/api/me/profile-saves/${id}/use`, { token: ana.token });
+  const versions = [];
+  for (let i = 0; i < 6; i++) {
+    await later();
+    const used = await use(saves[i % 2]);
+    assert.equal(used.status, 200);
+    assert.deepEqual(await avatar(), picture); // the picture both have: nobody loads it again
+    const { version, bytes } = await banner();
+    assert.deepEqual(bytes, banners[i % 2]);
+    assert.equal(`"${used.body.profile.banner}"`, version);
+    versions.push(version);
+  }
+  assert.notEqual(versions[0], versions[1]);
+  assert.deepEqual(versions, [versions[0], versions[1], versions[0], versions[1], versions[0], versions[1]]);
+  // Using the one that's up already changes nothing.
+  await use(saves[1]);
+  assert.equal((await banner()).version, versions[1]);
+  // The apps ask for the version they heard of and keep what they get as that one for good. A look that went up in between
+  // isn't it: they'd show that one's banner from then on, each time the first look is back.
+  const asked = version => fetch(`${base}/api/banners/${ana.id}?v=${version.slice(1, -1)}`, { headers: { authorization: 'Bearer ' + ben.token } });
+  assert.equal((await asked(versions[0])).status, 404);
+  for (const version of [versions[1], uploaded]) { // (one that never comes back gets what's up now, as always)
+    const answer = await asked(version);
+    assert.equal(answer.status, 200);
+    assert.deepEqual(Buffer.from(await answer.arrayBuffer()), banners[1]);
+  }
+
+  // A new picture is a new version, also one of the same size, and a look brings its own back.
+  await later();
+  const other = Buffer.from(png);
+  other[other.length - 1] ^= 1;
+  await api('PUT', '/api/me/avatar', { token: ana.token, raw: other });
+  const replaced = await avatar();
+  assert.notEqual(replaced.version, picture.version);
+  assert.deepEqual(replaced.bytes, other);
+  await later();
+  await use(saves[0]);
+  assert.deepEqual((await avatar()).bytes, png);
+  assert.notEqual((await avatar()).version, replaced.version);
+  // Another picture that happens to have that look's time still gets a version of its own.
+  db.prepare('UPDATE banners SET image = ? WHERE user_id = ?').run(banners[1], ana.id);
+  await use(saves[0]);
+  assert.deepEqual((await banner()).bytes, banners[0]);
+  assert.notEqual((await banner()).version, versions[0]);
+
+  // One an admin blocked still can't come back this way.
+  db.prepare('INSERT INTO blocked_pictures (hash, blocked_at, blocked_by) VALUES (?, 0, NULL)')
+    .run(createHash('sha256').update(banners[1]).digest('hex'));
+  assert.equal((await use(saves[1])).status, 400);
+  assert.deepEqual((await banner()).bytes, banners[0]);
 });
