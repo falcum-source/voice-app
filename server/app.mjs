@@ -50,6 +50,7 @@ import { togetherWatch } from './together.mjs';
 import { createShop, createShopLaunch, BETA_FEATURE } from './shop.mjs';
 import { COM_FEATURE, createFeatures, FEATURES, STRIPE_CHECKOUT, SUPPORTER_SUBSCRIPTION } from './features.mjs';
 import { createReleases } from './releases.mjs';
+import { presenceNote } from './presence.mjs';
 import { createGrowth } from './growth.mjs';
 import { createGameActivity } from './game-activity.mjs';
 import { createDashboard, DASHBOARD_RANGES } from './dashboard.mjs';
@@ -544,8 +545,9 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   const ONLINE_MS = onlineMs;
   const lastSeen = new Map(); // user id → when they last asked for anything
   // People whose app says they've stepped away (no mouse or keyboard for a while, or the app in the background). They
-  // show as idle while their chosen status is online; do not disturb and offline stay as they are. Kept only in
-  // memory: it ends when they come back, change their status, or their app goes quiet.
+  // show as idle while their chosen status is online; do not disturb and offline stay as they are. Kept in memory
+  // (and passed on when the server is updated, see `handover`): it ends when they come back, change their status, or
+  // their app goes quiet.
   const away = new Set();
   // Who each person blocked and restricted (user id → Set of user ids), read once at the start and kept up to date by
   // the routes below, so member and friend lists can leave out your status for them without another query.
@@ -860,6 +862,8 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     if (revoked(activities.get(id))) activities.stop(id);
     else if (stream || music) presenceChanged(id);
   }
+  // Who's online, for the copy of the server that takes over from this one, and from the one before (see presence.mjs).
+  const handover = presenceNote({ db, now, onlineMs: ONLINE_MS, lastSeen, away });
   // Someone whose app stopped asking (closed, lost connection) shows as offline after a minute: tell the others then.
   const wentAway = new Set();
   setInterval(() => {
@@ -868,6 +872,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
       if (now() - at <= ONLINE_MS) wentAway.delete(userId);
       else if (!wentAway.has(userId)) {
         wentAway.add(userId); away.delete(userId); streams.delete(userId); desktopListening.delete(userId);
+        handover.forget(userId);
         for (const on of STREAM_SITES) liveState.delete(`${userId}:${on}`); // looked at afresh when they're back
         presenceChanged(userId);
       }
@@ -890,6 +895,8 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
         presenceChanged(userId);
       }
     }
+    for (const userId of handover.awayOver()) presenceChanged(userId);
+    handover.save();
   }, 15e3).unref();
   // Online and voice over time, and who uses Destinova each day, for the growth charts in Statistics (see growth.mjs).
   const growth = createGrowth({ db, now, tickMs: growthTickMs,
@@ -897,11 +904,14 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     inVoice: async () => await liveKit?.inVoice?.(ourRoom) ?? null });
   // Each server's own dashboard: joins and leaves, moderation, messages and voice (see dashboard.mjs).
   const dashboard = createDashboard({ db, now });
-  function seen(userId) {
+  // Someone ([chosen]: the status they chose) asked for something.
+  function seen(userId, chosen) {
     growth.seen(userId);
+    if (!lastSeen.has(userId)) for (const id of handover.read()) presenceChanged(id);
     const was = lastSeen.get(userId);
     lastSeen.set(userId, now());
-    if (was === undefined || now() - was > ONLINE_MS) presenceChanged(userId);
+    const changed = handover.changedSince(userId, chosen);
+    if (was === undefined || now() - was > ONLINE_MS || changed) presenceChanged(userId);
   }
 
   function startSession(userId) {
@@ -1050,7 +1060,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     if (over) return next(over);
     req.activityRun = req.get('x-activity-run')?.slice(0, 12); // absent on older desktops
     activities.seen(user.id, tokenHash, req.activityRun);
-    seen(user.id);
+    seen(user.id, user.status);
     notePlatform(user.id, platformOf(req), appBuildOf(req));
     next();
   }
@@ -2311,6 +2321,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     });
     lastSeen.delete(req.user.id);
     wentAway.delete(req.user.id);
+    handover.forget(req.user.id);
     activities.stop(req.user.id);
     streams.delete(req.user.id);
     desktopListening.delete(req.user.id);
@@ -2362,6 +2373,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     for (const c of chats) for (const id of c.people) if (id !== req.user.id) dmsChanged(null, id);
     lastSeen.delete(req.user.id);
     wentAway.delete(req.user.id);
+    handover.forget(req.user.id);
     activities.stop(req.user.id);
     streams.delete(req.user.id);
     linked.delete(req.user.id);
@@ -2539,6 +2551,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     q.setStatus.run(status, req.user.id);
     if (status !== req.user.status) activities.statusChanged(req.user.id, status);
     away.delete(req.user.id); // choosing a status means they're here
+    handover.awaySaid(req.user.id);
     if (!same) presenceChanged(req.user.id);
     return { status };
   }));
@@ -2548,6 +2561,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     const before = statusOf(req.user.id, req.user.status);
     if (req.body.away) away.add(req.user.id);
     else away.delete(req.user.id);
+    handover.awaySaid(req.user.id);
     const shown = statusOf(req.user.id, req.user.status);
     if (shown !== before) presenceChanged(req.user.id);
     return { away: req.body.away, status: shown };
@@ -5947,6 +5961,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     updateNoticeAt = now();
     closeUntil = updateNoticeAt + 60e3;
     activities.sweep({ flush: true });
+    handover.handOver();
     groupLives.wakeAll();
     userLives.wakeAll();
     chat.wakeAll();
