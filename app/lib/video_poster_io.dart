@@ -30,9 +30,15 @@ Future<Uint8List?> videoPoster(Uint8List video, String type) async {
     file = File('${(await getTemporaryDirectory()).path}/first-frame-${DateTime.now().microsecondsSinceEpoch}.$ending');
     await file.writeAsBytes(video);
     final args = {'path': file.path, 'size': posterSide};
-    final got = await (Platform.isWindows ? _desktop : _files)
-        .invokeMethod<Object?>('videoFrame', args)
-        .timeout(const Duration(seconds: 20));
+    final reading = (Platform.isWindows ? _desktop : _files).invokeMethod<Object?>('videoFrame', args);
+    final got = await reading.timeout(
+      const Duration(seconds: 20),
+      onTimeout: () {
+        // Windows may still have the video open then, and not let it be deleted below: once it's done with it, too.
+        reading.whenComplete(() => file?.delete()).ignore();
+        return null;
+      },
+    );
     if (got is Uint8List && got.isNotEmpty) {
       if (readyVideoPoster(got)) return got;
       return await compute(_fromPicture, got);
