@@ -422,8 +422,25 @@ void main() {
     expect(find.byType(BackdropFilter), findsOneWidget);
     await tester.pump(const Duration(milliseconds: 120));
     expect(find.byType(BackdropFilter), findsNothing);
+    expect(find.byType(AppBackground), findsOneWidget); // the route's own: this app has none
     await tester.pumpAndSettle();
+    // Fully in: the app's own background is right behind, a second one on top of it would be drawn for nothing.
+    expect(find.byType(AppBackground), findsNothing);
+    final finger = await tester.startGesture(const Offset(40, 200));
+    await finger.moveBy(const Offset(40, 0));
+    await finger.moveBy(const Offset(60, 0));
+    await tester.pump();
+    expect(find.byType(AppBackground), findsOneWidget);
+    await finger.moveBy(const Offset(-200, 0)); // all the way back in, the finger still down
+    await tester.pump();
+    expect(find.byType(AppBackground), findsNothing);
+    await finger.up();
+    await tester.pumpAndSettle();
+    expect(find.byType(AppBackground), findsNothing);
     nav.currentState!.pop();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 40));
+    expect(find.byType(AppBackground), findsOneWidget);
     await tester.pumpAndSettle();
     expect(find.text('chat'), findsNothing);
   }, variant: phones);

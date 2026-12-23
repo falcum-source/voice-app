@@ -76,10 +76,13 @@ class SwipeBackRoute<T> extends PhonePageRoute<T> {
             child: AnimatedBuilder(
               animation: animation,
               builder: (context, _) {
+                // Fully in: the page under it isn't drawn any more, so the app's own background, just like this one,
+                // is right behind. On the website that one can be taller (the bar that offers the apps).
+                if (!kIsWeb && animation.isCompleted) return const SizedBox.shrink();
                 final shown = still ? 1.0 : cover.value;
                 if (shown <= .001) return const SizedBox.shrink();
                 final background = Opacity(opacity: shown, child: const AppBackground(grain: false, child: SizedBox.expand()));
-                // Fully in: the background covers it all, no blur needed (and none to pay for).
+                // The background covers it all: no blur needed (and none to pay for).
                 if (shown >= .999) return background;
                 final sigma = 18 * Curves.easeOut.transform(animation.value.clamp(0, 1).toDouble());
                 return ClipRect(
