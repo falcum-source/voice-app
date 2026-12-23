@@ -2,6 +2,7 @@
 // before it's decoded (it was 0 high for a frame or more, and the chat jumped when it scrolled into view).
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -12,6 +13,7 @@ import 'package:destinova/pictures.dart';
 import 'package:destinova/ui/ticket_pictures.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as img;
 
 // Tiny 37 x 21 pictures, made for this test.
 const _pictures = {
@@ -26,8 +28,73 @@ const _pictures = {
   'webpAlpha': 'UklGRmwAAABXRUJQVlA4WAoAAAAQAAAAJAAAFAAAQUxQSAoAAAABB1DAiAhERP8DVlA4IDwAAAAwAwCdASolABUAPtFmrFCoJaQipWgBABoJZwDOsA8KmggAAP7qZf9VU9frW//jeP8l39u+yk8rGE8AAAA=',
 };
 
+/// A made-up photo: red top left, green top right, blue bottom left and grey bottom right, with [noise] over it.
+img.Image _photo(int width, int height, {int noise = 24}) {
+  final random = Random(7);
+  final photo = img.Image(width: width, height: height);
+  for (final p in photo) {
+    final n = random.nextInt(noise + 1), left = p.x < width ~/ 2, top = p.y < height ~/ 2;
+    p.setRgb(
+      top == left ? (top ? 220 : 128) - n : 20 + n,
+      left ? 20 + n : (top ? 200 : 128) - n,
+      top ? 20 + n : (left ? 220 : 128) - n,
+    );
+  }
+  return photo;
+}
+
+/// The colours in the middle of a picture's quarters: r, g, b or -, by which is clearly the strongest.
+String _quarters(Uint8List bytes) {
+  final image = img.decodeImage(bytes)!;
+  return [
+    for (final (x, y) in [(1, 1), (3, 1), (1, 3), (3, 3)])
+      switch (image.getPixel(image.width * x ~/ 4, image.height * y ~/ 4)) {
+        final p when p.r > p.g + 80 && p.r > p.b + 80 => 'r',
+        final p when p.g > p.r + 80 && p.g > p.b + 80 => 'g',
+        final p when p.b > p.r + 80 && p.b > p.g + 80 => 'b',
+        _ => '-',
+      },
+  ].join();
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('a big photo goes as a JPEG of at most 2048 pixels, the right way up', () async {
+    final photo = _photo(2700, 1800);
+    final sent = await preparePicture(img.encodeJpg(photo));
+    expect((sent.type, pictureType(sent.bytes)), ('image/jpeg', 'image/jpeg'));
+    expect((sent.width, sent.height), (2048, 1365));
+    expect(pictureSizeOf(sent.bytes), (2048, 1365));
+    expect(_quarters(sent.bytes), 'rgb-');
+    final png = img.encodePng(img.copyResize(photo, width: 1600, interpolation: img.Interpolation.average));
+    expect(sent.bytes.length, lessThan(png.length ~/ 2));
+
+    // As a phone held upright saves it: lying down, with a note to turn it a quarter clockwise.
+    photo.exif.imageIfd.orientation = 6;
+    final turned = await preparePicture(img.encodeJpg(photo));
+    expect((turned.type, turned.width, turned.height), ('image/jpeg', 1365, 2048));
+    expect(pictureSizeOf(turned.bytes), (1365, 2048));
+    expect(_quarters(turned.bytes), 'br-g');
+  });
+
+  test('what a JPEG would only make worse still goes as a PNG', () async {
+    // Over 2 MB, but no bigger than the PNG would be.
+    final heavy = img.encodeJpg(_photo(1600, 1200, noise: 90), quality: 100);
+    expect(heavy.length, greaterThan(2 << 20));
+    final small = await preparePicture(heavy);
+    expect((small.type, small.width, small.height), ('image/png', 1600, 1200));
+
+    final seeThrough = img.Image(width: 2700, height: 900, numChannels: 4)..clear(img.ColorRgba8(200, 0, 0, 0));
+    img.fillRect(seeThrough, x1: 0, y1: 0, x2: 1349, y2: 899, color: img.ColorRgba8(200, 0, 0, 255));
+    final drawing = await preparePicture(img.encodePng(seeThrough));
+    expect((drawing.type, drawing.width, drawing.height), ('image/png', 1600, 533));
+    final drawn = img.decodePng(drawing.bytes)!;
+    expect((drawn.getPixel(400, 200).a, drawn.getPixel(1200, 200).a), (255, 0));
+
+    final gif = img.encodeGif(img.Image(width: 2700, height: 8));
+    expect((await preparePicture(gif)).bytes, same(gif));
+  });
 
   test('VP8X dimensions fit exactly in the 30-byte header', () {
     final bytes = base64Decode(_pictures['webpAlpha']!).sublist(0, 30);
