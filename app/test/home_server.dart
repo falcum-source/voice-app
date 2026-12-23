@@ -58,6 +58,9 @@ class HomeServer {
     {'id': 'other', 'name': 'Other', 'isOwner': false},
   ];
   final int messages;
+
+  /// What the newest message in the channel says.
+  String newest = 'the last words here';
   int _mark = 1;
   Completer<void> _changed = Completer();
 
@@ -104,7 +107,8 @@ class HomeServer {
               'seq': i,
               'userId': 'u${i % 4 + 1}',
               'username': 'person${i % 4 + 1}#100${i % 4 + 1}',
-              'text': 'message $i with a few more words in it',
+              'displayName': ?member('u${i % 4 + 1}')['displayName'],
+              'text': i == messages - 1 ? newest : 'message $i with a few more words in it',
               'at': 1700000000000 + i * 1000,
               'mine': false,
             },

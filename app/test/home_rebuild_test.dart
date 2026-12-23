@@ -2,6 +2,7 @@
 import 'package:destinova/api.dart' show namesTurn;
 import 'package:destinova/l10n/language.dart' show AppLanguage;
 import 'package:destinova/state.dart';
+import 'package:destinova/ui/chat_view.dart' show ChatView;
 import 'package:destinova/ui/dms_view.dart' show HomeSidebar;
 import 'package:destinova/ui/home_screen.dart';
 import 'package:destinova/ui/theme.dart' show Appearance, Avatar, defaultAccent;
@@ -144,6 +145,118 @@ void main() {
       AppLanguage.instance.value = const Locale('fr');
       await frames(tester, 3);
       expect(find.descendant(of: find.byType(HomeSidebar), matching: find.text('Amis')), findsOneWidget);
+    });
+  }, variant: windows);
+
+  /// How often the open chat is built when the server changes like this.
+  Future<int> chatBuilds(WidgetTester tester, HomeServer server, void Function() edit) async {
+    final counts = await built({'ChatView'}, () async {
+      server.change(edit);
+      await frames(tester);
+    });
+    return counts['ChatView'] ?? 0;
+  }
+
+  testWidgets('who comes and goes in a server leaves its chat alone, and everything the chat shows reaches it', (
+    tester,
+  ) async {
+    final server = HomeServer();
+    await withHome(tester, server, (state) async {
+      final chat = find.byType(ChatView);
+      Finder inChat(String text) => find.descendant(of: chat, matching: find.textContaining(text, findRichText: true));
+      Future<int> after(void Function() edit) => chatBuilds(tester, server, edit);
+
+      for (final (what, edit) in <(String, void Function())>[
+        ('someone’s status', () => server.member('u1')['status'] = 'dnd'),
+        ('what they play', () => server.member('u1')['activity'] = {'kind': 'playing', 'name': 'Chess', 'since': 1700000000000}),
+        ('their own words', () => server.member('u1')['customStatus'] = {'text': 'Back soon'}),
+        ('someone in a room', () => server.room('r0')['inVoice'] = [{'id': 'u3', 'username': 'person3#1003'}]),
+        ('unread elsewhere', () => server.channel('c3')['unread'] = 4),
+      ]) {
+        expect(await after(edit), 0, reason: what);
+      }
+      expect(state.group!.memberById('u1')!.status, 'dnd');
+      expect(state.group!.channels[3].unread, 4);
+
+      Color? colorOfName() => tester
+          .widgetList<RichText>(find.descendant(of: chat, matching: find.byType(RichText)))
+          .where((t) => t.text.toPlainText() == 'person1')
+          .map((t) => t.text.style?.color)
+          .firstOrNull;
+      expect(inChat('person1'), findsWidgets);
+      expect(await after(() => server.member('u1')['roleIds'] = ['red']), 1, reason: 'a role given');
+      expect(colorOfName(), const Color(0xffff0000));
+      final red = (server.group['roles'] as List).cast<Json>().first;
+      expect(await after(() => red['color'] = 0x00ff00), 1, reason: 'a role’s colour');
+      expect(colorOfName(), const Color(0xff00ff00));
+      expect(await after(() => server.member('u1')['nickname'] = 'Captain'), 1, reason: 'a nickname');
+      expect(inChat('Captain'), findsWidgets);
+      expect(await after(() => server.member('u2')['displayName'] = 'Zoë'), 1, reason: 'a display name');
+      expect(inChat('Zoë'), findsWidgets);
+      expect(
+        await after(() => server.group['emojis'] = [{'id': 'e1', 'name': 'wave', 'version': '1'}]),
+        1,
+        reason: 'an emoji',
+      );
+      expect(await after(() => server.channel('c0')['slowMode'] = 30), 1, reason: 'slow mode');
+      expect(await after(() => server.channel('c0')['linksOnly'] = true), 1, reason: 'links only');
+      expect(await after(() => server.channel('c0')['name'] = 'lounge'), 1, reason: 'another name');
+      expect(inChat('lounge'), findsWidgets);
+      expect(await after(() => server.group['levels'] = true), 1, reason: 'a setting');
+      expect(await after(() => server.group['somethingNew'] = 1), 1, reason: 'what this app doesn’t know yet');
+      final until = DateTime.now().add(const Duration(hours: 1)).millisecondsSinceEpoch;
+      expect(await after(() => server.member('u0')['mutedUntil'] = until), 1, reason: 'your mute');
+      expect(inChat('You’re muted here until'), findsWidgets);
+      expect(await after(() => server.member('u0')['mutedUntil'] = until + 7200000), 1, reason: 'a longer one');
+      expect(await after(() => server.member('u0').remove('mutedUntil')), 1, reason: 'its end');
+      expect(inChat('You’re muted here until'), findsNothing);
+      // One that runs out by itself is gone with whatever is heard next.
+      final soon = DateTime.now().add(const Duration(seconds: 3)).millisecondsSinceEpoch;
+      await after(() => server.member('u0')['mutedUntil'] = soon);
+      expect(inChat('You’re muted here until'), findsWidgets);
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 3100)));
+      expect(await after(() => server.member('u1')['status'] = 'idle'), 1, reason: 'a mute that ran out');
+      expect(inChat('You’re muted here until'), findsNothing);
+      expect(await after(() => server.channel('c0')['canSend'] = false), 1, reason: 'not allowed to write');
+      expect(inChat('You can’t send messages in #lounge.'), findsOneWidget);
+      expect(await after(() => server.member('u1')['status'] = 'online'), 0, reason: 'and again nothing for a status');
+      expect(await after(() {
+        server.group['onboarding'] = {'enabled': true};
+        server.group['onboardingPending'] = true;
+      }), greaterThan(0), reason: 'onboarding');
+      expect(inChat('welcome and rules'), findsOneWidget);
+    });
+  }, variant: windows);
+
+  testWidgets('tapping a name in a message shows them as they are now, however long ago it was drawn', (tester) async {
+    final server = HomeServer()..newest = 'hello @person1 there';
+    await withHome(tester, server, (state) async {
+      expect(await chatBuilds(tester, server, () => server.member('u1')['status'] = 'dnd'), 0);
+      await tester.tapOnText(find.textRange.ofSubstring('@person1'));
+      await frames(tester);
+      final card = find.byWidgetPredicate((w) => w is Avatar && w.name == 'person1#1001' && w.size > 60);
+      expect(tester.widget<Avatar>(card).status, 'dnd');
+    });
+  }, variant: windows);
+
+  testWidgets('a channel that isn’t just messages still hears of every change to the server', (tester) async {
+    final server = HomeServer(channels: 8);
+    const kinds = ['tickets', 'guess', 'com-report', 'com-chat-game', 'com-ranks', 'something-new'];
+    for (final (i, kind) in kinds.indexed) {
+      server.channel('c${i + 1}')['kind'] = kind;
+    }
+    await withHome(tester, server, (state) async {
+      for (final (i, kind) in kinds.indexed) {
+        state.openChannel(state.group!.channels.firstWhere((c) => c.id == 'c${i + 1}'));
+        await frames(tester);
+        for (final status in ['dnd', 'online']) {
+          expect(
+            await chatBuilds(tester, server, () => server.member('u1')['status'] = status),
+            greaterThanOrEqualTo(1),
+            reason: kind,
+          );
+        }
+      }
     });
   }, variant: windows);
 }

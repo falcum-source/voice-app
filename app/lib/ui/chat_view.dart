@@ -4195,7 +4195,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                 ),
                 const SizedBox(width: 8),
                 FilledButton(
-                  onPressed: () => showOnboarding(context, AppScope.of(context), group),
+                  onPressed: () => showOnboarding(context, AppScope.of(context), _group ?? group),
                   child: const Text('Finish joining'),
                 ),
               ],
@@ -6756,7 +6756,11 @@ class _LinkTextState extends State<_LinkText> {
         }
         TapGestureRecognizer? tap;
         if (person != null) {
-          tap = _tap('tag:$url', () => _openMentioned(context, widget.chat, person));
+          tap = _tap('tag:$url', () {
+            // As they are now: the message may have been drawn a while ago.
+            final (_, now) = _tagTarget(AppScope.of(context), widget.chat, url.substring(1));
+            _openMentioned(context, widget.chat, now ?? person);
+          });
         }
         spans.add(
           TextSpan(

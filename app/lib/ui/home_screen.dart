@@ -222,15 +222,26 @@ class _HeldChat extends StatefulWidget {
 class _HeldChatState extends State<_HeldChat> {
   Widget? _kept;
   List<Object?> _from = const [];
+  final _settled = _Settled();
+
+  // Channels whose messages are all there is: who's online, in a room or what's unread elsewhere isn't in them. The
+  // others (COM, its reports and chats, tickets, guess the rank) look things up again whenever the server changed.
+  static const _messagesOnly = {'text', 'announcement', 'rules', 'updates', 'audit'};
 
   @override
   Widget build(BuildContext context) {
     final s = widget.state;
     final chat = s.chat;
     if (chat == null) return _kept ?? const SizedBox.shrink(); // on its way out
+    final group = chat.isServer ? s.group : null;
+    final settled = _settled.of(group);
+    final kind = group?.channels.where((c) => c.id == chat.channelId).firstOrNull?.kind;
     final from = <Object?>[
       chat,
-      chat.isServer ? s.group : null,
+      _messagesOnly.contains(kind) ? settled : group,
+      // Shown by the clock: that you're muted, and which messages are from today.
+      group?.memberById(chat.myId)?.muted,
+      DateUtils.dateOnly(DateTime.now()),
       chat.isServer ? null : s.listedDm(chat.channelId)?.members.map((m) => '${m.id} ${m.username}').join(','),
       s.openRequest,
       s.openRestricted,
@@ -243,6 +254,19 @@ class _HeldChatState extends State<_HeldChat> {
     if (kept != null && listEquals(from, _from)) return kept;
     _from = from;
     return _kept = ChatView(s, chat, key: ValueKey(chat.channelId));
+  }
+}
+
+/// The open server for a part that shows nothing of what comes and goes in it ([Group.sameInChat]): the same object
+/// for as long as only that changes.
+class _Settled {
+  Group? _last, _kept;
+
+  Group? of(Group? now) {
+    if (identical(now, _last)) return _kept;
+    _last = now;
+    final kept = _kept;
+    return kept != null && now != null && now.sameInChat(kept) ? kept : _kept = now;
   }
 }
 

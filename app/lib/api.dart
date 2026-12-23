@@ -1633,7 +1633,48 @@ class Group {
     this.onboarding,
     this.onboardingPending = false,
     this.onboardingAnswers = const {},
+    this.rest,
   });
+
+  /// Everything the server said about it but its members, rooms and channels, as it was sent; null when it came
+  /// another way (a change made here). Only to tell whether any of that changed, also what this app doesn't know yet.
+  final String? rest;
+
+  /// Whether this and [other] are the same server as an ordinary channel's messages show it: only what comes and goes
+  /// differs (who's online and what they're doing, who's in the rooms, what's unread). Something new about a channel
+  /// or a member that a chat shows has to be compared here too.
+  bool sameInChat(Group other) {
+    if (identical(this, other)) return true;
+    if (id != other.id || rest == null || rest != other.rest) return false;
+    if (channels.length != other.channels.length || members.length != other.members.length) return false;
+    for (var i = 0; i < channels.length; i++) {
+      final a = channels[i], b = other.channels[i];
+      if (a.id != b.id ||
+          a.name != b.name ||
+          a.kind != b.kind ||
+          a.canSend != b.canSend ||
+          a.slowMode != b.slowMode ||
+          a.slowModeExempt != b.slowModeExempt ||
+          a.linksOnly != b.linksOnly ||
+          a.linksOnlyExempt != b.linksOnlyExempt ||
+          a.follow != b.follow) {
+        return false;
+      }
+    }
+    for (var i = 0; i < members.length; i++) {
+      final a = members[i], b = other.members[i];
+      if (a.id != b.id ||
+          a.username != b.username ||
+          a.displayName != b.displayName ||
+          a.nickname != b.nickname ||
+          a.level != b.level ||
+          a.mutedUntil != b.mutedUntil ||
+          !listEquals(a.roleIds, b.roleIds)) {
+        return false;
+      }
+    }
+    return true;
+  }
 
   /// The server's onboarding: there for its members while it's on, and always for those who can change it.
   final Onboarding? onboarding;
@@ -1769,7 +1810,8 @@ class Group {
 
   factory Group.fromJson(Map<String, dynamic> json) => Group._fromJson(json, _members(json));
 
-  factory Group._fromJson(Map<String, dynamic> json, List<User> members) => Group(
+  factory Group._fromJson(Map<String, dynamic> json, List<User> members, {String? rest}) => Group(
+    rest: rest,
     id: json['id'] as String,
     name: json['name'] as String,
     isOwner: json['isOwner'] == true,
@@ -2639,8 +2681,12 @@ class _GroupPage {
   final Map<String, dynamic> group;
   final String mark, raw;
   final List<User> members;
+  late final _rest = jsonEncode({
+    for (final e in group.entries)
+      if (e.key != 'rooms' && e.key != 'channels') e.key: e.value,
+  });
 
-  (Group, String, String) open() => (Group._fromJson(group, List.of(members)), mark, raw);
+  (Group, String, String) open() => (Group._fromJson(group, List.of(members), rest: _rest), mark, raw);
 }
 
 typedef DmInbox = (List<DmChat>, List<DmChat>, String, List<DmChat>, List<Story>);
