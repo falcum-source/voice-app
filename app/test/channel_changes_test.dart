@@ -44,8 +44,10 @@ class _Server {
     return http.Response('{}', 200);
   }
 
-  Map<String, dynamic> changed(String mark, {List<String> typing = const [], List<Object> reads = const [], int members = 6}) =>
-      {'same': true, 'retrySafe': true, 'mark': mark, 'typing': typing, 'reads': reads, 'members': members, 'readSeq': 2};
+  Map<String, dynamic> changed(String mark, {List<String> typing = const [], List<Object> reads = const [], int members = 6}) => {
+    'same': true, 'retrySafe': true, 'mark': mark, 'typing': typing, 'reads': reads, 'members': members, 'readSeq': 2,
+    if ((whole['channel'] as Map)['kind'] == 'server') 'readsSince': true,
+  };
 }
 
 void main() {
@@ -94,16 +96,29 @@ void main() {
     expect([for (final r in ChatCache.read('c')!['reads'] as List) (r['userId'], r['seq'])],
         [('ana', 2), ('ben', 2), ('cy', 1), ('dan', 2)]);
     expect((ChatCache.read('c')!['messages'] as List), hasLength(2));
-    // A new message: the server answers with the whole page, whatever was asked.
-    server.change = null;
-    server.whole = {
+    // A new message: the server answers with the page, whatever was asked, but the marks still only for who read since.
+    server.change = {
       ...server.whole, 'mark': 'a.5', 'messages': [_message(1, 'one'), _message(2, 'two'), _message(3, 'three')],
-      'reads': [_read('ben', 3), _read('cy', 1), _read('dan', 2)],
+      'reads': [_read('ben', 3)], 'readsSince': true,
     };
     expect(await look(), 'a.5');
     expect(server.asked.last, 'a.4');
     expect(chat.messages.last.text, 'three');
     expect(chat.receiptFor(chat.messages.last), 'Seen by ben');
+    expect([for (final r in chat.reads) (r.userId, r.seq)], [('ana', 2), ('ben', 3), ('cy', 1), ('dan', 2)]);
+    // What's kept on the device is a page like any other.
+    expect(ChatCache.read('c')!.containsKey('readsSince'), isFalse);
+    expect([for (final r in ChatCache.read('c')!['reads'] as List) (r['userId'], r['seq'], r['at'])],
+        [('ana', 2, 2000), ('ben', 3, 3000), ('cy', 1, 1000), ('dan', 2, 2000)]);
+    // And the same page whole changes nothing.
+    rebuilt = receipts = 0;
+    server.change = null;
+    server.whole = {
+      ...server.whole, 'mark': 'a.5', 'messages': [_message(1, 'one'), _message(2, 'two'), _message(3, 'three')],
+      'reads': [_read('ana', 2), _read('ben', 3), _read('cy', 1), _read('dan', 2)],
+    };
+    await look();
+    expect((rebuilt, receipts), (0, 0));
   }));
 
   test('the whole page is asked for when the one here can’t be trusted', () => open((server, chat, look) async {
@@ -119,9 +134,14 @@ void main() {
     await reacting;
     await look();
     expect(await since(), 'a.1');
-    // Now and then anyway.
-    ChannelChat.wholeEvery = Duration.zero;
+    // Now and then anyway, also when every answer had other messages: it counts from the last whole one.
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    final small = Stopwatch()..start();
+    server.change = {...server.whole, 'messages': [_message(1, 'one')], 'readsSince': true};
+    expect(await since(), 'a.1');
+    ChannelChat.wholeEvery = small.elapsed + const Duration(milliseconds: 100);
     expect(await since(), isNull);
+    server.change = null;
     ChannelChat.wholeEvery = const Duration(seconds: 20);
     // Someone joined or left: the readers here are another list.
     server.change = server.changed('a.9', members: 5);

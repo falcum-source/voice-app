@@ -86,20 +86,23 @@ test('people looking at a channel share one look at who has read it, never an ol
 
 // As the app does it: keeps its last page, asks with `since`, and puts what changed into it.
 function follower(api, user, path) {
-  const viewer = { user, page: null, small: 0 };
+  const viewer = { user, page: null, small: 0, marks: 0 };
   viewer.full = () => api(user, `${path}/messages`);
   viewer.look = async () => {
     const before = viewer.page;
-    let answer = await api(user, `${path}/messages${before?.changes ? `?since=${encodeURIComponent(before.mark)}` : ''}`);
+    const since = before?.changes ? `?since=${encodeURIComponent(before.mark)}` : '';
+    let { readsSince, ...answer } = await api(user, `${path}/messages${since}`);
     // Someone joined or left: the list of readers isn't the one the app has.
-    if (answer.same && answer.members !== before.members) answer = await viewer.full();
+    if (readsSince && answer.members !== before.members) { answer = await viewer.full(); readsSince = false; }
+    viewer.marks += answer.reads.length;
+    if (readsSince) {
+      const changed = new Map(answer.reads.map(r => [r.userId, r]));
+      answer.reads = [...before.reads.map(r => { const now = changed.get(r.userId) ?? r; changed.delete(r.userId); return now; }), ...changed.values()];
+    }
     if (!answer.same) return viewer.page = answer;
     viewer.small++;
     assert.deepEqual(Object.keys(answer).sort(), ['mark', 'members', 'readSeq', 'reads', 'retrySafe', 'same', 'typing']);
-    const changed = new Map(answer.reads.map(r => [r.userId, r]));
-    const reads = before.channel.kind !== 'server' ? answer.reads
-      : [...before.reads.map(r => { const now = changed.get(r.userId) ?? r; changed.delete(r.userId); return now; }), ...changed.values()];
-    return viewer.page = { ...before, ...answer, reads, same: undefined };
+    return viewer.page = { ...before, ...answer, same: undefined };
   };
   return viewer;
 }
@@ -117,10 +120,12 @@ test('someone typing or reading: an app that has the messages gets only that', a
     assert.deepEqual(sorted(page), sorted(await viewer.full()));
     return page;
   };
-  const whole = async () => {
-    const before = viewer.small;
+  const whole = async (readers = 0) => {
+    const before = [viewer.small, viewer.marks];
     const page = await viewer.look();
-    assert.equal(viewer.small, before);
+    // Not the marks of everyone again either.
+    assert.deepEqual([viewer.small, viewer.marks], [before[0], before[1] + readers]);
+    assert.deepEqual(sorted(page), sorted(await viewer.full()));
     return page;
   };
   assert.deepEqual((await small()).typing, []); // nothing new at all
@@ -147,7 +152,7 @@ test('someone typing or reading: an app that has the messages gets only that', a
 
   // Anything about the messages: the whole page, for everyone with it open.
   const sent = (await api(ben, `${path}/messages`, { text: 'one' })).message;
-  assert.equal((await whole()).messages.at(-1).text, 'one');
+  assert.equal((await whole(1)).messages.at(-1).text, 'one'); // and that ben, who wrote it, has seen it
   await api(ben, `messages/${sent.id}`, { text: 'two' }, 'PATCH');
   assert.equal((await whole()).messages.at(-1).text, 'two');
   await api(cy, `messages/${sent.id}/react`, { emoji: '👍', multi: true });

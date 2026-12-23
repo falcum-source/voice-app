@@ -241,8 +241,9 @@ class ChannelChat extends ChangeNotifier {
 
   String? _mark;
   // The last page put on screen, as text, to see whether the next one is any different. [since]: the mark to ask only
-  // for changes with (see _changesSince), null when the next page has to be a whole one; [at]: when it came whole.
-  ({String content, String receipts, String? since, DateTime at})? _lastPage;
+  // for changes with (see _changesSince), null when the next page has to be a whole one.
+  ({String content, String receipts, String? since})? _lastPage;
+  DateTime _wholeAt = DateTime(0); // when a page last came whole
   bool _closed = false;
   Timer? _retry;
   int _readSent = 0;
@@ -319,7 +320,7 @@ class ChannelChat extends ChangeNotifier {
   /// typing or has read it.
   String? get _changesSince {
     final last = _lastPage;
-    if (live == null || last == null || DateTime.now().difference(last.at).abs() >= wholeEvery) return null;
+    if (live == null || last == null || DateTime.now().difference(_wholeAt).abs() >= wholeEvery) return null;
     return last.since;
   }
 
@@ -329,15 +330,11 @@ class ChannelChat extends ChangeNotifier {
     try {
       final startedAt = _lastDelivered;
       final since = _changesSince;
-      var page = since == null
+      final page = since == null
           ? await api.messages(channelId, mark: live == null ? _mark : null)
-          : await api.channelChanges(channelId, since);
+          : await api.channelChanges(channelId, since, reads: reads, members: members);
       if (!active) return null;
-      // Someone joined or left: who has read is another list than the one here.
-      if (page.same && page.members != members) {
-        page = await api.messages(channelId);
-        if (!active) return null;
-      }
+      if (since == null) _wholeAt = DateTime.now();
       if (page.same) {
         _applyChanges(page);
         if (error != null) {
@@ -441,40 +438,20 @@ class ChannelChat extends ChangeNotifier {
     _mark = page.mark;
     if ((page.readSeq ?? 0) > _readConfirmed) _readConfirmed = page.readSeq!;
     bool same(ReadMark a, ReadMark b) => a.userId == b.userId && a.seq == b.seq && a.at == b.at;
-    final changed = isServer
-        ? page.reads.isNotEmpty
-        : reads.length != page.reads.length || page.reads.indexed.any((r) => !same(r.$2, reads[r.$1]));
-    if (changed) reads = isServer ? _replaceReads(reads, page.reads, (r) => r.userId) : page.reads;
+    final changed = !identical(page.reads, reads) &&
+        (reads.length != page.reads.length || page.reads.indexed.any((r) => !same(r.$2, reads[r.$1])));
     final last = _lastPage;
     // What was typed, reacted or deleted here meanwhile cleared it: then the next page is a whole one.
     if (last != null) {
-      _lastPage = (content: last.content, receipts: changed ? '' : last.receipts, since: page.mark, at: last.at);
+      _lastPage = (content: last.content, receipts: changed ? '' : last.receipts, since: page.mark);
     }
     if (changed) {
+      reads = page.reads;
       final kept = ChatCache.read(channelId);
-      if (kept != null) {
-        final rows = page.raw!['reads'] as List;
-        ChatCache.write(channelId, {
-          ...kept,
-          'reads': isServer ? _replaceReads(kept['reads'] as List? ?? const [], rows, (r) => (r as Map)['userId'] as String) : rows,
-          'readSeq': page.readSeq,
-        });
-      }
+      if (kept != null) ChatCache.write(channelId, {...kept, 'reads': page.raw!['reads'], 'readSeq': page.readSeq});
       _receipts.value++;
     }
     markRead();
-  }
-
-  /// [rows] with each person in [changed] as they are there (a mark can move back too: Mark unread). New ones go where
-  /// the server's list has them, by id, so "Seen by" doesn't change its order with the next whole page.
-  static List<T> _replaceReads<T>(List<T> rows, List<T> changed, String Function(T) person) {
-    final now = {for (final row in changed) person(row): row};
-    final next = [for (final row in rows) now.remove(person(row)) ?? row];
-    for (final MapEntry(key: id, value: row) in now.entries) {
-      final after = next.indexWhere((r) => person(r).compareTo(id) > 0);
-      next.insert(after < 0 ? next.length : after, row);
-    }
-    return next;
   }
 
   void _apply(ChannelPage page, {bool fromCache = false}) {
@@ -500,7 +477,6 @@ class ChannelChat extends ChangeNotifier {
         content: text,
         receipts: jsonEncode([page.raw!['reads'], page.members, page.readSeq]),
         since: whole ? null : page.mark,
-        at: DateTime.now(),
       );
       _lastPage = next;
       final opening = openedReadSeq == null && page.readSeq != null;

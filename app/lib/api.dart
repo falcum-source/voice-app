@@ -2482,6 +2482,23 @@ class ReadMark {
 
   /// When they read up to [seq] (null from older servers).
   final DateTime? at;
+
+  factory ReadMark.fromJson(Map<String, dynamic> json) => ReadMark(json['userId'] as String, json['username'] as String,
+      (json['seq'] as num).toInt(), json['at'] is num ? DateTime.fromMillisecondsSinceEpoch((json['at'] as num).toInt()) : null);
+  Map<String, dynamic> toJson() => {'userId': userId, 'username': username, 'seq': seq, 'at': at?.millisecondsSinceEpoch};
+
+  /// [marks] with each person in [changed] as they are there (a mark can move back too: Mark unread). New ones go where
+  /// the server's list has them, by id, so "Seen by" doesn't change its order with the next whole list.
+  static List<ReadMark> merge(List<ReadMark> marks, List<ReadMark> changed) {
+    if (changed.isEmpty) return marks;
+    final now = {for (final mark in changed) mark.userId: mark};
+    final next = [for (final mark in marks) now.remove(mark.userId) ?? mark];
+    for (final mark in now.values) {
+      final after = next.indexWhere((m) => m.userId.compareTo(mark.userId) > 0);
+      next.insert(after < 0 ? next.length : after, mark);
+    }
+    return next;
+  }
 }
 
 /// One page of a channel: its messages (oldest first), whether older ones exist, who has read how far, who is typing,
@@ -2508,9 +2525,8 @@ class ChannelPage {
   });
   final String name;
 
-  /// Only what changed around the messages, which are still the same (see [Api.channelChanges]): who is typing, how many
-  /// people there are, how far you had read and [reads] (in a server just the people who read since, in a DM or group
-  /// chat everyone). The rest is empty.
+  /// Only what's around the messages, which are still the same (see [Api.channelChanges]): who is typing, how many people
+  /// there are, how far you had read and [reads]. The rest is empty.
   final bool same;
 
   /// How far you had read in it (0: nothing yet); null from a server from before it said.
@@ -2547,7 +2563,7 @@ class ChannelPage {
     more: json['more'] == true,
     mark: json['mark'] as String? ?? '',
     typing: _typing(json),
-    reads: _reads(json),
+    reads: _reads(json['reads']),
     members: (json['members'] as num?)?.toInt() ?? 0,
     chatId: (json['channel'] as Map<String, dynamic>)['kind'] == 'server'
         ? null
@@ -2562,24 +2578,21 @@ class ChannelPage {
     linksOnly: (json['channel'] as Map<String, dynamic>)['linksOnly'] == true,
     linksOnlyExempt: (json['channel'] as Map<String, dynamic>)['linksOnlyExempt'] == true,
   );
-  factory ChannelPage._changes(Map<String, dynamic> json) => ChannelPage(
+  factory ChannelPage._same(Map<String, dynamic> json, List<ReadMark> reads) => ChannelPage(
     same: true,
     name: '',
     messages: const [],
     more: false,
     mark: json['mark'] as String,
     typing: _typing(json),
-    reads: _reads(json),
+    reads: reads,
     members: (json['members'] as num?)?.toInt() ?? 0,
     raw: json,
     readSeq: (json['readSeq'] as num?)?.toInt(),
   );
   static List<String> _typing(Map<String, dynamic> json) => [for (final t in json['typing'] as List? ?? []) t as String];
-  static List<ReadMark> _reads(Map<String, dynamic> json) => [
-    for (final r in json['reads'] as List? ?? [])
-      ReadMark(r['userId'] as String, r['username'] as String, (r['seq'] as num).toInt(),
-          r['at'] is num ? DateTime.fromMillisecondsSinceEpoch((r['at'] as num).toInt()) : null),
-  ];
+  static List<ReadMark> _reads(Object? json) =>
+      [for (final r in json as List? ?? []) ReadMark.fromJson(r as Map<String, dynamic>)];
 }
 
 /// Your friends, the requests people sent you, and the ones you sent that are still waiting.
@@ -4637,12 +4650,15 @@ class Api {
   Future<ChannelPage> messages(String channelId, {int? before, String? mark}) =>
       _messages(channelId, before: before, mark: mark);
 
-  /// The newest messages again, for a chat that has the page that came with the mark [since]: when its messages are
-  /// still the same, the answer is only what else changed ([ChannelPage.same]). Only for a page that says its server
-  /// can (`changes`); one that can't tell sends the whole page.
-  Future<ChannelPage> channelChanges(String channelId, String since) => _messages(channelId, since: since);
+  /// The newest messages again, for a chat that has the page that came with the mark [since], with its [reads] and
+  /// [members]. When its messages are still the same the answer comes without them ([ChannelPage.same]), and in a
+  /// server the read marks are only sent for people whose mark moved: [ChannelPage.reads] is the whole list again. Only
+  /// for a page that says its server can (`changes`).
+  Future<ChannelPage> channelChanges(String channelId, String since, {required List<ReadMark> reads, required int members}) =>
+      _messages(channelId, since: since, reads: reads, members: members);
 
-  Future<ChannelPage> _messages(String channelId, {int? before, String? mark, String? since}) async {
+  Future<ChannelPage> _messages(String channelId,
+      {int? before, String? mark, String? since, List<ReadMark> reads = const [], int members = 0}) async {
     final session = token;
     final query = [
       if (before != null) 'before=$before',
@@ -4655,9 +4671,19 @@ class Api {
       null,
       Duration(seconds: mark != null ? 45 : 15),
     );
-    if (since != null && json['same'] == true && json['mark'] is String) {
+    final same = json['same'] == true && json['mark'] is String;
+    // Someone joined or left: who has read is another list than the one the chat has.
+    if ((same || json['readsSince'] == true) && json['members'] != members) return _messages(channelId);
+    if (json.remove('readsSince') == true) {
+      final moved = ChannelPage._reads(json['reads']);
+      reads = ReadMark.merge(reads, moved);
+      if (!same || moved.isNotEmpty) json['reads'] = [for (final r in reads) r.toJson()];
+    } else if (same) {
+      reads = ChannelPage._reads(json['reads']);
+    }
+    if (same) {
       _retryServer = json['retrySafe'] == true ? baseUrl : null;
-      return ChannelPage._changes(json);
+      return ChannelPage._same(json, reads);
     }
     final channel = json['channel'];
     if (channel is! Map<String, dynamic> || json['messages'] is! List) throw ApiException.unreachable();
