@@ -241,10 +241,59 @@ class E2ee extends ChangeNotifier {
     if (_keyPair == null) return;
     final epoch = _epoch;
     final json = await send('GET', '/api/me/chat-keys');
-    for (final k in json['keys'] as List? ?? const []) {
+    final keys = json['keys'] as List? ?? const [];
+    if (epoch != _epoch || await _openInWorker(keys)) return;
+    for (final k in keys) {
       if (epoch != _epoch) return;
       await _open(k['chatId'] as String, (k['version'] as num).toInt(), k['key'] as String);
     }
+  }
+
+  /// In the apps, opens many [keys] off the UI thread: each takes about a millisecond on a PC and more on a phone, and
+  /// all of them together, just as the first screens draw, held up their frames. False when it's left to do here: on
+  /// the website, for a few keys, or if there was no worker to be had.
+  Future<bool> _openInWorker(List<dynamic> keys) async {
+    final pair = _keyPair;
+    final public = _publicKey;
+    if (kIsWeb || pair == null || public == null) return false;
+    final locked = {
+      for (final k in keys) '${k['chatId']}:${(k['version'] as num).toInt()}': k['key'] as String,
+    }..removeWhere((name, _) => _chatKeys.containsKey(name));
+    // For a handful, starting the worker costs as much as opening them.
+    if (locked.length < 5) return false;
+    final epoch = _epoch;
+    final List<List<int>?> opened;
+    try {
+      final private = Uint8List.fromList(await pair.extractPrivateKeyBytes());
+      opened = await compute(_unwrapAll, (private, base64.decode(public), locked.values.toList()));
+    } catch (_) {
+      return false;
+    }
+    // Signed out, or unlocked again, meanwhile: these aren't this sign-in's keys.
+    if (epoch != _epoch || !identical(pair, _keyPair)) return true;
+    for (final (i, name) in locked.keys.indexed) {
+      final key = opened[i];
+      if (key != null) _chatKeys[name] ??= SecretKey(key);
+    }
+    return true;
+  }
+
+  static Future<List<List<int>?>> _unwrapAll((List<int>, List<int>, List<String>) job) async {
+    final (private, public, locked) = job;
+    final pair = SimpleKeyPairData(
+      private,
+      publicKey: SimplePublicKey(public, type: KeyPairType.x25519),
+      type: KeyPairType.x25519,
+    );
+    final keys = <List<int>?>[];
+    for (final key in locked) {
+      try {
+        keys.add(await _unwrap(pair, public, key));
+      } catch (_) {
+        keys.add(null); // as in [_open]
+      }
+    }
+    return keys;
   }
 
   Future<void> _open(String chatId, int version, String locked) async {
@@ -252,22 +301,26 @@ class E2ee extends ChangeNotifier {
     final public = _publicKey;
     if (pair == null || public == null || _chatKeys.containsKey('$chatId:$version')) return;
     try {
-      final bytes = base64.decode(locked);
-      final oneTime = SimplePublicKey(bytes.sublist(0, 32), type: KeyPairType.x25519);
-      final shared = await _x25519.sharedSecretKey(keyPair: pair, remotePublicKey: oneTime);
-      final lock = await _hkdf.deriveKey(
-        secretKey: shared,
-        nonce: [...oneTime.bytes, ...base64.decode(public)],
-        info: utf8.encode('destinova chat key'),
-      );
-      final key = await _aes.decrypt(
-        SecretBox.fromConcatenation(bytes.sublist(32), nonceLength: 12, macLength: 16),
-        secretKey: lock,
-      );
+      final key = await _unwrap(pair, base64.decode(public), locked);
       if (pair == _keyPair) _chatKeys['$chatId:$version'] = SecretKey(key);
     } catch (_) {
       // Locked for an older key pair of yours (before a password reset): it can't be opened.
     }
+  }
+
+  static Future<List<int>> _unwrap(SimpleKeyPair pair, List<int> public, String locked) async {
+    final bytes = base64.decode(locked);
+    final oneTime = SimplePublicKey(bytes.sublist(0, 32), type: KeyPairType.x25519);
+    final shared = await _x25519.sharedSecretKey(keyPair: pair, remotePublicKey: oneTime);
+    final lock = await _hkdf.deriveKey(
+      secretKey: shared,
+      nonce: [...oneTime.bytes, ...public],
+      info: utf8.encode('destinova chat key'),
+    );
+    return _aes.decrypt(
+      SecretBox.fromConcatenation(bytes.sublist(32), nonceLength: 12, macLength: 16),
+      secretKey: lock,
+    );
   }
 
   static Future<String> _lockFor(List<int> key, String publicKey) async {
