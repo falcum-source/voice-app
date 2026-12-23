@@ -50,11 +50,14 @@ Future<void> showMessageSearch(BuildContext context, AppState state, ChannelChat
       pageBuilder: (_, _, _) => _Search(state: state, chat: chat, outer: context, from: from),
       // It glides down from just above where it sits while fading in and growing a little, like Spotlight. Only
       // transforms and opacity, so it stays smooth; the keyboard waits for it on phones (see [_SearchState]).
-      // From the bar: the panel's own growth is in [_Grow]; here it only fades in, quickly.
+      // From the bar: the panel's own growth is in [_Grow]; here it only fades in, quickly, and out as it shrinks back.
       transitionBuilder: (context, animation, _, child) {
         if (from == null) return surfaceMotion(animation, child, rise: -12, alignment: Alignment.topCenter);
-        return FadeTransition(
-          opacity: animation.drive(CurveTween(curve: const Interval(0, .5, curve: Curves.easeOut))),
+        return EasedMotion(
+          animation: animation,
+          curve: const Interval(0, .5, curve: Curves.easeOut),
+          reverseCurve: Curves.easeInQuad,
+          builder: (context, eased, child) => FadeTransition(opacity: eased, child: child),
           child: child,
         );
       },
@@ -1409,8 +1412,6 @@ class _SearchState extends State<_Search> {
       final bottom = math.max(math.max(_keyboardSeen, _keyboardHeight), safe.bottom) + gap;
       height = math.max(120.0, screen.height - top - bottom);
     }
-    final shown = ModalRoute.of(context)?.animation ?? kAlwaysCompleteAnimation;
-    final grow = shown.drive(CurveTween(curve: surfaceCurve));
     return Stack(
       children: [
         Positioned(
@@ -1419,9 +1420,13 @@ class _SearchState extends State<_Search> {
           width: width,
           child: ConstrainedBox(
             constraints: BoxConstraints(maxHeight: height),
-            child: AnimatedBuilder(
-              animation: grow,
-              builder: (context, child) => _Grow(t: grow.value, from: from.size, radius: radius, child: child),
+            child: EasedMotion(
+              animation: ModalRoute.of(context)?.animation ?? kAlwaysCompleteAnimation,
+              builder: (context, grow, box) => AnimatedBuilder(
+                animation: grow,
+                builder: (context, child) => _Grow(t: grow.value, from: from.size, radius: radius, child: child),
+                child: box,
+              ),
               child: box,
             ),
           ),
