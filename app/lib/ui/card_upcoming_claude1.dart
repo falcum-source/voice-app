@@ -43,18 +43,26 @@ extension _Claude1 on _Frame {
   void _claude1(Canvas canvas, Size size, Rect? banner) {
     final effect = _claude1Effects[decor];
     if (effect == null || size.isEmpty) return;
-    final k = _C1(canvas, size, time, banner);
+    final k = _C1(canvas, size, time, banner, decor);
     if (layer != _Layer.front) effect.back(k);
     if (layer != _Layer.behind) effect.front?.call(k);
   }
 }
 
+/// One frame of what a style has behind the card's words, for the tests.
+@visibleForTesting
+void paintCardScene(Canvas canvas, Size size, CardStyle style, double time, {Rect? banner}) =>
+    _Frame(null, 0, glow: false, radius: 18, decor: style.decor, tint: style.tint, time: time, banner: banner).paint(canvas, size);
+
 /// What an effect of this batch draws with: the canvas (clipped to the card), the card's size and where its loop is,
 /// and the hand-drawn shapes the effects share. No blurs and no layers: a soft edge is a gradient ([glow]) or a
 /// wider, fainter stroke, as in the other effects, so a list of moving cards stays cheap to draw.
 class _C1 {
-  _C1(this.canvas, this.size, this.t, [this.banner]);
+  _C1(this.canvas, this.size, this.t, [this.banner, this.scene]);
   final Canvas canvas;
+
+  /// Which effect this is, to tell its [still] pictures from another's.
+  final CardDecor? scene;
   final Size size;
 
   /// Where the person's banner (a picture or a colour) is on this card, or null when the card has none (a card in a
@@ -72,6 +80,34 @@ class _C1 {
     canvas.clipRect(b, clipOp: ClipOp.difference, doAntiAlias: false);
     draw();
     canvas.restore();
+  }
+
+  /// Draws [art], which must look the same all through the loop, from a kept picture of it (see [_Layers]). [part]
+  /// tells the scene's pieces apart, and [box] is all it may draw in. What moves between two pieces stays between
+  /// them, and so does the banner's cut ([backdrop]) round one: the banner can scroll. [hard]: it's all straight, hard
+  /// edges, which stay hard on a card that isn't on a whole pixel of the screen.
+  void still(int part, Rect box, void Function(_C1 k) art, {bool hard = false}) {
+    final ratio = _Layers.pixelRatio;
+    // From whole pixel to whole pixel, or every edge in it would be drawn softer.
+    final left = (box.left * ratio).floor(), top = (box.top * ratio).floor();
+    final width = (box.right * ratio).ceil() - left, height = (box.bottom * ratio).ceil() - top;
+    final image = _Layers.of((scene, part, size, box, ratio), width, height, (kept) {
+      kept
+        ..translate(-left.toDouble(), -top.toDouble())
+        ..scale(ratio);
+      art(_C1(kept, size, 0, null, scene));
+    });
+    if (image == null) return art(this);
+    // Exactly half a pixel off, either pixel is as near: a nudge takes the one a graphics card rounds its edges to.
+    final nudge = hard ? 1 / 16 : 0.0;
+    canvas.drawImageRect(
+      image,
+      Rect.fromLTWH(0, 0, width.toDouble(), height.toDouble()),
+      Rect.fromLTWH((left - nudge) / ratio, (top - nudge) / ratio, width / ratio, height / ratio),
+      Paint()
+        ..isAntiAlias = !hard
+        ..filterQuality = hard ? FilterQuality.none : FilterQuality.low,
+    );
   }
 
   /// Where the loop is: 0 to 1, then round again (every 6 seconds).

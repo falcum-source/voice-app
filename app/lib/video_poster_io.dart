@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 
 import 'core/pixels.dart';
 import 'pictures.dart' show pictureSizeOf, pictureType;
+import 'playback_files.dart' show writeInParts;
 
 /// The longest side of a video's first frame.
 const posterSide = 640;
@@ -17,8 +18,10 @@ const posterSide = 640;
 const _files = MethodChannel('destinova/files');
 const _desktop = MethodChannel('destinova/desktop');
 
+bool get _makesPosters => Platform.isAndroid || Platform.isIOS || Platform.isWindows;
+
 Future<Uint8List?> videoPoster(Uint8List video, String type) async {
-  if (!Platform.isAndroid && !Platform.isIOS && !Platform.isWindows) return null;
+  if (!_makesPosters) return null;
   File? file;
   try {
     // Each platform reads the video from a file (with an ending that says what it is).
@@ -28,14 +31,29 @@ Future<Uint8List?> videoPoster(Uint8List video, String type) async {
       _ => 'mp4',
     };
     file = File('${(await getTemporaryDirectory()).path}/first-frame-${DateTime.now().microsecondsSinceEpoch}.$ending');
-    await file.writeAsBytes(video);
-    final args = {'path': file.path, 'size': posterSide};
+    await writeInParts(file, video);
+    return await _posterOf(file.path, late: file);
+  } catch (_) {
+    return null;
+  } finally {
+    file?.delete().ignore();
+  }
+}
+
+/// The first frame of the video in the file at [path] (its ending says what kind it is).
+Future<Uint8List?> videoPosterOf(String path) => _posterOf(path);
+
+/// [late]: a file made only for this, deleted once the reading is really over if that took too long.
+Future<Uint8List?> _posterOf(String path, {File? late}) async {
+  if (!_makesPosters) return null;
+  try {
+    final args = {'path': path, 'size': posterSide};
     final reading = (Platform.isWindows ? _desktop : _files).invokeMethod<Object?>('videoFrame', args);
     final got = await reading.timeout(
       const Duration(seconds: 20),
       onTimeout: () {
-        // Windows may still have the video open then, and not let it be deleted below: once it's done with it, too.
-        reading.whenComplete(() => file?.delete()).ignore();
+        // Windows may still have the video open then, and not let it be deleted yet: once it's done with it, too.
+        if (late != null) reading.whenComplete(late.delete).ignore();
         return null;
       },
     );
@@ -52,8 +70,6 @@ Future<Uint8List?> videoPoster(Uint8List video, String type) async {
     return null;
   } catch (_) {
     return null;
-  } finally {
-    file?.delete().ignore();
   }
 }
 

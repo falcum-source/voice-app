@@ -10,13 +10,21 @@ import 'package:http/http.dart' as http;
 /// A cheap lookup hint only. The prefix proof below must match before
 /// skipping any bytes. DM bytes arrive here already encrypted.
 String uploadHint(Uint8List body, String path) {
-  final sample = math.min(body.length, 8192);
-  return sha256.convert([
-    ...utf8.encode('$path:${body.length}:'),
-    ...Uint8List.sublistView(body, 0, sample),
-    ...Uint8List.sublistView(body, body.length - sample),
-  ]).toString();
+  final sample = math.min(body.length, _sample);
+  return _hint(
+    path,
+    body.length,
+    Uint8List.sublistView(body, 0, sample),
+    Uint8List.sublistView(body, body.length - sample),
+  );
 }
+
+const _sample = 8192;
+String _hint(String path, int length, Uint8List head, Uint8List tail) =>
+    sha256.convert([...utf8.encode('$path:$length:'), ...head, ...tail]).toString();
+
+/// Reads part of what goes up: from bytes in memory, or a piece at a time from a file.
+typedef UploadRead = Future<Uint8List> Function(int from, int to);
 
 String _randomKey() {
   final random = math.Random.secure();
@@ -39,17 +47,22 @@ Uint8List _hashPieces((Uint8List, int) args) {
   return hashes.takeBytes();
 }
 
-Future<String> prefixProof(Uint8List body, int piece, int offset) async {
+Future<String> prefixProof(Uint8List body, int piece, int offset) =>
+    _proof((from, to) async => Uint8List.sublistView(body, from, to), piece, offset);
+
+Future<String> _proof(UploadRead read, int piece, int offset) async {
   final hashes = BytesBuilder(copy: false);
   final stride = kIsWeb ? piece : ((4 << 20) ~/ piece) * piece;
   for (int at = 0; at < offset; at += stride) {
     final end = math.min(offset, at + stride);
     if (kIsWeb || offset <= 128 << 10) {
-      hashes.add(_hashPieces((Uint8List.sublistView(body, at, end), piece)));
+      hashes.add(_hashPieces((await read(at, end), piece)));
       if (end < offset) await Future<void>.delayed(Duration.zero);
     } else {
       // Copy one batch only. A view would transfer the entire backing video.
-      hashes.add(await compute(_hashPieces, (body.sublist(at, end), piece)));
+      final batch = await read(at, end);
+      final own = batch.lengthInBytes == batch.buffer.lengthInBytes;
+      hashes.add(await compute(_hashPieces, (own ? batch : Uint8List.fromList(batch), piece)));
     }
   }
   return sha256.convert(hashes.takeBytes()).toString();
@@ -67,8 +80,11 @@ typedef UploadRequest = Future<http.Response> Function(
 class UploadSessions {
   final _active = <String>{};
 
+  /// Sends [body], or the [length] bytes that [read] gives.
   Future<http.Response> send({
-    required Uint8List body,
+    Uint8List? body,
+    int? length,
+    UploadRead? read,
     required String base,
     required String path,
     required String authorization,
@@ -77,7 +93,10 @@ class UploadSessions {
     required Future<http.Response> Function(String? id) finish,
     required bool Function() current,
   }) async {
-    final key = uploadHint(body, path);
+    final all = body?.length ?? length!;
+    final part = read ?? (int from, int to) async => Uint8List.sublistView(body!, from, to);
+    final sample = math.min(all, _sample);
+    final key = _hint(path, all, await part(0, sample), await part(all - sample, all));
     final first = _active.add(key);
     final auth = {'authorization': authorization};
     final size = small ? 8000 : 512 << 10;
@@ -117,7 +136,7 @@ class UploadSessions {
         Uri.parse('$base/api/uploads'),
         'application/json',
         utf8.encode(
-          jsonEncode({'size': body.length, 'resume': resume, 'piece': size}),
+          jsonEncode({'size': all, 'resume': resume, 'piece': size}),
         ),
       );
       var start = await begin(first ? key : _randomKey());
@@ -131,11 +150,11 @@ class UploadSessions {
       var next = data['offset'] as int? ?? 0;
       if (piece < 8000 ||
           next < 0 ||
-          next > body.length ||
-          (next != body.length && next % piece != 0)) {
+          next > all ||
+          (next != all && next % piece != 0)) {
         throw const FormatException('Invalid upload position');
       }
-      if (next > 0 && data['proof'] != await prefixProof(body, piece, next)) {
+      if (next > 0 && data['proof'] != await _proof(part, piece, next)) {
         // A different file can have the same size, header and trailer.
         // Leave that upload available for its owner and start a fresh one.
         start = await begin(_randomKey());
@@ -151,14 +170,14 @@ class UploadSessions {
       var stopped = false;
       Future<void> worker() async {
         try {
-          while (!stopped && next < body.length) {
-            final at = next;
-            next = math.min(at + piece, body.length);
+          while (!stopped && next < all) {
+            final at = next, end = math.min(at + piece, all);
+            next = end;
             final sent = await transfer(
               'PUT',
               Uri.parse('$base/api/uploads/${Uri.encodeComponent(id)}?at=$at'),
               'application/octet-stream',
-              Uint8List.sublistView(body, at, next),
+              await part(at, end),
             );
             if (sent.statusCode >= 400) {
               failure ??= sent;

@@ -771,43 +771,45 @@ void _c1PlayGoldvault(_C1 k) {
   // The heap: coins lying every way, row on row, low under the words and piled up in the two corners, with bars
   // half buried in it.
   double top(double f) => 7.2 + 9 * f * f * f * f;
-  final mound = Path()..moveTo(-2 * u, ground + u);
-  for (var i = 0; i <= 20; i++) {
-    final x = i / 20;
-    mound.lineTo(k.w * x, ground - (top(2 * x - 1) - 1.4) * u);
-  }
-  mound
-    ..lineTo(k.w + 2 * u, ground + u)
-    ..close();
-  k.fill(mound, const Color(0xFF8A520A));
-  final dice = Random(19);
-  for (var row = 0; row < 5; row++) {
-    final edges = Path(), faces = Path(), rings = Path(), shines = Path();
-    final count = 8 + row;
-    for (var i = 0; i < count; i++) {
-      final f = ((i + .2 + .6 * dice.nextDouble()) / count * 2 - 1) * 1.04;
-      final c = Offset((50 + f * 50) * u, ground - (top(f.clamp(-1.0, 1.0)) - 2.6) * (1 - row * .22) * u + dice.nextDouble() * .8 * u);
-      final rx = (5.9 + 1.2 * dice.nextDouble()) * u, ry = rx * (.34 + .2 * dice.nextDouble()), tilt = (dice.nextDouble() - .5) * .6;
-      _c1PlayOval(edges, c + Offset(0, 1.35 * u), rx, ry, tilt);
-      _c1PlayOval(faces, c, rx, ry, tilt);
-      if (row > 1) _c1PlayOval(rings, c, rx * .7, ry * .7, tilt);
-      _c1PlayOval(shines, c + Offset(-rx * .3, -ry * .35), rx * .28, ry * .2, tilt);
+  k.still(0, Rect.fromLTRB(0, ground - 20 * u, k.w, ground), (k) {
+    final mound = Path()..moveTo(-2 * u, ground + u);
+    for (var i = 0; i <= 20; i++) {
+      final x = i / 20;
+      mound.lineTo(k.w * x, ground - (top(2 * x - 1) - 1.4) * u);
     }
-    k.fill(edges, _c1PlayGoldDeep);
-    k.fill(faces, Color.lerp(const Color(0xFFE39A16), _c1PlayGold, row / 4)!);
-    k.stroke(faces, _c1PlayGoldDark, .3 * u);
-    k.stroke(rings, const Color(0xCCA86208), .32 * u);
-    k.fill(shines, const Color(0xB3FFF3C0));
-    if (row == 1) {
-      _c1PlayBar(k, Offset(3.5 * u, ground - 6 * u), 19 * u, .2);
-      _c1PlayBar(k, Offset(96.5 * u, ground - 6.5 * u), 20 * u, -.18);
+    mound
+      ..lineTo(k.w + 2 * u, ground + u)
+      ..close();
+    k.fill(mound, const Color(0xFF8A520A));
+    final dice = Random(19);
+    for (var row = 0; row < 5; row++) {
+      final edges = Path(), faces = Path(), rings = Path(), shines = Path();
+      final count = 8 + row;
+      for (var i = 0; i < count; i++) {
+        final f = ((i + .2 + .6 * dice.nextDouble()) / count * 2 - 1) * 1.04;
+        final c = Offset((50 + f * 50) * u, ground - (top(f.clamp(-1.0, 1.0)) - 2.6) * (1 - row * .22) * u + dice.nextDouble() * .8 * u);
+        final rx = (5.9 + 1.2 * dice.nextDouble()) * u, ry = rx * (.34 + .2 * dice.nextDouble()), tilt = (dice.nextDouble() - .5) * .6;
+        _c1PlayOval(edges, c + Offset(0, 1.35 * u), rx, ry, tilt);
+        _c1PlayOval(faces, c, rx, ry, tilt);
+        if (row > 1) _c1PlayOval(rings, c, rx * .7, ry * .7, tilt);
+        _c1PlayOval(shines, c + Offset(-rx * .3, -ry * .35), rx * .28, ry * .2, tilt);
+      }
+      k.fill(edges, _c1PlayGoldDeep);
+      k.fill(faces, Color.lerp(const Color(0xFFE39A16), _c1PlayGold, row / 4)!);
+      k.stroke(faces, _c1PlayGoldDark, .3 * u);
+      k.stroke(rings, const Color(0xCCA86208), .32 * u);
+      k.fill(shines, const Color(0xB3FFF3C0));
+      if (row == 1) {
+        _c1PlayBar(k, Offset(3.5 * u, ground - 6 * u), 19 * u, .2);
+        _c1PlayBar(k, Offset(96.5 * u, ground - 6.5 * u), 20 * u, -.18);
+      }
+      if (row == 2) {
+        _c1PlayBar(k, Offset(30 * u, ground - .8 * u), 18 * u, -.06);
+        _c1PlayBar(k, Offset(72 * u, ground - 1 * u), 18 * u, -.03);
+        _c1PlayBar(k, Offset(52 * u, ground - .4 * u), 19 * u, .04);
+      }
     }
-    if (row == 2) {
-      _c1PlayBar(k, Offset(30 * u, ground - .8 * u), 18 * u, -.06);
-      _c1PlayBar(k, Offset(72 * u, ground - 1 * u), 18 * u, -.03);
-      _c1PlayBar(k, Offset(52 * u, ground - .4 * u), 19 * u, .04);
-    }
-  }
+  });
   // The heap glittering.
   k.each(9, 27, (i, dice, life) {
     final x = dice.nextDouble();
@@ -2359,15 +2361,17 @@ void _c1PlayNeoncity(_C1 k) {
   // The city's light on the low cloud.
   // The far towers, hazy, their windows faint. (The skyline stays out of the person's banner: over it are only
   // the hologram, the hanging sign and what flies.)
-  var body = Path(), cool = Path(), warm = Path();
-  _c1PlayTowers(k, 5, 11, 54 * u, 6 * u, body, cool, warm, pane: .8);
-  k.backdrop(() {
-    k.glow(Offset(22 * u, ground - 30 * u), 60 * u, const Color(0x52FF2E9A));
-    k.glow(Offset(84 * u, ground - 44 * u), 56 * u, const Color(0x473CE8FF));
-    k.fill(body, const Color(0xFF2A1A5E));
-    k.fill(cool, const Color(0x4078D8FF));
-    k.fill(warm, const Color(0x59FF7AC8));
-  });
+  k.backdrop(
+    () => k.still(0, k.rect, (k) {
+      final body = Path(), cool = Path(), warm = Path();
+      _c1PlayTowers(k, 5, 11, 54 * u, 6 * u, body, cool, warm, pane: .8);
+      k.glow(Offset(22 * u, ground - 30 * u), 60 * u, const Color(0x52FF2E9A));
+      k.glow(Offset(84 * u, ground - 44 * u), 56 * u, const Color(0x473CE8FF));
+      k.fill(body, const Color(0xFF2A1A5E));
+      k.fill(cool, const Color(0x4078D8FF));
+      k.fill(warm, const Color(0x59FF7AC8));
+    }),
+  );
   k.glow(Offset(75 * u, 16.5 * u), 30 * u, const Color(0x333CE8FF));
   k.shade(const [Color(0x00FF2E9A), Color(0x3DFF2E9A)], area: Rect.fromLTRB(0, ground - 60 * u, k.w, ground));
 
@@ -2422,9 +2426,7 @@ void _c1PlayNeoncity(_C1 k) {
   }
 
   // The middle towers: darker, windows bright, and the signs.
-  body = Path();
-  cool = Path();
-  warm = Path();
+  final body = Path(), cool = Path(), warm = Path();
   _c1PlayTowers(k, 23, 7, ground - 26 * u, 38 * u, body, cool, warm);
   k.backdrop(() {
     k.fill(body, const Color(0xFF160C3A));

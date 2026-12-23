@@ -22,6 +22,7 @@ import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api.dart' show ApiException;
+import 'browser_bytes.dart';
 import 'device_secrets.dart';
 import 'attachment_aes_stub.dart' if (dart.library.ffi) 'attachment_aes_io.dart';
 
@@ -528,14 +529,41 @@ class E2ee extends ChangeNotifier {
       if (native != null) return native;
       return compute(_sealInBackground, (secret, aad, bytes));
     }
+    if (kIsWeb && bytes.length > _bigBytes) {
+      final packet = await sealInBrowser(await key.$1.extractBytes(), _bound(chatId), _aes.newNonce(), bytes);
+      if (packet != null) return packet;
+    }
     final box = await _aes.encrypt(bytes, secretKey: key.$1, aad: _bound(chatId));
     return box.concatenation();
+  }
+
+  /// What [encryptBytes] gives, from the file [from] into the file [to]: neither is held whole in the app's own memory.
+  /// False when it can't be done here, with nothing left at [to].
+  Future<bool> encryptFile(String chatId, (SecretKey, int) key, String from, String to) async {
+    final secret = Uint8List.fromList(await key.$1.extractBytes());
+    return await _file(secret, Uint8List.fromList(_bound(chatId)), from, to, seal: true) ?? false;
+  }
+
+  /// True when [to] was written, false when [from] can't be opened with this key; null when neither could be done.
+  static Future<bool?> _file(Uint8List key, Uint8List aad, String from, String to, {required bool seal}) async {
+    try {
+      if (_nativeAes) {
+        return await _aesChannel.invokeMethod<bool>(
+          seal ? 'sealFile' : 'openFile',
+          {'key': key, 'aad': aad, 'from': from, 'to': to},
+        );
+      }
+      return await compute(attachmentAesFile, (key, aad, from, to, seal));
+    } catch (_) {
+      return null; // a full disk, or a phone without the memory for it
+    }
   }
 
   /// Keep large attachments off the UI thread. iOS uses CryptoKit, Windows
   /// and Android ARM64 use RustCrypto on the worker, and Dart remains the
   /// fallback. Browsers already have Web Crypto.
-  static bool _offThread(int length) => !kIsWeb && length > 64 * 1024;
+  static bool _offThread(int length) => !kIsWeb && length > _bigBytes;
+  static const _bigBytes = 64 * 1024;
 
   /// Opens [bytes] (nonce, scrambled bytes, tag) with [key] in the background (see [_offThread]); null if it can't.
   static Future<List<int>?> _openOffThread(SecretKey key, List<int> aad, List<int> bytes) async {
@@ -603,7 +631,8 @@ class E2ee extends ChangeNotifier {
 
   final _lookedUp = <String, DateTime>{};
 
-  Future<List<int>?> _decrypt(String chatId, int version, List<int> bytes) async {
+  /// The key of [version] of a conversation, when this device has it or can get it.
+  Future<SecretKey?> _keyOf(String chatId, int version) async {
     var key = _chatKeys['$chatId:$version'];
     final last = _lookedUp['$chatId:$version'];
     // A version made since the keys were loaded. Looked up at most every half a minute: one that can't be opened
@@ -617,8 +646,17 @@ class E2ee extends ChangeNotifier {
       if (epoch != _epoch) return null;
       key = _chatKeys['$chatId:$version'];
     }
+    return key;
+  }
+
+  Future<List<int>?> _decrypt(String chatId, int version, List<int> bytes) async {
+    final key = await _keyOf(chatId, version);
     if (key == null || bytes.length < 28) return null;
     if (_offThread(bytes.length)) return _openOffThread(key, _bound(chatId), bytes);
+    if (kIsWeb && bytes is Uint8List && bytes.length > _bigBytes) {
+      final opened = await openInBrowser(await key.extractBytes(), _bound(chatId), bytes);
+      if (opened.done) return opened.bytes;
+    }
     try {
       return await _aes.decrypt(
         SecretBox.fromConcatenation(bytes, nonceLength: 12, macLength: 16),
@@ -636,6 +674,17 @@ class E2ee extends ChangeNotifier {
     final opened = await _decrypt(chatId, version, bytes);
     if (epoch != _epoch || opened == null) return null;
     return opened is Uint8List ? opened : Uint8List.fromList(opened);
+  }
+
+  /// What [openPicture] gives, from the file [from] into the file [to], which is only written once its check has passed.
+  /// False when it can't be opened; null when it couldn't be done with files, with nothing left at [to]. [stop] ends the
+  /// wait for a key that has to come from the server: signing out takes the files away only once this is done.
+  Future<bool?> openFile(String chatId, int version, String from, String to, Future<void> stop) async {
+    final epoch = _epoch;
+    final key = await Future.any([_keyOf(chatId, version), stop.then((_) => null)]);
+    if (key == null || epoch != _epoch) return false;
+    final secret = Uint8List.fromList(await key.extractBytes());
+    return _file(secret, Uint8List.fromList(_bound(chatId)), from, to, seal: false);
   }
 
   /// The conversation a channel belongs to, when it's a DM or group chat (learned from its pages and the DM list).

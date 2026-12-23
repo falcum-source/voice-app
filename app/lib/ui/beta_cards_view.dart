@@ -288,40 +288,49 @@ class _BetaCardsScreenState extends State<BetaCardsScreen> {
             if (!beta.unreleased.contains(s.id) && (beta.claimable.contains(s.id) || beta.claimed.contains(s.id))) s.id,
         ];
         return LayoutBuilder(
-          builder: (context, box) => ListView(
-            padding: EdgeInsets.symmetric(
-              horizontal: (box.maxWidth - 720).clamp(32, double.infinity) / 2,
-              vertical: 16,
-            ),
-            children: [
-              SettingsSection('Beta tester', [
-                ListTile(
-                  leading: const Icon(Icons.card_giftcard_rounded, color: _betaColor),
-                  title: Text(
-                    '${beta.left} of ${beta.claims} free cards left',
-                    style: const TextStyle(fontWeight: FontWeight.w600),
+          builder: (context, box) {
+            final side = (box.maxWidth - 720).clamp(32, double.infinity) / 2;
+            final width = box.maxWidth - side * 2;
+            return CustomScrollView(
+              slivers: [
+                const SliverToBoxAdapter(child: SizedBox(height: 16)),
+                for (final sliver in [
+                  SliverToBoxAdapter(
+                    key: const ValueKey('left'),
+                    child: SettingsSection('Beta tester', [
+                      ListTile(
+                        leading: const Icon(Icons.card_giftcard_rounded, color: _betaColor),
+                        title: Text(
+                          '${beta.left} of ${beta.claims} free cards left',
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                        subtitle: const Text(
+                          'Thanks for testing Destinova. Each free card gets you one card of your choice, kept for good, '
+                          'even ones that aren\'t out yet. They don\'t run out: use them whenever you like. '
+                          'Tap a card to see it on your own profile first.',
+                        ),
+                      ),
+                    ]),
                   ),
-                  subtitle: const Text(
-                    'Thanks for testing Destinova. Each free card gets you one card of your choice, kept for good, '
-                    'even ones that aren\'t out yet. They don\'t run out: use them whenever you like. '
-                    'Tap a card to see it on your own profile first.',
-                  ),
-                ),
-              ]),
-              if (known.isNotEmpty)
-                _grid('Beta testers only · free', [
-                  for (final id in known)
-                    _item(
-                      id,
-                      beta.owned.contains(id) ? 'Yours' : 'Claim free',
-                      beta.owned.contains(id) || busy ? null : () => _claim(beta, id, betaOnly: true),
-                      badge: 'Beta testers only',
-                    ),
-                ]),
-              if (unreleased.isNotEmpty) _grid('Unreleased', [for (final id in unreleased) _spend(beta, id)]),
-              if (out.isNotEmpty) _grid('Out now', [for (final id in out) _spend(beta, id)]),
-            ],
-          ),
+                  if (known.isNotEmpty)
+                    ..._grid(width, 'Beta testers only · free', [
+                      for (final id in known)
+                        _item(
+                          id,
+                          beta.owned.contains(id) ? 'Yours' : 'Claim free',
+                          beta.owned.contains(id) || busy ? null : () => _claim(beta, id, betaOnly: true),
+                          badge: 'Beta testers only',
+                        ),
+                    ]),
+                  if (unreleased.isNotEmpty)
+                    ..._grid(width, 'Unreleased', [for (final id in unreleased) _spend(beta, id)]),
+                  if (out.isNotEmpty) ..._grid(width, 'Out now', [for (final id in out) _spend(beta, id)]),
+                ])
+                  SliverPadding(key: sliver.key, padding: EdgeInsets.symmetric(horizontal: side), sliver: sliver),
+                const SliverToBoxAdapter(child: SizedBox(height: 16)),
+              ],
+            );
+          },
         );
       },
     ),
@@ -334,12 +343,26 @@ class _BetaCardsScreenState extends State<BetaCardsScreen> {
     return _item(id, 'Claim free', busy ? null : () => _claim(beta, id, betaOnly: false));
   }
 
-  Widget _grid(String title, List<Widget> items) => SettingsSection(title, [
-    Padding(
-      padding: const EdgeInsets.all(14),
-      child: Wrap(spacing: 10, runSpacing: 12, children: items),
+  /// A section of cards in a page [width] wide. Only the rows on screen are made: there can be hundreds of cards.
+  List<Widget> _grid(double width, String title, List<Widget> items) => SettingsSection.slivers(
+    title,
+    SliverPadding(
+      padding: const EdgeInsets.fromLTRB(14, 14, 14, 2),
+      sliver: SliverList.list(
+        children: cardRows(
+          [
+            // A Material each: a tapped card lights up on top of the section, not under it.
+            for (final item in items) Material(type: MaterialType.transparency, child: item),
+          ],
+          width: width - 28,
+          tile: 96,
+          spacing: 10,
+          runSpacing: 12,
+          centred: true,
+        ),
+      ),
     ),
-  ]);
+  );
 
   /// A card with a button under it ([label]; [onTap] null: shown as text).
   Widget _item(String id, String label, VoidCallback? onTap, {String? badge}) {

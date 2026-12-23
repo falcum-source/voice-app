@@ -313,7 +313,9 @@ class ChannelChat extends ChangeNotifier {
         final media = part.outgoing;
         final picture = part.picture;
         if (media == null || picture == null) continue;
-        if (media.video) {
+        if (media.file case final video?) {
+          unawaited(keepSent(picture.id, video));
+        } else if (media.video) {
           unawaited(keepVideo(picture.id, media.bytes));
         } else {
           Pictures.instance.put(picture.id, media.bytes);
@@ -860,7 +862,7 @@ class ChannelChat extends ChangeNotifier {
     for (final part in parts) {
       final media = part.outgoing;
       if (media == null || part.picture != null) continue;
-      if (media.bytes.length > _parallelLimit) {
+      if (media.length > _parallelLimit) {
         if (small.isNotEmpty) await Future.wait(small);
         small.clear();
         await upload(part);
@@ -1014,6 +1016,9 @@ class ChannelChat extends ChangeNotifier {
     if (tag != null) {
       _sending.remove(tag);
       api.forgetSend(channelId, tag);
+    }
+    for (final part in [failed, ...failed.more]) {
+      part.outgoing?.discard();
     }
     _lastPage = null; // the server's next answer is applied even if it looks the same as before
     messages = [...messages]..remove(failed);

@@ -18,6 +18,7 @@ import 'api.dart';
 import 'call_activity.dart';
 import 'live.dart';
 import 'memory_trim.dart';
+import 'sending_video.dart';
 import 'server_folders.dart';
 import 'settings_sync.dart';
 import 'avatars.dart';
@@ -267,9 +268,9 @@ class AppState extends ChangeNotifier {
     _opening = id;
     try {
       // Verify current channel visibility before following an old notification.
-      final (fresh, mark, raw) = await _fetchGroup(id);
+      final (fresh, mark, _) = await _fetchGroup(id);
       if (_opening != id || session != api.token) return;
-      await _show(fresh, mark: mark, raw: raw, restoreChannel: false);
+      await _show(fresh, mark: mark, restoreChannel: false);
       if (_opening != id || session != api.token || group?.id != id || showFriends) return;
       final channel = group!.channels.where((c) => c.id == parts[2]).firstOrNull;
       if (channel == null) return;
@@ -912,7 +913,9 @@ class AppState extends ChangeNotifier {
   Future<void> loadMyEmojis() async {
     final session = api.token;
     final loaded = await api.myEmojis();
-    if (session == api.token) setMyEmojis(loaded);
+    // Asked for each time the emoji picker opens, and mostly the same: then the chat behind it isn't built again while
+    // it slides in.
+    if (session == api.token && !loaded.sameAs(myEmojis)) setMyEmojis(loaded);
   }
 
   void setMyEmojis(MyEmojis emojis) {
@@ -1795,6 +1798,7 @@ class AppState extends ChangeNotifier {
     LinkCards.instance.clear();
     unawaited(clearChatPictures());
     unawaited(clearPlaybackVideos());
+    unawaited(clearSendingVideos());
     unawaited(clearPlaybackVoice());
     _pendingNotification = null;
     _callsMark = '';
@@ -1823,7 +1827,6 @@ class AppState extends ChangeNotifier {
     group = null;
     _seen.clear();
     _groupsAnswer = _dmsAnswer = _friendsAnswer = null;
-    _groupRaw = null;
     _fetchingGroups.clear();
     _dmReadTicket.clear();
     _moved.clear();
@@ -2122,7 +2125,13 @@ class AppState extends ChangeNotifier {
   Future<void> refreshGroups({bool openFirst = false, bool poll = false}) =>
       _refreshGroups(openFirst: openFirst, poll: poll);
 
-  Future<void> _refreshGroups({bool openFirst = false, bool poll = false, _EarlyAnswers? early}) async {
+  /// [quiet]: only drawn when something about a server differs from what's shown.
+  Future<void> _refreshGroups({
+    bool openFirst = false,
+    bool poll = false,
+    bool quiet = false,
+    _EarlyAnswers? early,
+  }) async {
     // Asked again since (you made or joined a server while the app was starting): the early answer lacks that.
     if (early != null && early.asked != _groupsAsked) early = null;
     // Two checks can overlap (the regular one and one woken by a ping): an older answer that comes back last is
@@ -2136,7 +2145,7 @@ class AppState extends ChangeNotifier {
       _groupRetry?.cancel();
       _groupRetry = null;
       _retrySeconds = 3;
-      poll = false;
+      poll = quiet = false;
     }
     final answer = (session, raw);
     final same = answer == _groupsAnswer;
@@ -2153,6 +2162,7 @@ class AppState extends ChangeNotifier {
     final before = groups.where((g) => g.id == openId).firstOrNull;
     final after = loaded.where((g) => g.id == openId).firstOrNull;
     final openChanged = before != null && after != null && (before.mentions != after.mentions || before.unread != after.unread);
+    quiet = quiet && loaded.length == groups.length && loaded.indexed.every((s) => s.$2.sameAs(groups[s.$1]));
     groups = loaded;
     _pollGroups = true;
     _syncListPoll();
@@ -2166,8 +2176,9 @@ class AppState extends ChangeNotifier {
       _unwatchGroup();
       group = null;
       if (chat?.isServer ?? false) closeChannel(notify: false);
+      quiet = false;
     }
-    notifyListeners();
+    if (!quiet) notifyListeners();
     if (openFirst && !showFriends && group == null && chat == null && _opening == null && groups.isNotEmpty) {
       await _openGroup(groups.firstWhere((g) => g.id == last, orElse: () => groups.first).id, early: early);
     }
@@ -2260,6 +2271,7 @@ class AppState extends ChangeNotifier {
   Future<(Group, String, String)> _fetchGroup(String id) {
     final key = (api.token, id);
     return _fetchingGroups.putIfAbsent(key, () => api.groupWhenChanged(id, '').then((result) {
+      result.$1.cameAs(result.$3);
       if (api.token == key.$1 && !_seen.containsKey(id) && groups.any((g) => g.id == id)) {
         _rememberGroup(result.$1);
       }
@@ -2300,15 +2312,15 @@ class AppState extends ChangeNotifier {
         await _show(cached);
         return;
       }
-      final (fresh, mark, raw) = await _orAsk(asked, () => _fetchGroup(id));
+      final (fresh, mark, _) = await _orAsk(asked, () => _fetchGroup(id));
       if (_opening != id || session != api.token) return;
-      await _show(fresh, mark: mark, raw: raw);
+      await _show(fresh, mark: mark);
     } finally {
       if (_opening == id && session == api.token) _opening = null;
     }
   }
 
-  Future<void> _show(Group g, {String? mark, String? raw, bool restoreChannel = true}) async {
+  Future<void> _show(Group g, {String? mark, bool restoreChannel = true}) async {
     // A DM, or another server's channel, closes when a server opens.
     if (group?.id != g.id || !(chat?.isServer ?? true)) closeChannel(notify: false);
     final left = group;
@@ -2332,7 +2344,7 @@ class AppState extends ChangeNotifier {
     }
     _pollGroups = true;
     _syncListPoll();
-    _watchGroup(g.id, mark: mark, raw: raw);
+    _watchGroup(g.id, mark: mark);
     // Launch both writes before yielding. A later selection must own the poll
     // and the saved view, even if a platform write takes several frames.
     final sidebar = [g.id, min(g.channels.length, 12).toString(), min(g.rooms.length, 6).toString()];
@@ -2349,24 +2361,21 @@ class AppState extends ChangeNotifier {
   /// "Updating Destinova…" while the server restarts for an update (see server_update.dart).
   late final serverUpdate = ServerUpdateNotice(api.ping);
   String? _watchedGroup;
-  String? _groupRaw; // the open server as last applied
 
   /// Keeps the open group up to date as things happen: the server answers as soon as someone joins or leaves voice
   /// (or rooms and members change), and otherwise every 25 seconds, which also catches calls that ended by a crash.
-  void _watchGroup(String id, {String? mark, String? raw}) {
+  void _watchGroup(String id, {String? mark}) {
     _unwatchGroup();
     final session = api.token;
     _watchedGroup = id;
-    _groupRaw = raw;
     live.followFrom('group:$id', mark, () async {
       if (group?.id != id || !signedIn) return null;
       try {
         final (fresh, mark, raw) = await (live.announced ? api.groupUpdate(id) : api.groupWhenChanged(id, ''));
         if (group?.id != id || session != api.token) return null;
-        // The check every 25 seconds mostly finds nothing new: then nothing is redrawn (the whole window would be).
-        if (raw == _groupRaw) return mark;
-        _groupRaw = raw;
-        _applyGroup(id, fresh);
+        // The check every 25 seconds mostly finds nothing new, like the first one after coming back to a server: then
+        // nothing is redrawn (the whole window would be, that first time while its channels still slide in).
+        if (!group!.isStill(raw)) _applyGroup(id, fresh..cameAs(raw));
         return mark;
       } on ApiException catch (e) {
         if (e.status == 404 && session == api.token) await _groupGone(id);
@@ -2389,7 +2398,6 @@ class AppState extends ChangeNotifier {
   void _unwatchGroup() {
     final id = _watchedGroup;
     _watchedGroup = null;
-    _groupRaw = null;
     if (id != null) live.unfollow('group:$id');
   }
 
@@ -2439,7 +2447,7 @@ class AppState extends ChangeNotifier {
     // After the read the channel just sent (a moment's head start), the server's own answer.
     unawaited(() async {
       await Future<void>.delayed(const Duration(seconds: 1));
-      if (signedIn) await refreshGroups().catchError((Object _) {});
+      if (signedIn) await _refreshGroups(quiet: true).catchError((Object _) {});
     }());
   }
 
@@ -2534,6 +2542,8 @@ class AppState extends ChangeNotifier {
     dms = _dmReadTicket.isEmpty && _readDms.isEmpty
         ? loaded
         : [for (final d in loaded) d.unread > 0 && _dmReadTicket.containsKey(d.channelId) ? d.read() : _applyDmRead(d)];
+    // A DM you just left shows as read, which isn't what this says: the next answer is applied, even if it's the same.
+    if (loaded.any((d) => d.unread > 0 && _dmReadTicket.containsKey(d.channelId))) _dmsAnswer = (session, '');
     dmRequests = requests;
     dmRestricted = restrictedDms;
     _updateStories(loadedStories);
@@ -2831,10 +2841,9 @@ class AppState extends ChangeNotifier {
     open.dispose();
     for (final g in {group, ..._seen.values}.nonNulls) {
       final i = g.channels.indexWhere((c) => c.id == open.channelId);
-      if (i < 0) continue;
+      if (i < 0 || g.channels[i].unread == 0 && g.channels[i].mentions == 0) continue;
       g.channels[i] = g.channels[i].read();
-      if (identical(g, group)) _groupRaw = null; // a new message can bring back the answer from before this
-      g.lists = null;
+      g.changedHere(); // a new message can bring back the answer from before this
     }
   }
 
@@ -2845,7 +2854,11 @@ class AppState extends ChangeNotifier {
     // The DM's count in the list goes at once instead of flashing until the list's next check.
     if (!seen) return;
     _dmReadTicket[open.channelId] = _dmsAsked;
-    dms = [for (final d in dms) d.channelId == open.channelId && d.unread > 0 ? d.read() : d];
+    if (dms.every((d) => d.channelId != open.channelId || d.unread == 0)) return;
+    dms = [for (final d in dms) d.channelId == open.channelId ? d.read() : d];
+    // The server may well go on counting it (a message the chat hadn't shown yet): its next answer is applied, also
+    // when it says the same as the last one.
+    _dmsAnswer = (_dmsAnswer?.$1, '');
   }
 
   void closeChannel({bool notify = true}) {
@@ -2861,9 +2874,8 @@ class AppState extends ChangeNotifier {
     try {
       final (fresh, _, raw) = await api.groupWhenChanged(id, '');
       // What changed (you joined a room, say) usually came through _watchGroup already: then nothing is redrawn.
-      if (session != api.token || group?.id != id || raw == _groupRaw) return;
-      _groupRaw = raw;
-      _applyGroup(id, fresh);
+      if (session != api.token || group?.id != id || group!.isStill(raw)) return;
+      _applyGroup(id, fresh..cameAs(raw));
     } on ApiException catch (e) {
       if (session != api.token) return;
       if (e.status == 404) {
@@ -2877,10 +2889,8 @@ class AppState extends ChangeNotifier {
   }
 
   /// Shows a server as the server just sent it back after a change.
-  void setGroup(Group fresh) {
-    if (group?.id == fresh.id) _groupRaw = null; // this one came without its text: the next answer is applied
-    _applyGroup(fresh.id, fresh);
-  }
+  /// (It came without its text, so the next answer is applied whatever it is.)
+  void setGroup(Group fresh) => _applyGroup(fresh.id, fresh);
 
   final Map<String, ({String roomId, DateTime at})> _moved = {};
 
@@ -2912,14 +2922,13 @@ class AppState extends ChangeNotifier {
   /// app still has to leave the old room and join the new one). The next update from the server replaces this.
   void showMoved(String groupId, User person, String roomId) {
     _moved[person.id] = (roomId: roomId, at: DateTime.now());
-    _groupRaw = null; // so the server's next answer replaces this even if it hasn't changed
     final shown = _seen[groupId];
     if (shown == null || !shown.rooms.any((r) => r.id == roomId)) return;
     for (final room in shown.rooms) {
       room.inVoice.removeWhere((u) => u.id == person.id);
       if (room.id == roomId) room.inVoice.add(person);
     }
-    shown.lists = null;
+    shown.changedHere(); // so the server's next answer replaces this even if it hasn't changed
     notifyListeners();
   }
 
@@ -3135,7 +3144,7 @@ class AppState extends ChangeNotifier {
     final dm = _lastDmId == null ? null : dms.where((d) => d.id == _lastDmId).firstOrNull;
     if (!showFriends && wideLayout && dm != null) {
       openDmChat(dm);
-      unawaited(loadDms().catchError((Object _) {}));
+      unawaited(loadDms(poll: true).catchError((Object _) {}));
       return;
     }
     openFriends();
@@ -3152,9 +3161,9 @@ class AppState extends ChangeNotifier {
     unawaited(_keepView('home'));
     closeChannel(notify: false);
     if (left != null) _leftGroup(left);
-    unawaited(loadDms().catchError((Object _) {}));
+    unawaited(loadDms(poll: true).catchError((Object _) {}));
     notifyListeners();
-    unawaited(loadFriends().catchError((Object _) {}));
+    unawaited(loadFriends(poll: true).catchError((Object _) {}));
   }
 
   /// Sends a friend request and returns what to tell the user.

@@ -150,35 +150,40 @@ Path _c1GamerBrackets(Rect box, double arm) {
 // brushed-metal plate with a machined emblem, on the upper right. In front: a hairline of light crossing once a
 // loop and a few glints of dust.
 
+void _c1GamerWeave(_C1 k) {
+  final u = k.u, c = k.canvas;
+  // Whole pixels and hard edges: thousands of little tows, and every soft edge would cost.
+  final s = max(2.0, (2.8 * u).roundToDouble()), a = (s * .2).roundToDouble(), inset = (s * .1).roundToDouble();
+  final cols = (k.w / s).ceil(), rows = (k.h / s).ceil();
+  // Black between the tows; the tows running down as the strip of light along each one's middle.
+  c.drawRect(k.rect, k._fill..color = const Color(0xFF08090B));
+  final warp = Path(), over = Path(), weft = Path();
+  for (var i = 0; i < cols; i++) {
+    warp.addRect(Rect.fromLTRB(i * s + a, 0, (i + 1) * s - a, k.h));
+  }
+  // The tows running across go over two and under two, a step along on each row (the twill's diagonal): where
+  // one lies on top it hides the tows under it, and has its own strip of light.
+  for (var j = 0; j < rows; j++) {
+    for (var i = (6 - j % 4) % 4 - 4; i < cols; i += 4) {
+      over.addRect(Rect.fromLTRB(i * s, j * s, (i + 2) * s, (j + 1) * s));
+      weft.addRect(Rect.fromLTRB(i * s + inset, j * s + a, (i + 2) * s - inset, (j + 1) * s - a));
+    }
+  }
+  // Lit from above: the fibres go dark towards the bottom, under the words.
+  Paint fibre(List<Color> colors) => Paint()
+    ..isAntiAlias = false
+    ..shader = _c1GamerBand(k, Offset.zero, Offset(0, k.h), colors, const [0, .3, 1]);
+  c.drawPath(warp, fibre(const [Color(0xFF2B2D35), Color(0xFF2B2D35), Color(0xFF111215)]));
+  c.drawPath(over, Paint()..color = const Color(0xFF08090B)..isAntiAlias = false);
+  c.drawPath(weft, fibre(const [Color(0xFF22242B), Color(0xFF22242B), Color(0xFF0D0E11)]));
+}
+
 void _c1GamerCarbon(_C1 k) {
   final u = k.u, c = k.canvas;
   final sweep = k.loop(1);
   // The weave is the card's own cloth: it stays below the person's banner.
   k.backdrop(() {
-    // Whole pixels and hard edges: thousands of little tows, and every soft edge would cost.
-    final s = max(2.0, (2.8 * u).roundToDouble()), a = (s * .2).roundToDouble(), inset = (s * .1).roundToDouble();
-    final cols = (k.w / s).ceil(), rows = (k.h / s).ceil();
-    // Black between the tows; the tows running down as the strip of light along each one's middle.
-    c.drawRect(k.rect, k._fill..color = const Color(0xFF08090B));
-    final warp = Path(), over = Path(), weft = Path();
-    for (var i = 0; i < cols; i++) {
-      warp.addRect(Rect.fromLTRB(i * s + a, 0, (i + 1) * s - a, k.h));
-    }
-    // The tows running across go over two and under two, a step along on each row (the twill's diagonal): where
-    // one lies on top it hides the tows under it, and has its own strip of light.
-    for (var j = 0; j < rows; j++) {
-      for (var i = (6 - j % 4) % 4 - 4; i < cols; i += 4) {
-        over.addRect(Rect.fromLTRB(i * s, j * s, (i + 2) * s, (j + 1) * s));
-        weft.addRect(Rect.fromLTRB(i * s + inset, j * s + a, (i + 2) * s - inset, (j + 1) * s - a));
-      }
-    }
-    // Lit from above: the fibres go dark towards the bottom, under the words.
-    Paint fibre(List<Color> colors) => Paint()
-      ..isAntiAlias = false
-      ..shader = _c1GamerBand(k, Offset.zero, Offset(0, k.h), colors, const [0, .3, 1]);
-    c.drawPath(warp, fibre(const [Color(0xFF2B2D35), Color(0xFF2B2D35), Color(0xFF111215)]));
-    c.drawPath(over, Paint()..color = const Color(0xFF08090B)..isAntiAlias = false);
-    c.drawPath(weft, fibre(const [Color(0xFF22242B), Color(0xFF22242B), Color(0xFF0D0E11)]));
+    k.still(0, k.rect, _c1GamerWeave, hard: true);
     // The band of light that crosses it.
     _c1GamerSheen(k, sweep, .55, const Color(0x30C8D4FF));
   });

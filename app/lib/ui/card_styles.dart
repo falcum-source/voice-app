@@ -11,12 +11,24 @@
 // good: never reuse or rename one (cards are saved by them).
 import 'dart:async';
 import 'dart:math';
-import 'dart:typed_data' show Float32List;
+import 'dart:typed_data' show Float32List, Int32List, Uint16List;
 import 'dart:ui'
-    show ClipOp, Image, ImageFilter, PathMetric, Picture, PictureRecorder, PointMode, RSTransform, instantiateImageCodecFromBuffer;
+    show
+        ClipOp,
+        Image,
+        ImageFilter,
+        ImageShader,
+        PathMetric,
+        Picture,
+        PictureRecorder,
+        PointMode,
+        RSTransform,
+        VertexMode,
+        Vertices,
+        instantiateImageCodecFromBuffer;
 
 import 'package:flutter/foundation.dart' show debugPrint, defaultTargetPlatform, visibleForTesting;
-import 'package:flutter/rendering.dart' show BoxConstraints, PaintingContext, PipelineOwner, RenderBox;
+import 'package:flutter/rendering.dart' show BoxConstraints, PaintingContext, PipelineOwner, RenderBox, RenderProxyBox;
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:material_ui/material_ui.dart' hide Image;
 
@@ -1689,12 +1701,16 @@ class _EffectArea {
   final key = GlobalKey();
   int _overlays = 0;
   Picture? _picture;
-  (Size, _Effect, double, double, Rect?, bool)? _last;
+  (Size, _Effect, double, double, Rect?, bool, int)? _last;
 
   /// Where the person's banner is on the card, once its [CardEffectOver] has drawn. The batches' scenes
   /// ([CardDecor.isPrivate]) are laid out for a short banner, as in the pickers: on a card with a taller one (a
   /// profile) they're moved down to its bottom edge, and claude-1's leave their backdrop out of the banner.
   Rect? banner;
+
+  /// The banner itself, for as long as the card has one (also once a scene has faded off it).
+  _RenderBannerCover? _cover;
+  Rect? _coverDrawn;
 
   /// Notify the background painter after layout, once the new banner position is known.
   final bannerChanges = ValueNotifier(0);
@@ -1714,19 +1730,47 @@ class _EffectArea {
     if (--_overlays == 0) dispose();
   }
 
-  /// The card's own copy of the effect. A COM scene that stays over the banner covers it completely: what's under
-  /// the banner is left out, or every scene would be drawn twice.
+  set cover(_RenderBannerCover? value) {
+    if (value == _cover) return;
+    _cover = value;
+    bannerChanges.value++;
+  }
+
+  /// Where the banner is on the card at this moment (unlike [banner], which only follows it while an effect is drawn
+  /// over it); null when that can't be told.
+  Rect? get _coverAt {
+    final cover = _cover, card = key.currentContext?.findRenderObject();
+    if (cover == null || !cover.hasSize || card is! RenderBox || !card.attached) return null;
+    final at = MatrixUtils.getAsTranslation(cover.getTransformTo(card));
+    return at == null ? null : at & cover.size;
+  }
+
+  /// The banner was drawn again. If it isn't where the card last left the effect out (the banner was laid out anew,
+  /// and nothing on the card moves), the card is drawn again too.
+  void coverPainted() {
+    if (_coverAt == _coverDrawn) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_coverAt != _coverDrawn) bannerChanges.value++;
+    });
+  }
+
+  /// The card's own copy of the effect. What's under the banner can't be seen, so it's left out: the banner is solid,
+  /// or has a COM scene over it that covers it completely. Otherwise the busiest part of every scene would be drawn
+  /// twice, or for nothing.
   void drawBehind(Canvas canvas, Size size, _Effect decor, double radius, double time) {
-    final b = banner;
-    final covered = decor.$1.coversBanner && !bannerClear && _overlays > 0 && b != null && b.top <= 0 && b.left <= 0 && b.right >= size.width;
+    final at = _coverDrawn = _coverAt;
+    final covered = at != null &&
+        (_cover!.solid || (decor.$1.coversBanner && !bannerClear && _overlays > 0)) &&
+        at.top <= 0 && at.left <= 0 && at.right >= size.width;
     canvas.save();
-    if (covered) canvas.clipRect(Rect.fromLTRB(0, b.bottom.floorToDouble() - 1, size.width, size.height), doAntiAlias: false);
+    // A pixel into the banner: its last row can be half drawn.
+    if (covered) canvas.clipRect(Rect.fromLTRB(0, at.bottom.floorToDouble() - 1, size.width, size.height), doAntiAlias: false);
     draw(canvas, size, decor, radius, time);
     canvas.restore();
   }
 
   void draw(Canvas canvas, Size size, _Effect decor, double radius, double time) {
-    final next = (size, decor, radius, time, decor.$1._usesBanner ? banner : null, bannerClear);
+    final next = (size, decor, radius, time, decor.$1._usesBanner ? banner : null, bannerClear, _Paintings.changes.value);
     if (_last != next) {
       final frame = _Frame(null, 0, glow: false, radius: radius, decor: decor.$1, tint: decor.$2, time: time, banner: next.$5, bannerClear: next.$6);
       // A card without a banner, or one whose scene has faded, has no second consumer of the picture.
@@ -1749,7 +1793,7 @@ class _EffectArea {
 
 class _BehindPainter extends CustomPainter {
   _BehindPainter(this.area, this.decor, this.radius, this.light, Listenable? clock)
-      : super(repaint: decor.$1._usesBanner ? Listenable.merge([clock, area.bannerChanges]) : clock);
+      : super(repaint: Listenable.merge([clock, area.bannerChanges, if (decor.$1.isScene) _Paintings.changes]));
   final _EffectArea area;
   final _Effect decor;
   final double radius;
@@ -1844,10 +1888,22 @@ class _CardEffectOverState extends State<CardEffectOver> with SingleTickerProvid
     super.dispose();
   }
 
+  /// Whether nothing shows through [banner]: its colour can be see-through. A banner this doesn't know isn't taken
+  /// for solid.
+  static bool _solid(Widget banner) => switch (banner) {
+    ProfileBanner() => ProfileBanner.colorOf(banner.username, banner.look).a == 1,
+    ColoredBox() => banner.color.a == 1,
+    Container(margin: null, transform: null) => banner.color?.a == 1,
+    _ => false,
+  };
+
   @override
   Widget build(BuildContext context) {
     final scope = context.dependOnInheritedWidgetOfExactType<_CardEffectScope>();
-    final scroll = Scrollable.maybeOf(context)?.position;
+    final position = Scrollable.maybeOf(context)?.position;
+    // Scrolling inside the card moves the banner over the effect: drawn again then too. Not for the list the whole
+    // card is in (that redrew the effect on every scroll step for nothing).
+    final scroll = position == scope?.outerScroll ? null : position;
     final decor = scope?.decor.$1;
     // A COM card, or one of claude-2's, either covers the banner for good or leaves it alone.
     // Only temporary scenes need a timer. Switching to a permanent scene also cancels a pending fade.
@@ -1865,9 +1921,7 @@ class _CardEffectOverState extends State<CardEffectOver> with SingleTickerProvid
         radius: scope.radius,
         clear: clear,
         clock: scope.moving && !clear ? whileShown(context, _StyledCardState._turn) : null,
-        // Scrolling inside the card moves the banner over the effect: drawn again then too. Not for the list the
-        // whole card is in (that redrew the effect on every scroll step for nothing).
-        scroll: scroll == scope.outerScroll ? null : scroll,
+        scroll: scroll,
       );
       if (_scene != null) {
         over = _SceneFade(animation: _fade!, child: over);
@@ -1876,10 +1930,89 @@ class _CardEffectOverState extends State<CardEffectOver> with SingleTickerProvid
     return Stack(
       fit: StackFit.passthrough,
       children: [
-        widget.child,
+        if (scope == null)
+          widget.child
+        else
+          _BannerCover(area: scope.area, solid: _solid(widget.child), scroll: scroll, child: widget.child),
         if (over != null) Positioned.fill(child: IgnorePointer(child: over)),
       ],
     );
+  }
+}
+
+/// Tells the card where the banner is, so the effect isn't drawn underneath it (see [_EffectArea.drawBehind]).
+class _BannerCover extends SingleChildRenderObjectWidget {
+  const _BannerCover({required this.area, required this.solid, this.scroll, required super.child});
+  final _EffectArea area;
+  final bool solid;
+  final Listenable? scroll;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) => _RenderBannerCover(area, solid, scroll);
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderBannerCover renderObject) => renderObject
+    ..area = area
+    ..solid = solid
+    ..scroll = scroll;
+}
+
+class _RenderBannerCover extends RenderProxyBox {
+  _RenderBannerCover(this._area, this._solid, this._scroll);
+
+  _EffectArea _area;
+  set area(_EffectArea value) {
+    if (value == _area) return;
+    if (attached) _leave();
+    _area = value;
+    if (attached) _area.cover = this;
+  }
+
+  bool _solid;
+  bool get solid => _solid;
+  set solid(bool value) {
+    if (value == _solid) return;
+    _solid = value;
+    _changed();
+  }
+
+  /// The list inside the card, if the banner is in one: the card is drawn again as it scrolls, also when nothing else
+  /// on it moves.
+  Listenable? _scroll;
+  set scroll(Listenable? value) {
+    if (value == _scroll) return;
+    if (attached) _scroll?.removeListener(_changed);
+    _scroll = value;
+    if (attached) _scroll?.addListener(_changed);
+  }
+
+  void _changed() {
+    if (attached) _area.bannerChanges.value++;
+  }
+
+  // The next banner can be there before this one has gone.
+  void _leave() {
+    if (_area._cover == this) _area.cover = null;
+  }
+
+  @override
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    _area.cover = this;
+    _scroll?.addListener(_changed);
+  }
+
+  @override
+  void detach() {
+    _leave();
+    _scroll?.removeListener(_changed);
+    super.detach();
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    super.paint(context, offset);
+    _area.coverPainted();
   }
 }
 
@@ -1972,6 +2105,7 @@ class _RenderEffectOver extends RenderBox {
     _area._overlays++;
     _clock?.addListener(markNeedsPaint);
     _scroll?.addListener(markNeedsPaint);
+    _Paintings.changes.addListener(markNeedsPaint);
   }
 
   @override
@@ -1979,6 +2113,7 @@ class _RenderEffectOver extends RenderBox {
     _area.removeOverlay();
     _clock?.removeListener(markNeedsPaint);
     _scroll?.removeListener(markNeedsPaint);
+    _Paintings.changes.removeListener(markNeedsPaint);
     super.detach();
   }
 
@@ -2043,6 +2178,7 @@ class _Frame extends CustomPainter {
     this.layer = _Layer.behind,
     this.banner,
     this.bannerClear = false,
+    super.repaint,
   });
   final bool bannerClear;
   final List<Color>? colors;
@@ -2248,7 +2384,10 @@ class _Frame extends CustomPainter {
     ).createShader(rect);
     final border = RRect.fromRectAndRadius(rect.deflate(1.5), Radius.circular(radius));
     if (glow) {
-      _rimGlow(canvas, border, Colors.white, 7 * _scale(size) + 2, shader: shader);
+      final width = 7 * _scale(size) + 2;
+      if (!_keptTurningGlow(canvas, border, colors, turn, width)) {
+        _rimGlow(canvas, border, Colors.white, width, shader: shader);
+      }
     }
     canvas.drawRRect(
       border,
@@ -4071,32 +4210,14 @@ class _Frame extends CustomPainter {
   /// The glow from a kept picture of a small rim, stretched along the sides, so the blur isn't worked out again for
   /// every frame. It's kept in white and coloured as it's drawn; a pulsing [width] goes in quarter steps.
   static bool _keptRimGlow(Canvas canvas, RRect edge, Color color, double width) {
-    final wide = (width * 4).round() / 4;
-    final sigma = min(12.0, wide * .75);
-    final out = (wide / 2 + sigma * 3).ceilToDouble();
-    final radius = edge.tlRadiusX;
-    // From the outside of the glow to where it's straight and the same all along.
-    final corner = (out + max(radius, out)).ceilToDouble();
-    if (edge.width + out * 2 < corner * 2 + 2 || edge.height + out * 2 < corner * 2 + 2) return false;
-    final ratio = _Layers.pixelRatio;
-    final pixels = (corner * ratio).ceil() * 2 + 2;
-    final image = _Layers.of(('rim glow', radius, wide, ratio), pixels, pixels, (kept) {
-      kept.scale(ratio);
-      kept.drawRRect(
-        RRect.fromRectAndRadius((Offset.zero & Size.square(pixels / ratio)).deflate(out), Radius.circular(radius)),
-        Paint()
-          ..color = Colors.white
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = wide
-          ..maskFilter = MaskFilter.blur(BlurStyle.normal, sigma),
-      );
-    });
-    if (image == null) return false;
+    final glow = _glowPicture(edge, (width * 4).round() / 4);
+    if (glow == null) return false;
+    final (layer, out, pixels, ratio) = glow;
     final area = edge.outerRect.inflate(out);
     canvas.save();
     canvas.scale(1 / ratio);
     canvas.drawImageNine(
-      image,
+      layer.image,
       Rect.fromLTWH(pixels / 2 - 1, pixels / 2 - 1, 2, 2),
       Rect.fromLTRB(area.left * ratio, area.top * ratio, area.right * ratio, area.bottom * ratio),
       Paint()
@@ -4105,6 +4226,50 @@ class _Frame extends CustomPainter {
     );
     canvas.restore();
     return true;
+  }
+
+  /// [_keptRimGlow] in a gradient of [colors] that goes round the card and is [turn] of the way round (0 to 1): a
+  /// white picture like that one, on a mesh whose points each have the gradient's colour there.
+  static bool _keptTurningGlow(Canvas canvas, RRect edge, List<Color> colors, double turn, double width) {
+    // Colours that don't come back to the first one meet in a hard line, which a mesh would smear.
+    if (colors.length < 2 || colors.first != colors.last) return false;
+    final glow = _glowPicture(edge, width, turning: true);
+    if (glow == null) return false;
+    final (layer, out, pixels, ratio) = glow;
+    final meshes = layer.meshes, at = edge.outerRect;
+    final known = meshes.containsKey(at);
+    if (!known && meshes.length >= 16) meshes.remove(meshes.keys.first);
+    final mesh = meshes[at] ??= known ? _GlowMesh(at.inflate(out), pixels, ratio) : null;
+    if (mesh == null) return false;
+    mesh.draw(canvas, layer.shader, colors, turn);
+    return true;
+  }
+
+  /// The kept picture of the glow [width] wide round a small card with [edge]'s corners, in white: with how far it
+  /// reaches out of the edge, how many pixels it is each way, and how many of them make one unit. Null while there's
+  /// none, and for a card too small for its corners.
+  static (_LayerImage, double, int, double)? _glowPicture(RRect edge, double width, {bool turning = false}) {
+    final sigma = min(12.0, width * .75);
+    final out = (width / 2 + sigma * 3).ceilToDouble();
+    final radius = edge.tlRadiusX;
+    // From the outside of the glow to where it's straight and the same all along. For a turning glow past the last
+    // trace of the corner's blur: it's on small cards too, where a little less shows.
+    final corner = (out + (turning ? radius + sigma * 3 : max(radius, out))).ceilToDouble();
+    if (edge.width + out * 2 < corner * 2 + 2 || edge.height + out * 2 < corner * 2 + 2) return null;
+    final ratio = _Layers.pixelRatio;
+    final pixels = (corner * ratio).ceil() * 2 + 2;
+    final layer = _Layers.layer(('rim glow', radius, width, corner, ratio), pixels, pixels, (kept) {
+      kept.scale(ratio);
+      kept.drawRRect(
+        RRect.fromRectAndRadius((Offset.zero & Size.square(pixels / ratio)).deflate(out), Radius.circular(radius)),
+        Paint()
+          ..color = Colors.white
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = width
+          ..maskFilter = MaskFilter.blur(BlurStyle.normal, sigma),
+      );
+    });
+    return layer == null ? null : (layer, out, pixels, ratio);
   }
 
   /// The glow frame (goes with the Glow effects): a soft glow in the frame's colour that breathes, a fine bright line,
@@ -4794,6 +4959,134 @@ class _Frame extends CustomPainter {
       old.layer != layer || old.banner != banner;
 }
 
+/// A kept picture of a glow (see [_Frame._glowPicture]) laid round a card: its corners as they are, its middle
+/// stretched along the sides, all cut into small steps so a gradient can turn round the card by giving each point its
+/// colour.
+class _GlowMesh {
+  /// [area] is where the glow is on the card, [pixels] how large the picture is each way, [ratio] of them to a unit.
+  _GlowMesh(Rect area, int pixels, double ratio) {
+    // The two pixels in the middle are the same as those beside them, and so can be stretched.
+    final corner = pixels ~/ 2 - 1;
+    // Where the steps are across (or down) the card, and which pixel of the picture is there. Without a graphics card,
+    // a point right in the middle of a pixel can light it twice. A card is on a whole pixel or an even part of one, so
+    // the points are put at .4.
+    List<(double, double)> steps(double from, double to) {
+      final start = from * ratio, end = to * ratio, middle = end - start - corner * 2;
+      final n = (corner / ratio / _step).ceil(), m = (middle / ratio / _step).ceil();
+      double off(double at) => at.floor() + .4;
+      return [
+        (from, 0),
+        for (var i = 1; i <= n; i++)
+          if (off(start + corner * i / n) case final at) (at / ratio, at - start),
+        for (var i = 1; i < m; i++) (off(start + corner + middle * i / m) / ratio, pixels / 2),
+        for (var i = n; i > 0; i--)
+          if (off(end - corner * i / n) case final at) (at / ratio, pixels - (end - at)),
+        (to, pixels.toDouble()),
+      ];
+    }
+
+    final across = steps(area.left, area.right), down = steps(area.top, area.bottom);
+    final points = <double>[], picture = <double>[], corners = <int>[];
+    final at = <(int, int), int>{};
+    int point(int x, int y) => at.putIfAbsent((x, y), () {
+      points.addAll([across[x].$1, down[y].$1]);
+      picture.addAll([across[x].$2, down[y].$2]);
+      return points.length ~/ 2 - 1;
+    });
+    final inside = area.deflate(corner / ratio);
+    for (var x = 1; x < across.length; x++) {
+      for (var y = 1; y < down.length; y++) {
+        // Nothing glows in the middle of the card.
+        if (inside.contains(Offset((across[x - 1].$1 + across[x].$1) / 2, (down[y - 1].$1 + down[y].$1) / 2))) continue;
+        final a = point(x - 1, y - 1), b = point(x, y - 1), c = point(x - 1, y), d = point(x, y);
+        corners.addAll([a, b, c, b, d, c]);
+      }
+    }
+    _points = Float32List.fromList(points);
+    _picture = Float32List.fromList(picture);
+    _corners = Uint16List.fromList(corners);
+    final center = area.center;
+    _around = Float32List.fromList([
+      for (var i = 0; i < points.length; i += 2) atan2(points[i + 1] - center.dy, points[i] - center.dx) / (2 * pi),
+    ]);
+    _tints = Int32List(_around.length);
+  }
+
+  static const _step = 16.0;
+  late final Float32List _points, _picture;
+
+  /// How far round the card each point is, as a share of the whole way.
+  late final Float32List _around;
+  late final Uint16List _corners;
+  late final Int32List _tints;
+
+  // A gradient's colours all the way round, in small steps.
+  static const _shades = 1024;
+  static final _tables = Expando<Int32List>();
+  static Int32List _table(List<Color> colors) => _tables[colors] ??= Int32List.fromList([
+    for (var i = 0; i < _shades; i++)
+      if (i * (colors.length - 1) / _shades case final at)
+        Color.lerp(colors[at.floor()], colors[at.floor() + 1], at - at.floor())!.toARGB32(),
+  ]);
+
+  void draw(Canvas canvas, Shader picture, List<Color> colors, double turn) {
+    final table = _table(colors);
+    for (var i = 0; i < _tints.length; i++) {
+      _tints[i] = table[((_around[i] - turn) * _shades).round() & (_shades - 1)];
+    }
+    final vertices = Vertices.raw(
+      VertexMode.triangles,
+      _points,
+      textureCoordinates: _picture,
+      colors: _tints,
+      indices: _corners,
+    );
+    canvas.drawVertices(vertices, BlendMode.modulate, Paint()..shader = picture);
+    vertices.dispose();
+  }
+}
+
+/// [cards], each [tile] wide, side by side in rows as in a [Wrap] that is [width] wide, but with each row by itself:
+/// the children of a list, which only makes the ones on screen and a little past it. There can be hundreds of cards.
+/// [runSpacing] is under every row, the last one too: rows of one height let the list know how long it is. [centred]:
+/// the rows together are in the middle, each still starting under the one above.
+List<Widget> cardRows(
+  List<Widget> cards, {
+  required double width,
+  required double tile,
+  required double spacing,
+  required double runSpacing,
+  bool centred = false,
+}) {
+  final across = max(1, (width + spacing) ~/ (tile + spacing));
+  final used = min(across, cards.length) * (tile + spacing) - spacing;
+  return [
+    for (var at = 0; at < cards.length; at += across)
+      Padding(
+        padding: EdgeInsetsDirectional.only(start: centred ? max(0, (width - used) / 2) : 0, bottom: runSpacing),
+        child: Wrap(spacing: spacing, children: cards.sublist(at, min(at + across, cards.length))),
+      ),
+  ];
+}
+
+/// A sample that doesn't move, drawn directly every time (see [_Layers.directly]).
+class _StillFrame extends _Frame {
+  _StillFrame(
+    super.colors,
+    super.turn, {
+    required super.glow,
+    super.edge,
+    required super.radius,
+    super.decor,
+    super.tint,
+    super.time,
+    super.face,
+  }) : super(layer: _Layer.both, repaint: decor.isScene ? _Paintings.changes : null);
+
+  @override
+  void paint(Canvas canvas, Size size) => _Layers.directly(() => super.paint(canvas, size));
+}
+
 /// A small sample of a style, to pick it by.
 class CardStyleSample extends StatelessWidget {
   const CardStyleSample({
@@ -4825,7 +5118,7 @@ class CardStyleSample extends StatelessWidget {
     };
     return RepaintBoundary(
       child: CustomPaint(
-        foregroundPainter: _Frame(
+        foregroundPainter: _StillFrame(
           style.frame,
           style.turning ? phase : 0,
           glow: style.glow,
@@ -4835,7 +5128,6 @@ class CardStyleSample extends StatelessWidget {
           tint: style.tint,
           time: phase,
           face: 5,
-          layer: _Layer.both,
         ),
         child: Container(
           clipBehavior: Clip.antiAlias,

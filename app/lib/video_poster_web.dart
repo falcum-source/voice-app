@@ -8,6 +8,8 @@ import 'package:web/web.dart' as web;
 /// The longest side of a video's first frame.
 const posterSide = 640;
 
+Future<Uint8List?> videoPosterOf(String path) async => null;
+
 /// The browser plays the video (muted, unseen) to its first frame and draws it.
 Future<Uint8List?> videoPoster(Uint8List video, String type) async {
   final url = web.URL.createObjectURL(web.Blob([video.toJS].toJS, web.BlobPropertyBag(type: type)));

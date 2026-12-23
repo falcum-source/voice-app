@@ -129,6 +129,21 @@ void main() {
     }
   });
 
+  // Taps [what], which picks files, and waits until they're there: they're really read and copied, which takes longer
+  // on a busy computer, and a wheel turns until it's done.
+  Future<void> pickWith(WidgetTester tester, String what) async {
+    await tester.runAsync(() async {
+      await tester.tap(find.text(what));
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+    });
+    await tester.pump();
+    for (var i = 0; i < 400 && tester.binding.hasScheduledFrame; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 25)));
+      await tester.pump(const Duration(milliseconds: 25));
+    }
+    await tester.pumpAndSettle();
+  }
+
   // Opens "Post clip" and picks [files] for it.
   Future<void> pickFor(WidgetTester tester, List<String> files) async {
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
@@ -137,11 +152,7 @@ void main() {
     );
     await tester.tap(find.text('Post clip').first);
     await tester.pumpAndSettle();
-    await tester.runAsync(() async {
-      await tester.tap(find.text('Drop a clip here, or click to choose'));
-      await Future<void>.delayed(const Duration(milliseconds: 300));
-    });
-    await tester.pumpAndSettle();
+    await pickWith(tester, 'Drop a clip here, or click to choose');
   }
 
   final folder = Directory.systemTemp.createTempSync('guess_view_test');
@@ -199,11 +210,7 @@ void main() {
         const MethodChannel('plugins.flutter.io/image_picker'),
         (call) async => files,
       );
-      await tester.runAsync(() async {
-        await tester.tap(find.text('Replace'));
-        await Future<void>.delayed(const Duration(milliseconds: 300));
-      });
-      await tester.pumpAndSettle();
+      await pickWith(tester, 'Replace');
       expect(find.text('Clip ready'), findsOneWidget);
       expect(find.text('Add one video clip.'), findsNothing);
     }

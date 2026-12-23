@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:destinova/ui/card_styles.dart';
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -156,6 +157,73 @@ void main() {
     expect(comPaintingBytes, greaterThan(0));
     await tester.pumpWidget(const SizedBox());
     expect(comPaintingBytes, 0);
+  });
+
+  testWidgets('a card and a sample that keep still show their picture once it’s read', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final style = cardStyleOf('claude2-christmas-village');
+    final banner = comBannersOf(ComBannerKind.christmas).firstWhere((b) => b.id == 'christmas-village');
+    final keys = [GlobalKey(), GlobalKey()];
+    await tester.pumpWidget(const SizedBox());
+    expect(comPaintingBytes, 0);
+    await tester.pumpWidget(
+      MaterialApp(
+        builder: (context, child) => MediaQuery(data: MediaQuery.of(context).copyWith(disableAnimations: true), child: child!),
+        home: Material(
+          child: Center(
+          child: Row(
+            children: [
+              RepaintBoundary(
+                key: keys[0],
+                child: SizedBox(
+                  width: 340,
+                  height: 500,
+                  child: StyledCard(
+                    style: style,
+                    banner: Colors.indigo,
+                    blur: false,
+                    child: const Align(
+                      alignment: Alignment.topCenter,
+                      child: CardEffectOver(child: SizedBox(height: 120, width: 340, child: ColoredBox(color: Colors.indigo))),
+                    ),
+                  ),
+                ),
+              ),
+              RepaintBoundary(
+                key: keys[1],
+                child: SizedBox(
+                  width: 120,
+                  height: 140,
+                  child: CardStyleSample(style: style, banner: Colors.indigo, selected: false, still: true, onTap: () {}),
+                ),
+              ),
+            ],
+          ),
+        ),
+        ),
+      ),
+    );
+    Future<List<(Uint8List, Size)>> shots() async => (await tester.runAsync(
+      () async => [
+        for (final key in keys)
+          await () async {
+            final image = await (key.currentContext!.findRenderObject()! as RenderRepaintBoundary).toImage();
+            final data = (await image.toByteData())!.buffer.asUint8List();
+            final size = Size(image.width.toDouble(), image.height.toDouble());
+            image.dispose();
+            return (data, size);
+          }(),
+      ],
+    ))!;
+    final waiting = await shots();
+    await tester.runAsync(() => readComPaintings(banner));
+    await tester.pump();
+    final there = await shots();
+    for (final (i, (picture, size)) in there.indexed) {
+      expect(_worstPatch(waiting[i].$1, picture, size), greaterThan(60), reason: i == 0 ? 'the card' : 'the sample');
+    }
+    await tester.pumpWidget(const SizedBox());
   });
 
   test('a profile shows the banner picked, else its card’s, else the plain one', () {

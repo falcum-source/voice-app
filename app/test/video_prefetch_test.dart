@@ -30,6 +30,16 @@ class _Videos extends Api {
     downloads.add(picture.id);
     return Uint8List(16);
   }
+
+  @override
+  SealedVideo? sealedVideo(ChatPicture video) => (
+    download: (write, stop) async {
+      downloads.add(video.id);
+      await write(Uint8List(16));
+      return true;
+    },
+    open: (from, to, stop) async => await File(from).copy(to).then((_) => true),
+  );
 }
 
 void main() {

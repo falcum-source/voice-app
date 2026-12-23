@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'api.dart' show User;
 
 // COM ratings and rosters belong to Destinova's custom games. They are
@@ -443,7 +445,34 @@ class ComState {
       invites = [for (final row in json['invites'] as List? ?? const []) ComInvite.fromJson(row)],
       pending = _people(json['pending']),
       offer = json['offer'] == null ? null : ComOffer.fromJson(json['offer']),
-      match = json['match'] == null ? null : ComMatch.fromJson(json['match']);
+      match = json['match'] == null ? null : ComMatch.fromJson(json['match']),
+      _said = _withoutCountdowns(json);
+
+  /// What the server said, with every countdown's seconds left out (that there is one is in it).
+  final String _said;
+  static String _withoutCountdowns(Map<String, dynamic> json) {
+    final match = json['match'], walkout = match?['walkout'];
+    return jsonEncode({
+      ...json,
+      if (json['secondsLeft'] != null) 'secondsLeft': 0,
+      if (match != null)
+        'match': {
+          ...match,
+          if (match['joinSeconds'] != null) 'joinSeconds': 0,
+          if (walkout != null) 'walkout': {...walkout, if (walkout['seconds'] != null) 'seconds': 0},
+        },
+    });
+  }
+
+  /// Whether only the countdowns moved on in [next]. Never with something in it that a page keeps track of by the
+  /// answer it came in: a ready check, results, an invitation or notice, new messages in the party's chat.
+  bool sameBut(ComState next) =>
+      _said == next._said &&
+      offer == null &&
+      result == null &&
+      roomNotice == null &&
+      invites.isEmpty &&
+      partyUnread == 0;
 
   /// Your ranks before and after [result]. Null while you have none: before your first rated game.
   (String?, String?) get resultRanks {
