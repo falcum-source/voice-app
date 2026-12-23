@@ -13,6 +13,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { pictureType, videoType, recordingType as audioType } from './core.mjs';
 import { liveEntries } from './live.mjs';
+import { createMentions } from './mentions.mjs';
 import { shownName } from './db.mjs';
 import { BLOCKED_TEXT, hasBlockedWord, hasProfanity } from './word-filter.mjs';
 import { hasLink } from './links.mjs';
@@ -269,19 +270,6 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     unread: db.prepare(`SELECT ${unreadColumns}
       FROM channels c WHERE c.group_id = @group`),
     unreadIn: db.prepare(`SELECT ${unreadMessages} AS n FROM channels c WHERE c.id = @channel`),
-    // Drive the range scan from each channel and its read cursor. Otherwise
-    // ORDER BY seq can make SQLite walk history across unrelated servers.
-    // Unread messages that might be for you: naming @you, or replying to one of yours with its ping on (checked exactly in `forMe`).
-    // Match the partial index in db.mjs. Include edits since role pings persist.
-    mentionsOf: db.prepare(`SELECT m.id, m.channel_id, c.name AS channel_name, m.text, CASE WHEN m.no_reply_ping = 0 THEN r.user_id END AS reply_user, u.username,
-      EXISTS (SELECT 1 FROM message_pings p WHERE p.message_id = m.id AND p.user_id = ?) AS role_ping FROM channels c
-      CROSS JOIN messages m INDEXED BY messages_by_mention ON m.channel_id = c.id LEFT JOIN messages r ON r.id = m.reply_to LEFT JOIN users u ON u.id = m.user_id
-      WHERE c.group_id = ? AND m.user_id != ? AND m.deleted = 0
-        AND (instr(m.text, '@') > 0 OR m.reply_to IS NOT NULL OR m.edited_at IS NOT NULL)
-        AND m.seq > COALESCE((SELECT seq FROM channel_reads cr WHERE cr.channel_id = c.id AND cr.user_id = ?), 0)
-        AND ((r.user_id = ? AND m.no_reply_ping = 0) OR m.text LIKE '%@' || ? || '%' OR role_ping)
-        AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = ? AND b.blocked_id = m.user_id)
-      ORDER BY m.seq DESC LIMIT 500`),
     usernameOf: db.prepare('SELECT username FROM users WHERE id = ?'),
     pin: db.prepare('UPDATE messages SET pinned_at = ?, pinned_by = ? WHERE id = ?'),
     pinCount: db.prepare('SELECT COUNT(*) AS n FROM messages WHERE channel_id = ? AND pinned_at IS NOT NULL AND deleted = 0'),
@@ -343,6 +331,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       ORDER BY seq DESC LIMIT 1`),
     blockedWords: db.prepare('SELECT blocked_words, profanity_filter FROM server_settings WHERE group_id = ?'),
   };
+  // Unread messages that name someone, ping them or answer them, kept between the server list's polls.
+  const mentionsFor = createMentions({ db });
 
   // ---------- Live marks: what each open channel waits on ----------
   const bootId = randomBytes(4).toString('hex');
@@ -918,16 +908,16 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     const counts = new Map();
     if (!username) return counts;
     const named = viewerInfo.named ??= namesYou(username);
-    for (const row of q.mentionsOf.all(userId, groupId, userId, userId, userId, username, userId)) {
-      if (!visible.has(row.channel_id)) continue;
-      const tagged = named.test(row.text) || row.role_ping === 1;
-      if (row.reply_user === userId || tagged) {
-        counts.set(row.channel_id, (counts.get(row.channel_id) ?? 0) + 1);
-        if (tags && !tags.latest && row.username) {
-          tags.latest = { channelId: row.channel_id, messageId: row.id, username: row.username, channel: row.channel_name, text: notificationPreview(row.text ?? '') };
+    for (const row of mentionsFor.of(userId, groupId, username, named)) {
+      if (!visible.has(row.channelId)) continue;
+      if (row.reply || row.tagged) {
+        counts.set(row.channelId, (counts.get(row.channelId) ?? 0) + 1);
+        const newest = tags && !tags.latest && mentionsFor.message(row.seq);
+        if (newest?.username) {
+          tags.latest = { channelId: row.channelId, messageId: newest.id, username: newest.username, channel: newest.channel, text: notificationPreview(newest.text ?? '') };
         }
       }
-      if (tagged && tags) tags.n++;
+      if (row.tagged && tags) tags.n++;
     }
     return counts;
   }
