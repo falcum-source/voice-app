@@ -208,9 +208,14 @@ jobs:
         run: node test/server-load.mjs
         working-directory: server
 
+  # The app's tests on several machines at once: each part takes its share of the test files, and the first also what
+  # can't be split (.github/app-test-parts.mjs). The site waits for all of them.
   app-tests:
     needs: phone-policy
     if: inputs.phone_check != true
+    strategy:
+      fail-fast: false
+      matrix: { part: ['1/4', '2/4', '3/4', '4/4'] }
     runs-on: ubuntu-latest
     permissions: { contents: read }
     defaults: { run: { working-directory: app } }
@@ -222,11 +227,12 @@ jobs:
       - uses: subosito/flutter-action@v2
         with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true }
       - run: flutter pub get
-      # Share the first verified LiveKit download with the rest of the Flutter tests.
-      - run: bash ../.github/flutter-test.sh --no-pub test/language_test.dart
-      - run: bash native/test/run_gif.sh
-      - name: Test the app core on native and web
-        run: bash native/test/core.sh
+      - if: startsWith(matrix.part, '1/')
+        run: flutter analyze --no-pub
+      - if: startsWith(matrix.part, '1/')
+        run: bash native/test/run_gif.sh
+      - name: Test the app and its core on native and web
+        run: bash native/test/core.sh ${{ matrix.part }}
         env:
           RUSTUP_TOOLCHAIN: 1.90.0
 
@@ -249,7 +255,6 @@ jobs:
       - uses: subosito/flutter-action@v2
         with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true }
       - run: flutter pub get
-      - run: flutter analyze --no-pub
       # --wasm: browsers that can run it (current Chrome, Edge, Firefox, Safari 18.2+ on iPhone and Mac) get the
       # WebAssembly build, which is much smoother, especially on iPhones; the rest get the JavaScript one.
       # APP_VERSION: the website says which version it is (Settings), like the apps.

@@ -206,6 +206,7 @@ RUSTUP_TOOLCHAIN=1.90.0 bash app/native/build-core.sh
   Flutter and Node 24. This exercises the native bridge, Dart compiled to JavaScript and
   WebAssembly, 20,000 Markdown comparisons and Flutter integration tests. Run `flutter test`
   separately for the Dart fallback on Linux.
+  On GitHub four machines share the work: `core.sh 2/4` runs the second machine's part.
 
 - Run `bash app/native/test/cleanup_rs.sh` and `bash app/native/test/run_rs.sh` on Linux with
   Rust, C and C++ compilers to compare native samples without downloading the DeepFilterNet models.
