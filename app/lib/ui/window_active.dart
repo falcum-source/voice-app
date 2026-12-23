@@ -794,8 +794,55 @@ class PacedBinding extends WidgetsFlutterBinding with CursorStyleBinding, Pictur
 }
 
 /// The phone apps' binding: Flutter's own, with moving pictures drawing one frame for each of theirs
-/// (picture_pace.dart).
-class PhoneBinding extends WidgetsFlutterBinding with PicturePaceBinding {}
+/// (picture_pace.dart), and on the iPhone fewer frames for the blinking line in a message box.
+///
+/// That line fades there, in steps of 37 ms, but its animation asks for a frame at every refresh of the screen, 60 or
+/// 120 a second, for as long as a box has the keyboard. While it's the only thing that moves, its next frame comes
+/// after [_caretGap] instead, soon enough for each step to show. Anything else that asks for a frame (a key, a touch,
+/// another animation) gets it at once, as before.
+class PhoneBinding extends WidgetsFlutterBinding with PicturePaceBinding {
+  // Just under two refreshes at 60 Hz and four at 120, so a timer that is a little late doesn't miss that one.
+  static const _caretGap = Duration(milliseconds: 28);
+
+  Timer? _caretWait;
+
+  @override
+  void scheduleFrame() {
+    if (hasScheduledFrame || !framesEnabled) return;
+    if (_onlyCaretAsks) {
+      _caretWait ??= Timer(_caretGap, () {
+        _caretWait = null;
+        super.scheduleFrame();
+      });
+      return;
+    }
+    _caretWait?.cancel();
+    _caretWait = null;
+    super.scheduleFrame();
+  }
+
+  // An animation asks for its next frame while the current one runs the animations, and is only noted in
+  // [transientCallbackCount] after that. So the first to ask may be the only one; when a second asks, the count says so
+  // and the frame isn't held back.
+  bool get _onlyCaretAsks =>
+      defaultTargetPlatform == TargetPlatform.iOS &&
+      schedulerPhase == SchedulerPhase.transientCallbacks &&
+      transientCallbackCount == 0 &&
+      _caretFades;
+
+  // Whether the line in the box with the keyboard is fading now: EditableText's own rule for it
+  // (_showBlinkingCursor). If it stands still, the one that asks is another animation, which needs every frame.
+  static bool get _caretFades {
+    final box = FocusManager.instance.primaryFocus?.context?.findAncestorStateOfType<EditableTextState>();
+    return box != null &&
+        box.widget.cursorOpacityAnimates &&
+        box.widget.showCursor &&
+        box.widget.focusNode.hasFocus &&
+        box.textEditingValue.selection.isCollapsed &&
+        TickerMode.getValuesNotifier(box.context).value.enabled &&
+        !box.renderEditable.floatingCursorOn;
+  }
+}
 
 /// A mouse wheel's notches still to glide through: what's left to scroll, the last notch (where it was, and when),
 /// and how long the glide is now (longer while the wheel spins fast).
