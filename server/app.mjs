@@ -23,6 +23,7 @@ import { createPieces } from './pieces.mjs';
 import { createChat, isEmoji, isLoneGifLink, MAX_VIDEO_BYTES, readsEncrypted, viewer, viewerBuild, viewerPlatform } from './chat.mjs';
 import { hasProfanity, muteMinutesFor, punishmentOf, tidyBlockedWords, tidyPunishment } from './word-filter.mjs';
 import { createLinks } from './links.mjs';
+import { copyWidth, createCopies, TILE } from './picture-copies.mjs';
 import { createGifs } from './gifs.mjs';
 import { createTranslate } from './translate.mjs';
 import { createCom, comRoom } from './com.mjs';
@@ -434,8 +435,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     insertFriend: db.prepare('INSERT OR IGNORE INTO friends (user_id, friend_id, created_at) VALUES (?, ?, ?)'),
     dropFriends: db.prepare('DELETE FROM friends WHERE (user_id = ? AND friend_id = ?) OR (user_id = ? AND friend_id = ?)'),
     avatar: db.prepare('SELECT a.image, a.type, a.updated_at FROM avatars a JOIN users u ON u.id = a.user_id WHERE u.username = ?'),
-    avatarAt: db.prepare('SELECT a.updated_at FROM avatars a JOIN users u ON u.id = a.user_id WHERE u.username = ?'),
-    hasAvatar: db.prepare('SELECT 1 AS yes FROM avatars a JOIN users u ON u.id = a.user_id WHERE u.username = ?'),
+    avatarAt: db.prepare('SELECT a.user_id, a.updated_at FROM avatars a JOIN users u ON u.id = a.user_id WHERE u.username = ?'),
     putAvatar: db.prepare(`INSERT INTO avatars (user_id, image, type, updated_at) VALUES (?, ?, ?, ?)
       ON CONFLICT(user_id) DO UPDATE SET image = excluded.image, type = excluded.type, updated_at = excluded.updated_at`),
     dropAvatar: db.prepare('DELETE FROM avatars WHERE user_id = ?'),
@@ -1327,7 +1327,8 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     const user = q.userById.get(userId);
     return !user || !features.on(user).includes(COM_FEATURE);
   }
-  const chat = createChat({ comLimited, outbound, db, fail, text, now, transaction, messagesPer10s, memberGroup: (...a) => memberOfAny(...a),
+  const copies = createCopies({ db, now });
+  const chat = createChat({ copies, comLimited, outbound, db, fail, text, now, transaction, messagesPer10s, memberGroup: (...a) => memberOfAny(...a),
     activeUser: id => { const user = q.userById.get(id); return Boolean(user) && !moderation.suspension(user); },
     canJoinTeam: (room, id) => com?.canJoin(room, id) ?? false,
     comStaff: id => com?.isStaff(id) ?? false,
@@ -3012,15 +3013,30 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   // Anyone signed in can see anyone's picture, by username (the app shows people by name everywhere). The answer has
   // an ETag, so the app's regular re-checks get a short "not modified" instead of the whole picture again. Browsers may
   // keep it too, but have to ask before each use: a picture that was changed, or taken down, doesn't show again.
+  // With ?still=1 a moving one (a GIF) comes as its first frame, a PNG, and x-moving says so: that's all the apps show of
+  // it nearly everywhere, and they fetch the picture itself (up to 5 MB) only where it plays.
   const avatarVersion = avatar => (avatar ? `"${avatar.updated_at.toString(36)}"` : null);
-  app.get('/api/avatars/:username', auth, (req, res, next) => {
-    const avatar = q.avatarAt.get(req.params.username); // the picture itself (up to 5 MB) is only read to send it
-    if (!avatar) return next(new ApiError(404, 'No picture.'));
-    const etag = avatarVersion(avatar);
-    res.set({ etag, 'last-modified': new Date(avatar.updated_at).toUTCString(), 'cache-control': 'private, no-cache' });
-    if (req.get('if-none-match') === etag) return res.status(304).end();
-    const { image, type } = q.avatar.get(req.params.username);
-    res.set('content-type', type).end(asBuffer(image));
+  // Someone's picture as it is now, to send, or null without one. `still`: a moving one (a GIF) as its first frame. That's
+  // made the first time, and by then the picture may have been changed or taken away: then it starts over. (`patient`: see
+  // avatarStill.)
+  async function avatarNow(username, still, patient = false) {
+    for (;;) {
+      const at = q.avatarAt.get(username); // the picture itself (up to 5 MB) is only read to send it
+      if (!at) return null;
+      const frame = still ? await copies.avatarStill(at.user_id, at.updated_at, { patient }) : null;
+      const avatar = frame ? q.avatarAt.get(username) : q.avatar.get(username);
+      if (avatar?.updated_at !== at.updated_at) continue;
+      return frame ? { type: 'image/png', bytes: frame, moving: true, at } : { type: avatar.type, bytes: asBuffer(avatar.image), at };
+    }
+  }
+  app.get('/api/avatars/:username', auth, async (req, res) => {
+    const { username } = req.params, had = q.avatarAt.get(username);
+    const same = had && req.get('if-none-match') === avatarVersion(had);
+    const avatar = same ? { at: had } : await avatarNow(username, req.query.still === '1', Boolean(req.get('range')));
+    if (!avatar) fail(404, 'No picture.');
+    res.set({ etag: avatarVersion(avatar.at), 'last-modified': new Date(avatar.at.updated_at).toUTCString(), 'cache-control': 'private, no-cache' });
+    if (same) return res.status(304).end();
+    res.set({ 'content-type': avatar.type, ...(avatar.moving && { 'x-moving': '1' }) }).end(avatar.bytes);
   });
 
   // Which of these people's pictures aren't the ones an app has any more: given { name: the ETag it has, null for none },
@@ -3039,19 +3055,23 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   const pushPictureKey = randomBytes(32);
   const pushPictureSig = (username, until) =>
     createHmac('sha256', pushPictureKey).update(`${username}\n${until}`).digest('base64url');
+  // The link is the same for the whole hour, so a phone that gets several messages can show the picture it has. Rounded
+  // down: it's never good for longer than a day. `v` makes it another one once the picture changes.
   function pushPicture(username) {
-    if (!q.hasAvatar.get(username)) return null;
-    const until = now() + 24 * 3600e3;
-    return `/api/push-pictures/${encodeURIComponent(username)}?until=${until}&sig=${pushPictureSig(username, until)}`;
+    const avatar = q.avatarAt.get(username);
+    if (!avatar) return null;
+    const until = Math.floor(now() / 3600e3) * 3600e3 + 24 * 3600e3;
+    return `/api/push-pictures/${encodeURIComponent(username)}?until=${until}&sig=${pushPictureSig(username, until)}&v=${avatar.updated_at.toString(36)}`;
   }
-  app.get('/api/push-pictures/:username', (req, res, next) => {
+  app.get('/api/push-pictures/:username', async (req, res) => {
     const until = Number(req.query.until);
     const sig = Buffer.from(String(req.query.sig ?? ''));
     const want = Buffer.from(pushPictureSig(req.params.username, String(req.query.until ?? '')));
-    if (!(until > now()) || sig.length !== want.length || !timingSafeEqual(sig, want)) return next(new ApiError(404, 'No picture.'));
-    const avatar = q.avatar.get(req.params.username);
-    if (!avatar) return next(new ApiError(404, 'No picture.'));
-    res.set({ 'cache-control': 'private, max-age=3600', 'content-type': avatar.type }).end(asBuffer(avatar.image));
+    if (!(until > now()) || sig.length !== want.length || !timingSafeEqual(sig, want)) fail(404, 'No picture.');
+    // A moving one as its first frame, all iOS shows of it: the notification waits for the download.
+    const avatar = await avatarNow(req.params.username, true);
+    if (!avatar) fail(404, 'No picture.');
+    res.set({ 'cache-control': 'private, max-age=3600', 'content-type': avatar.type }).end(avatar.bytes);
   });
 
   // ---------- Bio and banner ----------
@@ -3136,10 +3156,17 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     q.dropBanner.run(req.user.id);
     return { profile: profileShape(req.user.id) };
   }));
-  app.get('/api/banners/:userId', auth, (req, res, next) => {
+  // With ?w= (see copyWidth) a still one comes no wider than that, where there's such a copy: x-sized says so.
+  const bannerCopy = (table, owner, req) => {
+    const w = copyWidth(req.query.w);
+    return w ? copies.banner(table, owner, w, { patient: Boolean(req.get('range')) }) : null;
+  };
+  app.get('/api/banners/:userId', auth, async (req, res, next) => {
+    const copy = await bannerCopy('banners', req.params.userId, req);
     const banner = q.bannerAt.get(req.params.userId);
     if (!banner) return next(new ApiError(404, 'No banner.'));
-    const version = banner.updated_at.toString(36), etag = `"${version}"`;
+    const sized = copy?.at === banner.updated_at && copy; // (or it was changed while the copy was made)
+    const version = banner.updated_at.toString(36), etag = `"${version}${sized ? `-${req.query.w}` : ''}"`;
     // Asked for by its version (the apps do), it never changes: browsers needn't ask again. Else they ask each time.
     res.set({ etag, 'last-modified': new Date(banner.updated_at).toUTCString(),
       'cache-control': req.query.v === version ? 'private, max-age=31536000, immutable' : 'private, no-cache' });
@@ -3148,7 +3175,8 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     // must not get the banner of a look that went up since: better none, until they load the profile again.
     const asked = parseInt(req.query.v, 36);
     if (asked && asked !== banner.updated_at && q.lookAt.get(req.params.userId, asked)) return next(new ApiError(404, 'No banner.'));
-    const { image, type } = q.banner.get(req.params.userId);
+    if (sized) res.set('x-sized', req.query.w);
+    const { image, type } = sized || q.banner.get(req.params.userId);
     res.set('content-type', type).end(asBuffer(image));
   });
 
@@ -4803,9 +4831,14 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     return { group: await groupDetail(group, req.user.id) };
   }));
   // Anyone signed in can see a server's banner (it shows on invites too).
-  app.get('/api/groups/:groupId/banner', auth, (req, res, next) => {
+  app.get('/api/groups/:groupId/banner', auth, async (req, res, next) => {
+    const copy = await bannerCopy('group_banners', req.params.groupId, req);
     const banner = eq.bannerAt.get(req.params.groupId);
     if (!banner) return next(new ApiError(404, 'No banner.'));
+    if (copy?.at === banner.updated_at) {
+      res.set('x-sized', req.query.w);
+      return sendPicture(req, res, `${banner.updated_at.toString(36)}-${req.query.w}`, () => copy);
+    }
     sendPicture(req, res, banner.updated_at.toString(36), () => eq.banner.get(req.params.groupId));
   });
   // And without signing in, to whoever has a working invite: the picture a shared invite link shows in other apps.
@@ -6211,9 +6244,15 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     moveGif: db.prepare('UPDATE gif_favourites SET folder_id = ? WHERE user_id = ? AND url = ?'),
     dropGif: db.prepare('DELETE FROM gif_favourites WHERE user_id = ? AND url = ?'),
   };
+  // `tile`: a big one of this server's own has a small copy for the picker, { path, width, height } (the GIF's own size; the
+  // copy is TILE wide). `preview` stays the GIF itself.
   const favouriteGifs = userId => ({
     folders: favq.folders.all(userId),
-    gifs: favq.gifs.all(userId).map(g => ({ url: g.url, preview: giphyLink(g.preview) ?? links.proxied(g.preview), title: g.title, folder: g.folder_id })),
+    gifs: favq.gifs.all(userId).map(g => {
+      const preview = giphyLink(g.preview) ?? links.proxied(g.preview), own = ownGif(g.preview);
+      const tile = own && copies.gifTile(own.id, own.host);
+      return { url: g.url, preview, title: g.title, folder: g.folder_id, ...(tile && { tile: { path: `${preview}&w=${TILE}`, ...tile } }) };
+    }),
   });
   // Only GIPHY's own GIF files, so the apps load nothing from anywhere else.
   const giphyLink = value => {
@@ -6276,14 +6315,22 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     count: db.prepare('SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(image)), 0) AS bytes FROM gif_files WHERE user_id = ?'),
     insert: db.prepare('INSERT INTO gif_files (id, user_id, hash, host, image, created_at) VALUES (?, ?, ?, ?, ?, ?)'),
     one: db.prepare('SELECT host, image FROM gif_files WHERE id = ?'),
+    hostOf: db.prepare('SELECT host FROM gif_files WHERE id = ?'),
   };
   const gifFileLink = /^\/gif\/([A-Za-z0-9_-]{22})\.gif$/;
-  links.setOwnImages?.(raw => {
+  // Which of these a link would be, going by the link alone: { id, host }.
+  function ownGif(raw) {
     let u;
     try { u = new URL(raw); } catch { return null; }
     const id = gifFileLink.exec(u.pathname)?.[1];
-    const file = id && !u.search && gfq.one.get(id);
-    return file && file.host === u.host ? { type: 'image/gif', bytes: Buffer.from(file.image) } : null;
+    return id && !u.search ? { id, host: u.host } : null;
+  }
+  links.setOwnImages?.(raw => {
+    const own = ownGif(raw), file = own && gfq.one.get(own.id);
+    return file && file.host === own.host ? { type: 'image/gif', bytes: Buffer.from(file.image) } : null;
+  }, async (raw, w) => {
+    const own = w === String(TILE) && ownGif(raw);
+    return own && gfq.hostOf.get(own.id)?.host === own.host ? copies.gifTilePicture(own.id) : null;
   });
   app.get('/gif/:file', (req, res, next) => {
     const id = gifFileLink.exec(`/gif/${req.params.file}`)?.[1];

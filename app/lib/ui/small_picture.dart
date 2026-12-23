@@ -34,10 +34,12 @@ ResizeImage smallPicture(BuildContext context, Uint8List bytes, double size, {bo
 
 // Round to steps of 32 physical pixels so dragging a window edge doesn't
 // restart the banner animation at every pixel.
-ResizeImage bannerPicture(BuildContext context, Uint8List bytes, double width) {
-  final pixels = width.isFinite ? (width * MediaQuery.devicePixelRatioOf(context) / 32).ceil() * 32 : 1920;
-  return sizedPreview(bytes, width: pixels.clamp(1, 1920), height: 1080);
-}
+ResizeImage bannerPicture(BuildContext context, Uint8List bytes, double width) =>
+    sizedPreview(bytes, width: bannerPixels(context, width), height: 1080);
+
+/// How many pixels a banner [width] wide is decoded at, and loaded at (see ShownBanner).
+int bannerPixels(BuildContext context, double width) =>
+    (width.isFinite ? (width * MediaQuery.devicePixelRatioOf(context) / 32).ceil() * 32 : 1920).clamp(1, 1920);
 
 /// Flutter counts the decoded frame, but a MemoryImage key also retains the
 /// entire file. A tiny thumbnail can pin a multi-megabyte GIF and its codec

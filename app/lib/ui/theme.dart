@@ -1539,15 +1539,18 @@ class Avatar extends StatelessWidget {
                           // Not a CircleAvatar: it fades from one picture to the next, so a GIF starting to move
                           // would blend in from its still frame. This swaps at once.
                           ResizeImage sized(Uint8List bytes) => smallPicture(context, bytes, size);
-                          Widget show(ImageProvider image) => ClipOval(
+                          // [until]: what shows till the picture has its first frame.
+                          Widget show(ImageProvider image, [Widget? until]) => ClipOval(
                             child: Image(
                               image: image,
                               fit: BoxFit.cover,
                               gaplessPlayback: true,
+                              frameBuilder: until == null ? null : (_, child, frame, _) => frame == null ? until : child,
                               errorBuilder: (_, _, _) => initials,
                             ),
                           );
-                          if (!isGif(picture)) return show(sized(picture));
+                          final moves = Avatars.instance.moves(name);
+                          if (!moves && !isGif(picture)) return show(sized(picture));
                           // A moving picture (GIF) only moves while [GifsPlay] says so, or always with "Keep profile
                           // pictures moving" on (then, like banners, only while the app is in use: [WhileActive]);
                           // otherwise its first frame shows.
@@ -1555,16 +1558,27 @@ class Avatar extends StatelessWidget {
                             valueListenable: Appearance.picturesAlwaysMove,
                             builder: (context, always, _) {
                               // Isolate each animated picture so its next frame doesn't repaint the whole row.
-                              if (always || GifsPlay.of(context)) {
-                                return WhileActive(
-                                  stillWhileScrolling: mobilePictures,
-                                  decorative: true,
-                                  child: RepaintBoundary(child: show(sized(picture))),
+                              Widget playing(Uint8List gif, [Widget? until]) => WhileActive(
+                                stillWhileScrolling: mobilePictures,
+                                decorative: true,
+                                child: RepaintBoundary(child: show(sized(gif), until)),
+                              );
+                              final plays = always || GifsPlay.of(context);
+                              // Only the first frame is here: the GIF itself is fetched where it plays, and the still
+                              // one shows until then.
+                              if (moves && plays) {
+                                final still = show(sized(picture));
+                                return ValueListenableBuilder(
+                                  valueListenable: Avatars.instance.playing(name),
+                                  builder: (_, gif, _) => gif == null ? still : playing(gif, still),
                                 );
                               }
+                              if (plays) return playing(picture);
                               // Forget the playing GIF, so next time it plays from the start rather than where it
                               // stopped. Another avatar of theirs that is playing carries on.
-                              forgetPreview(sized(picture));
+                              final played = moves ? Avatars.instance.played(name) : picture;
+                              if (played != null) forgetPreview(sized(played));
+                              if (moves) return show(sized(picture));
                               final still = stillReady(picture);
                               if (still != null) return show(sized(still));
                               return FutureBuilder(

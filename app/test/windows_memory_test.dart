@@ -21,13 +21,13 @@ import 'package:image/image.dart' as img;
 class _MediaApi extends Api {
   _MediaApi() : super('https://media.example.test');
   final pending = Completer<Uint8List?>();
-  final avatars = <Completer<(Uint8List?, String?)?>>[];
+  final avatars = <Completer<(Uint8List?, String?, bool)?>>[];
   final started = [Completer<void>(), Completer<void>()];
   @override
   Future<Uint8List?> linkImage(String path) async => path == 'pending' ? pending.future : Uint8List(1 << 20);
   @override
-  Future<(Uint8List?, String?)?> avatar(String username, {String? version}) {
-    final request = Completer<(Uint8List?, String?)?>();
+  Future<(Uint8List?, String?, bool)?> avatarStill(String username, {String? version}) {
+    final request = Completer<(Uint8List?, String?, bool)?>();
     started[avatars.length].complete();
     avatars.add(request);
     return request.future;
@@ -51,12 +51,12 @@ void main() {
     final next = avatars.of('user');
     await api.started.last.future.timeout(const Duration(seconds: 5));
     expect(api.avatars, hasLength(2));
-    api.avatars.first.complete((Uint8List(9), 'old'));
+    api.avatars.first.complete((Uint8List(9), 'old', false));
     await Future<void>.delayed(Duration.zero);
     expect(old.value, isNull);
     expect(avatars.of('user'), same(next));
     final fresh = Uint8List(12);
-    api.avatars.last.complete((fresh, 'new'));
+    api.avatars.last.complete((fresh, 'new', false));
     await Future<void>.delayed(Duration.zero);
     expect(next.value, same(fresh));
     expect(api.avatars, hasLength(2));

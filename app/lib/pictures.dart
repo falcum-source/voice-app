@@ -11,7 +11,8 @@ import 'api.dart';
 import 'moving_picture.dart' show jpegOf;
 import 'ui/settled.dart';
 
-/// The pictures loaded lately, by id (the newest [_keep] of them, and no more than [_keepBytes] in all).
+/// The pictures loaded lately, by id, and copies of them at the width a chat shows them, by id and width (the newest
+/// [_keep] of them, and no more than [_keepBytes] in all).
 class Pictures {
   Pictures._();
   static final instance = Pictures._();
@@ -55,26 +56,71 @@ class Pictures {
   /// Includes in-flight loads that a preview can join without new network work.
   bool has(String id) => _loaded.containsKey(id);
 
-  Future<Uint8List?> load(Api api, ChatPicture sent) {
+  /// The picture itself, as it was sent.
+  Future<Uint8List?> load(Api api, ChatPicture sent) => _load(sent.id, () => api.picture(sent));
+
+  /// [sent] to show in a chat [width] pixels across: a copy that wide (see [isCopy]), or the picture itself when that's
+  /// here already, is encrypted, or isn't bigger.
+  Future<Uint8List?> preview(Api api, ChatPicture sent, int width) {
     final id = sent.id;
-    final had = _loaded.remove(id);
-    final picture = had ?? keepSettled(api.picture(sent).catchError((Object _) => null));
-    _loaded[id] = picture;
+    if (_loaded.containsKey(id) || !_hasCopies(sent, width)) return load(api, sent);
+    final key = '$id@$width';
+    late final Future<Uint8List?> picture;
+    return picture = _load(key, () async {
+      final (bytes, copy) = await api.picturePreview(sent, width);
+      if (bytes == null) return null;
+      if (copy) {
+        _copies[bytes] = true;
+      } else if (identical(_loaded[key], picture)) {
+        // The picture itself: kept as that, for whoever asks for it next.
+        _loaded.remove(key);
+        _loaded.putIfAbsent(id, () => keepSettled(Future<Uint8List?>.value(bytes)));
+        _record(id, bytes);
+      }
+      return bytes;
+    });
+  }
+
+  static bool _hasCopies(ChatPicture sent, int width) =>
+      !sent.video && sent.enc == null && (sent.width > width || sent.height > 1600);
+
+  /// Whether [preview] has something here, or on its way.
+  bool hasPreview(ChatPicture sent, int width) =>
+      _loaded.containsKey(sent.id) || _loaded.containsKey('${sent.id}@$width');
+
+  static final _copies = Expando<bool>();
+
+  /// Whether [bytes] are only a picture's copy, as wide as a chat shows it: never to save, copy or send on.
+  static bool isCopy(Uint8List bytes) => _copies[bytes] ?? false;
+
+  /// A copy of the picture [id] that's here, to show while the picture itself is on its way.
+  Uint8List? copyOf(String id) {
+    for (final MapEntry(:key, :value) in _loaded.entries) {
+      if (key.startsWith('$id@')) return settledValue<Uint8List?>(value);
+    }
+    return null;
+  }
+
+  Future<Uint8List?> _load(String key, Future<Uint8List?> Function() load) {
+    final had = _loaded.remove(key);
+    final picture = had ?? keepSettled(load().catchError((Object _) => null));
+    _loaded[key] = picture;
     // A failed download is tried again next time.
     if (had == null) {
       unawaited(
         picture.then((bytes) {
-          if (bytes == null) {
-            if (identical(_loaded[id], picture)) _loaded.remove(id);
-          } else if (identical(_loaded[id], picture)) {
-            if (pictureType(bytes) == 'image/gif') _gifs.add(id);
-            _recordSize(id, bytes.length);
-          }
+          if (!identical(_loaded[key], picture)) return;
+          bytes == null ? _loaded.remove(key) : _record(key, bytes);
         }),
       );
     }
     _trim();
     return picture;
+  }
+
+  void _record(String key, Uint8List bytes) {
+    if (pictureType(bytes) == 'image/gif') _gifs.add(key);
+    _recordSize(key, bytes.length);
   }
 
   /// One you just sent: it's already here, so it needn't be downloaded.

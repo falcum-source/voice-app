@@ -15,6 +15,7 @@ import 'package:pasteboard/pasteboard.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../api.dart';
+import '../banners.dart';
 import '../browser_pictures.dart';
 import '../desktop.dart';
 import '../l10n/language.dart';
@@ -800,6 +801,7 @@ class _ProfileCardState extends State<_ProfileCard> {
             LayoutBuilder(
               builder: (context, box) {
                 final bannerHeight = ProfileBanner.heightFor(box.maxWidth);
+                Banners.instance.cardWidth = bannerPixels(context, box.maxWidth);
                 return SizedBox(
               // Room for the whole picture: 84 + 2 × 5 ring, starting 46 above the banner's bottom edge.
               height: bannerHeight + 52,

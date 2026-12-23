@@ -9,7 +9,7 @@ import '../api.dart';
 import '../main.dart' show AppScope;
 import '../memory_trim.dart';
 import 'dialogs.dart' show askText, confirm;
-import 'link_card.dart' show LinkPicture;
+import 'link_card.dart' show LinkCards, LinkPicture;
 import 'theme.dart';
 import 'window_active.dart';
 
@@ -266,7 +266,7 @@ const _categories = [
 ];
 
 // One GIF in the grid: from GIPHY ([id] for its pings) or one of your favourites.
-typedef _Tile = ({String? id, String url, String preview, String title});
+typedef _Tile = ({String? id, String url, String preview, String title, GifTile? tile});
 
 /// The GIFs on their own, to sit where the keyboard was (on a phone): the one tapped goes to [onPick].
 class GifPanel extends StatelessWidget {
@@ -478,17 +478,18 @@ class _GifPickerState extends State<_GifPicker> {
   }
 
   List<_Tile> get _tiles {
-    if (onGiphy) return [for (final g in gifs) (id: g.id, url: g.url, preview: g.preview, title: g.title)];
+    if (onGiphy) return [for (final g in gifs) (id: g.id, url: g.url, preview: g.preview, title: g.title, tile: null)];
     final words = search.text.trim().toLowerCase();
     return [
       for (final g in favourites.gifs)
         if ((tab!.isEmpty || g.folder == tab) && (words.isEmpty || g.title.toLowerCase().contains(words)))
-          (id: null, url: g.url, preview: g.preview, title: g.title),
+          (id: null, url: g.url, preview: g.preview, title: g.title, tile: g.tile),
     ];
   }
 
   void _pick(_Tile gif) {
     unawaited(widget.api.gifEvent('clicked', [gif.id ?? gif.url]));
+    if (gif.tile case final tile?) LinkCards.instance.picked(widget.api, gif.preview, tile);
     if (widget.onPick != null) return widget.onPick!(gif.url);
     Navigator.pop(context, gif.url);
   }
@@ -739,7 +740,7 @@ class _GifPickerState extends State<_GifPicker> {
                                   color: surfaceColor,
                                   // GIPHY's straight from GIPHY; any other GIF through the server.
                                   child: gif.preview.startsWith('/')
-                                      ? LinkPicture(api: widget.api, path: gif.preview)
+                                      ? LinkPicture(api: widget.api, path: gif.preview, tile: gif.tile)
                                       // Moves only while the app is the window in use: a picker left open kept the
                                       // app drawing behind another window.
                                       : WhileActive(child: _GiphyPreview(gif.preview)),

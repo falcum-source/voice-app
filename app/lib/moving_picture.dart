@@ -92,6 +92,10 @@ Uint8List _crop((Uint8List, List<double>, int, int) job) {
           height: max(1, (cropped.height * scale).round()),
           interpolation: img.Interpolation.average,
         );
+  // The image package gives every frame it makes the first one's time.
+  for (var i = 0; i < sized.numFrames; i++) {
+    sized.frames[i].frameDuration = source.frames[i].frameDuration;
+  }
   // A moving WebP comes in full colour: one colour table for every frame, so the colours don't flicker.
   if (!sized.hasPalette && sized.numFrames > 1) {
     return _encodeShared([...sized.frames]);

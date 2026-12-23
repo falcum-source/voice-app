@@ -9,6 +9,7 @@ import { notificationPreview } from './notification-preview.mjs';
 import { comRoom } from './com.mjs';
 import { copsName } from './cops.mjs';
 import { sameClip } from './media.mjs';
+import { copyWidth } from './picture-copies.mjs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { setImmediate as yieldToLoop } from 'node:timers/promises';
@@ -129,7 +130,7 @@ export function viewerPlatform(req) {
 export function createChat({ db, fail, text, now, transaction, memberGroup, allowedGroup, can, listGrants, titleOf = null, onDmActivity = () => {}, onRead = () => {}, onPing = () => {}, onMessage = () => {},
   keyVersion = () => false, checkPicture = async () => {}, checkVideo = async () => {}, customEmoji = () => false, groupChanged = () => {}, mutedUntil = () => null, onBlockedWord = () => '',
   comLimited = () => false, canJoinTeam = () => false, comStaff = () => false, copsPlayer = null, rolePings = () => [], linkLimits = () => ({ noLinks: false, noEmbeds: false }), updateNotes = null, appTitle = 'Destinova', isAdmin = () => false, onServerMessage = () => {}, onTalk = () => {}, media,
-  outbound, messagesPer10s, hiddenFrom = () => false, activeUser = () => true, updateHeld = () => false }) {
+  copies, outbound, messagesPer10s, hiddenFrom = () => false, activeUser = () => true, updateHeld = () => false }) {
   db.function('viewer_sees_held', { deterministic: false }, viewerSeesHeld);
   db.function('viewer_platform', { deterministic: false }, () => viewer.getStore()?.platform ?? null);
   db.function('viewer_has_build', { deterministic: false }, viewerHasBuild);
@@ -1664,8 +1665,23 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
 
     // A picture sent in a chat you're in. It never changes, so the app (and browser) may keep it. A video comes in
     // parts when the player asks for a range (it plays as it loads).
-    app.get('/api/pictures/:pictureId', auth, (req, res, next) => {
+    // With ?w= (see copyWidth) it comes no wider than that, as the chat shows it, where there's such a copy: x-sized says so.
+    app.get('/api/pictures/:pictureId', auth, async (req, res, next) => {
       try {
+        const w = copyWidth(req.query.w), id = req.params.pictureId;
+        const seen = () => {
+          const picture = q.pictureInfo.get(id);
+          if (!picture) fail(404, 'That picture is gone.');
+          checkPictureAccess(req, picture);
+          return true;
+        };
+        const copy = w && seen() && await copies.chatPicture(id, w, { patient: Boolean(req.headers.range) });
+        // (It may have been deleted, or this person taken out, while the copy was made.)
+        if (copy && seen()) {
+          return res.set({
+            'content-type': copy.type, 'cache-control': 'private, max-age=31536000, immutable', etag: `"${w}"`, 'x-sized': String(w),
+          }).end(copy.image);
+        }
         const picture = q.pictureFile.get(req.params.pictureId);
         if (!picture) fail(404, 'That picture is gone.');
         checkPictureAccess(req, picture);

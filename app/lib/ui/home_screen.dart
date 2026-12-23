@@ -1314,13 +1314,19 @@ Future<void> showFolderSettings(BuildContext context, AppState state, ServerFold
       child: StatefulBuilder(
         builder: (context, setState) {
           Future<void> upload() async {
-            final picked = await pickServerPicture(context, size: 256);
-            if (picked == null) return;
-            setState(() => busy = true);
             try {
-              final picture = await state.api.setFolderPicture(opened.id, picked.$1, picked.$2);
-              folder().picture = picture;
-              state.serverFoldersChanged();
+              final picked = await pickServerPicture(
+                context,
+                size: 256,
+                picked: () {
+                  if (context.mounted) setState(() => busy = true);
+                },
+              );
+              if (picked != null) {
+                final picture = await state.api.setFolderPicture(opened.id, picked.$1, picked.$2);
+                folder().picture = picture; // (looked up only now: the list may have changed while it went up)
+                state.serverFoldersChanged();
+              }
             } catch (e) {
               if (context.mounted) showError(context, e);
             }

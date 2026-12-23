@@ -1,5 +1,6 @@
 // Server settings: what you change while an earlier change is still being saved isn't lost.
 import 'dart:async';
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:destinova/api.dart';
@@ -10,6 +11,7 @@ import 'package:destinova/ui/server_settings.dart';
 import 'package:destinova/ui/theme.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as img;
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -108,6 +110,20 @@ class _Api extends Api {
     bool? noLinks,
     bool? noEmbeds,
   }) => _role(() => roles = [for (final r in roles) r.id == roleId ? Role(r.id, name!, color!) : r]);
+
+  final icons = <(String, Uint8List, String)>[]; // what of, its bytes and type
+  @override
+  Future<Group> setGroupIcon(String groupId, Uint8List bytes, String type) async {
+    icons.add((groupId, bytes, type));
+    await _answer();
+    return server;
+  }
+
+  @override
+  Future<Group> setRolePicture(String roleId, Uint8List bytes, String type) async {
+    icons.add((roleId, bytes, type));
+    return server;
+  }
 
   @override
   Future<Group> saveOnboarding(String groupId, Onboarding changed) async {
@@ -542,5 +558,78 @@ void main() {
       await tester.pumpAndSettle();
     }
     expect(find.text('Nobody is banned'), findsOneWidget);
+  });
+
+  group('a wide GIF picked as an icon', () {
+    final folder = Directory.systemTemp.createTempSync('icon_test');
+    final wide = File('${folder.path}/wide.gif');
+    setUpAll(() {
+      final random = math.Random(3);
+      final gif = img.Image(width: 200, height: 100);
+      for (var f = 0; f < 3; f++) {
+        final frame = f == 0 ? gif : gif.addFrame(img.Image(width: 200, height: 100));
+        for (final p in frame..frameDuration = 80) {
+          p.setRgb(random.nextInt(256), random.nextInt(256), random.nextInt(256));
+        }
+      }
+      wide.writeAsBytesSync(img.encodeGif(gif, samplingFactor: 100));
+    });
+    tearDownAll(() => folder.deleteSync(recursive: true));
+    void pickWide(WidgetTester tester) => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('plugins.flutter.io/image_picker'),
+      (call) async => wide.path,
+    );
+    Future<void> until(WidgetTester tester, bool Function() done) async {
+      final last = DateTime.now().add(const Duration(minutes: 1));
+      while (!done()) {
+        if (DateTime.now().isAfter(last)) fail('not in time');
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+        await tester.pump(const Duration(milliseconds: 10));
+      }
+    }
+
+    // What it goes up as: its middle, no bigger than [size], still moving.
+    void expectSquare((String, Uint8List, String) icon, String of, int size) {
+      final gif = img.decodeGif(icon.$2)!;
+      expect((icon.$1, icon.$3, gif.width, gif.height, gif.numFrames), (of, 'image/gif', size, size, 3));
+      expect(icon.$2.length, lessThan(wide.lengthSync()));
+    }
+
+    testWidgets('goes up as its middle for a server, and says it’s busy meanwhile', (tester) async {
+      pickWide(tester);
+      final api = await _open(tester, 'Overview');
+      final row = find.widgetWithText(ListTile, 'Server icon');
+      Finder busy() => find.descendant(of: row, matching: find.byType(CircularProgressIndicator));
+      expect(busy(), findsNothing);
+      await tester.tap(row);
+      await until(tester, () => busy().evaluate().isNotEmpty);
+      expect(api.icons, isEmpty);
+      expect(tester.widget<ListTile>(row).onTap, isNull);
+      await until(tester, () => api.icons.isNotEmpty);
+      expectSquare(api.icons.single, 'g', 100);
+      expect(busy(), findsOneWidget);
+      api.saves.single.complete();
+      await until(tester, () => busy().evaluate().isEmpty);
+    });
+
+    testWidgets('goes with a role, which can’t be saved without it while it’s being made ready', (tester) async {
+      pickWide(tester);
+      final api = await _open(tester, 'Roles');
+      await tester.tap(find.text('Role A'));
+      await tester.pumpAndSettle();
+      final save = find.widgetWithText(FilledButton, 'Save').first, picture = find.widgetWithText(OutlinedButton, 'Picture');
+      await tester.ensureVisible(picture);
+      await tester.pumpAndSettle();
+      await tester.tap(picture);
+      await until(tester, () => tester.widget<FilledButton>(save).onPressed == null);
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      expect(tester.widget<OutlinedButton>(picture).onPressed, isNull);
+      await until(tester, () => tester.widget<FilledButton>(save).onPressed != null);
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      await tester.tap(save);
+      await until(tester, () => api.icons.isNotEmpty);
+      expectSquare(api.icons.single, 'A', 100);
+      await tester.pumpAndSettle();
+    });
   });
 }

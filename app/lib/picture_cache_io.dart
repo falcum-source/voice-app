@@ -9,9 +9,10 @@ import 'core/core.dart';
 
 /// How much is kept, and for how long: a picture not shown for [_unusedFor] is deleted, and past the store's limit
 /// the ones shown longest ago go too, so the app doesn't grow big on the device. Checked when the app starts and
-/// every [_tidyEvery] pictures kept.
+/// every [_tidyEvery] pictures or [_tidyBytes] kept (a few GIFs can be more than many pictures).
 const _unusedFor = Duration(days: 7);
 const _tidyEvery = 50;
+const _tidyBytes = 16 << 20;
 
 final _session = '$pid.${DateTime.now().microsecondsSinceEpoch}';
 var _nextPart = 0;
@@ -25,6 +26,8 @@ class _Store {
 
   Future<Directory?>? _folder;
   var _saved = 0;
+  var _savedBytes = 0;
+  var emptied = 0; // how many times (you signed out)
   Future<void>? _cleanup;
   bool _again = false;
 
@@ -55,8 +58,11 @@ class _Store {
     }();
   }
 
-  Future<void> saved(Directory folder) async {
-    if (++_saved % _tidyEvery == 0) await tidy(folder);
+  Future<void> saved(Directory folder, int bytes) async {
+    _savedBytes += bytes;
+    if (++_saved < _tidyEvery && _savedBytes < _tidyBytes) return;
+    _saved = _savedBytes = 0;
+    await tidy(folder);
   }
 
   /// Deletes pictures not shown for a while, half-written ones, and the ones shown longest ago past [keepBytes].
@@ -128,7 +134,7 @@ Future<(Uint8List, String?)?> cachedPicture(String server, String key, {bool cha
 
 Future<void> cachePicture(String server, String key, Uint8List bytes, {String? version, bool chat = false}) async {
   try {
-    final store = _store(chat);
+    final store = _store(chat), emptied = store.emptied;
     final folder = await store.open();
     if (folder == null) return;
     final name = _name(server, key);
@@ -144,26 +150,31 @@ Future<void> cachePicture(String server, String key, Uint8List bytes, {String? v
       } finally {
         await file.close();
       }
-      await part.rename('${folder.path}${Platform.pathSeparator}$name');
+      final kept = await part.rename('${folder.path}${Platform.pathSeparator}$name');
+      if (store.emptied != emptied) return await _gone(kept); // signed out while it was written
     } on FileSystemException {
       await part.delete().catchError((Object _) => part);
       return;
     }
-    await store.saved(folder);
+    await store.saved(folder, bytes.length);
   } catch (_) {}
+}
+
+Future<void> _gone(File file) async {
+  if (await file.exists()) await file.delete();
 }
 
 Future<void> uncachePicture(String server, String key, {bool chat = false}) async {
   try {
     final folder = await _store(chat).open();
     if (folder == null) return;
-    final file = File('${folder.path}${Platform.pathSeparator}${_name(server, key)}');
-    if (await file.exists()) await file.delete();
+    await _gone(File('${folder.path}${Platform.pathSeparator}${_name(server, key)}'));
   } catch (_) {}
 }
 
 /// Deletes every picture kept from chats (you signed out: the next person here mustn't find them).
 Future<void> clearChatPictures() async {
+  _chat.emptied++;
   try {
     final folder = await _chat.open();
     if (folder == null) return;

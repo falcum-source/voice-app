@@ -24,7 +24,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 class _Api extends Api {
   _Api() : super('http://test');
   @override
-  Future<(Uint8List?, String?)?> avatar(String username, {String? version}) async => (null, null);
+  Future<(Uint8List?, String?, bool)?> avatarStill(String username, {String? version}) async => (null, null, false);
 
   late ChannelPage messagePage;
   final marks = <int>[];
@@ -34,6 +34,8 @@ class _Api extends Api {
   final postedIds = <List<String>>[];
   var downloads = 0;
 
+  @override
+  Future<(Uint8List?, bool)> picturePreview(ChatPicture picture, int width) async => (await this.picture(picture), false);
   @override
   Future<Uint8List?> picture(ChatPicture picture) async {
     downloads++;

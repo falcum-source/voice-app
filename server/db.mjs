@@ -192,6 +192,15 @@ export function openDatabase(dataDir) {
       type TEXT NOT NULL,
       updated_at INTEGER NOT NULL
     );
+    -- The first frame of a moving profile picture (a GIF), made by picture-copies.mjs: what the apps show of it nearly
+    -- everywhere. Without an image: that picture has none, it's sent itself. It goes with the picture it's from.
+    CREATE TABLE IF NOT EXISTS avatar_stills (
+      user_id TEXT PRIMARY KEY REFERENCES avatars(user_id) ON DELETE CASCADE,
+      updated_at INTEGER NOT NULL,
+      image BLOB
+    );
+    CREATE TRIGGER IF NOT EXISTS avatar_still_gone AFTER UPDATE ON avatars
+      BEGIN DELETE FROM avatar_stills WHERE user_id = OLD.user_id; END;
     CREATE INDEX IF NOT EXISTS channels_by_group ON channels(group_id);
     -- Role pings start with @, but survive edits that remove the role name.
     CREATE INDEX IF NOT EXISTS messages_by_mention ON messages(channel_id, seq)
@@ -275,6 +284,18 @@ export function openDatabase(dataDir) {
       created_at INTEGER NOT NULL,
       attached INTEGER NOT NULL DEFAULT 0
     )`);
+  // Pictures as wide as the chat shows them, made by picture-copies.mjs when they're asked for (`w`: how wide). Without an
+  // image: this one is sent itself at that width. They go with the picture, and after a month nobody asked for one.
+  db.exec(`CREATE TABLE IF NOT EXISTS picture_sizes (
+      picture_id TEXT NOT NULL REFERENCES pictures(id) ON DELETE CASCADE,
+      w INTEGER NOT NULL,
+      used_at INTEGER NOT NULL,
+      size INTEGER NOT NULL,
+      type TEXT,
+      image BLOB,
+      PRIMARY KEY (picture_id, w)
+    );
+    CREATE INDEX IF NOT EXISTS picture_sizes_by_use ON picture_sizes(used_at, size)`);
   if (!db.prepare('PRAGMA table_info(messages)').all().some(column => column.name === 'picture_id')) {
     db.exec('ALTER TABLE messages ADD COLUMN picture_id TEXT REFERENCES pictures(id) ON DELETE SET NULL');
   }
@@ -423,6 +444,15 @@ export function openDatabase(dataDir) {
     image BLOB NOT NULL,
     created_at INTEGER NOT NULL,
     UNIQUE (user_id, hash)
+  )`);
+  // A small moving copy of the big ones for the GIF picker, made by picture-copies.mjs (`width` and `height`: the GIF's own).
+  // Without an image: that GIF is fine itself. In a table of its own: after `image` above, reading it would read all of that.
+  db.exec(`CREATE TABLE IF NOT EXISTS gif_tiles (
+    gif_id TEXT PRIMARY KEY REFERENCES gif_files(id) ON DELETE CASCADE,
+    used_at INTEGER NOT NULL,
+    width INTEGER,
+    height INTEGER,
+    image BLOB
   )`);
   // The picture you chose for one of your server folders in the server list (the folders themselves are in your
   // settings, under `serverFolders`). Only you see it.
@@ -763,6 +793,20 @@ export function openDatabase(dataDir) {
     type TEXT NOT NULL,
     updated_at INTEGER NOT NULL
   )`);
+  // Still banners as wide as the apps show them, made like the chats' (picture_sizes above): of one version of the banner, and
+  // gone with it.
+  for (const [table, owner] of [['banners', 'user_id'], ['group_banners', 'group_id']]) {
+    db.exec(`CREATE TABLE IF NOT EXISTS ${table}_sizes (
+      ${owner} TEXT NOT NULL REFERENCES ${table}(${owner}) ON DELETE CASCADE,
+      w INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      type TEXT,
+      image BLOB,
+      UNIQUE (${owner}, w)
+    );
+    CREATE TRIGGER IF NOT EXISTS ${table}_sizes_gone AFTER UPDATE ON ${table}
+      BEGIN DELETE FROM ${table}_sizes WHERE ${owner} = OLD.${owner}; END`);
+  }
   // Saved profile looks: a profile picture and/or banner kept aside, to switch back to later (Settings → Profile).
   db.exec(`CREATE TABLE IF NOT EXISTS profile_saves (
     id TEXT PRIMARY KEY,

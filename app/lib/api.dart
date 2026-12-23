@@ -3397,6 +3397,7 @@ class Api {
     String path, {
     String? storyLayers,
     void Function(String?)? readLayers,
+    void Function(Map<String, String> headers)? readHeaders,
     Uint8List? body,
     SendingVideo? file,
     String? type,
@@ -3420,6 +3421,7 @@ class Api {
     if (response.statusCode == 404 && method == 'GET') return null;
     if (response.statusCode >= 400) throw _refusal(response);
     readLayers?.call(response.headers['x-story-layers']);
+    readHeaders?.call(response.headers);
     return response.bodyBytes;
   }
 
@@ -3510,7 +3512,17 @@ class Api {
   /// Someone's profile picture: (bytes or null if they have none, its version). Given the [version] you already
   /// have, returns null when it hasn't changed, without downloading it again.
   Future<(Uint8List?, String?)?> avatar(String username, {String? version}) async {
-    final uri = Uri.parse('${baseUrl.replaceAll(RegExp(r'/$'), '')}/api/avatars/${Uri.encodeComponent(username)}');
+    final answer = await _avatar(username, version);
+    return answer == null ? null : (answer.$1, answer.$2);
+  }
+
+  /// The same, but of a moving picture (a GIF) only its first frame, as a PNG: then the last value is true. A server from
+  /// before that sends the picture itself.
+  Future<(Uint8List?, String?, bool)?> avatarStill(String username, {String? version}) =>
+      _avatar(username, version, '?still=1');
+
+  Future<(Uint8List?, String?, bool)?> _avatar(String username, String? version, [String query = '']) async {
+    final uri = Uri.parse('${baseUrl.replaceAll(RegExp(r'/$'), '')}/api/avatars/${Uri.encodeComponent(username)}$query');
     late http.Response response;
     try {
       response = await _fetch(
@@ -3526,9 +3538,9 @@ class Api {
       throw ApiException(0, 'Can’t reach the server. Check your connection.');
     }
     if (response.statusCode == 304) return null;
-    if (response.statusCode == 404) return (null, null);
+    if (response.statusCode == 404) return (null, null, false);
     if (response.statusCode >= 400) throw ApiException(response.statusCode, 'Couldn’t load the picture.');
-    return (response.bodyBytes, response.headers['etag']);
+    return (response.bodyBytes, response.headers['etag'], response.headers['x-moving'] == '1');
   }
 
   /// Which of these people's profile pictures ([known]: the version the app has, null for "has none") aren't that any
@@ -3740,6 +3752,10 @@ class Api {
 
   /// Someone's banner picture ([version] from their [ProfileLook], so a new one isn't served from the cache).
   Future<Uint8List?> banner(String userId, String version) => _bytes('GET', '/api/banners/$userId?v=$version');
+
+  /// It [width] pixels wide: (its bytes, whether they're a copy that size), like [picturePreview].
+  Future<(Uint8List?, bool)> bannerPreview(String userId, String version, int width) =>
+      _sized('/api/banners/$userId?v=$version&w=$width', width);
   Future<void> setStatus(String status) => _send('PUT', '/api/me/status', {'status': status});
 
   /// Tells the server you've stepped away (or are back), so others see you as idle while your status is online.
@@ -4467,6 +4483,8 @@ class Api {
   Future<Group> removeGroupBanner(String groupId) => _groupFrom(_send('DELETE', '/api/groups/$groupId/banner'));
   Future<Uint8List?> groupBanner(String groupId, String version) =>
       _bytes('GET', '/api/groups/$groupId/banner?v=$version');
+  Future<(Uint8List?, bool)> groupBannerPreview(String groupId, String version, int width) =>
+      _sized('/api/groups/$groupId/banner?v=$version&w=$width', width);
   Future<Group> deleteRole(String roleId) => _groupFrom(_send('DELETE', '/api/roles/$roleId'));
   /// Sets [userId]'s nickname in a server (your own, or someone's below you with Manage nicknames); empty clears it.
   Future<Group> setNickname(String groupId, String userId, String nickname) =>
@@ -5547,6 +5565,29 @@ class Api {
     return e2ee.openPicture(chatId, enc, bytes);
   }
 
+  /// [picture] (one that isn't encrypted) as the chat shows it, [width] pixels across: (its bytes, whether they're a copy
+  /// that size). Otherwise it's the picture itself: where it's kept on this device already, where a copy wouldn't be much
+  /// smaller, and from a server that doesn't make them.
+  Future<(Uint8List?, bool)> picturePreview(ChatPicture picture, int width) async {
+    final server = baseUrl, session = token, whole = 'chat:${picture.id}', copy = '$whole@$width';
+    for (final key in [copy, whole]) {
+      final kept = (await cachedPicture(server, key, chat: true))?.$1;
+      if (kept != null) return (kept, key == copy);
+    }
+    final (bytes, sized) = await _sized('/api/pictures/${picture.id}?w=$width', width, const Duration(minutes: 1));
+    if (bytes != null && bytes.length <= _keptPictureBytes && session != null && token == session) {
+      unawaited(cachePicture(server, sized ? copy : whole, bytes, chat: true));
+    }
+    return (bytes, sized);
+  }
+
+  /// What's at [path], which asks for it [width] pixels wide: (its bytes, whether they're a copy that size).
+  Future<(Uint8List?, bool)> _sized(String path, int width, [Duration timeout = const Duration(seconds: 30)]) async {
+    var sized = false;
+    final bytes = await _bytes('GET', path, timeout: timeout, readHeaders: (all) => sized = all['x-sized'] == '$width');
+    return (bytes, sized);
+  }
+
   /// Marks everything read: every channel you can see in all your servers, DMs and group chats. [only] 'servers' or
   /// 'dms' (DMs and group chats) marks just those.
   Future<void> readAll({String? only}) => _send('POST', '/api/read-all', {'only': ?only});
@@ -6565,6 +6606,11 @@ class FavouriteGifs {
           g['preview'] as String? ?? g['url'] as String,
           g['title'] as String? ?? '',
           g['folder'] as String?,
+          tile: switch (g['tile']) {
+            {'path': final String path, 'width': final int width, 'height': final int height} =>
+              GifTile(path, width, height),
+            _ => null,
+          },
         ),
     ],
   );
@@ -6577,11 +6623,21 @@ class GifFolder {
 }
 
 class FavouriteGif {
-  const FavouriteGif(this.url, this.preview, this.title, this.folder);
+  const FavouriteGif(this.url, this.preview, this.title, this.folder, {this.tile});
   final String url;
   final String preview;
   final String title;
   final String? folder;
+  final GifTile? tile; // of a big one, on servers that make them
+}
+
+/// A small moving copy of a GIF [width] by [height], for the picker: [pixels] wide.
+class GifTile {
+  const GifTile(this.path, this.width, this.height);
+  static const pixels = 480;
+  final String path;
+  final int width;
+  final int height;
 }
 
 /// A Critical Ops player, as /search shows them: totals over every season, and this season's ranked.

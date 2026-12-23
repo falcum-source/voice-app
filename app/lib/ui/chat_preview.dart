@@ -75,6 +75,11 @@ ResizeImage previewProvider(Uint8List bytes, int width, {required bool animated}
   );
 }
 
+/// How wide a copy to ask the server for, to draw a picture [width] pixels across: just what [previewProvider] decodes it at,
+/// or it would be made smaller twice and look softer. The small ones it decodes exactly come from one at least twice as
+/// wide, which leaves as much to choose from as the picture itself.
+int previewCopy(int width) => (((width <= 320 ? width * 2 : width) + 31) ~/ 32 * 32).clamp(192, 1600);
+
 /// Static pictures don't need scroll listeners or animation timers.
 Widget chatPreviewImage(Uint8List bytes, int width, {required BoxFit fit, ImageErrorWidgetBuilder? errorBuilder}) {
   final animated = mayAnimate(bytes);

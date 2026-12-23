@@ -84,6 +84,44 @@ test('push notifications for DMs, group chats, mentions and replies', async () =
   assert.ok((await got.arrayBuffer()).byteLength > 0);
   assert.equal((await fetch(base + link.replace('pushana', 'pushben'))).status, 404);
   assert.equal((await fetch(base + link.replace(/until=\d+/, 'until=1'))).status, 404);
+  assert.match(got.headers.get('cache-control'), /max-age=3600/);
+  // The next message in the same hour has the same link, so the phone needn't fetch the picture again; it's still good
+  // for a day at most. Another picture: another link.
+  const linkOf = async () => {
+    sent.length = 0;
+    await say(ana, dm.channelId, 'pic');
+    await settle();
+    return sent[0].payload.f.p;
+  };
+  const hour = () => Math.floor(Date.now() / 3600e3);
+  let links, started;
+  do {
+    started = hour();
+    links = [await linkOf(), await linkOf()];
+  } while (hour() !== started);
+  assert.equal(links[0], links[1]);
+  const left = Number(/until=(\d+)/.exec(links[0])[1]) - Date.now();
+  assert.ok(left > 22 * 3600e3 && left <= 24 * 3600e3, String(left));
+  await new Promise(resolve => setTimeout(resolve, 5));
+  const put = bytes => fetch(base + '/api/me/avatar', { method: 'PUT', headers: { 'content-type': 'image/png', authorization: 'Bearer ' + ana.token }, body: bytes });
+  assert.equal((await put(png)).status, 200);
+  assert.notEqual(await linkOf(), links[0]);
+  // One that moves comes as its first frame: that's all iOS shows, and the notification waits for it.
+  const sharp = await import('sharp').then(m => m.default, () => null);
+  if (sharp) {
+    const width = 64, height = 64, count = 8, data = Buffer.from(Array.from({ length: width * height * count * 3 }, (_, i) => (i * 7) % 251));
+    const gif = await sharp(data, { raw: { width, height: height * count, channels: 3, pageHeight: height } })
+      .gif({ delay: Array(count).fill(80) }).toBuffer();
+    assert.equal((await put(gif)).status, 200);
+    const moving = await fetch(base + await linkOf()), frame = Buffer.from(await moving.arrayBuffer());
+    assert.deepEqual([moving.status, moving.headers.get('content-type')], [200, 'image/png']);
+    const { width: w, height: h, pages = 1 } = await sharp(frame, { animated: true }).metadata();
+    assert.deepEqual([w, h, pages], [64, 64, 1]);
+    assert.ok(frame.length < gif.length, `${frame.length} of ${gif.length}`);
+  }
+  assert.equal((await fetch(base + '/api/me/avatar', { method: 'DELETE', headers: { authorization: 'Bearer ' + ana.token } })).status, 200);
+  assert.equal((await fetch(base + links[0])).status, 404); // taken away: gone, also for links already out
+  assert.equal(await linkOf(), null);
   sent.length = 0;
   await say(ana, dm.channelId, 'hey **there**');
   await settle();

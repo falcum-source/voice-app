@@ -1,10 +1,18 @@
 // The GIF picker: GIPHY is searched with the server's key; without one the picker says GIFs aren't set up.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { createApp } from '../app.mjs';
 import { createGifs } from '../gifs.mjs';
 import { openDatabase } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
+import { createCopies } from '../picture-copies.mjs';
+
+const sharp = await import('sharp').then(m => m.default, () => null);
+const skip = !sharp && 'sharp isn’t installed';
 
 async function start(gifs, links, db = openDatabase(':memory:')) {
   const server = createApp({ db, liveKit: liveKit({}), attemptsPerMinute: 1000, gifs, ...(links && { links }) }).listen(0);
@@ -270,4 +278,181 @@ test('a GIF an open app already has the card of still loads after the server res
     assert.equal((await get(path.replace(/&s=.*/, '&s=' + 'A'.repeat(22)))).status, 200);
     assert.equal((await get(other.replace(/&s=.*/, '&s=' + 'A'.repeat(22)))).status, 404);
   } finally { server.close(); }
+});
+
+// A GIF of `count` frames of soft colours with some grain, so it's as heavy as a film; frames stay a different time each.
+async function movingGif(count, { width, height = 480, seed = 1 }) {
+  const data = Buffer.alloc(width * height * count * 3);
+  let n = seed;
+  for (let i = 0, p = 0; i < data.length; i += 3, p++) {
+    n = Math.imul(n, 1103515245) + 12345 & 0x7fffffff;
+    const x = p % width, y = p / width | 0, grain = n >> 16 & 63;
+    data[i] = (x >> 3) % 192 + grain;
+    data[i + 1] = (y >> 3) % 192 + grain;
+    data[i + 2] = 96 + (y / height | 0) * 20 % 96 + grain;
+  }
+  return sharp(data, { raw: { width, height: height * count, channels: 3, pageHeight: height } })
+    .gif({ delay: Array.from({ length: count }, (_, i) => 50 + i * 10), effort: 1, dither: 0 }).toBuffer();
+}
+async function until(what, ready) {
+  for (const last = Date.now() + 60_000; ;) {
+    const value = await ready();
+    if (value) return value;
+    if (Date.now() > last) assert.fail(`${what}: not in time`);
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+}
+
+test('a big favourite GIF has a small moving copy for the picker, and stays itself everywhere else', { skip }, async () => {
+  const db = openDatabase(':memory:');
+  const { server, api, token } = await start(createGifs(), undefined, db);
+  const base = `http://127.0.0.1:${server.address().port}`, as = { authorization: 'Bearer ' + token };
+  const upload = async bytes => (await fetch(base + '/api/me/gif-favourites/file', { method: 'POST',
+    headers: { 'content-type': 'application/octet-stream', ...as }, body: bytes })).json();
+  const get = (path, headers) => fetch(base + path, { headers: { ...as, ...headers } });
+  const bytesOf = async response => Buffer.from(await response.arrayBuffer());
+  const listed = async url => (await api('GET', '/api/me/gif-favourites', { token })).body.gifs.find(g => g.url === url);
+  const inPieces = async path => {
+    const parts = [];
+    for (let at = 0, total = 1; at < total; at += 200_000) {
+      const response = await get(path, { range: `bytes=${at}-${at + 199_999}` });
+      assert.equal(response.status, 206);
+      const size = Number(response.headers.get('content-range').split('/')[1]);
+      if (at) assert.equal(size, total);
+      total = size;
+      parts.push(await bytesOf(response));
+    }
+    return Buffer.concat(parts);
+  };
+  try {
+    const big = await movingGif(5, { width: 960 }), url = (await upload(big)).added;
+    // Starring it is enough for its copy to be made.
+    const gif = await until('its copy', async () => { const g = await listed(url); return g.tile && g; });
+    assert.deepEqual([gif.tile.width, gif.tile.height], [960, 480]);
+    const small = await get(gif.tile.path);
+    assert.deepEqual([small.status, small.headers.get('content-type'), small.headers.get('cache-control')], [200, 'image/webp', 'private, max-age=86400']);
+    const tile = await bytesOf(small);
+    assert.ok(tile.length < big.length / 2, `${tile.length} of ${big.length}`);
+    // It moves the same: every frame, for as long, over and over.
+    const [was, is] = await Promise.all([big, tile].map(bytes => sharp(bytes, { animated: true }).metadata()));
+    assert.deepEqual([is.width, is.pageHeight, is.pages, is.loop], [480, 240, was.pages, was.loop]);
+    assert.deepEqual(is.delay, was.delay);
+    assert.deepEqual(await inPieces(gif.tile.path), tile);
+    // The address every app has had until now, its card's picture and its own link give the GIF itself.
+    assert.equal(gif.preview.includes('&w='), false);
+    for (const path of [gif.preview, `/gif/${url.split('/gif/')[1]}`, gif.preview + '&w=479', gif.preview + '&w=1000000', gif.preview + '&w=480&w=480']) {
+      const response = await get(path);
+      assert.equal(response.headers.get('content-type'), 'image/gif', path);
+      assert.deepEqual(await bytesOf(response), big, path);
+    }
+    const card = (await api('GET', `/api/links/preview?url=${encodeURIComponent(url)}`, { token })).body.preview;
+    assert.equal(card.image, gif.preview);
+    assert.equal((await fetch(base + gif.tile.path)).status, 401);
+
+    // One that isn't wide, or can't be read, is shown itself; asked for all the same, that's also what comes, in pieces too.
+    const narrow = await movingGif(12, { width: 640, seed: 5 }), broken = Buffer.concat([big.subarray(0, 800), Buffer.alloc(5_000_000, 0x99)]);
+    for (const other of [narrow, broken]) {
+      const url = (await upload(other)).added, { preview, ...shown } = await listed(url);
+      assert.equal(shown.tile, undefined);
+      assert.deepEqual(await inPieces(preview + '&w=480'), other);
+      assert.deepEqual(await bytesOf(await get(preview + '&w=480')), other);
+      assert.equal((await listed(url)).tile, undefined);
+    }
+    // No other server's name, and no other picture, gets one this way.
+    assert.equal((await get(gif.tile.path.replace(encodeURIComponent('127.0.0.1'), 'elsewhere.example'))).status, 404);
+    assert.equal((await get('/api/links/image?u=' + encodeURIComponent('https://example.com/a.gif') + '&s=x&w=480')).status, 404);
+
+    // Gone with the GIF.
+    const id = /([\w-]{22})\.gif$/.exec(url)[1], kept = db.prepare('SELECT COUNT(*) AS n FROM gif_tiles WHERE gif_id = ?');
+    assert.equal(kept.get(id).n, 1);
+    db.prepare('DELETE FROM gif_files WHERE id = ?').run(id);
+    assert.equal(kept.get(id).n, 0);
+    assert.equal((await get(gif.tile.path)).status, 404);
+  } finally { server.close(); }
+});
+
+test('small copies of favourite GIFs nobody looks at go after a month, and come back when they are looked at', { skip }, async () => {
+  const db = openDatabase(':memory:'), day = 24 * 3600e3;
+  let time = 1000 * day;
+  db.exec('PRAGMA foreign_keys = OFF');
+  const put = db.prepare("INSERT INTO gif_files (id, user_id, hash, host, image, created_at) VALUES (?, 'me', ?, 'here', ?, 1)");
+  for (const [i, id] of ['one', 'two', 'three'].entries()) put.run(id, id, await movingGif(4, { width: 960, seed: i + 1 }));
+  const copies = createCopies({ db, now: () => time });
+  const kept = () => db.prepare('SELECT gif_id FROM gif_tiles ORDER BY gif_id').all().map(row => row.gif_id);
+  assert.equal(copies.gifTile('one', 'elsewhere'), null);
+  assert.equal(copies.gifTile('one', 'here'), null); // not made yet: made now
+  await until('its copy', () => copies.gifTile('one', 'here'));
+  const one = await copies.gifTilePicture('one');
+  assert.ok(await copies.gifTilePicture('two')); // or by whoever asks for it
+  time += 20 * day;
+  assert.ok(await copies.gifTilePicture('two'));
+  time += 15 * day;
+  assert.ok(await copies.gifTilePicture('three'));
+  assert.deepEqual(kept(), ['three', 'two']);
+  assert.deepEqual(await copies.gifTilePicture('one'), one);
+  // Without sharp, or after a GIF is gone, there's none.
+  db.prepare('DELETE FROM gif_tiles').run();
+  assert.equal(await createCopies({ db, load: async () => null }).gifTilePicture('one'), null);
+  db.prepare("DELETE FROM gif_files WHERE id = 'one'").run();
+  assert.equal(await copies.gifTilePicture('one'), null);
+  assert.deepEqual(kept(), []);
+});
+
+test('a long list of favourites only has a few of its GIFs made smaller at a time', { skip }, async () => {
+  const db = openDatabase(':memory:'), big = await movingGif(4, { width: 960 });
+  db.exec('PRAGMA foreign_keys = OFF');
+  const ids = Array.from({ length: 10 }, (_, i) => `gif${i}`);
+  for (const id of ids) db.prepare("INSERT INTO gif_files (id, user_id, hash, host, image, created_at) VALUES (?, 'me', ?, 'here', ?, 1)").run(id, id, big);
+  const copies = createCopies({ db }), made = () => db.prepare('SELECT COUNT(*) AS n FROM gif_tiles').get().n;
+  for (let i = 0; i < 2; i++) for (const id of ids) assert.equal(copies.gifTile(id, 'here'), null);
+  // One asked for now goes after all that wait.
+  await copies.gifTilePicture(ids.at(-1));
+  assert.equal(made(), 5);
+  // The next time the list is asked for, the next few.
+  await until('the others', () => ids.filter(id => copies.gifTile(id, 'here')).length === 10);
+});
+
+test('while a GIF is made smaller, a profile picture’s still is only waited for by who fetches in pieces', { skip }, async () => {
+  const db = openDatabase(':memory:'), big = await movingGif(4, { width: 960 }), avatar = await movingGif(4, { width: 96, height: 96 });
+  db.exec('PRAGMA foreign_keys = OFF');
+  db.prepare("INSERT INTO gif_files (id, user_id, hash, host, image, created_at) VALUES ('one', 'me', 'one', 'here', ?, 1)").run(big);
+  for (const id of ['ana', 'ben']) db.prepare("INSERT INTO avatars VALUES (?, ?, 'image/gif', 1)").run(id, avatar);
+  let go, begun;
+  const held = new Promise(resolve => { go = resolve; }), began = new Promise(resolve => { begun = resolve; });
+  // sharp, held up at the favourite.
+  const slow = (...args) => {
+    const real = sharp(...args), { metadata } = real;
+    real.metadata = () => { begun(); return held.then(() => metadata.call(real)); };
+    return real;
+  };
+  const copies = createCopies({ db, load: async () => slow }), kept = () => db.prepare('SELECT COUNT(*) AS n FROM avatar_stills').get().n;
+  const tile = copies.gifTilePicture('one');
+  await began;
+  assert.equal(await copies.avatarStill('ana', 1), null);
+  const patient = copies.avatarStill('ben', 1, { patient: true });
+  assert.equal(kept(), 0);
+  go();
+  assert.ok(await patient);
+  assert.ok(await tile);
+  // Made all the same for who asks next.
+  assert.equal(kept(), 2);
+  assert.ok(await copies.avatarStill('ana', 1));
+});
+
+test('a favourite GIF’s small copy that can’t be written down is sent all the same', { skip }, async () => {
+  const folder = mkdtempSync(join(tmpdir(), 'gifs-')), db = openDatabase(folder), other = new DatabaseSync(join(folder, 'destinova.db'));
+  try {
+    db.exec('PRAGMA foreign_keys = OFF');
+    const put = db.prepare("INSERT INTO gif_files (id, user_id, hash, host, image, created_at) VALUES (?, 'me', ?, 'here', ?, 1)");
+    for (const id of ['new', 'old']) put.run(id, id, await movingGif(4, { width: 960 }));
+    db.exec("INSERT INTO gif_tiles (gif_id, used_at, width, height, image) VALUES ('old', 1, 960, 480, x'0102')");
+    other.exec('BEGIN IMMEDIATE');
+    const copies = createCopies({ db, log: { error() {} } });
+    assert.equal((await copies.gifTilePicture('new')).type, 'image/webp');
+    assert.deepEqual((await copies.gifTilePicture('old')).bytes, Buffer.from([1, 2]));
+  } finally {
+    other.close();
+    db.close();
+    rmSync(folder, { recursive: true });
+  }
 });

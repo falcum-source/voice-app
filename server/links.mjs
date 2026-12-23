@@ -311,8 +311,9 @@ export function createLinks({ allowPrivate = false, resolve = lookup } = {}) {
   }
 
   // This server's own pictures (a favourite GIF's copy, see app.mjs): read straight from it, not over the network.
-  let ownImage = () => null;
-  const setOwnImages = fn => { ownImage = fn; };
+  // (`ownTile`: the small copy of one for the GIF picker, asked for with &w=.)
+  let ownImage = () => null, ownTile = async () => null;
+  const setOwnImages = (fn, tile) => { ownImage = fn; ownTile = tile ?? ownTile; };
 
   async function build(raw) {
     if (ownImage(String(raw))) {
@@ -498,7 +499,7 @@ export function createLinks({ allowPrivate = false, resolve = lookup } = {}) {
       try {
         const url = String(req.query.u ?? '');
         // This server's own GIFs are public (/gif/<id>.gif), so they need no signature.
-        const own = url ? ownImage(url) : null;
+        const own = url ? req.query.w && await ownTile(url, req.query.w) || ownImage(url) : null;
         if (!own && (!url || String(req.query.s ?? '') !== sign(url))) fail(404, 'That picture is gone.');
         const picture = own ?? await image(url).catch(() => null);
         if (!picture) fail(404, 'That picture is gone.');

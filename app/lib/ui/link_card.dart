@@ -12,6 +12,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../api.dart';
 import '../main.dart';
 import '../markdown.dart';
+import '../picture_cache.dart';
 import '../pictures.dart' show Pictures, pictureSizeOf;
 import 'app_links.dart';
 import 'gif_picker.dart' show GifFavouriteStar, forgetFavouriteGifs, isLoneGifLink;
@@ -45,11 +46,13 @@ class LinkCards {
     forgetFavouriteGifs(); // the stars on the GIFs here
     _cards.clear();
     _sizes.clear();
+    _broken.clear();
     forgetPictures();
   }
 
   /// Lets go of the pictures kept (iOS or Android said memory is low); ones on screen stay with their widget.
   void forgetPictures() {
+    _standIns.clear();
     _pictures.clear();
     _pictureBytes.clear();
     Pictures.linkPictureBytes = 0;
@@ -89,13 +92,15 @@ class LinkCards {
     return card(api, url);
   }
 
-  Future<Uint8List?> picture(Api api, String path) {
+  /// [keep]: also on this device, for a day. Only for messages in a server: these aren't scrambled there, so nothing of
+  /// a DM or a group chat (also one that isn't known to be encrypted yet) is written down.
+  Future<Uint8List?> picture(Api api, String path, {bool keep = false}) {
     final had = _pictures.remove(path);
     if (had != null) {
       _pictures[path] = had;
       return had;
     }
-    final picture = keepSettled(api.linkImage(path).catchError((Object _) => null));
+    final picture = keepSettled((keep ? _kept(api, path) : api.linkImage(path)).catchError((Object _) => null));
     _pictures[path] = picture;
     _trimPictures();
     unawaited(picture.then((bytes) {
@@ -109,6 +114,68 @@ class LinkCards {
       _trimPictures();
     }));
     return picture;
+  }
+
+  // The tiles' copies of GIFs picked in the GIF picker, by the GIF's own path, until that is here.
+  final _standIns = <String, (Uint8List, GifTile)>{};
+
+  /// The favourite GIF at [path] was picked, to be sent. Where its [tile]'s copy was shown it isn't here itself yet: it's
+  /// loaded right away, and the message shows that copy until then.
+  void picked(Api api, String path, GifTile tile) {
+    rememberSize(path, (tile.width, tile.height));
+    if (_pictures.containsKey(path)) return;
+    final shown = _pictures[tile.path];
+    final bytes = shown == null ? null : settledValue<Uint8List?>(shown);
+    if (bytes != null) _standIns[path] = (bytes, tile);
+    unawaited(picture(api, path).whenComplete(() => _standIns.remove(path)));
+  }
+
+  // A link picture may be kept a day, as the server tells browsers. Its place there goes by the picture's own address: the
+  // signature in [path] can change. A live stream's picture changes all the time.
+  static const _keptFor = Duration(days: 1);
+  static const _keptBytes = 8 << 20;
+  static final _changing = RegExp(r'_live\.jpg\?t=|/live_user_');
+  static String? _keptAs(String path) {
+    final url = Uri.tryParse(path)?.queryParameters['u'];
+    return url == null || _changing.hasMatch(url) ? null : 'link:$url';
+  }
+
+  final _writing = Expando<Future<void>>(); // by the bytes being written
+  final _fromDevice = Expando<bool>();
+  final _broken = <String>{}; // couldn't be drawn: not read or kept again
+
+  Future<Uint8List?> _kept(Api api, String path) async {
+    final key = _keptAs(path);
+    if (key == null || _broken.contains(key)) return api.linkImage(path);
+    final (server, session) = (api.baseUrl, api.token);
+    final kept = await cachedPicture(server, key, chat: true);
+    final since = int.tryParse(kept?.$2 ?? '');
+    if (kept != null && since != null) {
+      final age = DateTime.now().millisecondsSinceEpoch - since; // (below 0: the clock was put back)
+      if (age >= 0 && age < _keptFor.inMilliseconds) {
+        _fromDevice[kept.$1] = true;
+        return kept.$1;
+      }
+    }
+    final bytes = await api.linkImage(path);
+    // Not after signing out or in as someone else meanwhile.
+    if (bytes != null && bytes.length <= _keptBytes && pictureSizeOf(bytes) != null &&
+        session != null && api.token == session && api.baseUrl == server) {
+      final now = '${DateTime.now().millisecondsSinceEpoch}';
+      _writing[bytes] = cachePicture(server, key, bytes, version: now, chat: true);
+    }
+    return bytes;
+  }
+
+  /// [bytes] of [path] couldn't be drawn: not kept on this device, and if it came from there, fetched anew next time.
+  void broken(Api api, String path, Uint8List bytes) {
+    final key = _keptAs(path);
+    if (key == null || !_broken.add(key)) return;
+    final server = api.baseUrl;
+    unawaited((_writing[bytes] ?? Future.value()).then((_) => uncachePicture(server, key, chat: true)));
+    if (_fromDevice[bytes] != true || _pictureBytes[path] != bytes.length) return;
+    _pictures.remove(path);
+    Pictures.linkPictureBytes -= _pictureBytes.remove(path) ?? 0;
   }
 
   void _trimPictures() {
@@ -176,9 +243,10 @@ class LinkCards {
 
 /// The cards for the addresses in a message's [text].
 class LinkCardList extends StatelessWidget {
-  const LinkCardList({super.key, required this.api, required this.text, this.orElse});
+  const LinkCardList({super.key, required this.api, required this.text, this.keep = false, this.orElse});
   final Api api;
   final String text;
+  final bool keep; // the pictures on this device too, see [LinkCards.picture]
 
   /// Shown instead when the (only) link has no card, e.g. a GIF link whose words are hidden.
   final Widget? orElse;
@@ -197,7 +265,7 @@ class LinkCardList extends StatelessWidget {
           // Invite and friend links get a card with a button to join or add, instead of a web page's card.
           switch (appLinkOf(url, api)) {
             final link? => AppLinkCard(state: state, link: link, key: ValueKey(url)),
-            null => _LinkCard(api: api, url: url, orElse: orElse, gif: gif, key: ValueKey(url)),
+            null => _LinkCard(api: api, url: url, keep: keep, orElse: orElse, gif: gif, key: ValueKey(url)),
           },
       ],
     );
@@ -205,9 +273,10 @@ class LinkCardList extends StatelessWidget {
 }
 
 class _LinkCard extends StatefulWidget {
-  const _LinkCard({super.key, required this.api, required this.url, this.orElse, this.gif = false});
+  const _LinkCard({super.key, required this.api, required this.url, required this.keep, this.orElse, this.gif = false});
   final Api api;
   final String url;
+  final bool keep;
   final Widget? orElse;
   final bool gif; // the message is only a GIF's link
 
@@ -256,7 +325,7 @@ class _LinkCardState extends State<_LinkCard> {
     final next = links.cardAgain(widget.api, widget.url, card);
     final path = (await next)?.image;
     if (!mounted) return;
-    final came = path != null && await links.picture(widget.api, path) != null;
+    final came = path != null && await links.picture(widget.api, path, keep: widget.keep) != null;
     if (!mounted) return;
     if (!came) return _tryLater();
     setState(() {
@@ -314,12 +383,13 @@ class _LinkCardState extends State<_LinkCard> {
                     child: _Picture(
                       api: widget.api,
                       path: c.image!,
+                      keep: widget.keep,
                       onTapPicture: _openBig,
                       radius: 8,
                       onFailure: (broken) => _gifFailed(shown, broken: broken),
                     ),
                   )
-                : _Picture(api: widget.api, path: c.image!, onTapPicture: _openBig, radius: 8),
+                : _Picture(api: widget.api, path: c.image!, keep: widget.keep, onTapPicture: _openBig, radius: 8),
           ),
         );
       }
@@ -342,7 +412,7 @@ class _LinkCardState extends State<_LinkCard> {
             else if (c.icon != null)
               Padding(
                 padding: const EdgeInsets.only(right: 6),
-                child: SizedBox.square(dimension: 16, child: _Picture(api: widget.api, path: c.icon!, radius: 3, quiet: true)),
+                child: SizedBox.square(dimension: 16, child: _Picture(api: widget.api, path: c.icon!, keep: widget.keep, radius: 3, quiet: true)),
               ),
             Flexible(
               child: Text(
@@ -405,7 +475,7 @@ class _LinkCardState extends State<_LinkCard> {
                         const SizedBox(width: 12),
                         SizedBox.square(
                           dimension: 76,
-                          child: _Picture(api: widget.api, path: c.image!, onTap: _open, radius: 6, cover: true),
+                          child: _Picture(api: widget.api, path: c.image!, keep: widget.keep, onTap: _open, radius: 6, cover: true),
                         ),
                       ],
                     )
@@ -420,14 +490,14 @@ class _LinkCardState extends State<_LinkCard> {
                               child: Stack(
                                 fit: StackFit.expand,
                                 children: [
-                                  _Picture(api: widget.api, path: c.image!, onTap: _open, radius: 6, cover: true),
+                                  _Picture(api: widget.api, path: c.image!, keep: widget.keep, onTap: _open, radius: 6, cover: true),
                                   Center(child: _PlayButton(onTap: _open, color: bar)),
                                 ],
                               ),
                             )
                           : ConstrainedBox(
                               constraints: const BoxConstraints(maxHeight: 300),
-                              child: _Picture(api: widget.api, path: c.image!, onTap: _open, radius: 6),
+                              child: _Picture(api: widget.api, path: c.image!, keep: widget.keep, onTap: _open, radius: 6),
                             ),
                     ),
                 ],
@@ -444,19 +514,44 @@ class _LinkCardState extends State<_LinkCard> {
 /// A link card's picture, fetched through the server. Decoded at the size it's shown (not full size), so big
 /// pictures don't use much memory or slow scrolling.
 /// A picture from a link card's address on the server (e.g. a favourite GIF that isn't GIPHY's), covering its box.
-class LinkPicture extends StatelessWidget {
-  const LinkPicture({super.key, required this.api, required this.path});
+class LinkPicture extends StatefulWidget {
+  const LinkPicture({super.key, required this.api, required this.path, this.tile});
   final Api api;
   final String path;
+  final GifTile? tile; // a smaller copy of it, shown where that has pixels enough
 
   @override
-  Widget build(BuildContext context) => _Picture(api: api, path: path, cover: true);
+  State<LinkPicture> createState() => _LinkPictureState();
+}
+
+class _LinkPictureState extends State<LinkPicture> {
+  // Chosen once: it would start again if it changed while it's shown (its copy only now made, or it's here itself now).
+  String? _chosen;
+
+  @override
+  void didUpdateWidget(LinkPicture old) {
+    super.didUpdateWidget(old);
+    if (old.path != widget.path) _chosen = null;
+  }
+
+  String _choose(Size box) {
+    final tile = widget.tile;
+    if (tile == null || LinkCards.instance._pictures.containsKey(widget.path)) return widget.path;
+    final across = math.max(box.width, box.height * tile.width / tile.height) * MediaQuery.devicePixelRatioOf(context);
+    return across <= GifTile.pixels ? tile.path : widget.path;
+  }
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, box) => _Picture(api: widget.api, path: _chosen ??= _choose(box.biggest), cover: true),
+  );
 }
 
 class _Picture extends StatelessWidget {
   const _Picture({
     required this.api,
     required this.path,
+    this.keep = false,
     this.onTap,
     this.onFailure,
     this.onTapPicture,
@@ -466,6 +561,7 @@ class _Picture extends StatelessWidget {
   });
   final Api api;
   final String path;
+  final bool keep; // see [LinkCards.picture]
   final VoidCallback? onTap;
   final void Function(bool broken)? onFailure; // it didn't come, or (broken) can't be drawn
   final void Function(Uint8List bytes)? onTapPicture; // instead of [onTap]: given the picture
@@ -480,9 +576,13 @@ class _Picture extends StatelessWidget {
     return PreviewBytes(
       key: ValueKey((api, path)),
       available: LinkCards.instance._pictures.containsKey(path),
-      load: () => LinkCards.instance.picture(api, path),
+      load: () => LinkCards.instance.picture(api, path, keep: keep),
       builder: (context, snapshot) {
-        final bytes = snapshot.data;
+        final whole = snapshot.data;
+        final standIn = whole != null || cover || snapshot.connectionState == ConnectionState.done
+            ? null
+            : LinkCards.instance._standIns[path];
+        final bytes = whole ?? standIn?.$1;
         if (bytes == null) {
           if (snapshot.connectionState == ConnectionState.done) onFailure?.call(false);
           if (quiet || snapshot.connectionState == ConnectionState.done) return const SizedBox.shrink();
@@ -494,12 +594,17 @@ class _Picture extends StatelessWidget {
             child: known == null ? const AspectRatio(aspectRatio: 16 / 9, child: empty) : _naturalSize(empty, known, width),
           );
         }
-        final natural = quiet ? null : LinkCards.instance.dimensions(path, bytes);
+        final natural = switch (standIn?.$2) {
+          final tile? => (tile.width, tile.height),
+          _ => quiet ? null : LinkCards.instance.dimensions(path, bytes),
+        };
         Widget decode(int pixels) => chatPreviewImage(
           bytes,
           pixels,
           fit: cover ? BoxFit.cover : BoxFit.contain,
           errorBuilder: (_, _, _) {
+            if (standIn != null) return const SizedBox.shrink();
+            if (keep) LinkCards.instance.broken(api, path, bytes);
             onFailure?.call(true);
             return const SizedBox.shrink();
           },
@@ -520,9 +625,10 @@ class _Picture extends StatelessWidget {
         if (radius > 0) image = ClipRRect(borderRadius: BorderRadius.circular(radius), child: image);
         final tap = onTapPicture == null ? onTap : () => onTapPicture!(bytes);
         if (tap == null) return image;
+        // (A stand-in can't be opened. Its widgets are the same ones, so the GIF itself is drawn right over it.)
         return MouseRegion(
-          cursor: onTapPicture == null ? SystemMouseCursors.click : SystemMouseCursors.zoomIn,
-          child: GestureDetector(onTap: tap, child: image),
+          cursor: standIn != null ? MouseCursor.defer : onTapPicture == null ? SystemMouseCursors.click : SystemMouseCursors.zoomIn,
+          child: GestureDetector(onTap: standIn != null ? null : tap, child: image),
         );
       },
     );
