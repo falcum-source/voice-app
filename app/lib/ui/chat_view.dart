@@ -679,6 +679,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
 
   /// The message rows on screen, by message id: which one the mouse is over while dragging.
   final _rows = <String, BuildContext>{};
+
+  /// Goes up with every change from above this view: each message is then built again (see [_messageList]).
+  int _outside = 0;
   final _listBox = GlobalKey();
   final _timeline = GlobalKey<ChatTimelineState>();
 
@@ -1025,8 +1028,15 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _outside++;
+  }
+
+  @override
   void didUpdateWidget(ChatView old) {
     super.didUpdateWidget(old);
+    _outside++;
     if (old.chat != widget.chat) {
       _keepDraft(old.chat);
       _newestSeq = null;
@@ -3527,6 +3537,19 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     final myNewest = messages.reversed.where((m) => m.mine && !m.deleted && m.kind == null).firstOrNull;
     // Scrolled away and back, a row is made again from this same list: it eases in only the first time.
     var arrived = false;
+    // What messages show from around them: names, nicknames and roles, the server's emojis and channels, "yesterday".
+    final (state, today) = (widget.state, DateTime.now());
+    final around = (
+      _outside,
+      chat.rowsTurn,
+      chat.kind,
+      chat.isServer ? state.group : null,
+      chat.isServer ? null : state.listedDm(chat.channelId)?.members.map((m) => '${m.id} ${m.username}').join(','),
+      state.user,
+      state.copsEnabled,
+      namesTurn,
+      DateTime(today.year, today.month, today.day),
+    );
     Widget buildMessage(int i, Key key) {
       final m = messages[i];
       final prev = i > 0 ? messages[i - 1] : null;
@@ -3573,11 +3596,40 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       final arriving = !arrived && atBottom && previous != null && identical(m, latest) &&
           (m.pending ? m.id != pending : !m.mine && m.seq > previous);
       if (arriving) arrived = true;
+      final picked = _lit.contains(m.id);
+      // Highlighted messages right next to each other share one band, rounded only at its outer corners.
+      final pickedAbove = prev != null &&
+          prev.kind == null &&
+          _lit.contains(prev.id) &&
+          !identical(m, firstUnread) &&
+          m.at.difference(prev.at) <= chatTimeGap &&
+          sameChatDay(prev.at, m.at);
+      final pickedBelow = next != null &&
+          next.kind == null &&
+          _lit.contains(next.id) &&
+          !identical(next, firstUnread) &&
+          next.at.difference(m.at) <= chatTimeGap &&
+          sameChatDay(m.at, next.at);
+      final showReceipt = identical(m, myNewest);
+      final editable = _editable(m);
+      // Everything the row is made from. While it's all the same, the row on screen stays as it is: a message coming
+      // in builds itself and the one above it, not every other one too. One still sending is always built again.
+      final madeOf = arriving || m.pending || m.failed ? null : (
+        around,
+        m,
+        (m.rowId, startsRun, endsRun, showReceipt, editable),
+        (_picking, picked, pickedAbove, pickedBelow),
+      );
+      if (_rows[m.id] case final on? when madeOf != null && on.mounted) {
+        final shown = on.widget as _MessageRow;
+        if (shown.madeOf == madeOf) return _focusable(m, key, shown);
+      }
       return _focusable(
         m,
         key,
         _MessageRow(
           key: ValueKey(m.rowId),
+          madeOf: madeOf,
           message: m,
           chat: chat,
           state: widget.state,
@@ -3587,22 +3639,11 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           heldId: heldId,
           rows: _rows,
           picking: _picking,
-          picked: _lit.contains(m.id),
-          // Highlighted messages right next to each other share one band, rounded only at its outer corners.
-          pickedAbove: prev != null &&
-              prev.kind == null &&
-              _lit.contains(prev.id) &&
-              !identical(m, firstUnread) &&
-              m.at.difference(prev.at) <= chatTimeGap &&
-              sameChatDay(prev.at, m.at),
-          pickedBelow: next != null &&
-              next.kind == null &&
-              _lit.contains(next.id) &&
-              !identical(next, firstUnread) &&
-              next.at.difference(m.at) <= chatTimeGap &&
-              sameChatDay(m.at, next.at),
+          picked: picked,
+          pickedAbove: pickedAbove,
+          pickedBelow: pickedBelow,
           onPick: () => _pick(m),
-          showReceipt: identical(m, myNewest),
+          showReceipt: showReceipt,
           onHold: _hold,
           onReply: () {
             _reply(m);
@@ -3612,7 +3653,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           onReact: (emoji) => _react(m, emoji).catchError((Object e) {
             if (mounted) showError(context, e);
           }),
-          onEdit: _editable(m) ? () => _startEdit(m) : null,
+          onEdit: editable ? () => _startEdit(m) : null,
           onForward: () => _forward(m).catchError((Object e) {
             if (mounted) showError(context, e);
           }),
@@ -5328,6 +5369,7 @@ class _ChannelStart extends StatelessWidget {
 class _MessageRow extends StatefulWidget {
   const _MessageRow({
     super.key,
+    required this.madeOf,
     required this.message,
     required this.chat,
     required this.state,
@@ -5351,6 +5393,9 @@ class _MessageRow extends StatefulWidget {
     required this.onDelete,
     required this.onReport,
   });
+
+  /// Everything it shows that doesn't refresh by itself, to tell whether it has to be built again (null: always).
+  final Object? madeOf;
   final ChatMessage message;
   final ChannelChat chat;
   final AppState state;
