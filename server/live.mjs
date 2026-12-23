@@ -54,11 +54,11 @@ export function liveEntries(now, { idleMs = 10 * 60e3, busy = () => false, fresh
     // The thing's entry, made if needed (as it stands now: no change).
     entry(id) {
       let entry = map.get(id);
-      if (!entry) map.set(id, entry = { version: floor, dms: floor, pings: floor, settings: floor, waiters: new Set(), ...fresh() });
+      if (!entry) map.set(id, entry = { version: floor, content: floor, reads: floor, dms: floor, pings: floor, settings: floor, waiters: new Set(), ...fresh() });
       entry.at = now();
       return entry;
     },
-    // One of the thing's counters (version, dms, pings, settings), also for things without an entry.
+    // One of the thing's counters (version, content, reads, dms, pings, settings), also for things without an entry.
     value: (id, field = 'version') => map.get(id)?.[field] ?? floor,
     // A new value for a counter that changed.
     next: () => ++seq,
@@ -81,5 +81,29 @@ export function liveEntries(now, { idleMs = 10 * 60e3, busy = () => false, fresh
       }
       if (dropped) floor = seq;
     },
+  };
+}
+
+// Whether anything was written to the database since: a text that changes with every row this server writes
+// (total_changes counts rows deleted along with others too) and with everything another copy of it writes
+// (data_version: a live update runs two for a moment). What's kept in memory from the database holds for as long as
+// this stays the same. Only keep what was read outside a transaction: undoing one doesn't change it back.
+export function writeMark(db) {
+  const here = db.prepare('SELECT total_changes() AS n'), elsewhere = db.prepare('PRAGMA data_version');
+  return () => `${here.get().n}.${elsewhere.get().data_version}`;
+}
+
+// The version (of [lives], see above) from which on another copy of the server has written nothing: a live update runs
+// two for a moment, and what the other one writes isn't told here.
+export function copyWrites(db, lives) {
+  const written = db.prepare('PRAGMA data_version');
+  let mark = written.get().data_version, version = 0;
+  return () => {
+    const current = written.get().data_version;
+    if (current !== mark) {
+      mark = current;
+      version = lives.next();
+    }
+    return version;
   };
 }

@@ -1,0 +1,153 @@
+// An app with a server open gets only the members something changed for (?have=), and ends up with the same server.
+import { test } from 'node:test';
+import { once } from 'node:events';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createApp } from '../app.mjs';
+import { openDatabase } from '../db.mjs';
+import { liveKit } from '../livekit.mjs';
+
+async function setup(t, { dir = ':memory:' } = {}) {
+  const db = openDatabase(dir);
+  const inRooms = new Map();
+  const voice = { ...liveKit({}), ready: true, known: () => true,
+    occupants: async names => new Map(names.map(name => [name, inRooms.get(name) ?? []])) };
+  const server = createApp({ db, liveKit: voice, attemptsPerMinute: 1e4, messagesPer10s: 1e4, levelCooldownMs: 0 }).listen(0, '127.0.0.1');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  await once(server, 'listening');
+  async function api(user, path, body, method = body ? 'POST' : 'GET') {
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/api/${path}`, {
+      method, headers: { 'content-type': 'application/json', ...(user && { authorization: 'Bearer ' + user.token }) },
+      body: body && JSON.stringify(body),
+    });
+    const data = await response.json();
+    assert.equal(response.status, 200, `${method} ${path}: ${data.error}`);
+    return data;
+  }
+  async function signUp(username) {
+    const { user, token } = await api(null, 'signup', { username, email: username + '@example.com', password: 'password123' });
+    return { id: user.id, username: user.username, token };
+  }
+  // As the app does it: keeps the server it last got, and puts the changed members in it.
+  function follower(user, path) {
+    const viewer = { user, page: null, small: 0, sent: 0 };
+    viewer.full = () => api(user, path);
+    viewer.look = async () => {
+      const before = viewer.page;
+      let answer = await api(user, `${path}${before ? `?have=${encodeURIComponent(before.mark)}` : ''}`);
+      const { changedMembers, memberCount, ...rest } = answer.group;
+      if (changedMembers && memberCount !== before.group.members.length) answer = await viewer.full();
+      else if (changedMembers) {
+        viewer.small++;
+        viewer.sent += changedMembers.length;
+        const now = new Map(changedMembers.map(m => [m.id, m]));
+        answer = { mark: answer.mark, group: { ...rest, members: before.group.members.map(m => now.get(m.id) ?? m) } };
+      }
+      return viewer.page = answer;
+    };
+    return viewer;
+  }
+  return { db, api, signUp, inRooms, follower };
+}
+
+test('someone’s status or a voice room changing sends only that person, or nobody', async t => {
+  const { api, signUp, inRooms, follower } = await setup(t);
+  const [ana, ben, cy] = [await signUp('ana'), await signUp('ben'), await signUp('cy')];
+  const { group } = await api(ana, 'groups', { name: 'Team' });
+  for (const user of [ben, cy]) await api(user, 'groups/join', { code: group.inviteCode });
+  const path = `groups/${group.id}`;
+  const viewer = follower(ana, path);
+  await viewer.look();
+  const look = async (small, sent) => {
+    const before = [viewer.small, viewer.sent];
+    const page = await viewer.look();
+    assert.deepEqual([viewer.small - before[0], viewer.sent - before[1]], [small ? 1 : 0, sent]);
+    assert.deepEqual(page, await viewer.full());
+    return page.group;
+  };
+  const member = (group, user) => group.members.find(m => m.id === user.id);
+  await look(true, 0);
+  await api(ben, 'me/custom-status', { text: 'Ready' }, 'PUT');
+  assert.equal(member(await look(true, 1), ben).customStatus.text, 'Ready');
+  await api(ben, 'me/custom-status', { text: 'Later' }, 'PUT');
+  await api(cy, 'me/custom-status', { text: 'Now' }, 'PUT');
+  assert.equal(member(await look(true, 2), ben).customStatus.text, 'Later');
+  // Who's in voice comes with the rest of the server.
+  inRooms.set('room_' + group.rooms[0].id, [ben.id]);
+  await api(ben, `rooms/${group.rooms[0].id}/state`, { micOff: true });
+  assert.deepEqual((await look(true, 0)).rooms[0].inVoice.map(u => u.id), [ben.id]);
+  // Everything else is the whole server again.
+  await api(ana, path, { name: 'Renamed' }, 'PATCH');
+  assert.equal((await look(false, 0)).name, 'Renamed');
+  await api(ana, `${path}/members/${ben.id}/nickname`, { nickname: 'Benny' }, 'PUT');
+  assert.equal(member(await look(false, 0), ben).nickname, 'Benny');
+  // Someone with a new name has another place in the list.
+  await api(ben, 'me/name', { name: 'zed' }, 'PUT');
+  assert.deepEqual((await look(false, 0)).members.map(m => m.username.split('#')[0]), ['ana', 'cy', 'zed']);
+  // An app that asks as before gets what it always got.
+  const old = await api(cy, path);
+  assert.deepEqual([old.group.members.length, 'changedMembers' in old.group, 'memberCount' in old.group], [3, false, false]);
+  const [boot, version] = old.mark.split('.');
+  for (const have of [`0000.${version}`, `${boot}.x`, boot, 'x', `${boot}.0`]) {
+    assert.equal((await api(cy, `${path}?have=${have}`)).group.members.length, 3, have);
+  }
+});
+
+test('whatever happens in a server, the changes put together are the server as everyone may see it', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'destinova-changes-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { api, signUp, inRooms, follower } = await setup(t, { dir });
+  const [ana, ben, cy, dan, eve] = [await signUp('ana'), await signUp('ben'), await signUp('cy'), await signUp('dan'), await signUp('eve')];
+  const { group } = await api(ana, 'groups', { name: 'Team' });
+  const path = `groups/${group.id}`, chat = `channels/${group.channels[0].id}/messages`;
+  for (const user of [ben, cy, dan]) await api(user, 'groups/join', { code: group.inviteCode });
+  await api(ana, `${path}/settings`, { levelsOn: true }, 'PATCH');
+  const open = group.rooms[0].id;
+  const secret = (await api(ana, `${path}/rooms`, { name: 'Private' })).group.rooms.find(r => r.name === 'Private').id;
+  await api(ana, `rooms/${secret}`, { viewRoles: [] }, 'PATCH');
+  const people = [ana, ben, cy, dan], viewers = [ana, ben, cy].map(user => follower(user, path));
+  let seed = 11, inside = false;
+  const random = n => (seed = (seed * 48271) % 2147483647) % n;
+  const pick = list => list[random(list.length)];
+  const flip = new Set();
+  const toggle = key => { const on = !flip.has(key); flip[on ? 'add' : 'delete'](key); return on; };
+  const steps = {
+    status: () => api(pick(people), 'me/custom-status', { text: `s${random(100)}` }, 'PUT'),
+    away: () => { const who = pick(people); return api(who, 'me/away', { away: toggle('away' + who.id) }, 'PUT'); },
+    share: () => { const who = pick(people.slice(0, 2)); return api(who, 'me/streaming', { room: toggle('share' + who.id) ? pick([open, who === ana ? secret : open]) : null }, 'PUT'); },
+    voice: async () => {
+      const who = pick(people), room = 'room_' + open, there = inRooms.get(room) ?? [];
+      inRooms.set(room, there.includes(who.id) ? there.filter(id => id !== who.id) : [...there, who.id]);
+      await api(who, `rooms/${open}/state`, { micOff: random(2) === 1 });
+    },
+    write: () => api(pick([ana, cy]), chat, { text: `m${random(1000)}` }),
+    restrict: () => (toggle('restrict') ? api(dan, `restricts/${ben.id}`, {}) : api(dan, `restricts/${ben.id}`, undefined, 'DELETE')),
+    block: () => (toggle('block') ? api(cy, `blocks/${dan.id}`, {}) : api(cy, `blocks/${dan.id}`, undefined, 'DELETE')),
+    nickname: () => api(ana, `${path}/members/${pick(people).id}/nickname`, { nickname: `n${random(100)}` }, 'PUT'),
+    role: () => api(ana, `${path}/roles`, { name: `r${random(1000)}`, color: '#123456', auto: random(2) === 1 }),
+    display: () => api(dan, 'me/display-name', { displayName: `d${random(100)}` }, 'PUT'),
+    joinOrLeave: async () => { await (inside ? api(eve, `${path}/leave`, {}) : api(eve, 'groups/join', { code: group.inviteCode })); inside = !inside; },
+    mute: () => (toggle('mute') ? api(ana, `${path}/members/${ben.id}/mute`, { minutes: 5 }) : api(ana, `${path}/members/${ben.id}/mute`, undefined, 'DELETE')),
+  };
+  const small = ['status', 'away', 'share', 'voice'];
+  const names = [...small, ...small, ...small, ...small, ...Object.keys(steps)];
+  for (let i = 0; i < 160; i++) {
+    const what = pick(names);
+    await steps[what]();
+    for (const viewer of viewers) if (random(3) > 0) {
+      const kept = await viewer.look();
+      assert.deepEqual(kept, await viewer.full(), `${i}: ${what}, seen by ${viewer.user.username}`);
+    }
+  }
+  assert.ok(viewers.every(v => v.small > 30), 'most changes came small');
+  // What another copy of the server writes isn't told here: then all of it comes.
+  const viewer = viewers[0];
+  await viewer.look();
+  const copy = openDatabase(dir);
+  copy.prepare('UPDATE members SET nickname = ? WHERE group_id = ? AND user_id = ?').run('From the copy', group.id, cy.id);
+  copy.close();
+  await api(dan, 'me/custom-status', { text: 'hey' }, 'PUT');
+  assert.equal((await viewer.look()).group.members.find(m => m.id === cy.id).nickname, 'From the copy');
+});

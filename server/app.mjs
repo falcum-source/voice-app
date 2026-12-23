@@ -37,7 +37,7 @@ import { canDrawCards, inviteCard } from './invite-card.mjs';
 import { createOutboundGuard } from './outbound.mjs';
 import { createModeration, userByName } from './moderation.mjs';
 import { handleFor, shownName } from './db.mjs';
-import { chatWaits, liveEntries } from './live.mjs';
+import { chatWaits, copyWrites, liveEntries, writeMark } from './live.mjs';
 import { createRoomSounds } from './room-sounds.mjs';
 import { audioLength, soundName, soundType, MAX_SOUNDS, MAX_SOUND_BYTES, MAX_SOUND_MS, SOUND_COOLDOWN_MS } from './soundboard.mjs';
 import { voiceState } from './livekit.mjs';
@@ -423,6 +423,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     insertFriend: db.prepare('INSERT OR IGNORE INTO friends (user_id, friend_id, created_at) VALUES (?, ?, ?)'),
     dropFriends: db.prepare('DELETE FROM friends WHERE (user_id = ? AND friend_id = ?) OR (user_id = ? AND friend_id = ?)'),
     avatar: db.prepare('SELECT a.image, a.type, a.updated_at FROM avatars a JOIN users u ON u.id = a.user_id WHERE u.username = ?'),
+    avatarAt: db.prepare('SELECT a.updated_at FROM avatars a JOIN users u ON u.id = a.user_id WHERE u.username = ?'),
     hasAvatar: db.prepare('SELECT 1 AS yes FROM avatars a JOIN users u ON u.id = a.user_id WHERE u.username = ?'),
     putAvatar: db.prepare(`INSERT INTO avatars (user_id, image, type, updated_at) VALUES (?, ?, ?, ?)
       ON CONFLICT(user_id) DO UPDATE SET image = excluded.image, type = excluded.type, updated_at = excluded.updated_at`),
@@ -486,7 +487,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   function refreshName(previous) {
     forgetName(previous.username);
     rememberName(nameOfUser.get(previous.id));
-    presenceChanged(previous.id);
+    presenceChanged(previous.id, { renamed: true });
   }
   // Large room updates include the whole directory. Copy only the paths where
   // a name or font changes, without editing data shared by multiple responses.
@@ -848,8 +849,9 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     : { ...member, status: statusOf(member.id, status), ...withCustomStatus(member.id), ...withActivity(member.id, status, viewerId) };
   // Their servers show the change straight away (DM lists catch up at their next check, every few seconds).
   // Friends and the people you have DMs with hear at once too (their friends and DM lists reload).
-  const presenceChanged = userId => {
-    for (const g of q.presenceServers.all(userId)) groupChanged(g.id);
+  // [renamed]: they also have another place in the member lists.
+  const presenceChanged = (userId, { renamed = false } = {}) => {
+    for (const g of q.presenceServers.all(userId)) groupChanged(g.id, { person: renamed ? null : userId });
     for (const { id } of q.presencePeople.all({ me: userId })) dmsChanged(null, id);
   };
   // Sign-outs can affect one device, all devices, or all except the current one.
@@ -994,8 +996,9 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     const piece = (method === 'GET' && Boolean(req.headers.range)) || path === '/api/uploads/:id';
     let refused = check(piece ? pieceBudget : everything);
     // (Away and back has its own limit: apps out there say it again at every key press once it's been refused, and
-    // that mustn't use up what's left for sending messages.)
-    if (!refused && !piece && method !== 'GET' && path !== '/api/me/away') refused = check(changes);
+    // that mustn't use up what's left for sending messages. Asking whose pictures changed changes nothing, and has a
+    // limit of its own too.)
+    if (!refused && !piece && method !== 'GET' && path !== '/api/me/away' && path !== '/api/avatars/versions') refused = check(changes);
     const own = !refused && path && budgets.get(`${method} ${path}`);
     if (own) refused = check(own);
     if (!refused && method === 'GET' && (req.query?.mark != null || path === '/api/live')) {
@@ -1423,14 +1426,34 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   // How long the DM and server lists wait for LiveKit to say who's in voice before answering without it (see occupants).
   const LIST_VOICE_WAIT_MS = 400;
   const groupBoot = randomBytes(4).toString('hex');
-  const groupLives = liveEntries(now); // group id → { version, waiters }; ones nobody follows are dropped now and then
+  // group id → { version, waiters, content, people: Map(user id → version) }: `version` goes up with every change,
+  // `people` are the members only something about themself changed for since `content` (see groupChangesSince). Ones
+  // nobody follows are dropped now and then.
+  const groupLives = liveEntries(now, { fresh: () => ({ people: new Map() }) });
   const groupMark = id => `${groupBoot}.${groupLives.value(id)}`;
-  function groupChanged(id) {
+  const MAX_CHANGED = 200;
+  // Something in the group changed, or only how one [person] in it shows in the member list (online, playing, their
+  // status), or only who's in its [voice] rooms.
+  function groupChanged(id, { person = null, voice = false } = {}) {
     const entry = groupLives.entry(id);
     entry.version = groupLives.next();
+    if (person && (entry.people.size < MAX_CHANGED || entry.people.has(person))) entry.people.set(person, entry.version);
+    else if (person || !voice) {
+      entry.content = entry.version;
+      entry.people.clear();
+    }
     const batch = entry.waiters.size > 1 ? {} : null;
     for (const wake of entry.waiters) wake(batch);
     entry.waiters.clear();
+  }
+  // The members (ids) that changed since the mark an app's copy of the group came with, when the rest of its member list
+  // still holds. Null when it needs all of them.
+  const copyWrote = copyWrites(db, groupLives);
+  function groupChangesSince(id, mark) {
+    const [, boot, version] = /^([0-9a-f]+)\.(\d+)$/.exec(String(mark ?? '')) ?? [];
+    const since = Number(version);
+    if (boot !== groupBoot || since < Math.max(groupLives.value(id, 'content'), copyWrote())) return null;
+    return new Set([...(groupLives.map.get(id)?.people ?? [])].filter(([, at]) => at > since).map(([person]) => person));
   }
   function waitForGroup(id, mark, req) {
     if (!mark || mark !== groupMark(id)) return Promise.resolve();
@@ -1455,23 +1478,46 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     return pending;
   }
 
-  // When one change wakes many viewers, share the database rows only among those
+  // The people of a server and what goes with each (roles, levels, nicknames). Every app with the server open asks
+  // for them after each change in it, one after the other, and in a big server reading them again is most of the work:
+  // the rows are kept (read only) until anything is written to the database, for the last few servers and at most a
+  // minute after they were last asked for.
+  const KEPT_ROWS = 8;
+  const memberRows = new Map(); // server id → { mark, used, … }, the one asked for longest ago first
+  const written = writeMark(db);
+  function rowsOf(id) {
+    const mark = written();
+    let kept = memberRows.get(id);
+    memberRows.delete(id);
+    if (kept?.mark !== mark) {
+      const members = q.members.all(id);
+      const roleIdsOf = new Map();
+      for (const r of rq.memberRoles.all(id)) {
+        if (!roleIdsOf.has(r.user_id)) roleIdsOf.set(r.user_id, []);
+        roleIdsOf.get(r.user_id).push(r.role_id);
+      }
+      const settings = rq.settings.get(id);
+      const levelsOn = Boolean(settings?.levels_on);
+      kept = { mark, members, names: new Map(members.map(m => [m.id, m.username])), roleIdsOf, settings, levelsOn,
+        levelOfMember: levelsOn ? new Map(lq.levels.all(id).map(r => [r.user_id, r.level])) : null,
+        nicknameOf: new Map(q.nicknames.all(id).map(r => [r.user_id, r.nickname])) };
+      if (memberRows.size >= KEPT_ROWS) memberRows.delete(memberRows.keys().next().value);
+    }
+    kept.used = now();
+    memberRows.set(id, kept);
+    return kept;
+  }
+  setInterval(() => {
+    for (const [id, kept] of memberRows) if (now() - kept.used > 60e3) memberRows.delete(id);
+  }, 30e3).unref();
+
+  // When one change wakes many viewers, share how people look only among those
   // responses ready together. Drop them before another I/O turn (e.g. a slower
   // LiveKit lookup). Presence, permissions and stream visibility stay per viewer.
   function groupDirectory(id, batch) {
     if (batch?.directory) return batch.directory;
-    const members = q.members.all(id);
-    const names = new Map(members.map(m => [m.id, m.username]));
-    const roleIdsOf = new Map();
-    for (const r of rq.memberRoles.all(id)) {
-      if (!roleIdsOf.has(r.user_id)) roleIdsOf.set(r.user_id, []);
-      roleIdsOf.get(r.user_id).push(r.role_id);
-    }
-    const settings = rq.settings.get(id);
-    const levelsOn = Boolean(settings?.levels_on);
+    const { members, names, roleIdsOf, settings, levelsOn, levelOfMember, nicknameOf } = rowsOf(id);
     const mutes = new Map(mq.active.all(id, now()).map(m => [m.user_id, m.until]));
-    const levelOfMember = levelsOn ? new Map(lq.levels.all(id).map(r => [r.user_id, r.level])) : null;
-    const nicknameOf = new Map(q.nicknames.all(id).map(r => [r.user_id, r.nickname]));
     function memberFor(m, viewerId) {
       const until = mutes.get(m.id);
       return { ...withStatus(m, viewerId), roleIds: roleIdsOf.get(m.id) ?? [], ...(until != null && { mutedUntil: until }),
@@ -1485,7 +1531,8 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
       if (!common || blockedSets.has(m.id) || restrictedSets.has(m.id) || streams.has(m.id)) return memberFor(m, viewerId);
       return common[i] ??= memberFor(m, null);
     });
-    const directory = { membersFor, names, settings, levelsOn };
+    const someFor = (viewerId, ids) => members.filter(m => ids.has(m.id)).map(m => memberFor(m, viewerId));
+    const directory = { membersFor, someFor, names, settings, levelsOn };
     if (batch) {
       batch.directory = directory;
       queueMicrotask(() => { batch.directory = null; });
@@ -1494,12 +1541,12 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   }
 
   // [found]: for the app's own look at the group (GET): `voiceMoved` is set on it when voice isn't as everyone was
-  // last told (see voiceShown).
-  async function groupDetail(group, viewerId, found = null, batch = null) {
+  // last told (see voiceShown). [changed]: only these members (ids), for an app that has the others already.
+  async function groupDetail(group, viewerId, found = null, batch = null, changed = null) {
     // Private rooms and categories (and the rooms in them) only for those who can see them, with who's in them.
     const roomRows = visibleRooms(group, viewerId);
     const inRooms = await liveKit.occupants(roomRows.map(room => voiceRoom(room.id)));
-    const { membersFor, names, settings, levelsOn } = groupDirectory(group.id, batch);
+    const { membersFor, someFor, names, settings, levelsOn } = groupDirectory(group.id, batch);
     if (found && voiceSeen(group, roomRows, inRooms)) found.voiceMoved = true;
     // Someone just moved to another room shows there at once, before their app has left the old one and joined it.
     for (const [id, move] of pendingMoves(group.id, inRooms)) {
@@ -1535,7 +1582,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
       permissions: [...mine.perms],
       // Whether you can use @everyone and @here, and mention roles that don't let just anyone.
       ...((mine.perms.has('mention_everyone') || Boolean(settings?.everyone_mentions)) && { canMentionEveryone: true }),
-      members: membersFor(viewerId),
+      ...(changed ? { changedMembers: someFor(viewerId, changed), memberCount: names.size } : { members: membersFor(viewerId) }),
       ...(levelsOn && { levels: true }),
       roles: rq.roles.all(group.id).map(roleJson),
       channels: chat.channelsFor(group.id, viewerId),
@@ -2844,15 +2891,27 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   }));
 
   // Anyone signed in can see anyone's picture, by username (the app shows people by name everywhere). The answer has
-  // an ETag, so the app's regular re-checks get a short "not modified" instead of the whole picture again.
+  // an ETag, so the app's regular re-checks get a short "not modified" instead of the whole picture again. Browsers may
+  // keep it too, but have to ask before each use: a picture that was changed, or taken down, doesn't show again.
+  const avatarVersion = avatar => (avatar ? `"${avatar.updated_at.toString(36)}"` : null);
   app.get('/api/avatars/:username', auth, (req, res, next) => {
     const avatar = q.avatar.get(req.params.username);
     if (!avatar) return next(new ApiError(404, 'No picture.'));
-    const etag = `"${avatar.updated_at.toString(36)}"`;
-    res.set({ etag, 'last-modified': new Date(avatar.updated_at).toUTCString() });
+    const etag = avatarVersion(avatar);
+    res.set({ etag, 'last-modified': new Date(avatar.updated_at).toUTCString(), 'cache-control': 'private, no-cache' });
     if (req.get('if-none-match') === etag) return res.status(304).end();
     res.set('content-type', avatar.type).end(Buffer.from(avatar.image));
   });
+
+  // Which of these people's pictures aren't the ones an app has any more: given { name: the ETag it has, null for none },
+  // only the ones that differ come back, with what they are now. The apps check everyone on screen with this at once.
+  app.post('/api/avatars/versions', auth, limiter(240, 60e3, req => req.user.id), route(req => {
+    const asked = Object.entries(req.body?.versions ?? {});
+    if (asked.length > 200) fail(400, 'Ask about 200 people at most.');
+    const versions = asked.map(([name, version]) => [name, version, avatarVersion(q.avatarAt.get(name))])
+      .filter(([, had, has]) => had !== has).map(([name, , has]) => [name, has]);
+    return { versions: Object.fromEntries(versions) };
+  }));
 
   // A profile picture for an iPhone push notification: the app's notification extension shows the sender's picture
   // with the app's logo in its corner (an iOS "communication notification"), but it has no sign-in of its own, so the
@@ -2960,8 +3019,10 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   app.get('/api/banners/:userId', auth, (req, res, next) => {
     const banner = q.banner.get(req.params.userId);
     if (!banner) return next(new ApiError(404, 'No banner.'));
-    const etag = `"${banner.updated_at.toString(36)}"`;
-    res.set({ etag, 'last-modified': new Date(banner.updated_at).toUTCString() });
+    const version = banner.updated_at.toString(36), etag = `"${version}"`;
+    // Asked for by its version (the apps do), it never changes: browsers needn't ask again. Else they ask each time.
+    res.set({ etag, 'last-modified': new Date(banner.updated_at).toUTCString(),
+      'cache-control': req.query.v === version ? 'private, max-age=31536000, immutable' : 'private, no-cache' });
     if (req.get('if-none-match') === etag) return res.status(304).end();
     res.set('content-type', banner.type).end(Buffer.from(banner.image));
   });
@@ -3296,7 +3357,9 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
       ...(iconAt && { icon: iconAt.toString(36) }), ...(bannerAt && { banner: bannerAt.toString(36) }) } };
   }));
 
-  // With `mark`, waits until the group has changed since then (see Live group marks).
+  // With `mark`, waits until the group has changed since then (see Live group marks). With `have`, the mark the app's
+  // copy came with: when only some of its members changed since, `changedMembers` and `memberCount` come in place of
+  // `members`, which in a big server are nearly all of it (older apps don't say it).
   app.get('/api/groups/:groupId', auth, route(async (req, res) => {
     const first = memberGroup(req);
     const batch = await waitForGroup(first.id, String(req.query.mark ?? ''), req);
@@ -3304,12 +3367,12 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     const group = memberGroup(req); // may have been deleted, or you removed, while waiting
     const mark = groupMark(group.id); // taken first, so a change during the lookup isn't missed
     const found = {};
-    const detail = await groupDetail(group, req.user.id, found, batch);
+    const detail = await groupDetail(group, req.user.id, found, batch, req.query.have ? groupChangesSince(group.id, req.query.have) : null);
     // Voice isn't as everyone was last told (someone's call ended by a crash, say), and this look is the first to
     // find out: everyone else with the group open is told now, instead of each at their own next look. This answer
     // already has it, so it gets the new mark.
     if (found.voiceMoved && groupMark(group.id) === mark) {
-      groupChanged(group.id);
+      groupChanged(group.id, { voice: true });
       return { group: detail, mark: groupMark(group.id) };
     }
     return { group: detail, mark };
@@ -5273,7 +5336,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     const moved = rooms.some((room, i) => { const was = voiceShown.get(room.id); return was ? was.sig !== sigs[i] : unknown; });
     // LiveKit didn't answer (or isn't set up): nothing to compare, so they're told, as before, and look themselves.
     const sure = rooms.every(room => liveKit.known?.(voiceRoom(room.id)) ?? true);
-    if (moved || !sure) groupChanged(group.id);
+    if (moved || !sure) groupChanged(group.id, { voice: true });
     const version = groupLives.value(group.id);
     rooms.forEach((room, i) => voiceShown.set(room.id, { sig: sigs[i], version }));
   }
@@ -6168,6 +6231,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   // Both lists of DMs change, and the other person's friends list and servers show your status again (or not).
   function restrictChanged(me, other) {
     if (!q.userById.get(other)) return;
+    chat.viewChanged(me); // their messages go from your chats (or come back)
     dmsChanged(null, me);
     dmsChanged(null, other);
     friendsChanged(me, other);

@@ -11,13 +11,31 @@ class _Api extends Api {
   final waits = <Map<String, String>>[];
   int dropped = 0;
   ApiException failure = ApiException.unreachable();
+  Completer<Map<String, String?>>? answers;
+  final clients = <_Client>[];
+  final waitedOn = <http.Client>[];
+
+  @override
+  http.Client newClient() {
+    clients.add(_Client());
+    return clients.last;
+  }
 
   @override
   Future<Map<String, String?>> live(Map<String, String> marks, http.Client client) {
     waits.add(marks);
+    waitedOn.add(client);
     if (waits.length <= dropped) return Future.error(failure);
-    return Completer<Map<String, String?>>().future;
+    return (answers ?? Completer()).future;
   }
+}
+
+class _Client extends http.BaseClient {
+  bool closed = false;
+  @override
+  void close() => closed = true;
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) => throw UnimplementedError();
 }
 
 void main() {
@@ -56,6 +74,113 @@ void main() {
       expect(pages, 1);
       expect(api.waits.last, {'calls': 'c2'});
       live.stop();
+    });
+  });
+
+  test('a refresh knows whether the server just told of a change', () {
+    fakeAsync((clock) {
+      final api = _Api()..answers = Completer();
+      final live = LiveWatch(api);
+      final told = <String>[];
+      for (final key in ['calls', 'group:a']) {
+        live.follow(key, () async {
+          told.add('$key ${live.announced}');
+          return 'm${told.length}';
+        });
+      }
+      void answer(Map<String, String> changed) {
+        final wait = api.answers!;
+        api.answers = Completer();
+        wait.complete({...api.waits.last, ...changed});
+        clock.flushMicrotasks();
+      }
+
+      clock.flushMicrotasks();
+      expect(told, ['calls false', 'group:a false']);
+      answer({'group:a': 'new'});
+      expect(told.skip(2), ['group:a true']);
+      answer({}); // nothing changed: everything is looked at again
+      expect(told.skip(3), ['calls false', 'group:a false']);
+      answer({'group:a': 'new'});
+      live.reconnect();
+      clock.flushMicrotasks();
+      expect(told.skip(5), ['group:a true', 'calls false', 'group:a false']);
+      expect(live.announced, isFalse);
+      live.stop();
+    });
+  });
+
+  group('the connection of a wait', () {
+    tearDown(() => Api.wholeNetworkForTest('https://example.com', whole: false));
+
+    /// Ends the wait that's out: everything is looked at again, and the next one starts.
+    void answer(FakeAsync clock, _Api api) {
+      final wait = api.answers!;
+      api.answers = Completer();
+      wait.complete({...api.waits.last});
+      clock.flushMicrotasks();
+    }
+
+    test('is kept for the next one, on a network where connections can be', () {
+      fakeAsync((clock) {
+        final api = _Api()..answers = Completer();
+        final live = LiveWatch(api)..follow('calls', () async => 'c');
+        clock.flushMicrotasks();
+        answer(clock, api);
+        expect(api.waitedOn, api.clients, reason: 'not known yet: one each, closed after');
+        expect([for (final c in api.clients) c.closed], [true, false]);
+        Api.wholeNetworkForTest('https://example.com');
+        answer(clock, api);
+        answer(clock, api);
+        expect(api.waitedOn, hasLength(4));
+        expect([for (final c in api.clients) c.closed], [true, false]);
+        // Another channel, the network and signing out each need the one that's waiting to end.
+        live.follow('channel:a', () async => 'p');
+        clock.flushMicrotasks();
+        expect([for (final c in api.clients) c.closed], [true, true, false]);
+        answer(clock, api);
+        expect(api.waitedOn.last, api.clients[2]);
+        api.networkChanged();
+        answer(clock, api);
+        expect([for (final c in api.clients) c.closed], [true, true, true, false]);
+        live.stop();
+        clock.flushMicrotasks();
+        expect(api.clients.every((c) => c.closed), isTrue);
+        expect(api.waitedOn, hasLength(7));
+      });
+    });
+
+    test('is replaced at once when it turns out to be gone, and that is no failure', () {
+      fakeAsync((clock) {
+        Api.wholeNetworkForTest('https://example.com');
+        final api = _Api()..answers = Completer();
+        var pages = 0;
+        final live = LiveWatch(api)..follow('channel:a', () async => 'p${++pages}');
+        clock.flushMicrotasks();
+        answer(clock, api);
+        final wait = api.answers!;
+        api.answers = Completer();
+        wait.completeError(ApiException.unreachable());
+        clock.flushMicrotasks();
+        expect(api.waits, [{'channel:a': 'p1'}, {'channel:a': 'p2'}, {'channel:a': 'p2'}]);
+        expect([for (final c in api.clients) c.closed], [true, false]);
+        expect(clock.nonPeriodicTimerCount, 0);
+        // The new one failing too is one, as always. So is an answer that says no.
+        final again = api.answers!;
+        api.answers = Completer();
+        again.completeError(ApiException.unreachable());
+        clock.flushMicrotasks();
+        expect((api.waits.length, api.clients.last.closed), (3, true));
+        clock.elapse(const Duration(seconds: 2));
+        expect(api.waits, hasLength(4));
+        answer(clock, api);
+        final refused = api.answers!;
+        api.answers = Completer();
+        refused.completeError(ApiException(429, 'Too many requests'));
+        clock.flushMicrotasks();
+        expect((api.waits.length, api.clients.last.closed), (5, true));
+        live.stop();
+      });
     });
   });
 

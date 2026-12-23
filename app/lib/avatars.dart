@@ -31,7 +31,9 @@ class Avatars {
   int _bytes = 0; // of the pictures in [_pictures]
   final _fetchedAt = <String, DateTime>{};
   final _loading = <String, Object>{};
-  final _versions = <String, String?>{};
+  final _versions = <String, String?>{}; // null for someone without a picture
+  _Check? _check;
+  DateTime _checkedAt = DateTime(0);
 
   /// Someone's picture (null while loading or when they have none). Fetched the first time it's asked for, and
   /// again once it's a few minutes old, so other people's changes show up.
@@ -75,26 +77,41 @@ class Avatars {
     final request = _loading[key] = Object();
     final asked = api!;
     bool current() => api == asked && identical(_loading[key], request) && identical(_pictures[key], picture);
-    final server = asked.baseUrl, kept = 'avatar:$key';
+    final server = asked.baseUrl, kept = 'avatar:$key', none = 'no avatar:$key';
     try {
       // The one kept on this device from before shows at once; the server is then asked only whether it changed.
       if (picture.value == null) {
         final had = await cachedPicture(server, kept);
-        if (had != null && current() && picture.value == null) {
+        if (had == null) {
+          if (!_versions.containsKey(key) && await cachedPicture(server, none) != null && current()) _versions[key] = null;
+        } else if (current() && picture.value == null) {
           picture.value = had.$1;
           _versions[key] = had.$2;
           _trim(key);
         }
       }
       if (!current()) return;
-      final answer = await asked.avatar(key, version: picture.value == null ? null : _versions[key]);
+      // Someone new is asked for at once. For the others it's only whether they changed, asked for all of them together.
+      final version = _versions[key];
+      final known = _versions.containsKey(key) && (version == null) == (picture.value == null);
+      final changed = known ? await _changed(asked, key, version) : null;
+      if (!current() || (changed != null && !changed.containsKey(key))) return;
+      final answer = changed != null && changed[key] == null
+          ? (null, null)
+          : await asked.avatar(key, version: picture.value == null ? null : version);
       // (Not if it was forgotten meanwhile: it would count towards the kept bytes.)
       if (answer != null && current()) {
         picture.value = answer.$1;
         _versions[key] = answer.$2;
         _trim(key);
         final bytes = answer.$1;
-        unawaited(bytes == null ? uncachePicture(server, kept) : cachePicture(server, kept, bytes, version: answer.$2));
+        if (bytes == null) {
+          unawaited(uncachePicture(server, kept));
+          unawaited(cachePicture(server, none, Uint8List(1)));
+        } else {
+          if (known && version == null) unawaited(uncachePicture(server, none));
+          unawaited(cachePicture(server, kept, bytes, version: answer.$2));
+        }
       }
     } catch (_) {
       // Offline or a server error: keep what's shown and try again later.
@@ -102,6 +119,23 @@ class Avatars {
       if (current()) _fetchedAt[key] = DateTime.now();
       if (identical(_loading[key], request)) _loading.remove(key);
     }
+  }
+
+  /// Whose pictures changed since [key]'s [version] and those of whoever else is due at the same moment (everyone on
+  /// screen when the app starts), or null when that has to be asked per person. One request each also meant a
+  /// connection each. Going through a long list brings new people with every frame: those are asked about every half a
+  /// second (their pictures from this device already show).
+  Future<Map<String, String?>?> _changed(Api api, String key, String? version) {
+    var check = _check;
+    if (check == null || check.api != api || check.known.length >= 200) {
+      final recent = DateTime.now().difference(_checkedAt).abs() < const Duration(milliseconds: 500);
+      check = _check = _Check(api, Duration(milliseconds: recent ? 500 : 20), () {
+        _check = null;
+        _checkedAt = DateTime.now();
+      });
+    }
+    check.known[key] = version;
+    return check.answer.future;
   }
 
   /// Someone's picture as a still image (a GIF's first frame), for a notification: the one already here if it's
@@ -153,6 +187,20 @@ class Avatars {
     _fetchedAt.clear();
     _versions.clear();
   }
+}
+
+/// The people whose pictures are asked about in one request, and the answer. More can join for a moment.
+class _Check {
+  _Check(this.api, Duration open, void Function() closed) {
+    final server = api.baseUrl, session = api.token;
+    Timer(open, () {
+      closed();
+      answer.complete(server == api.baseUrl && session == api.token ? api.avatarVersions(known) : null);
+    });
+  }
+  final Api api;
+  final known = <String, String?>{};
+  final answer = Completer<Map<String, String?>?>();
 }
 
 /// A picture, and whether anything on screen is showing it.

@@ -30,8 +30,16 @@ class LiveWatch {
   /// server and chat too. A fetch every 25 s of everything kept the phone's radio awake. Changes still come at once.
   static bool Function() away = () => false;
 
+  /// True for a refresh that runs because the server just said the thing changed, false for the first one, a retry and
+  /// the ones after a quiet wait. Only while the refresh starts.
+  bool announced = false;
+
   final _followed = <String, _Followed>{};
   http.Client? _client;
+
+  // Set while [_client] is only kept for the next wait, which then needs no new connection to the server: what it
+  // belongs to (see Api.keepsConnection), and when it last answered.
+  (Object, DateTime)? _kept;
   Timer? _reconnect;
   int _failures = 0;
   int _run = 0;
@@ -100,33 +108,71 @@ class LiveWatch {
   void _restart() {
     _reconnect?.cancel();
     _reconnect = null;
-    _client?.close();
-    _client = null;
+    _drop(_client);
     final run = ++_run;
     scheduleMicrotask(() => _loop(run));
   }
 
+  void _drop(http.Client? client) {
+    client?.close();
+    if (!identical(_client, client)) return;
+    _client = null;
+    _kept = null;
+  }
+
+  /// Waits for a change, over the connection of the last wait when that has just answered.
+  Future<Map<String, String?>> _wait(Map<String, String> want, int run) async {
+    final kept = _kept;
+    final again = kept != null && kept.$1 == api.keepsConnection &&
+        DateTime.now().difference(kept.$2).abs() < const Duration(seconds: 10);
+    if (!again) _drop(_client);
+    _kept = null;
+    final client = _client ??= api.newClient();
+    final took = Stopwatch()..start();
+    try {
+      final marks = await api.live(want, client);
+      final belongs = api.keepsConnection;
+      if (run == _run && belongs != null) {
+        _kept = (belongs, DateTime.now());
+      } else {
+        _drop(client);
+      }
+      return marks;
+    } catch (error) {
+      _drop(client);
+      // The kept connection turned out to be gone (that shows at once): a new one, as if there had been none.
+      if (again && run == _run && error is ApiException && error.connectionFailed && took.elapsed < const Duration(seconds: 1)) {
+        return _wait(want, run);
+      }
+      rethrow;
+    }
+  }
+
   Future<void> _loop(int run) async {
+    var told = false;
     while (run == _run && _followed.isNotEmpty) {
+      announced = told;
       // Changing channels can restart this wait while a previous fetch is still running.
-      await Future.wait([
+      final refreshes = [
         for (final entry in _followed.entries.toList())
           if (entry.value.mark == null && entry.value.retry == null)
             entry.value.pending ??= _refresh(entry.key, entry.value),
-      ]);
+      ];
+      announced = false;
+      await Future.wait(refreshes);
       if (run != _run) return;
       final want = {
         for (final entry in _followed.entries)
           if (entry.value.mark != null) entry.key: entry.value.mark!,
       };
       if (want.isEmpty) return; // Failed fetches have their own retry timers.
-      final client = _client = api.newClient();
       try {
-        final marks = await api.live(want, client);
+        final marks = await _wait(want, run);
         if (run != _run) return;
         _failures = 0;
         // A quiet long poll refreshes everything, or just calls in the background.
         final keys = want.keys.toList();
+        told = keys.any((key) => marks[key] != want[key]);
         final background = away();
         final refresh = CoreOp.refresh.numbers([
           background ? 1 : 0,
@@ -158,9 +204,6 @@ class LiveWatch {
           _restart();
         });
         return;
-      } finally {
-        client.close();
-        if (identical(_client, client)) _client = null;
       }
     }
   }

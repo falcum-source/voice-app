@@ -11,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'chat_places.dart';
 import 'core/core.dart';
 import 'api.dart';
+import 'e2ee.dart' show unreadableText;
 import 'live.dart';
 import 'message_history.dart';
 import 'message_outbox.dart';
@@ -256,7 +257,10 @@ class ChannelChat extends ChangeNotifier {
   }
 
   String? _mark;
-  ({String content, String receipts})? _lastPage;
+  // The last page put on screen, as text, to see whether the next one is any different. [since]: the mark to ask only
+  // for changes with (see _changesSince), null when the next page has to be a whole one.
+  ({String content, String receipts, String? since})? _lastPage;
+  DateTime _wholeAt = DateTime(0); // when a page last came whole
   bool _closed = false;
   Timer? _retry;
   int _readSent = 0;
@@ -323,13 +327,39 @@ class ChannelChat extends ChangeNotifier {
     return confirmed;
   }
 
+  /// How long the messages on screen are only asked about again (see [Api.channelChanges]), before they're fetched again
+  /// whole, for what the server doesn't tell about by itself: a name or a permission that changed. Less than a quiet
+  /// wait takes (see [LiveWatch]), so what's fetched after one is always whole.
+  @visibleForTesting
+  static Duration wholeEvery = const Duration(seconds: 20);
+
+  /// The mark of the page on screen, when it's enough to ask what changed since then: usually just that someone is
+  /// typing or has read it.
+  String? get _changesSince {
+    final last = _lastPage;
+    if (live == null || last == null || DateTime.now().difference(_wholeAt).abs() >= wholeEvery) return null;
+    return last.since;
+  }
+
   /// Fetches the newest page, for [live]: gives its mark (null once the channel is gone or closed).
   Future<String?> _refresh() async {
     if (!active) return null;
     try {
       final startedAt = _lastDelivered;
-      final page = await api.messages(channelId, mark: live == null ? _mark : null);
+      final since = _changesSince;
+      final page = since == null
+          ? await api.messages(channelId, mark: live == null ? _mark : null)
+          : await api.channelChanges(channelId, since, reads: reads, members: members);
       if (!active) return null;
+      if (since == null) _wholeAt = DateTime.now();
+      if (page.same) {
+        _applyChanges(page);
+        if (error != null) {
+          error = null;
+          notifyListeners();
+        }
+        return page.mark;
+      }
       if (_predatesSend(page, startedAt)) {
         _mark = page.mark;
         return page.mark;
@@ -347,6 +377,7 @@ class ChannelChat extends ChangeNotifier {
         error = 'This channel is no longer available.';
         messages = [];
         reads = [];
+        _lastPage = null;
         _typing.value = [];
         more = false;
         loaded = false;
@@ -365,6 +396,7 @@ class ChannelChat extends ChangeNotifier {
   void retryLoading() {
     if (_closed || unavailable || error == null) return;
     error = null;
+    _lastPage = null;
     notifyListeners();
     if (live != null) {
       live!.retry('channel:$channelId');
@@ -416,6 +448,29 @@ class ChannelChat extends ChangeNotifier {
     });
   }
 
+  /// The messages are still the ones on screen (see [ChannelPage.same]): only who is typing and who has read changed.
+  void _applyChanges(ChannelPage page) {
+    if (page.raw?['retrySafe'] == true) unawaited(_replay());
+    if (!listEquals(typing, page.typing)) _typing.value = page.typing;
+    _mark = page.mark;
+    if ((page.readSeq ?? 0) > _readConfirmed) _readConfirmed = page.readSeq!;
+    bool same(ReadMark a, ReadMark b) => a.userId == b.userId && a.seq == b.seq && a.at == b.at;
+    final changed = !identical(page.reads, reads) &&
+        (reads.length != page.reads.length || page.reads.indexed.any((r) => !same(r.$2, reads[r.$1])));
+    final last = _lastPage;
+    // What was typed, reacted or deleted here meanwhile cleared it: then the next page is a whole one.
+    if (last != null) {
+      _lastPage = (content: last.content, receipts: changed ? '' : last.receipts, since: page.mark);
+    }
+    if (changed) {
+      reads = page.reads;
+      final kept = ChatCache.read(channelId);
+      if (kept != null) ChatCache.write(channelId, {...kept, 'reads': page.raw!['reads'], 'readSeq': page.readSeq});
+      _receipts.value++;
+    }
+    markRead();
+  }
+
   void _apply(ChannelPage page, {bool fromCache = false}) {
     // Reconnect or reopen only after the server confirms the user can still read this chat.
     if (!fromCache && page.raw?['retrySafe'] == true) unawaited(_replay());
@@ -432,7 +487,14 @@ class ChannelChat extends ChangeNotifier {
         ..remove('reads')
         ..remove('members')
         ..remove('readSeq');
-      final next = (content: jsonEncode(content), receipts: jsonEncode([page.raw!['reads'], page.members, page.readSeq]));
+      final text = jsonEncode(content);
+      // A message (or a quoted one) that couldn't be opened yet needs its scrambled words again, once its key is here.
+      final whole = page.raw!['changes'] != true || (page.kind != 'server' && text.contains(unreadableText));
+      final next = (
+        content: text,
+        receipts: jsonEncode([page.raw!['reads'], page.members, page.readSeq]),
+        since: whole ? null : page.mark,
+      );
       _lastPage = next;
       final opening = openedReadSeq == null && page.readSeq != null;
       if (loaded && !opening && previous != null && previous.content == next.content) {

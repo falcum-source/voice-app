@@ -2485,6 +2485,23 @@ class ReadMark {
 
   /// When they read up to [seq] (null from older servers).
   final DateTime? at;
+
+  factory ReadMark.fromJson(Map<String, dynamic> json) => ReadMark(json['userId'] as String, json['username'] as String,
+      (json['seq'] as num).toInt(), json['at'] is num ? DateTime.fromMillisecondsSinceEpoch((json['at'] as num).toInt()) : null);
+  Map<String, dynamic> toJson() => {'userId': userId, 'username': username, 'seq': seq, 'at': at?.millisecondsSinceEpoch};
+
+  /// [marks] with each person in [changed] as they are there (a mark can move back too: Mark unread). New ones go where
+  /// the server's list has them, by id, so "Seen by" doesn't change its order with the next whole list.
+  static List<ReadMark> merge(List<ReadMark> marks, List<ReadMark> changed) {
+    if (changed.isEmpty) return marks;
+    final now = {for (final mark in changed) mark.userId: mark};
+    final next = [for (final mark in marks) now.remove(mark.userId) ?? mark];
+    for (final mark in now.values) {
+      final after = next.indexWhere((m) => m.userId.compareTo(mark.userId) > 0);
+      next.insert(after < 0 ? next.length : after, mark);
+    }
+    return next;
+  }
 }
 
 /// One page of a channel: its messages (oldest first), whether older ones exist, who has read how far, who is typing,
@@ -2507,8 +2524,13 @@ class ChannelPage {
     this.slowModeLeft = Duration.zero,
     this.linksOnly = false,
     this.linksOnlyExempt = false,
+    this.same = false,
   });
   final String name;
+
+  /// Only what's around the messages, which are still the same (see [Api.channelChanges]): who is typing, how many people
+  /// there are, how far you had read and [reads]. The rest is empty.
+  final bool same;
 
   /// How far you had read in it (0: nothing yet); null from a server from before it said.
   final int? readSeq;
@@ -2543,12 +2565,8 @@ class ChannelPage {
     messages: ChatMessage._page(json['messages'] as List),
     more: json['more'] == true,
     mark: json['mark'] as String? ?? '',
-    typing: [for (final t in json['typing'] as List? ?? []) t as String],
-    reads: [
-      for (final r in json['reads'] as List? ?? [])
-        ReadMark(r['userId'] as String, r['username'] as String, (r['seq'] as num).toInt(),
-            r['at'] is num ? DateTime.fromMillisecondsSinceEpoch((r['at'] as num).toInt()) : null),
-    ],
+    typing: _typing(json),
+    reads: _reads(json['reads']),
     members: (json['members'] as num?)?.toInt() ?? 0,
     chatId: (json['channel'] as Map<String, dynamic>)['kind'] == 'server'
         ? null
@@ -2563,6 +2581,21 @@ class ChannelPage {
     linksOnly: (json['channel'] as Map<String, dynamic>)['linksOnly'] == true,
     linksOnlyExempt: (json['channel'] as Map<String, dynamic>)['linksOnlyExempt'] == true,
   );
+  factory ChannelPage._same(Map<String, dynamic> json, List<ReadMark> reads) => ChannelPage(
+    same: true,
+    name: '',
+    messages: const [],
+    more: false,
+    mark: json['mark'] as String,
+    typing: _typing(json),
+    reads: reads,
+    members: (json['members'] as num?)?.toInt() ?? 0,
+    raw: json,
+    readSeq: (json['readSeq'] as num?)?.toInt(),
+  );
+  static List<String> _typing(Map<String, dynamic> json) => [for (final t in json['typing'] as List? ?? []) t as String];
+  static List<ReadMark> _reads(Object? json) =>
+      [for (final r in json as List? ?? []) ReadMark.fromJson(r as Map<String, dynamic>)];
 }
 
 /// Your friends, the requests people sent you, and the ones you sent that are still waiting.
@@ -2633,15 +2666,94 @@ class _Poll<T> {
       other == null || tag == other || 'W/$tag' == other || tag == 'W/$other';
 }
 
+// A chat's page as it came. Opening its messages writes into it, so it's read from the text again each time after.
+class _ChatPage {
+  _ChatPage(this._json, this._text);
+  Map<String, dynamic>? _json;
+  final String _text;
+
+  Map<String, dynamic> open() {
+    final json = _json ?? jsonDecode(_text) as Map<String, dynamic>;
+    _json = null;
+    return json;
+  }
+}
+
 // Channel read markers and voice room occupants are updated optimistically.
 // Recreate those from the authoritative response, sharing only member models.
 class _GroupPage {
-  _GroupPage(this.group, this.mark) : raw = jsonEncode(group), members = Group._members(group) {
+  _GroupPage._(this.group, this.mark, this.raw, this.members);
+
+  factory _GroupPage(Map<String, dynamic> group, String mark, String body) {
+    final page = _GroupPage._(group, mark, _text(group, mark, body), Group._members(group));
     group.remove('members');
+    return page;
   }
+
+  /// The server as text, without the mark, to tell whether anything in it changed: cut out of the answer itself, as
+  /// writing a big server out again takes longer than reading it did (only done when the answer isn't as expected).
+  static String _text(Map<String, dynamic> group, String mark, String body) {
+    const start = '{"group":';
+    final end = ',"mark":${jsonEncode(mark)}}';
+    return body.startsWith(start) && body.endsWith(end)
+        ? body.substring(start.length, body.length - end.length)
+        : jsonEncode(group);
+  }
+
+  /// This server with an answer of only what changed since (see [Api.groupUpdate]) put into it, its text too: that's
+  /// the text all of it would have come with. Null when it has other members now, or the answer isn't as expected.
+  _GroupPage? changed(Map<String, dynamic> group, String mark, String body) {
+    const all = '"members":[', some = '"changedMembers":[';
+    final text = _text(group, mark, body);
+    final rows = Group._members({'members': group.remove('changedMembers')});
+    final count = group.remove('memberCount');
+    final start = text.indexOf(some), before = raw.indexOf(all);
+    if (count != members.length || start < 0 || before < 0) return null;
+    final next = List.of(members), whole = StringBuffer()..write(text.substring(0, start))..write(all);
+    // How far each text is taken over. Both have the members in the same order.
+    var had = before + all.length, now = start + some.length, i = 0;
+    String row(User member) => '{"id":${jsonEncode(member.id)}';
+    for (final member in rows) {
+      while (i < next.length && next[i].id != member.id) {
+        i++;
+      }
+      final own = raw.indexOf(row(member), had);
+      if (i == next.length || own < 0) return null;
+      next[i++] = member;
+      final end = _end(text, now);
+      whole..write(raw.substring(had, own))..write(text.substring(now, end));
+      had = _end(raw, own);
+      now = end + 1;
+    }
+    if (rows.isNotEmpty) now--;
+    // The end of the list is found from the back: what comes after it is short.
+    final last = i == next.length ? had : _end(raw, math.max(had, raw.lastIndexOf(row(next.last))));
+    final rest = '],"memberCount":$count';
+    if (!raw.startsWith(']', last) || !text.startsWith(rest, now)) return null;
+    whole..write(raw.substring(had, last))..write(']')..write(text.substring(now + rest.length));
+    return _GroupPage._(group, mark, whole.toString(), next);
+  }
+
+  /// Where the object that starts at [from] in [json] ends.
+  static int _end(String json, int from) {
+    var depth = 0, quoted = false;
+    for (var i = from; i < json.length; i++) {
+      switch (json.codeUnitAt(i)) {
+        case 0x5C: i++; // a backslash: whatever is after it is part of the words
+        case 0x22: quoted = !quoted;
+        case 0x7B when !quoted: depth++;
+        case 0x7D when !quoted: if (--depth == 0) return i + 1;
+      }
+    }
+    return json.length;
+  }
+
   final Map<String, dynamic> group;
   final String mark, raw;
   final List<User> members;
+
+  /// Whether its members are nearly all of the answer: then only the changed ones are asked for after a change.
+  bool get big => members.length >= 100;
 
   (Group, String, String) open() => (Group._fromJson(group, List.of(members)), mark, raw);
 }
@@ -2693,7 +2805,10 @@ class Api {
   }
 
   final _sidebar = _Poll<(List<GroupSummary>, String)>();
-  final _server = _Poll<_GroupPage>();
+  final _server = _Poll<_GroupPage?>();
+  // The last of those, when it's a big server: what changes in it is put into it (see groupUpdate).
+  ({String server, String id, _GroupPage page, DateTime at})? _bigServer;
+  final _chat = _Poll<_ChatPage>();
   final _com = _Poll<ComState>();
   final _friends = _Poll<(Friends, String)>();
   // The inbox already retains its raw response alongside the opened previews.
@@ -2703,6 +2818,8 @@ class Api {
   void trimPolls() {
     _sidebar.clear();
     _server.clear();
+    _bigServer = null;
+    _chat.clear();
     _com.clear();
     _friends.clear();
     _inbox.clear();
@@ -2720,8 +2837,9 @@ class Api {
     Map<String, dynamic>? body,
     Duration timeout = const Duration(seconds: 15),
     http.Client? client,
+    _Reuse reuse = _Reuse.reads,
   ]) => _request(method, path, (response) => _decode(_text(response), response.statusCode),
-      body: body, timeout: timeout, client: client);
+      body: body, timeout: timeout, client: client, reuse: reuse);
 
   Future<T> _request<T>(
     String method,
@@ -2732,6 +2850,7 @@ class Api {
     http.Client? client,
     String? etag,
     bool closeGiven = false,
+    _Reuse reuse = _Reuse.reads,
   }) async {
     final uri = Uri.parse(baseUrl.replaceAll(RegExp(r'/$'), '') + path);
     final sentWith = token, server = baseUrl;
@@ -2770,7 +2889,9 @@ class Api {
     // timed out (after sleep, or a network blip) otherwise kept its connection open for as long as the app was.
     // Reading (the polls every few seconds, opening a chat) goes over a connection kept from the last request when
     // that was moments ago: a connection of its own for each meant a new handshake with the server every time.
-    final kept = client == null && method == 'GET' ? _keptConnection() : null;
+    // The few things sent all the time while chatting may go over it too (see [_Reuse]).
+    final reads = method == 'GET';
+    final kept = client == null && (reads || reuse != _Reuse.reads) ? _keptConnection() : null;
     final own = client == null && kept == null ? newClient() : null;
     final took = Stopwatch()..start();
     try {
@@ -2783,7 +2904,7 @@ class Api {
         // dropped fails at once: asked once more over a new one, as before (reading twice changes nothing).
         kept.retire();
         if (identical(_kept, kept)) _kept = null;
-        if (e is! TimeoutException && kept.usedBefore) {
+        if (e is! TimeoutException && kept.usedBefore && (reads || reuse == _Reuse.again)) {
           current();
           return _request(method, path, read, body: body, timeout: timeout,
               client: newClient(), etag: etag, closeGiven: true);
@@ -2879,6 +3000,10 @@ class Api {
     kept.use(now);
     return kept;
   }
+
+  /// What a connection kept from one wait to the next (see LiveWatch) belongs to: this server on this network. Null
+  /// where connections aren't kept (see [_keptConnection]).
+  Object? get keepsConnection => kIsWeb || !_wholeNetworks.contains(_base) ? null : (_base, _network);
 
   // ---------- Pieces ----------
   // Some networks cut a connection to the server after its first few KB (Russia does this to many foreign servers):
@@ -3150,6 +3275,29 @@ class Api {
     if (response.statusCode >= 400) throw ApiException(response.statusCode, 'Couldn’t load the picture.');
     return (response.bodyBytes, response.headers['etag']);
   }
+
+  /// Which of these people's profile pictures ([known]: the version the app has, null for "has none") aren't that any
+  /// more, with what they are now, all in one short request. Null when the server can't say, being from before it could:
+  /// then each is asked about by itself (see [avatar]).
+  Future<Map<String, String?>?> avatarVersions(Map<String, String?> known) async {
+    final server = baseUrl;
+    if (_noVersions == server) return null;
+    final response = await _fetch(
+      'POST',
+      Uri.parse('${server.replaceAll(RegExp(r'/$'), '')}/api/avatars/versions'),
+      {if (token != null) 'authorization': 'Bearer $token', 'content-type': 'application/json'},
+      utf8.encode(jsonEncode({'versions': known})),
+      const Duration(seconds: 30),
+    );
+    if (response.statusCode == 404) {
+      _noVersions = server;
+      return null;
+    }
+    if (response.statusCode != 200) throw ApiException(response.statusCode, 'Couldn’t check the pictures.');
+    return ((jsonDecode(response.body) as Map<String, dynamic>)['versions'] as Map).cast<String, String?>();
+  }
+
+  String? _noVersions; // the server that turned out not to know avatarVersions
 
   Future<void> postStory(OutgoingPicture picture, {String? layers, bool official = false}) =>
       _bytes('POST', '/api/${official ? 'destinova/' : ''}stories${picture.video ? '/videos' : ''}',
@@ -3637,17 +3785,19 @@ class Api {
 
   // Always revalidate with the server. On a match, skip JSON parsing and name
   // traversal too, unless another response has changed a name or font since.
+  // [more] goes with the path, where the answer may still be the kept one.
   Future<T> _poll<T>(
     _Poll<T> cache,
     String path,
     FutureOr<T> Function(Map<String, dynamic>, String) parse, {
     bool Function(T)? reusable,
+    String more = '',
   }) {
     final session = token, server = baseUrl;
     final turn = ++cache.turn;
     final last = cache.last;
     final previous = session != null && last?.server == server && last?.path == path ? last : null;
-    return _request('GET', path, (response) async {
+    return _request('GET', '$path$more', (response) async {
       final validated = response.statusCode == 304;
       final responseTag = response.headers['etag'];
       final sent = previous?.etag;
@@ -3781,15 +3931,46 @@ class Api {
   /// mark to wait on next. An empty mark answers at once.
   /// The server, its mark, and the server as the answer gave it (to tell whether anything changed since last time).
   Future<(Group, String, String)> groupWhenChanged(String id, String mark) async {
+    if (mark.isEmpty) return (await _serverPage(id))!.open();
     final path = '/api/groups/$id?mark=${Uri.encodeQueryComponent(mark)}';
-    if (mark.isEmpty) {
-      final page = await _poll(_server, path, (json, _) =>
-          _GroupPage(json['group'] as Map<String, dynamic>, json['mark'] as String? ?? ''));
-      return page.open();
-    }
     final json = await _send('GET', path, null, const Duration(seconds: 40));
     final group = json['group'] as Map<String, dynamic>;
     return (Group.fromJson(group), json['mark'] as String? ?? '', jsonEncode(group));
+  }
+
+  /// What [groupWhenChanged] gives without a mark, for the open server when the app was just told that it changed. In a
+  /// big one only the members something changed for are fetched, and put into the server as it last came. It still comes
+  /// whole now and then, for what nobody is told about.
+  Future<(Group, String, String)> groupUpdate(String id) async {
+    final last = _bigServer;
+    final recent = last != null && last.server == baseUrl && last.id == id &&
+        DateTime.now().difference(last.at).abs() < wholeEvery;
+    final page = recent ? await _serverPage(id, last.page) : null;
+    return page?.open() ?? await groupWhenChanged(id, '');
+  }
+
+  @visibleForTesting
+  static Duration wholeEvery = const Duration(seconds: 20);
+
+  /// The server [id]: whole, or the one the app has ([have]) with what changed since. Null when that isn't enough.
+  Future<_GroupPage?> _serverPage(String id, [_GroupPage? have]) async {
+    final server = baseUrl;
+    var whole = true;
+    final page = await _poll(_server, '/api/groups/$id?mark=', (json, body) {
+      final group = json['group'] as Map<String, dynamic>, mark = json['mark'] as String? ?? '';
+      if (have == null || group['changedMembers'] is! List) return _GroupPage(group, mark, body); // older servers too
+      whole = false;
+      return have.changed(group, mark, body);
+    }, more: have == null ? '' : '&have=${Uri.encodeQueryComponent(have.mark)}', reusable: (_) => whole);
+    if (page == null) return null;
+    final last = _bigServer;
+    final same = last != null && last.server == server && last.id == id;
+    if (whole) {
+      _bigServer = page.big ? (server: server, id: id, page: page, at: DateTime.now()) : null;
+    } else if (same) {
+      _bigServer = (server: server, id: id, page: page, at: last.at);
+    }
+    return page;
   }
 
   Future<Group> createGroup(String name) async =>
@@ -4617,18 +4798,44 @@ class Api {
 
   /// The newest messages, or the ones before [before]. With [mark], the server holds the answer until something in
   /// the channel changes (or about 25 seconds pass), so new messages show at once.
-  Future<ChannelPage> messages(String channelId, {int? before, String? mark}) async {
+  Future<ChannelPage> messages(String channelId, {int? before, String? mark}) =>
+      _messages(channelId, before: before, mark: mark);
+
+  /// The newest messages again, for a chat that has the page that came with the mark [since], with its [reads] and
+  /// [members]. When its messages are still the same the answer comes without them ([ChannelPage.same]), and in a
+  /// server the read marks are only sent for people whose mark moved: [ChannelPage.reads] is the whole list again. Only
+  /// for a page that says its server can (`changes`).
+  Future<ChannelPage> channelChanges(String channelId, String since, {required List<ReadMark> reads, required int members}) =>
+      _messages(channelId, since: since, reads: reads, members: members);
+
+  Future<ChannelPage> _messages(String channelId,
+      {int? before, String? mark, String? since, List<ReadMark> reads = const [], int members = 0}) async {
     final session = token;
     final query = [
       if (before != null) 'before=$before',
       if (mark != null) 'mark=${Uri.encodeQueryComponent(mark)}',
+      if (since != null) 'since=${Uri.encodeQueryComponent(since)}',
     ].join('&');
-    final json = await _send(
-      'GET',
-      '/api/channels/$channelId/messages${query.isEmpty ? '' : '?$query'}',
-      null,
-      Duration(seconds: mark != null ? 45 : 15),
-    );
+    final path = '/api/channels/$channelId/messages';
+    // The newest page is fetched again every 25 seconds while nothing happens: the server then only says it's still
+    // the one that came last.
+    final json = query.isEmpty
+        ? (await _poll(_chat, path, _ChatPage.new)).open()
+        : await _send('GET', '$path?$query', null, Duration(seconds: mark != null ? 45 : 15));
+    final same = json['same'] == true && json['mark'] is String;
+    // Someone joined or left: who has read is another list than the one the chat has.
+    if ((same || json['readsSince'] == true) && json['members'] != members) return _messages(channelId);
+    if (json.remove('readsSince') == true) {
+      final moved = ChannelPage._reads(json['reads']);
+      reads = ReadMark.merge(reads, moved);
+      if (!same || moved.isNotEmpty) json['reads'] = [for (final r in reads) r.toJson()];
+    } else if (same) {
+      reads = ChannelPage._reads(json['reads']);
+    }
+    if (same) {
+      _retryServer = json['retrySafe'] == true ? baseUrl : null;
+      return ChannelPage._same(json, reads);
+    }
     final channel = json['channel'];
     if (channel is! Map<String, dynamic> || json['messages'] is! List) throw ApiException.unreachable();
     _retryServer = json['retrySafe'] == true ? baseUrl : null;
@@ -4758,7 +4965,10 @@ class Api {
 
   Future<ChatMessage> _postMessage(String channelId, Map<String, dynamic> body) async {
     final session = token;
-    final json = await _send('POST', '/api/channels/$channelId/messages', body);
+    // The server answers a message it already has (by its tag) with that one, so it's never sent twice.
+    final once = body['sendTag'] != null && _retryServer == baseUrl;
+    final json = await _send('POST', '/api/channels/$channelId/messages', body, const Duration(seconds: 15), null,
+        once ? _Reuse.again : _Reuse.reads);
     final message = json['message'];
     if (message is! Map<String, dynamic> || message['id'] is! String) throw ApiException.unreachable();
     final chatId = e2ee.chatOf(channelId);
@@ -4957,14 +5167,15 @@ class Api {
   /// Marks everything read: every channel you can see in all your servers, DMs and group chats. [only] 'servers' or
   /// 'dms' (DMs and group chats) marks just those.
   Future<void> readAll({String? only}) => _send('POST', '/api/read-all', {'only': ?only});
-  Future<void> markRead(String channelId, int seq) => _send('POST', '/api/channels/$channelId/read', {'seq': seq});
+  Future<void> markRead(String channelId, int seq) =>
+      _send('POST', '/api/channels/$channelId/read', {'seq': seq}, const Duration(seconds: 15), null, _Reuse.again);
 
   /// Mark unread: from message [seq] on counts as unread again. Gives how far you've now read.
   Future<int> markUnread(String channelId, int seq) async =>
       ((await _send('POST', '/api/channels/$channelId/unread', {'seq': seq}))['readSeq'] as num?)?.toInt() ?? seq - 1;
   Future<void> setTyping(String channelId, bool typing) async {
     // Drop the JSON response so a failed typing notification can be ignored by the chat.
-    await _send('POST', '/api/channels/$channelId/typing', {'typing': typing});
+    await _send('POST', '/api/channels/$channelId/typing', {'typing': typing}, const Duration(seconds: 15), null, _Reuse.once);
   }
   Future<void> editMessage(String messageId, String text, {required String channelId}) async {
     final session = token;
@@ -6021,6 +6232,18 @@ class Gif {
     json['url'] as String,
     json['preview'] as String,
   );
+}
+
+/// Which requests go over the kept connection: only reads, unless said otherwise.
+enum _Reuse {
+  reads,
+
+  /// This write too, but it's never sent again: one more could undo what came after it.
+  once,
+
+  /// This write too, and like a read it's sent again when the kept connection turned out to be gone: a second one
+  /// changes nothing.
+  again,
 }
 
 /// A connection several requests share (see Api._keptConnection). Closed once it's retired and the last request on it

@@ -161,6 +161,30 @@ test('channels, messages, replies, reactions, seen, typing, edit and delete', as
   assert.deepEqual((await api('GET', `/api/groups/${group.id}`, { token: ana.token })).body.group.channels.map(c => c.name), ['chat']);
 });
 
+test('an older page has its messages, but not who has read and who is typing', async () => {
+  const [ana, ben] = [await person('anaolder'), await person('benolder')];
+  const group = (await api('POST', '/api/groups', { token: ana.token, body: { name: 'Older' } })).body.group;
+  await api('POST', '/api/groups/join', { token: ben.token, body: { code: group.inviteCode } });
+  const dm = (await api('POST', '/api/dms', { token: ana.token, body: { userIds: [ben.id] } })).body.dm;
+  for (const id of [group.channels[0].id, dm.channelId]) {
+    const path = `/api/channels/${id}/messages`;
+    for (let i = 0; i < 53; i++) await api('POST', path, { token: ana.token, body: { text: `m${i}` } });
+    await api('POST', `/api/channels/${id}/read`, { token: ben.token, body: {} });
+    await api('POST', `/api/channels/${id}/typing`, { token: ben.token, body: { typing: true } });
+    const newest = (await api('GET', path, { token: ana.token })).body;
+    assert.deepEqual(newest.reads.map(r => r.userId), [ben.id]);
+    assert.deepEqual(newest.typing, [ben.username]);
+    const older = (await api('GET', `${path}?before=${newest.messages[0].seq}`, { token: ana.token })).body;
+    assert.deepEqual(older.messages.map(m => m.text), ['m0', 'm1', 'm2']);
+    // The rest is as in the newest page, and both lists are there (empty) for apps that read them.
+    assert.deepEqual({ ...older, messages: 0, more: 0 }, { ...newest, messages: 0, more: 0, reads: [], typing: [] });
+    // Not a message to look before: the newest page, with who has read it.
+    for (const before of ['0', 'x', '']) {
+      assert.deepEqual((await api('GET', `${path}?before=${before}`, { token: ana.token })).body.reads, newest.reads);
+    }
+  }
+});
+
 test('react with any emoji; your 5 most recently used come back for the reactions bar', async () => {
   const [dee, eve] = [await person('dee'), await person('eve')];
   const group = (await api('POST', '/api/groups', { token: dee.token, body: { name: 'Emoji' } })).body.group;

@@ -13,7 +13,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { setImmediate as yieldToLoop } from 'node:timers/promises';
 import { pictureType, videoType, recordingType as audioType } from './core.mjs';
-import { liveEntries } from './live.mjs';
+import { copyWrites, liveEntries, writeMark } from './live.mjs';
 import { createMentions } from './mentions.mjs';
 import { shownName } from './db.mjs';
 import { BLOCKED_TEXT, hasBlockedWord, hasProfanity } from './word-filter.mjs';
@@ -244,6 +244,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     latestSeq: db.prepare('SELECT MAX(seq) AS seq FROM messages WHERE channel_id = ?'),
     reads: db.prepare(`SELECT r.user_id, r.seq, r.at, u.username FROM channel_reads r JOIN users u ON u.id = r.user_id
       JOIN members m ON m.user_id = r.user_id AND m.group_id = ? WHERE r.channel_id = ?`),
+    readsBy: db.prepare(`SELECT r.user_id AS userId, u.username, r.seq, r.at FROM channel_reads r JOIN users u ON u.id = r.user_id
+      JOIN members m ON m.user_id = r.user_id AND m.group_id = ? WHERE r.channel_id = ? AND r.user_id = ?`),
     markRead: db.prepare(`INSERT INTO channel_reads (channel_id, user_id, seq, at) VALUES (?, ?, ?, ?)
       ON CONFLICT(channel_id, user_id) DO UPDATE SET seq = MAX(seq, excluded.seq), at = excluded.at WHERE excluded.seq > seq`),
     readSeq: db.prepare('SELECT seq FROM channel_reads WHERE channel_id = ? AND user_id = ?'),
@@ -340,9 +342,11 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
 
   // ---------- Live marks: what each open channel waits on ----------
   const bootId = randomBytes(4).toString('hex');
-  // channel id → { version, waiters, typing: Map(user id → { name, until, timer }) }; channels nobody follows are
-  // dropped now and then (see live.mjs).
-  const lives = liveEntries(now, { busy: entry => entry.typing.size > 0, fresh: () => ({ typing: new Map() }) });
+  // channel id → { version, content, waiters, typing: Map(user id → { name, until, timer }), reads, readers: Map(user
+  // id → version) }: `version` goes up with every change, `content` only when the messages (may) have changed, and
+  // `readers` are the ones whose read mark moved since `reads`. Channels nobody follows are dropped now and then (see
+  // live.mjs).
+  const lives = liveEntries(now, { busy: entry => entry.typing.size > 0, fresh: () => ({ typing: new Map(), readers: new Map() }) });
   const live = lives.map;
   const liveOf = id => lives.entry(id);
   const markOf = id => `${bootId}.${lives.value(id)}`;
@@ -355,11 +359,25 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     q.dropOldEmojis.run(userId, userId);
   }
 
-  function bump(id) {
+  // Something in the channel changed: everyone waiting on it is told. Unless it's just someone typing or reading, its
+  // messages may be other ones now (see changesSince).
+  function bump(id, { messages = true } = {}) {
     const entry = liveOf(id);
     entry.version = lives.next();
+    if (messages) entry.content = entry.version;
     for (const wake of entry.waiters) wake();
     entry.waiters.clear();
+  }
+  // How far someone has read a channel, and that it changed ([save]: q.markRead or q.setRead).
+  const MAX_READERS = 1000;
+  function saveRead(save, channelId, userId, seq, at) {
+    save.run(channelId, userId, seq, at);
+    const entry = liveOf(channelId);
+    if (entry.readers.size >= MAX_READERS && !entry.readers.has(userId)) {
+      entry.readers.clear();
+      entry.reads = lives.next();
+    }
+    entry.readers.set(userId, lives.next());
   }
   // Waits until the channel's mark is not `mark` anymore (or WAIT_MS pass, or the request goes away).
   function waitForChange(id, mark, req, ms = WAIT_MS) {
@@ -378,13 +396,40 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     clearTimeout(was?.timer);
     if (!typing) {
       entry.typing.delete(user.id);
-      if (was) bump(channelId);
+      if (was) bump(channelId, { messages: false });
       return;
     }
-    const timer = setTimeout(() => { entry.typing.delete(user.id); bump(channelId); }, TYPING_MS);
+    const timer = setTimeout(() => { entry.typing.delete(user.id); bump(channelId, { messages: false }); }, TYPING_MS);
     timer.unref?.();
     entry.typing.set(user.id, { name: user.username, until: now() + TYPING_MS, timer });
-    if (!was) bump(channelId);
+    if (!was) bump(channelId, { messages: false });
+  }
+  // What someone sees in a channel can also change without the channel changing: when they block or unblock a person.
+  const viewChanges = new Map(); // user id → the version from which their pages have to be new
+  const viewChanged = userId => viewChanges.set(userId, lives.next());
+  const copyWrote = copyWrites(db, lives);
+  // What changed in a channel since the mark an app's page came with: who has read it since (`readers`), and whether
+  // the messages are still the `same` for [userId], apart from who is typing. Null when that isn't known.
+  function changesSince(id, userId, mark) {
+    const [, boot, version] = /^([0-9a-f]+)\.(\d+)$/.exec(String(mark ?? '')) ?? [];
+    if (boot !== bootId) return null;
+    const since = Number(version);
+    if (since < Math.max(lives.value(id, 'reads'), copyWrote())) return null;
+    return { same: since >= Math.max(lives.value(id, 'content'), viewChanges.get(userId) ?? 0),
+      readers: [...(live.get(id)?.readers ?? [])].filter(([, at]) => at > since).map(([reader]) => reader) };
+  }
+
+  // How far everyone has read a channel. Each change there makes everyone with it open ask again, for the same list
+  // (each leaves themself out of it): the last one is kept until something is written.
+  const written = writeMark(db);
+  let lastReads = null;
+  function readsIn(group, channel) {
+    const mark = written();
+    if (lastReads?.channel !== channel.id || lastReads.mark !== mark) {
+      lastReads = { channel: channel.id, mark, rows: q.reads.all(group.id, channel.id)
+        .map(r => ({ userId: r.user_id, username: r.username, seq: r.seq, at: r.at })) };
+    }
+    return lastReads.rows;
   }
 
   // In a DM, someone who blocked you (or whom you blocked) can't be messaged, nor old messages to them edited.
@@ -1097,8 +1142,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     for (const c of visibleChannels(groupId, userId)) {
       const newest = c.kind === 'tickets' ? tq.newest.get(c.id).n : c.kind === 'guess' ? gq.newest.get(c.id).n : q.latestSeq.get(c.id).seq ?? 0;
       if (newest > (q.readSeq.get(c.id, userId)?.seq ?? 0)) {
-        q.markRead.run(c.id, userId, newest, at);
-        bump(c.id);
+        saveRead(q.markRead, c.id, userId, newest, at);
+        bump(c.id, { messages: false });
         changed++;
       }
     }
@@ -1338,22 +1383,39 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     }));
 
     // The newest page of messages (or the page before `before`), who has read how far, and who is typing.
-    // With `mark`, waits until something has changed since then.
+    // With `mark`, waits until something has changed since then. With `since`, the mark an app's page came with: when
+    // the messages are still the same it gets { same: true } and only the rest (older apps don't say it).
     app.get('/api/channels/:channelId/messages', auth, route(async (req, res) => {
       await waitForChange(channelFor(req).channel.id, String(req.query.mark ?? ''), req);
       if (res.destroyed) return;
       // Read again after the wait: the change may be the channel's own (its name, slow mode), or that you can't see it now.
       const { channel, group } = channelFor(req);
       const before = Number(req.query.before) || Number.MAX_SAFE_INTEGER;
-      const rows = q.page.all(channel.id, before, req.user.id, req.user.id, PAGE + 1);
-      const more = rows.length > PAGE;
-      const page = rows.slice(0, PAGE).reverse();
+      // An older page is only asked for its messages: who has read and who is typing go with the newest one, which can
+      // be most of a page in a server with many people.
+      const older = before !== Number.MAX_SAFE_INTEGER;
+      const changes = older ? null : changesSince(channel.id, req.user.id, req.query.since);
       // Not people you blocked (in a DM, nor someone who blocked you: neither of you can write to the other). In a DM
       // or group chat, not someone who restricted you either (hiddenFrom): you don't see them typing or reading.
       const hidden = id => group.kind !== 'server' && hiddenFrom(id, req.user.id);
-      const typing = [...(live.get(channel.id)?.typing ?? new Map())]
+      const typing = older ? [] : [...(live.get(channel.id)?.typing ?? new Map())]
         .filter(([id, t]) => id !== req.user.id && t.until > now() && !hidden(id) && !(group.kind === 'dm' ? blockedBetween(req.user.id, id) : q.blocked.get(req.user.id, id)))
         .map(([, t]) => t.name);
+      // In a server, where everyone who ever read it can be a long list, an app that has it gets just the ones who read
+      // since then (`readsSince`).
+      const readsSince = changes !== null && group.kind === 'server';
+      const reads = older ? [] : readsSince
+        ? changes.readers.filter(id => id !== req.user.id).map(id => q.readsBy.get(group.id, channel.id, id)).filter(Boolean)
+        : readsIn(group, channel).filter(r => r.userId !== req.user.id && !hidden(r.userId));
+      const members = q.memberCount.get(group.id).n;
+      // How far you had read (0: nothing yet), so the app can put a "New messages" line above the first unread one.
+      const readSeq = q.readSeq.get(channel.id, req.user.id)?.seq ?? 0;
+      const mark = markOf(channel.id);
+      // The app has the messages already (`since`): only who is typing and who has read.
+      if (changes?.same) return { retrySafe: true, same: true, mark, typing, reads, ...(readsSince && { readsSince }), members, readSeq };
+      const rows = q.page.all(channel.id, before, req.user.id, req.user.id, PAGE + 1);
+      const more = rows.length > PAGE;
+      const page = rows.slice(0, PAGE).reverse();
       const waitLeft = slowModeLeft(channel, group, req.user.id);
       return {
         channel: { id: channel.id, name: group.kind === 'server' || !titleOf ? channel.name : titleOf(group, req.user.id), groupId: group.id, kind: group.kind,
@@ -1363,12 +1425,9 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
             ...(slowModeExempt(group, req.user.id) && { slowModeExempt: true }) }),
           ...(waitLeft > 0 && { slowModeLeft: waitLeft }),
           ...(linksOnly(channel, group) && { linksOnly: true, ...(linksOnlyExempt(group, req.user.id) && { linksOnlyExempt: true }) }) },
-        retrySafe: true, messages: shape(page, req.user.id, readsEncrypted(req)), more, mark: markOf(channel.id), typing,
-        reads: q.reads.all(group.id, channel.id).filter(r => r.user_id !== req.user.id && !hidden(r.user_id))
-          .map(r => ({ userId: r.user_id, username: r.username, seq: r.seq, at: r.at })),
-        members: q.memberCount.get(group.id).n,
-        // How far you had read (0: nothing yet), so the app can put a "New messages" line above the first unread one.
-        readSeq: q.readSeq.get(channel.id, req.user.id)?.seq ?? 0,
+        // `changes`: this server answers `since`, so the app can ask that way next time.
+        retrySafe: true, changes: true, messages: shape(page, req.user.id, readsEncrypted(req)), more, mark,
+        typing, reads, ...(readsSince && { readsSince }), members, readSeq,
       };
     }));
 
@@ -1441,7 +1500,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
           for (const p of more) q.attachPicture.run(p.id);
         }
         const { seq } = q.message.get(id);
-        q.markRead.run(channel.id, req.user.id, seq, now());
+        saveRead(q.markRead, channel.id, req.user.id, seq, now());
       });
       // Emoji in it count as recently used (the last one in the message the most recent).
       if (!enc) useEmojis(req.user.id, emojisIn(words));
@@ -1689,8 +1748,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       const seq = Math.min(Number(req.body?.seq) || latest, latest);
       const before = q.readSeq.get(channel.id, req.user.id)?.seq ?? 0;
       if (seq > before) {
-        q.markRead.run(channel.id, req.user.id, seq, now());
-        bump(channel.id);
+        saveRead(q.markRead, channel.id, req.user.id, seq, now());
+        bump(channel.id, { messages: false });
         if (group.kind !== 'server') onDmActivity(group.id, req.user.id); // read here: gone from your other devices too
         onRead(group, req.user.id, req.tokenHash);
       }
@@ -1705,8 +1764,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       if (!(seq >= 1 && seq <= latest)) fail(400, 'That message isn’t here.');
       const before = q.readSeq.get(channel.id, req.user.id)?.seq ?? 0;
       if (seq - 1 >= before) return { readSeq: before };
-      q.setRead.run(channel.id, req.user.id, seq - 1, now());
-      bump(channel.id);
+      saveRead(q.setRead, channel.id, req.user.id, seq - 1, now());
+      bump(channel.id, { messages: false });
       if (group.kind !== 'server') onDmActivity(group.id, req.user.id);
       return { readSeq: seq - 1 };
     }));
@@ -1995,7 +2054,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       outbound.send(req, group, channel, standIn, () => {
         q.insertMessage.run(id, channel.id, req.user.id, standIn, null, at, null, null, 0, 0, null);
         pq.insert.run(id, question, JSON.stringify(given), req.body?.multi === true ? 1 : 0, duration ? at + duration * 1000 : null);
-        q.markRead.run(channel.id, req.user.id, q.message.get(id).seq, at);
+        saveRead(q.markRead, channel.id, req.user.id, q.message.get(id).seq, at);
       });
       setTyping(channel.id, req.user, false);
       bump(channel.id);
@@ -2289,7 +2348,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       // `seenUpTo` is how far you had seen before, so the app can tag the new ones.
       const seenUpTo = q.readSeq.get(channel.id, req.user.id)?.seq ?? 0;
       const newest = tq.newest.get(channel.id).n;
-      if (newest > seenUpTo) q.markRead.run(channel.id, req.user.id, newest, now());
+      if (newest > seenUpTo) saveRead(q.markRead, channel.id, req.user.id, newest, now());
       const settings = ticketSettings(channel);
       const canManage = managesTickets(group, req.user.id, channel);
       const only = settings.private && !canManage ? req.user.id : null;
@@ -2333,7 +2392,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
           pictures.length ? JSON.stringify(pictures) : null);
         keepPictures(pictures);
         // Your own ticket isn't new to you.
-        q.markRead.run(channel.id, req.user.id, tq.newest.get(channel.id).n, at);
+        saveRead(q.markRead, channel.id, req.user.id, tq.newest.get(channel.id).n, at);
       });
       bump(channel.id);
       groupChanged(group.id); // the channel lights up for everyone else at once
@@ -2611,7 +2670,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       const { send } = access(channel, group, req.user.id);
       const seenUpTo = q.readSeq.get(channel.id, req.user.id)?.seq ?? 0;
       const newest = gq.newest.get(channel.id).n;
-      if (newest > seenUpTo) q.markRead.run(channel.id, req.user.id, newest, now());
+      if (newest > seenUpTo) saveRead(q.markRead, channel.id, req.user.id, newest, now());
       const settings = guessSettings(channel);
       return {
         clips: gq.list.all({ me: req.user.id, channel: channel.id }).map(c => clipShape(c, settings, req.user.id)),
@@ -2694,7 +2753,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         gq.insert.run(id, channel.id, req.user.id, number, video, rank, note, at,
           player?.name ?? null, player?.id ?? null, player && !player.unchecked ? 1 : 0, media?.hidesKillFeed ? 'pending' : null, print, req.imported ? 1 : 0);
         q.attachPicture.run(video);
-        if (!req.imported) q.markRead.run(channel.id, req.user.id, gq.newest.get(channel.id).n, at);
+        if (!req.imported) saveRead(q.markRead, channel.id, req.user.id, gq.newest.get(channel.id).n, at);
       };
       // An import has no sign-in of its own for the sending guard to check.
       if (req.imported) transaction(write);
@@ -2896,5 +2955,5 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     bump(id);
     live.delete(id);
   }
-  return { routes, channelFor, forgetChannel, canView, isPublic, seesPlace, prepareVisibility, joinsRoom, viewRolesIn, viewRolesOf, liveChannel, erase, postNotice, audit, importChannel, categoryOf, MAX_CHANNELS, shareUpdate, releaseHeldUpdates, updateNotice, channelsFor, hasUnread, markGroupRead, unreadOf, unreadIn, serverBadges, readAllIn, addFirstChannel, firstChannel, inboxPreviews, changed: id => id && bump(id), wakeAll: () => lives.wakeAll(), reactionEmojis, setTicketStatus, guessChannels };
+  return { routes, channelFor, forgetChannel, canView, isPublic, seesPlace, prepareVisibility, joinsRoom, viewRolesIn, viewRolesOf, liveChannel, erase, postNotice, audit, importChannel, categoryOf, MAX_CHANNELS, shareUpdate, releaseHeldUpdates, updateNotice, channelsFor, hasUnread, markGroupRead, unreadOf, unreadIn, serverBadges, readAllIn, addFirstChannel, firstChannel, inboxPreviews, changed: id => id && bump(id), viewChanged, wakeAll: () => lives.wakeAll(), reactionEmojis, setTicketStatus, guessChannels };
 }
