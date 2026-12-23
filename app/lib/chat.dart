@@ -316,6 +316,14 @@ class ChannelChat extends ChangeNotifier {
   /// here was changed on this device: then every message of the next page is taken from the server. [since]: the mark to
   /// ask only for changes with (see _changesSince), null when the next page has to be a whole one.
   ({String around, Map<String, String> rows, String receipts, String? since})? _lastPage;
+
+  /// The page kept on this device that shows until the server's first one is here. That one mostly says the same, and
+  /// comes while the chat still slides in: a message that's the same in it stays as it is, instead of all of them being
+  /// made and laid out again. (As it was when it was read: another view of this chat may have kept a newer one since.)
+  Map<String, dynamic>? _onDevice;
+  static Map<String, String> _rowsOf(Map<String, dynamic> page) =>
+      {for (final m in page['messages'] as List? ?? const []) (m as Map)['id'] as String: jsonEncode(m)};
+
   DateTime _wholeAt = DateTime(0); // when a page last came whole
   bool get _onlyKept => _wholeAt.year < 1; // nothing from the server yet, at most what this device kept
   bool _refreshing = false;
@@ -548,8 +556,10 @@ class ChannelChat extends ChangeNotifier {
     // A cached mark can't be used to wait for the first live page.
     _mark = fromCache ? null : page.mark;
     if (!fromCache && (page.readSeq ?? 0) > _readConfirmed) _readConfirmed = page.readSeq!;
-    final previous = _lastPage;
-    _lastPage = null;
+    final previous = _lastPage, onDevice = _onDevice;
+    // (Nothing [around] it, so whatever the server says is taken over whole, but for the messages that are the same.)
+    _lastPage = fromCache ? (around: '', rows: const {}, receipts: '', since: null) : null;
+    _onDevice = fromCache ? page.raw : null;
     final same = <String>{};
     if (!fromCache && page.raw != null) {
       final around = {...page.raw!}
@@ -559,7 +569,7 @@ class ChannelChat extends ChangeNotifier {
         ..remove('reads')
         ..remove('members')
         ..remove('readSeq');
-      final rows = {for (final m in page.raw!['messages'] as List) (m as Map)['id'] as String: jsonEncode(m)};
+      final rows = _rowsOf(page.raw!);
       // A message (or a quoted one) that couldn't be opened yet needs its scrambled words again, once its key is here.
       final whole = page.raw!['changes'] != true ||
           (page.kind != 'server' && rows.values.any((row) => row.contains(unreadableText)));
@@ -571,8 +581,9 @@ class ChannelChat extends ChangeNotifier {
       );
       _lastPage = next;
       if (previous != null) {
+        final before = onDevice == null ? previous.rows : _rowsOf(onDevice);
         for (final MapEntry(key: id, value: row) in next.rows.entries) {
-          if (previous.rows[id] == row) same.add(id);
+          if (before[id] == row) same.add(id);
         }
       }
       final opening = openedReadSeq == null && page.readSeq != null;

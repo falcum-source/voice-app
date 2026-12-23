@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:destinova/api.dart';
 import 'package:destinova/chat.dart';
+import 'package:destinova/e2ee.dart' show unreadableText;
 import 'package:destinova/live.dart';
 import 'package:destinova/ui/window_active.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -100,6 +101,59 @@ void main() {
     expect(shown(), [1, 2, 4, 6, 7, 8, 9]);
     expect(chat.firstUnread?.seq, 4);
     expect(chat.more, isFalse);
+  });
+
+  test('what this device kept of a chat stays as it is where the server says the same', () async {
+    Map<String, dynamic> page(Map<int, Map<String, dynamic>> changed, {String kind = 'server'}) => {
+      ..._page([1, 2, 3, 4, 5], read: 3).raw!,
+      'channel': {'kind': kind, 'name': 'general', 'slowMode': 10},
+      'messages': [
+        for (final m in _page([1, 2, 3, 4, 5]).raw!['messages'] as List)
+          <String, dynamic>{...m as Map, ...?changed[m['seq']]},
+      ],
+    };
+    Future<List<ChatMessage>> openKept(Map<String, dynamic> kept) async {
+      ChatCache.clear();
+      SharedPreferences.setMockInitialValues({'flutter.chatCache.general': jsonEncode(kept)});
+      ChatCache.prefs = await SharedPreferences.getInstance();
+      open();
+      expect(shown(), [1, 2, 3, 4, 5]);
+      return chat.messages;
+    }
+
+    List<int> same(List<ChatMessage> before) => [
+      for (final (i, m) in chat.messages.indexed) if (identical(m, before[i])) m.seq,
+    ];
+
+    // One was edited since: only that one is another. All around them is what the server says now.
+    var kept = await openKept(page({}));
+    api.latest = ChannelPage.fromJson(page({2: {'text': 'edited'}}));
+    await live.refresh();
+    expect(same(kept), [1, 3, 4, 5]);
+    expect(chat.messages[1].text, 'edited');
+    expect(chat.firstUnread?.seq, 4);
+    expect(chat.slowMode, 10);
+    expect(api.reads, [5]);
+
+    // Reacted to at once, and the server has nothing of it: as the server says.
+    kept = await openKept(page({}));
+    await chat.react(kept[2], '👍');
+    expect(chat.messages[2].reactions, hasLength(1));
+    await live.refresh();
+    expect(chat.messages[2].reactions, isEmpty);
+
+    // Words that couldn't be opened here, until the key came.
+    kept = await openKept(page({4: {'text': unreadableText}}, kind: 'dm'));
+    api.latest = ChannelPage.fromJson(page({4: {'text': unreadableText}}, kind: 'dm'));
+    await live.refresh();
+    expect(same(kept), [1, 2, 3, 4, 5]);
+    api.latest = ChannelPage.fromJson(page({4: {'text': 'opened'}}, kind: 'dm'));
+    await live.refresh();
+    expect(chat.messages[3].text, 'opened');
+    kept = await openKept(page({4: {'text': unreadableText}}, kind: 'dm'));
+    await live.refresh();
+    expect(same(kept), [1, 2, 3, 5]);
+    expect(chat.messages[3].text, 'opened');
   });
 
   test('overlapping pages preserve older history and a complete page removes deleted rows', () async {
