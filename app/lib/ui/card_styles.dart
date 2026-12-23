@@ -15,7 +15,7 @@ import 'dart:typed_data' show Float32List;
 import 'dart:ui' show ClipOp, Image, ImageFilter, Picture, PictureRecorder, PointMode, RSTransform;
 
 import 'package:flutter/foundation.dart' show defaultTargetPlatform, visibleForTesting;
-import 'package:flutter/rendering.dart' show BoxConstraints, PaintingContext, PipelineOwner, RenderBox;
+import 'package:flutter/rendering.dart' show BoxConstraints, PaintingContext, PipelineOwner, RenderBox, RenderProxyBox;
 import 'package:material_ui/material_ui.dart' hide Image;
 
 import '../card_access.dart';
@@ -1518,6 +1518,10 @@ class _EffectArea {
   /// profile) they're moved down to its bottom edge, and claude-1's leave their backdrop out of the banner.
   Rect? banner;
 
+  /// The banner itself, for as long as the card has one (also once a scene has faded off it).
+  _RenderBannerCover? _cover;
+  Rect? _coverDrawn;
+
   /// Notify the background painter after layout, once the new banner position is known.
   final bannerChanges = ValueNotifier(0);
 
@@ -1536,13 +1540,41 @@ class _EffectArea {
     if (--_overlays == 0) dispose();
   }
 
-  /// The card's own copy of the effect. A COM scene that stays over the banner covers it completely: what's under
-  /// the banner is left out, or every scene would be drawn twice.
+  set cover(_RenderBannerCover? value) {
+    if (value == _cover) return;
+    _cover = value;
+    bannerChanges.value++;
+  }
+
+  /// Where the banner is on the card at this moment (unlike [banner], which only follows it while an effect is drawn
+  /// over it); null when that can't be told.
+  Rect? get _coverAt {
+    final cover = _cover, card = key.currentContext?.findRenderObject();
+    if (cover == null || !cover.hasSize || card is! RenderBox || !card.attached) return null;
+    final at = MatrixUtils.getAsTranslation(cover.getTransformTo(card));
+    return at == null ? null : at & cover.size;
+  }
+
+  /// The banner was drawn again. If it isn't where the card last left the effect out (the banner was laid out anew,
+  /// and nothing on the card moves), the card is drawn again too.
+  void coverPainted() {
+    if (_coverAt == _coverDrawn) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_coverAt != _coverDrawn) bannerChanges.value++;
+    });
+  }
+
+  /// The card's own copy of the effect. What's under the banner can't be seen, so it's left out: the banner is solid,
+  /// or has a COM scene over it that covers it completely. Otherwise the busiest part of every scene would be drawn
+  /// twice, or for nothing.
   void drawBehind(Canvas canvas, Size size, _Effect decor, double radius, double time) {
-    final b = banner;
-    final covered = decor.$1.isCom && !bannerClear && _overlays > 0 && b != null && b.top <= 0 && b.left <= 0 && b.right >= size.width;
+    final at = _coverDrawn = _coverAt;
+    final covered = at != null &&
+        (_cover!.solid || (decor.$1.isCom && !bannerClear && _overlays > 0)) &&
+        at.top <= 0 && at.left <= 0 && at.right >= size.width;
     canvas.save();
-    if (covered) canvas.clipRect(Rect.fromLTRB(0, b.bottom.floorToDouble() - 1, size.width, size.height), doAntiAlias: false);
+    // A pixel into the banner: its last row can be half drawn.
+    if (covered) canvas.clipRect(Rect.fromLTRB(0, at.bottom.floorToDouble() - 1, size.width, size.height), doAntiAlias: false);
     draw(canvas, size, decor, radius, time);
     canvas.restore();
   }
@@ -1571,7 +1603,7 @@ class _EffectArea {
 
 class _BehindPainter extends CustomPainter {
   _BehindPainter(this.area, this.decor, this.radius, this.light, Listenable? clock)
-      : super(repaint: decor.$1._usesBanner ? Listenable.merge([clock, area.bannerChanges]) : clock);
+      : super(repaint: Listenable.merge([clock, area.bannerChanges]));
   final _EffectArea area;
   final _Effect decor;
   final double radius;
@@ -1666,10 +1698,22 @@ class _CardEffectOverState extends State<CardEffectOver> with SingleTickerProvid
     super.dispose();
   }
 
+  /// Whether nothing shows through [banner]: its colour can be see-through. A banner this doesn't know isn't taken
+  /// for solid.
+  static bool _solid(Widget banner) => switch (banner) {
+    ProfileBanner() => ProfileBanner.colorOf(banner.username, banner.look).a == 1,
+    ColoredBox() => banner.color.a == 1,
+    Container(margin: null, transform: null) => banner.color?.a == 1,
+    _ => false,
+  };
+
   @override
   Widget build(BuildContext context) {
     final scope = context.dependOnInheritedWidgetOfExactType<_CardEffectScope>();
-    final scroll = Scrollable.maybeOf(context)?.position;
+    final position = Scrollable.maybeOf(context)?.position;
+    // Scrolling inside the card moves the banner over the effect: drawn again then too. Not for the list the whole
+    // card is in (that redrew the effect on every scroll step for nothing).
+    final scroll = position == scope?.outerScroll ? null : position;
     final decor = scope?.decor.$1;
     // A COM card either covers the banner for good or leaves it alone.
     // Only temporary scenes need a timer. Switching to a permanent scene also cancels a pending fade.
@@ -1687,9 +1731,7 @@ class _CardEffectOverState extends State<CardEffectOver> with SingleTickerProvid
         radius: scope.radius,
         clear: clear,
         clock: scope.moving && !clear ? whileShown(context, _StyledCardState._turn) : null,
-        // Scrolling inside the card moves the banner over the effect: drawn again then too. Not for the list the
-        // whole card is in (that redrew the effect on every scroll step for nothing).
-        scroll: scroll == scope.outerScroll ? null : scroll,
+        scroll: scroll,
       );
       if (_scene != null) {
         over = _SceneFade(animation: _fade!, child: over);
@@ -1698,10 +1740,89 @@ class _CardEffectOverState extends State<CardEffectOver> with SingleTickerProvid
     return Stack(
       fit: StackFit.passthrough,
       children: [
-        widget.child,
+        if (scope == null)
+          widget.child
+        else
+          _BannerCover(area: scope.area, solid: _solid(widget.child), scroll: scroll, child: widget.child),
         if (over != null) Positioned.fill(child: IgnorePointer(child: over)),
       ],
     );
+  }
+}
+
+/// Tells the card where the banner is, so the effect isn't drawn underneath it (see [_EffectArea.drawBehind]).
+class _BannerCover extends SingleChildRenderObjectWidget {
+  const _BannerCover({required this.area, required this.solid, this.scroll, required super.child});
+  final _EffectArea area;
+  final bool solid;
+  final Listenable? scroll;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) => _RenderBannerCover(area, solid, scroll);
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderBannerCover renderObject) => renderObject
+    ..area = area
+    ..solid = solid
+    ..scroll = scroll;
+}
+
+class _RenderBannerCover extends RenderProxyBox {
+  _RenderBannerCover(this._area, this._solid, this._scroll);
+
+  _EffectArea _area;
+  set area(_EffectArea value) {
+    if (value == _area) return;
+    if (attached) _leave();
+    _area = value;
+    if (attached) _area.cover = this;
+  }
+
+  bool _solid;
+  bool get solid => _solid;
+  set solid(bool value) {
+    if (value == _solid) return;
+    _solid = value;
+    _changed();
+  }
+
+  /// The list inside the card, if the banner is in one: the card is drawn again as it scrolls, also when nothing else
+  /// on it moves.
+  Listenable? _scroll;
+  set scroll(Listenable? value) {
+    if (value == _scroll) return;
+    if (attached) _scroll?.removeListener(_changed);
+    _scroll = value;
+    if (attached) _scroll?.addListener(_changed);
+  }
+
+  void _changed() {
+    if (attached) _area.bannerChanges.value++;
+  }
+
+  // The next banner can be there before this one has gone.
+  void _leave() {
+    if (_area._cover == this) _area.cover = null;
+  }
+
+  @override
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    _area.cover = this;
+    _scroll?.addListener(_changed);
+  }
+
+  @override
+  void detach() {
+    _leave();
+    _scroll?.removeListener(_changed);
+    super.detach();
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    super.paint(context, offset);
+    _area.coverPainted();
   }
 }
 
