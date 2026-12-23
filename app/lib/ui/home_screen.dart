@@ -2,6 +2,7 @@
 // the open channel, voice room (or the member list) filling the rest, like Discord. On a phone: the channels and rooms
 // list, with a voice bar along the bottom; a channel opens as its own page.
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
@@ -4171,7 +4172,7 @@ class _AddServerChoice extends StatelessWidget {
 }
 
 /// The group's members; tap someone to block, report or (for owners) remove them.
-class MembersView extends StatelessWidget {
+class MembersView extends StatefulWidget {
   const MembersView(this.state, this.group, {super.key, this.showHeader = true, this.compact = false});
   final AppState state;
   final Group group;
@@ -4181,7 +4182,40 @@ class MembersView extends StatelessWidget {
   final bool compact;
 
   @override
+  State<MembersView> createState() => _MembersViewState();
+}
+
+class _MembersViewState extends State<MembersView> {
+  AppState get state => widget.state;
+  Group get group => widget.group;
+  bool get showHeader => widget.showHeader;
+  bool get compact => widget.compact;
+
+  // The rows as last built, by member, with what they showed of what comes and goes: someone's status changing in a
+  // big server builds their row again, not every row on screen. Anything else that changed starts over.
+  final _rows = <String, (String, Widget)>{};
+  List<Object?> _from = const [];
+  final _settled = _Settled();
+
+  Widget _row(User m) {
+    final custom = m.id == state.user?.id ? state.customStatusOf(m) : m.customStatus;
+    final shows = jsonEncode([m.status, custom, m.activity, m.streaming, m.live, m.listening]);
+    final kept = _rows[m.id];
+    // Their own words can end at a time: that shows whenever the list is built, so such a row isn't kept.
+    if (kept != null && kept.$1 == shows && custom?.until == null) return kept.$2;
+    final tile = _MemberTile(this, m);
+    final row = m.status == 'offline' ? Opacity(opacity: .45, child: tile) : tile;
+    _rows[m.id] = (shows, row);
+    return row;
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final from = [state.rev, namesTurn, _settled.of(group), compact];
+    if (!listEquals(from, _from)) {
+      _from = from;
+      _rows.clear();
+    }
     // On Android the last members scroll clear of the navigation buttons or a tablet's taskbar (drawn over the app).
     final under = defaultTargetPlatform == TargetPlatform.android ? MediaQuery.paddingOf(context).bottom : 0.0;
     final header = <Widget>[
@@ -4230,9 +4264,7 @@ class MembersView extends StatelessWidget {
         if (index < header.length) return header[index];
         final row = rows[index - header.length];
         if (row is (String, Color?, int, Role?)) return _heading(row);
-        final person = row as User;
-        final tile = _member(context, person);
-        return person.status == 'offline' ? Opacity(opacity: .45, child: tile) : tile;
+        return _row(row as User);
       },
     );
   }
@@ -4304,15 +4336,32 @@ class MembersView extends StatelessWidget {
       ('Offline', null, offline, null),
     ];
   }
+}
+
+/// One person in the member list, kept while nothing it shows has changed (see [_MembersViewState._row]).
+class _MemberTile extends StatelessWidget {
+  const _MemberTile(this.list, this.m);
+  final _MembersViewState list;
+  final User m;
 
   // A member's custom status (yours as you just set it), if they have one now.
   CustomStatus? _customStatus(User m) {
+    final state = list.state;
     final custom = m.id == state.user?.id ? state.customStatusOf(m) : m.customStatus;
     return custom == null || custom.expired ? null : custom;
   }
 
-  Widget _member(BuildContext context, User m) => GestureDetector(
-            onSecondaryTapDown: (d) => showMemberMenu(context, state, group, m, d.globalPosition),
+  // The server and the member as they are when the row is pressed: it may have been built a while ago.
+  User get _now => list.group.memberById(m.id) ?? m;
+  void _open() => personMenu(list.context, list.state, _now, server: list.group);
+
+  @override
+  Widget build(BuildContext context) {
+    final state = list.state;
+    final group = list.group;
+    final compact = list.compact;
+    return GestureDetector(
+            onSecondaryTapDown: (d) => showMemberMenu(list.context, state, list.group, _now, d.globalPosition),
             child: PlayGifsOnHover(
               child: ListTile(
                 contentPadding: const EdgeInsets.symmetric(horizontal: 4),
@@ -4364,11 +4413,12 @@ class MembersView extends StatelessWidget {
                     ? null
                     : CustomStatusLine(_customStatus(m)),
                 trailing: m.id == state.user?.id || compact ? null : const Icon(Icons.more_vert),
-                onTap: () => personMenu(context, state, m, server: group),
-                onLongPress: () => personMenu(context, state, m, server: group),
+                onTap: _open,
+                onLongPress: _open,
               ),
             ),
           );
+  }
 }
 
 /// "12 members · 5 online".

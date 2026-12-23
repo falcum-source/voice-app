@@ -1,11 +1,12 @@
 // What the home screen builds again when something happens: only what can show it, and always what does show it.
-import 'package:destinova/api.dart' show namesTurn;
+import 'package:destinova/api.dart' show CustomStatus, User, namesTurn;
 import 'package:destinova/l10n/language.dart' show AppLanguage;
 import 'package:destinova/state.dart';
 import 'package:destinova/ui/chat_view.dart' show ChatView;
 import 'package:destinova/ui/dms_view.dart' show HomeSidebar;
 import 'package:destinova/ui/home_screen.dart';
 import 'package:destinova/ui/theme.dart' show Appearance, Avatar, defaultAccent;
+import 'package:flutter/gestures.dart' show kSecondaryButton;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -302,6 +303,96 @@ void main() {
       });
       expect(counts, isEmpty);
       expect(tester.getSize(find.byType(RoomsPanel)).width, 320);
+    });
+  }, variant: windows);
+
+  testWidgets('one member’s status builds their row in the member list, and everything a row shows reaches it', (
+    tester,
+  ) async {
+    final server = HomeServer(members: 14);
+    server.group['isOwner'] = true;
+    server.group['ownerId'] = 'u0';
+    await withHome(tester, server, (state) async {
+      final list = find.byType(MembersView);
+      Finder inList(String text) => find.descendant(of: list, matching: find.textContaining(text, findRichText: true));
+      Future<int> rows([void Function()? edit]) async {
+        final counts = await built({'ListTile'}, () async {
+          edit == null ? ofTheApp(state) : server.change(edit);
+          await frames(tester, 3);
+        });
+        return counts['ListTile'] ?? 0;
+      }
+
+      final all = await rows();
+      expect(all, 14, reason: 'every row, for something the app says');
+      expect(await rows(() => server.member('u3')['status'] = 'dnd'), 1);
+      expect(statusOf(tester, 'person3#1003'), 'dnd');
+      for (final (field, value, shown) in <(String, Object, String)>[
+        ('customStatus', {'text': 'Back soon'}, 'Back soon'),
+        ('activity', {'kind': 'playing', 'name': 'Chess', 'since': 1700000000000}, 'Playing Chess'),
+        ('activity', {'kind': 'playing', 'name': 'Go', 'since': 1700000000000}, 'Playing Go'),
+        ('live', [{'on': 'twitch', 'url': 'https://www.twitch.tv/a', 'channel': 'a'}], 'Live on Twitch'),
+        ('streaming', {'since': 1700000000000}, 'Streaming Go'),
+      ]) {
+        expect(await rows(() => server.member('u3')[field] = value), 1, reason: shown);
+        expect(inList(shown), findsOneWidget);
+      }
+      expect(
+        await rows(() => server.member('u5')['listening'] = {'on': 'spotify', 'kind': 'track', 'title': 'Song', 'artist': 'Band'}),
+        1,
+      );
+      expect(inList('Song'), findsOneWidget);
+      expect(await rows(() => server.member('u5').remove('listening')), 1);
+      expect(inList('Song'), findsNothing);
+      expect(await rows(() => server.channel('c3')['unread'] = 2), 0, reason: 'not in the list at all');
+
+      // Offline is another part of the list: they move there, and the count above it says so.
+      expect(inList('Offline'), findsNothing);
+      await rows(() => server.member('u3')['status'] = 'offline');
+      expect(inList('Offline — 1'), findsOneWidget);
+      expect(inList('14 members · 13 online'), findsOneWidget);
+      expect(tester.getTopLeft(inList('person3')).dy, greaterThan(tester.getTopLeft(inList('Offline — 1')).dy));
+      await rows(() => server.member('u3')['status'] = 'online');
+      expect(inList('Offline'), findsNothing);
+
+      Color? colorOf(String name) => tester
+          .widgetList<RichText>(find.descendant(of: list, matching: find.byType(RichText)))
+          .where((t) => t.text.toPlainText().startsWith(name))
+          .map((t) => t.text.style?.color)
+          .firstOrNull;
+      expect(colorOf('person6'), const Color(0xffff0000));
+      (server.group['roles'] as List).cast<Json>().first['color'] = 0x00ff00;
+      await rows(() {});
+      expect(colorOf('person6'), const Color(0xff00ff00));
+      await rows(() => server.member('u7')['nickname'] = 'Captain');
+      expect(inList('Captain'), findsOneWidget);
+      await rows(() => server.member('u8')['displayName'] = 'Zoë');
+      expect(inList('Zoë'), findsOneWidget);
+      state.blocked = [User('u9', 'person9#1009')];
+      await rows();
+      expect(inList('Blocked'), findsOneWidget);
+      state.user = state.user!.withCustomStatus(const CustomStatus(text: 'My own words'));
+      await rows();
+      expect(inList('My own words'), findsOneWidget);
+
+      // Words with an end are gone once it has passed and the list is built for whatever comes next.
+      final until = DateTime.now().add(const Duration(milliseconds: 1500)).millisecondsSinceEpoch;
+      await rows(() => server.member('u10')['customStatus'] = {'text': 'For a moment', 'until': until});
+      expect(inList('For a moment'), findsOneWidget);
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 1600)));
+      await rows(() => server.member('u11')['status'] = 'dnd');
+      expect(inList('For a moment'), findsNothing);
+
+      // A row's menu goes by the server as it is now, not as it was when the row was built.
+      await rows(() => server.group['roles'] = <Json>[]); // (their part of the menu can't be laid out in a test)
+      expect(
+        await rows(() => server.room('r1')['inVoice'] = [{'id': 'u4', 'username': 'person4#1004'}]),
+        lessThan(2), // (none, or the one above with an end)
+      );
+      await tester.tap(inList('person4'), buttons: kSecondaryButton);
+      await frames(tester);
+      tester.takeException(); // the test's letters are wider than the menu
+      expect(find.text('Disconnect from voice'), findsOneWidget);
     });
   }, variant: windows);
 }
