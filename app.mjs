@@ -6106,8 +6106,11 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   db.exec('CREATE TABLE IF NOT EXISTS server_keys (name TEXT PRIMARY KEY, value TEXT NOT NULL)');
   db.prepare("INSERT OR IGNORE INTO server_keys (name, value) VALUES ('link_pictures', ?)").run(randomBytes(32).toString('base64url'));
   links.setSecret?.(db.prepare("SELECT value FROM server_keys WHERE name = 'link_pictures'").get().value);
+  // In pieces of a few KB (see pieces.mjs) a picture counts once, by its first piece; the others have the pieces' own
+  // budget. Each counted, a few GIFs used up the minute and the next ones showed as bare links.
+  const linkPictures = limiter(600, 60e3, req => req.user.id);
   links.routes(app, { auth, route, fail, limit: limiter(90, 60e3, req => req.user.id),
-    imageLimit: limiter(600, 60e3, req => req.user.id) });
+    imageLimit: (req, res, next) => (/^bytes=[1-9]/.test(req.headers.range ?? '') ? next() : linkPictures(req, res, next)) });
   // ---------- The GIF picker (see gifs.mjs) ----------
   gifs.routes(app, { auth, route, fail, limit: limiter(60, 60e3, req => req.user.id) });
   // ---------- Translating a message (see translate.mjs) ----------
