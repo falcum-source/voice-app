@@ -1,9 +1,12 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:destinova/api.dart' show OutgoingPicture;
 import 'package:destinova/ui/story_editor.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+
+OutgoingPicture _gif(Uint8List bytes) => OutgoingPicture(bytes, 'image/gif', 1, 1);
 
 void main() {
   test('story layers retain transforms, Unicode and safe links', () {
@@ -49,9 +52,9 @@ void main() {
                   context,
                   MaterialPageRoute(
                     builder: (_) => StoryEditor(
-                      base64Decode(
+                      _gif(base64Decode(
                         'R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==',
-                      ),
+                      )),
                     ),
                   ),
                 );
@@ -140,11 +143,11 @@ void main() {
                   context,
                   MaterialPageRoute(
                     builder: (_) => StoryEditor(
-                      first,
+                      _gif(first),
                       username: 'me#0001',
                       retake: (_) async {
                         asked++;
-                        return second;
+                        return _gif(second);
                       },
                     ),
                   ),
@@ -179,7 +182,7 @@ void main() {
     expect(asked, 1);
     await tester.tap(find.byTooltip('Share story'));
     await tester.pumpAndSettle();
-    expect(posted?.bytes, same(second));
+    expect(posted?.picture.bytes, same(second));
     expect(posted?.layers, '');
   });
 
@@ -193,7 +196,7 @@ void main() {
             onPressed: () async {
               posted = await Navigator.push<StoryDraft>(
                 context,
-                MaterialPageRoute(builder: (_) => StoryEditor(picture, canPostOfficial: true)),
+                MaterialPageRoute(builder: (_) => StoryEditor(_gif(picture), canPostOfficial: true)),
               );
             },
             child: const Text('Start'),
@@ -213,6 +216,6 @@ void main() {
     await tap('Share as Destinova');
     await tap('Share with everyone');
     expect(posted?.official, isTrue);
-    expect(posted?.bytes, same(picture));
+    expect(posted?.picture.bytes, same(picture));
   });
 }

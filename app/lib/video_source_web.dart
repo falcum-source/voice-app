@@ -47,6 +47,7 @@ Future<bool> hasKeptVideo(String id) async => _urls.containsKey(id);
 Future<bool> withKeptVideo(String id, Future<void> Function(String path, String type) use) async => false;
 Future<SendingVideo?> keptToSend(String id) async => null;
 Future<void> keepSent(String id, SendingVideo video) async {}
+VideoPlayerController? sendingController(SendingVideo video) => null;
 Future<bool> fetchVideo(String id, String link) async => false;
 Future<void> fetchSealed(String id, Future<Uint8List?> Function() load, SealedVideo sealed) async {}
 

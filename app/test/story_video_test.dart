@@ -445,7 +445,7 @@ void main() {
     final asked = <(bool, bool)>[];
     storyPicturePicker = (_, {bool camera = false, bool video = false}) async {
       asked.add((camera, video));
-      return next;
+      return OutgoingPicture(next, videoTypeOf(next)!, 720, 1280);
     };
     final clip = _Clip();
     storyClipOpener = (_) async => clip;
@@ -490,7 +490,7 @@ void main() {
       home: Builder(
         builder: (context) => TextButton(
           onPressed: () async => shared = await Navigator.push<StoryDraft>(
-            context, MaterialPageRoute(builder: (_) => StoryEditor(video))),
+            context, MaterialPageRoute(builder: (_) => StoryEditor(OutgoingPicture(video, 'video/quicktime', 720, 1280)))),
           child: const Text('Start'),
         ),
       ),
@@ -500,6 +500,6 @@ void main() {
     expect(find.textContaining('you can still share it'), findsOneWidget);
     await tester.tap(find.byTooltip('Share story'));
     await tester.pumpAndSettle();
-    expect(shared?.bytes, same(video));
+    expect(shared?.picture.bytes, same(video));
   });
 }

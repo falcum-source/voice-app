@@ -50,7 +50,10 @@ class _Server {
         http.Response(jsonEncode(body), status, headers: {'content-type': 'application/json'});
     final path = request.url.path;
     if (path == '/api/probe') return http.Response('', 404);
-    log.add('${request.method} ${request.url.path}?${request.url.query} ${sha256.convert(request.bodyBytes)}');
+    log.add(
+      '${request.method} ${request.url.path}?${request.url.query} ${request.headers['x-story-layers']} '
+      '${sha256.convert(request.bodyBytes)}',
+    );
     if (path == '/api/uploads') {
       if (old) return json({'error': 'No'}, 404);
       final asked = jsonDecode(request.body) as Map<String, dynamic>;
@@ -213,7 +216,7 @@ void main() {
     }
   }
 
-  test('its size is read from its header alone, as with the whole of it', () async {
+  test('its size and length are read from its header alone, as with the whole of it', () async {
     final webm = Uint8List.fromList([0x1a, 0x45, 0xdf, 0xa3, ...List.filled(200, 0)]);
     final media = List.filled(5000, 0x74);
     for (final video in [
@@ -226,6 +229,12 @@ void main() {
       Uint8List.fromList([...ftyp, ..._box('mdat', media), ..._box('junk', _moov(64, 48), size: 90000)]),
       Uint8List.fromList([...ftyp, ..._box('mdat', media)]),
       Uint8List.fromList([...ftyp, 0, 0]),
+      // One that says it's 12.5 seconds long.
+      Uint8List.fromList([
+        ...ftyp,
+        ..._box('mdat', media),
+        ..._box('moov', _box('mvhd', (ByteData(40)..setUint32(12, 600)..setUint32(16, 7500)).buffer.asUint8List())),
+      ]),
       webm,
       Uint8List(0),
       Uint8List(40),
@@ -236,6 +245,10 @@ void main() {
         return Uint8List.sublistView(video, from, to);
       });
       expect(size, videoSizeOf(video));
+      expect(
+        await videoLengthIn(video.length, (from, to) async => Uint8List.sublistView(video, from, to)),
+        videoLengthOf(video),
+      );
       if (identical(video, movie)) expect((size, read < 300), ((640, 360), true));
     }
   });
@@ -328,6 +341,30 @@ void main() {
     final got = await online(() async => api.uploadPicture('room', await fileToSend(await choose(short, 's.mp4'))));
     expect(server.videos[got.id], short);
     expect(server.log, hasLength(1));
+  });
+
+  test('a story’s video goes up as it would from memory, and plays from the file it goes up from', () async {
+    Future<List<String>> sent(OutgoingPicture video, {required bool official}) async {
+      server = _Server()..stopsAfter = 3;
+      serve();
+      Future<void> post() => online(() => api.postStory(video, layers: 'abc', official: official));
+      await expectLater(post(), throwsA(isA<ApiException>()));
+      server.stopsAfter = null;
+      await post();
+      expect(server.videos.values.single, movie);
+      return server.log..sort();
+    }
+
+    final file = await fileToSend(await choose()), memory = await bytesToSend(movie);
+    expect((file.file == null, memory.file == null), (false, true));
+    expect(sendingController(file.file!)!.dataSource, Uri.file(file.file!.path).toString());
+    for (final official in [false, true]) {
+      final log = await sent(file, official: official);
+      expect(log, await sent(memory, official: official));
+      expect(log.where((line) => line.startsWith('PUT')).toSet(), hasLength(7));
+      expect(log.where((line) => line.contains('stories/videos? abc ')), hasLength(1));
+    }
+    file.discard();
   });
 
   test('scrambled from file to file it’s what older apps open, and one changed on the way is never written', () async {
@@ -443,7 +480,8 @@ void main() {
       ];
       await Future.wait(sends);
       expect(server.videos.values, [movie, movie]);
-      await until(() => waiting().isEmpty);
+      // Each is moved among the played ones first, and gets its own name there a moment later.
+      await until(() => waiting().isEmpty && !namesIn('destinova-videos').any((name) => name.endsWith('.part')));
       expect(namesIn('destinova-videos')..sort(), ['video-0.mp4', 'video-1.mp4']);
       server.stopsAfter = 0;
       await chat.send('', picture: await fileToSend(picked), morePictures: [await fileToSend(picked)]);

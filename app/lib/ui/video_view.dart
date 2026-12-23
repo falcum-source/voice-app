@@ -63,6 +63,12 @@ Future<(int, int)?> videoSizeIn(int length, Future<Uint8List> Function(int from,
   return header == null ? null : videoSizeOf(header);
 }
 
+/// [videoLengthOf] for a video that isn't in memory, as [videoSizeIn].
+Future<Duration?> videoLengthIn(int length, Future<Uint8List> Function(int from, int to) read) async {
+  final header = await _headerOf(length, read);
+  return header == null ? null : videoLengthOf(header);
+}
+
 /// The part of an MP4 or MOV that [_movieBox] finds, as a video of its own: its first bytes say what it is.
 Future<Uint8List?> _headerOf(int length, Future<Uint8List> Function(int from, int to) read) async {
   const most = 32 << 20;
