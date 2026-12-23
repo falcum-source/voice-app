@@ -434,21 +434,28 @@ class DestinovaApp extends StatelessWidget {
       _navigator.currentState?.popUntil((route) => route.isFirst);
     };
     state.onBetaThanks = _thankBetaTester;
-    state.onNotice = (title, message) => WidgetsBinding.instance.addPostFrameCallback((_) {
-      final context = _navigator.currentState?.overlay?.context;
-      if (context == null) return;
-      unawaited(showAppDialog<void>(
+    state.onNotice = (title, message) => _popUp(
+      (context) => showAppDialog<void>(
         context: context,
         builder: (context) => AlertDialog(
           title: Text(title),
           content: message.isEmpty ? null : SelectableText(message),
           actions: [FilledButton(onPressed: () => Navigator.pop(context), child: const Text('OK'))],
         ),
-      ));
-    });
+      ),
+    );
   }
   final AppState state;
   final _navigator = GlobalKey<NavigatorState>();
+
+  /// Opens a popup after the next frame, and asks for that frame: nothing else may be drawing one.
+  void _popUp(Future<void> Function(BuildContext context) show) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final context = _navigator.currentState?.overlay?.context;
+      if (context != null) unawaited(show(context));
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
 
   /// Beta testers: "Thanks for testing", with their free cards (state.betaThanksDue). False while there's no page to
   /// show it on yet (it's asked again when the shop next loads).
@@ -485,20 +492,14 @@ class DestinovaApp extends StatelessWidget {
 
   static bool _checkingUpdates = false;
 
-  void askStillThere() => WidgetsBinding.instance.addPostFrameCallback((_) {
-    final context = _navigator.currentState?.overlay?.context;
-    if (context != null) unawaited(showStillThere(context, state.voice));
-  });
+  void askStillThere() => _popUp((context) => showStillThere(context, state.voice));
 
   void askBluetoothMic(PhoneAudioDevice mic) => WidgetsBinding.instance.addPostFrameCallback((_) {
     final context = _navigator.currentState?.overlay?.context;
     if (context != null) unawaited(phone_sheet.askBluetoothMic(context, mic));
   });
 
-  void tellLeftAlone() => WidgetsBinding.instance.addPostFrameCallback((_) {
-    final context = _navigator.currentState?.overlay?.context;
-    if (context != null) unawaited(showLeftAlone(context));
-  });
+  void tellLeftAlone() => _popUp(showLeftAlone);
 
   void showBackgroundLimitWarning() => WidgetsBinding.instance.addPostFrameCallback((_) {
     final context = _navigator.currentState?.overlay?.context;

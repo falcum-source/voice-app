@@ -23,11 +23,19 @@ class FreezeWatch {
     _timer = Timer.periodic(const Duration(seconds: 1), (_) => _tick());
   }
 
+  @visibleForTesting
+  static void stop() {
+    _timer?.cancel();
+    _timer = null;
+  }
+
   static void _tick() {
     final state = SchedulerBinding.instance.lifecycleState;
-    final shown = state == null || state == AppLifecycleState.resumed || state == AppLifecycleState.inactive;
+    // Only in front: crash_windows.cpp judges the drawing of the window in use alone, so behind another window each
+    // frame asked for here redrew everything for an answer nobody used.
+    final inFront = state == null || state == AppLifecycleState.resumed;
     int? drawnAgo;
-    if (shown) {
+    if (inFront) {
       // Nothing is drawn while nothing changes, so a frame is asked for every 3 seconds (well within the 8 a freeze
       // takes; each one costs a whole redraw); counted from the first one.
       if (_asked) {
@@ -39,6 +47,7 @@ class FreezeWatch {
       if (_ticks++ % 3 == 0) SchedulerBinding.instance.scheduleFrame();
     } else {
       _asked = false;
+      _ticks = 0; // back in front, a frame is asked for at once
     }
     unawaited(_channel.invokeMethod<void>('alive', {'drawnAgo': drawnAgo}).catchError((Object _) {}));
   }
