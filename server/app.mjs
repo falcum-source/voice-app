@@ -566,12 +566,26 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   // (and passed on when the server is updated, see `handover`): it ends when they come back, change their status, or
   // their app goes quiet.
   const away = new Set();
-  // Who each person blocked and restricted (user id → Set of user ids), read once at the start and kept up to date by
+  // Who each person blocked and restricted (user id → Set of user ids), read at the start and kept up to date by
   // the routes below, so member and friend lists can leave out your status for them without another query.
   const blockedSets = new Map(), restrictedSets = new Map();
   const addPair = (map, a, b) => { if (!map.has(a)) map.set(a, new Set()); map.get(a).add(b); };
-  for (const r of db.prepare('SELECT user_id, blocked_id FROM blocks').all()) addPair(blockedSets, r.user_id, r.blocked_id);
-  for (const r of db.prepare('SELECT user_id, restricted_id FROM restricts').all()) addPair(restrictedSets, r.user_id, r.restricted_id);
+  // Read again when another copy of the server wrote something: one that takes over in a live update started while people
+  // could still block someone at the one before, and would go on showing them as online to whoever they blocked.
+  const elsewhere = db.prepare('PRAGMA data_version');
+  let blocksAsOf;
+  function blocksUpToDate() {
+    const version = elsewhere.get().data_version;
+    if (version === blocksAsOf) return;
+    const blocks = db.prepare('SELECT user_id, blocked_id FROM blocks').all();
+    const restricts = db.prepare('SELECT user_id, restricted_id FROM restricts').all();
+    blockedSets.clear();
+    restrictedSets.clear();
+    for (const r of blocks) addPair(blockedSets, r.user_id, r.blocked_id);
+    for (const r of restricts) addPair(restrictedSets, r.user_id, r.restricted_id);
+    blocksAsOf = version;
+  }
+  blocksUpToDate();
   // [userId] restricted [otherId].
   const restricted = (userId, otherId) => restrictedSets.get(userId)?.has(otherId) ?? false;
   // [userId] blocked or restricted [viewerId]: the viewer sees them as offline, with no custom status or activity, and
@@ -933,6 +947,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   // Someone ([chosen]: the status they chose) asked for something.
   function seen(userId, chosen) {
     growth.seen(userId);
+    blocksUpToDate();
     if (!lastSeen.has(userId)) for (const id of handover.read()) activityChanged(id);
     const was = lastSeen.get(userId);
     lastSeen.set(userId, now());
