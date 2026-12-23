@@ -1,7 +1,7 @@
 """Brings the finished pictures into the app: the picture with its lamps low, the light they add (half as big), the
 strips of flames and reindeer, and where the lights stand."""
 
-import sys, json, cv2, numpy as np
+import sys, os, json, cv2, numpy as np
 from PIL import Image
 
 OUT = sys.argv[1]
@@ -11,7 +11,13 @@ names = {
     "hearth": "christmas-hearth",
     "clearing": "christmas-fir",
     "cabin": "christmas-cabin",
+    "bridge": "rope-bridge",
+    "spring": "hot-spring",
+    "camp": "starry-camp",
+    "lake": "aurora-lake",
 }
+# What the pictures' lights are, when it isn't their lamps: the northern lights, three moments of them.
+lights = {"lake": [("0", ""), ("1", "-2"), ("2", "-3")]}
 
 
 def webp(im, to, q):
@@ -19,13 +25,19 @@ def webp(im, to, q):
 
 
 for n, to in names.items():
-    a, b = (cv2.imread(f"{n}_{k}.png")[..., ::-1].astype(np.int16) for k in "ab")
-    w, h = a.shape[1] // 2, a.shape[0] // 2
-    d = cv2.resize(np.clip(b - a, 0, 255).astype(np.uint8), (w, h), interpolation=cv2.INTER_AREA)
+    if not os.path.exists(n + "_a.png"):
+        continue
+    a = cv2.imread(n + "_a.png")[..., ::-1].astype(np.int16)
     webp(a.astype(np.uint8), to, 82)
-    webp(d, to + "-light", 70)
+    for k, end in lights.get(n, [("b", "")]):
+        b = cv2.imread(f"{n}_{k}.png")[..., ::-1].astype(np.int16)
+        w, h = a.shape[1] // 2, a.shape[0] // 2
+        d = cv2.resize(np.clip(b - a, 0, 255).astype(np.uint8), (w, h), interpolation=cv2.INTER_AREA)
+        webp(d, f"{to}-light{end}", 70)
 for n, to in (("fire", "flames"), ("deer", "reindeer"), ("sleigh", "sleigh")):
-    webp(cv2.cvtColor(cv2.imread(n + ".png", -1), cv2.COLOR_BGRA2RGBA), to, 84)
+    if os.path.exists(n + ".png"):
+        webp(cv2.cvtColor(cv2.imread(n + ".png", -1), cv2.COLOR_BGRA2RGBA), to, 84)
+# Only the Christmas ones have many; the lanterns of the others are written down in com_banners_painted.dart.
 if len(sys.argv) > 2:
     t = open(sys.argv[2]).read()
     mark = "// Where the lights stand"

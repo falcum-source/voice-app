@@ -52,15 +52,6 @@ extension _Paint on _BannerArt {
     path.close();
   }
 
-  /// Spray or foam along [y], [w] wide.
-  void _heapRow(double x, double y, double w, int color, int seed) {
-    final d = _Dice(seed), path = Path();
-    for (int i = 0; i < w / 4; i++) {
-      _heap(path, x + w * d.between(-.5, .5), y + d.between(-3, 2), d.between(2, 5), d);
-    }
-    _lay(path, color);
-  }
-
   /// The sky down to [to], its last colour carried on below it, so no ragged edge drawn over it leaves a gap.
   void _heaven(List<int> colors, {required double to, List<double>? stops}) {
     box(-4, to - 1, end + 8, 160 - to, colors.last);
@@ -611,28 +602,6 @@ extension _Paint on _BannerArt {
     for (int i = 0; i < puffs; i++) {
       final t = (time + i / puffs) % 1;
       glow(x + drift * t * t + 4 * sin(phase + i * 2), y - high * t, size * (.6 + 1.5 * t), _thin(color, thick * sin(pi * t)));
-    }
-  }
-
-  /// A falling sheet of water, [w] wide, from [y] to [y2]; its streaks run down it for ever in [_fallRuns].
-  void _fall(double x, double y, double y2, double w, List<int> tones, int seed) {
-    final d = _Dice(seed);
-    _lay(_ragged([x - w * .42, y, x + w * .42, y, x + w * .56, y2, x - w * .56, y2], .9, seed), tones[1]);
-    for (final (i, tone) in [(0, tones[0]), (1, tones[2])]) {
-      final path = Path();
-      for (int j = 0; j < w / 2.6 + 2; j++) {
-        final u = d.between(-.4, .4), l = (y2 - y) * d.between(.2, .6);
-        _stroke(path, x + u * w, d.between(y + l * .5, y2 - l * .4), l, d.between(.8, 2.2 - i * .4), pi / 2, d);
-      }
-      _lay(path, tone);
-    }
-  }
-
-  void _fallRuns(double x, double y, double y2, double w, int color, int seed) {
-    final d = _Dice(seed);
-    for (int i = 0; i < w / 2 + 3; i++) {
-      final u = x + w * d.between(-.4, .4), t = (time * 2 + d.roll) % 1, v = y + (y2 - y) * t, l = (y2 - y) * .16;
-      line(u, max(y, v - l), u, min(y2, v), _thin(color, .8 * sin(pi * t)), 1.1);
     }
   }
 

@@ -128,6 +128,17 @@ class Set:
         s.sn = diffuse("snow", snow)
         s.far = diffuse("far", (0.05, 0.075, 0.08), tone=0.4)
         m = [s.nd, s.tr, s.sn]
+        s.needles = needles
+        s.grow(m)
+        s.rc = capped("rock", (0.07, 0.07, 0.1), snow, 0.5, 0.65, 0.8, 0.4)
+        s.pk = capped("peaks", (0.13, 0.14, 0.2), (0.86, 0.86, 0.93), 0.52, 0.72, 0.012, 0.35)
+        s.fire = diffuse("window", (1, 0.6, 0.2), emit=(1, 0.52, 0.16), strength=5)
+        s.iron = diffuse("iron", (0.012, 0.012, 0.02))
+        s.wood = diffuse("wood", (0.20, 0.095, 0.05), tone=0.35)
+        s.dark = diffuse("darkwood", (0.07, 0.035, 0.028), tone=0.3)
+        s.stone = diffuse("stone", (0.14, 0.13, 0.16), tone=0.4)
+
+    def grow(s, m):
         s.firs = [
             conifer(10 + i, m, spread=a, snow=w, mound=q, bare=b, levels=l, dead=d)
             for i, (a, w, q, b, l, d) in enumerate(
@@ -150,13 +161,6 @@ class Set:
             conifer(40 + i, [s.far, s.tr, s.sn], spread=0.21, snow=0.3, bare=0.05, levels=13, fine=0.45)
             for i in range(4)
         ]
-        s.rc = capped("rock", (0.07, 0.07, 0.1), snow, 0.5, 0.65, 0.8, 0.4)
-        s.pk = capped("peaks", (0.13, 0.14, 0.2), (0.86, 0.86, 0.93), 0.52, 0.72, 0.012, 0.35)
-        s.fire = diffuse("window", (1, 0.6, 0.2), emit=(1, 0.52, 0.16), strength=5)
-        s.iron = diffuse("iron", (0.012, 0.012, 0.02))
-        s.wood = diffuse("wood", (0.20, 0.095, 0.05), tone=0.35)
-        s.dark = diffuse("darkwood", (0.07, 0.035, 0.028), tone=0.3)
-        s.stone = diffuse("stone", (0.14, 0.13, 0.16), tone=0.4)
 
     def land(s, V, ds, mat=None):
         s.V = V

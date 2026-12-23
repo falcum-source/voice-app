@@ -36,6 +36,7 @@ part 'com_banners_christmas.dart';
 part 'com_banners_new.dart';
 part 'com_banners_paint.dart';
 part 'com_banners_painted.dart';
+part 'com_banners_pictures.dart';
 part 'com_banners_comic.dart';
 part 'com_banners_dream.dart';
 part 'com_banners_dusk.dart';

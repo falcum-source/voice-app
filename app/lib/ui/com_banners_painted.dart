@@ -808,87 +808,53 @@ extension _PaintedBanners on _BannerArt {
           c.drawPath(crack, pen(0xffffe08a, .5));
         });
       case 'rope-bridge':
-        final left = x - (seen ? 92 : 140), right = x + (seen ? 92 : 140);
-        const cliff = [0xff1c3a40, 0xff3a6260, 0xffc4b884, 0xff6a9a5a];
-        still(1, () {
-          _heaven([0xff5a94a8, 0xffa8cabc, 0xfff6e4b4, 0xffe8d8b0], to: 130);
-          _cumulus(x - 60, 90, 300, 62, const [0xff9fc0ba, 0xffc8d6bc, 0xfff0e2bc, 0xfffff8dc], 7, sun: 1);
-          _cumulus(x + 340, 90, 300, 50, const [0xff9fc0ba, 0xffc8d6bc, 0xfff0e2bc, 0xfffff8dc], 13);
-          disc(x + 40, 34, 13, 0xfffffbe0);
-          _mountain(x - 60, 150, 240, 96, const [0xff8ab0ac, 0xffa8c4b4, 0xffb8d0c8, 0xfffaf0d4], 4, snow: .3, sun: 1);
-          _mountain(x + 80, 150, 220, 82, const [0xff7ca4a4, 0xff9cbcae, 0xffb8d0c8, 0xfffaf0d4], 9, snow: .26, sun: -1);
-          _haze(120, 40, 0xbbf0e4c0);
-          _forest((u) => 128 + _land(u, 7, 2), 14, 30, 7, 0xff7aa49c, 3, from: left - 30, to: right + 30);
-          _haze(140, 26, 0xccf0e8cc);
-          _forest((u) => 146 + _land(u, 5, 5), 16, 34, 9, 0xff4f8480, 4, from: left - 30, to: right + 30);
-          _haze(150, 20, 0x99f0e8cc);
-          // The two sides of the gorge.
-          for (final way in const [-1, 1]) {
-            final edge = way < 0 ? left : right, far = way < 0 ? -40.0 : end + 40;
-            double u(double v) => edge + way * v;
-            final whole = _ragged([far, 156, far, 74, u(190), 78, u(110), 84, u(44), 88, u(4), 91, u(0), 98, u(10), 112, u(6), 124, u(18), 138, u(14), 156], 1.6, 20 + way);
-            _lay(whole, cliff[1]);
-            c.save();
-            c.clipPath(whole);
-            // Tall faces side by side, each in its own light, paler where they go down into the mist.
-            final d = _Dice(30 + way);
-            for (double v = -6; v < 480;) {
-              final wide = d.between(9, 26), top = d.between(84, 104), tone = d.roll;
-              _lay(
-                _ragged([u(v), top, u(v + wide), top + d.between(-6, 10), u(v + wide * d.between(.8, 1.2)), 158, u(v + wide * d.between(-.1, .2)), 158], .8, 60 + v.round()),
-                tone < .4 ? cliff[0] : tone < .72 ? _mix(cliff[1], cliff[2], way < 0 ? .3 : .12) : _mix(cliff[0], cliff[1], .5),
-              );
-              if (tone > .5) {
-                _lay(_ragged([u(v), top + 4, u(v + 2.4), top + 4, u(v + 1.8), top + d.between(18, 44), u(v + .4), top + 12], .5, 90 + v.round()), _mix(cliff[1], cliff[2], way < 0 ? .75 : .4));
-              }
-              v += wide * d.between(.6, 1);
-            }
-            if (way < 0) _lay(_ragged([u(0), 92, u(9), 92, u(17), 112, u(12), 124, u(24), 140, u(20), 156, u(10), 156, u(12), 138, u(2), 124, u(6), 112], 1, 40), cliff[2]);
-            c.restore();
-            final turf = Path();
-            for (double v = -2; v < 460; v += 5) {
-              final y = v < 44 ? 90 - v * .06 : v < 110 ? 87 - (v - 44) * .06 : v < 190 ? 83 - (v - 110) * .07 : 77 - (v - 190) * .012;
-              _leaves(turf, u(v), y + d.between(-1, 3), d.between(3, 6), d, flat: .7);
-            }
-            _lay(turf, cliff[3]);
-            _tufts((k) => 90 - min(14, (k - edge).abs() * .07), 90, 110, 0xffb8cc74, 50 + way, tall: 9, from: min(edge, far), to: max(edge, far));
+        _painting(id, .55 + .35 * sin(phase), (from, to) {
+          // Mist goes through the gorge.
+          _softDots(_Dot.glow, [
+            for (int i = 0; i < 9; i++)
+              if ((time + i / 9) % 1 case final t)
+                (500 + 240 * t, 144 - 12 * any(i, 2), 20 + 14 * any(i, 3), _thin(0xfff4f8e8, .34 * sin(t * pi))),
+          ]);
+          // The water goes over the edge and down.
+          _softDots(_Dot.flake, [
+            for (int i = 0; i < 64; i++)
+              if (((time * (3 + i % 2) + i * .618034) % 1, any(i, 7) * 2 - 1) case (final t, final u))
+                (825.5 + u * (9 + 4 * t), 98 + 56 * t * t, .8 + 1.5 * any(i, 8), _thin(0xffffffff, .75 * (1 - u * u * .5))),
+          ]);
+          _softDots(_Dot.glow, [
+            for (int i = 0; i < 10; i++)
+              if ((time * 2 + i / 10) % 1 case final t)
+                (825 + 34 * (any(i, 5) - .5) * (1 + t), 153 - 14 * t, 7 + 6 * t, _thin(0xffffffff, .42 * sin(t * pi))),
+          ]);
+          // The sun on the river.
+          _softDots(_Dot.star, [
+            for (final (i, (x, y)) in const [(588.0, 86.0), (597.0, 83.0), (588.0, 127.0), (579.0, 139.0)].indexed)
+              (x, y, 3.4, _thin(0xffffffff, .9 * pow(.5 + .5 * sin(phase * 3 + i * 2.1), 3))),
+          ], plus: true);
+          // Birds circle over the valley.
+          for (int i = 0; i < 6; i++) {
+            final a = phase + i * .5 + any(i, 4), wing = 1.1 * sin(phase * (8 + i % 3) + i * 2);
+            final x = 640 + (46 + 9 * i) * cos(a), y = 26 + 2.2 * i + 6 * sin(a), s = 2.4 + .5 * sin(a);
+            c.drawPath(
+              Path()
+                ..moveTo(x - s, y - wing)
+                ..quadraticBezierTo(x - s * .4, y - .5 - wing * .5, x, y)
+                ..quadraticBezierTo(x + s * .4, y - .5 - wing * .5, x + s, y - wing),
+              pen(0xff2c4a52, .65),
+            );
           }
-          const pine = [0xff14302f, 0xff23524a, 0xffa8a84a, 0];
-          _forest((u) => u < x ? 90 - min(14, (left - u) * .07) : 90 - min(14, (u - right) * .07), 26, 46, 11, 0xff3f726c, 41, to: left - 20);
-          _forest((u) => 90 - min(14, (u - right) * .07), 26, 46, 11, 0xff3f726c, 42, from: right + 26);
-          for (final (u, h, seed) in const [(-58.0, 78.0, 1), (-104.0, 96.0, 2), (-170.0, 84.0, 3), (-236.0, 104.0, 4), (-318.0, 90.0, 5), (-400.0, 100.0, 6), (56.0, 90.0, 7), (112.0, 74.0, 8), (170.0, 102.0, 9), (240.0, 88.0, 10), (300.0, 100.0, 11)]) {
-            final at = (u < 0 ? left : right) + u;
-            if (at < -30 || at > end + 30) continue;
-            _pine(at, 92 - min(14, u.abs() * .07), h, pine, seed, sun: u < 0 ? 1 : -1, wide: .22, lit: .56, barkLit: 0xffa8744a);
-          }
-          _haze(156, 40, 0xccd8e4cc);
-          // Out of the rock on the right, far down.
-          _fall(right + 34, 108, 156, 13, const [0xff9cc8c4, 0xffd4ece0, 0xffffffff], 6);
-          _heapRow(right + 34, 154, 34, 0xffeef4e4, 8);
+          // What floats in the light between the trees.
+          _softDots(_Dot.flake, [
+            for (int i = 0; i < (to - from) / 24; i++)
+              if ((time + i * .381966) % 1 case final t)
+                (
+                  from + (to - from) * (i * .7548777 % 1) + 26 * t + 4 * sin(phase * 2 + i),
+                  96 - 60 * any(i, 9) - 10 * t,
+                  .6 + .5 * any(i, 6),
+                  _thin(0xfffff2b0, .8 * sin(t * pi)),
+                ),
+          ], plus: true);
         });
-        _fallRuns(right + 34, 108, 156, 12, 0xffffffff, 9);
-        // The bridge, hanging in the wind.
-        final sway = 1.6 * sin(phase), sag = 25 + .8 * sin(phase * 2);
-        Offset deck(double s) => Offset(left - 6 + (right - left + 12) * s, 90 + sag * 4 * s * (1 - s) + sway * sin(pi * s) * .4);
-        Offset rail(double s) => Offset(left - 6 + (right - left + 12) * s + sway * sin(pi * s), 74 + (sag - 1) * 4 * s * (1 - s));
-        for (final u in [left - 6, right + 6]) {
-          line(u - 1.6, 92, u - 1.6, 70, 0xff3a2a28, 4);
-          line(u - 2.6, 92, u - 2.6, 70, 0xffa87c54, 1.2);
-        }
-        const planks = 34;
-        for (int i = 0; i <= planks; i++) {
-          final p = deck(i / planks), q = rail(i / planks), next = deck(min(1, (i + .72) / planks));
-          if (i % 2 == 0) line(p.dx, p.dy, q.dx, q.dy, 0xff5a4434, .8);
-          if (i == planks) break;
-          line(p.dx, p.dy + 1.8, next.dx, next.dy + 1.8, 0xff3a2a28, 2.6);
-          line(p.dx, p.dy, next.dx, next.dy, i % 7 == 3 ? 0xff8a6444 : 0xffc89a68, 1.8);
-        }
-        for (int i = 0; i < planks; i++) {
-          final a = rail(i / planks), b = rail((i + 1) / planks);
-          line(a.dx, a.dy, b.dx, b.dy, 0xff4a362c, 1.7);
-          line(a.dx, a.dy - .6, b.dx, b.dy - .6, 0xffd0a878, .6);
-        }
-        _gulls(x - 20, 52 + 2 * sin(phase), 5, 0xff3a5a5c, 5);
       case 'lavender-hour':
         double hill(double u) => 96 + _land(u, 6, 5);
         final house = x + (seen ? 34 : 60);
@@ -1040,94 +1006,34 @@ extension _PaintedBanners on _BannerArt {
           }, at: const Rect.fromLTRB(-24, -36, 24, 12)), turn: .03 * sin(phase + i * 2.6));
         }
       case 'hot-spring':
-        double bank(double u) => 98 + _land(u, 5, 4) - 8 * (1 - exp(-pow((u - x) / 200, 2)));
-        final bath = x + (seen ? 86 : 190);
-        const rock = [0xff262a44, 0xff454a6c, 0xff7a7e9e, 0xffdfe6f8];
-        still(1, () {
-          _heaven([0xff24386e, 0xff5a72aa, 0xffb8a4c4, 0xffffc8ac], to: 98);
-          _wisps((end / 180).round(), const [0x55ffc0b0, 0x44809ad0], 4, y: 6, y2: 60, turn: -.1, long: 210, thick: 10);
-          _cumulus(x - 260, 98, 380, 58, const [0xff7284b8, 0xffa09ac4, 0xffdcb0be, 0xffffd8c4], 5, sun: 1);
-          _cumulus(x + 350, 98, 320, 62, const [0xff7284b8, 0xffa09ac4, 0xffdcb0be, 0xffffd8c4], 12);
-          _mountain(x - 60, 104, 320, 70, const [0xff4a6098, 0xff7c86b8, 0xff9cb0dc, 0xfff6e6ee], 6, snow: .72, sun: 1);
-          _mountain(x - 330, 104, 320, 54, const [0xff4a6098, 0xff7c86b8, 0xff9cb0dc, 0xfff6e6ee], 9, snow: .7, sun: 1);
-          _mountain(x + 240, 104, 340, 60, const [0xff4a6098, 0xff7c86b8, 0xff9cb0dc, 0xfff6e6ee], 14, snow: .7);
-          _haze(96, 18, 0x88c8b4d0);
-          _forest((u) => bank(u) + 1, 16, 34, 7, 0xff3a5488, 5);
-          _forest((u) => bank(u) + 4, 16, 34, 10, 0xff24396a, 7, lit: 0xff6a6a94);
-          _drifts(bank, 3, 14, const [0xffeef2fc, 0xffbccaea, 0xff7f94c8], 5);
-          for (final (u, h, seed) in const [(-390.0, 112.0, 1), (-310.0, 88.0, 2), (-226.0, 104.0, 3), (-150.0, 74.0, 4), (110.0, 82.0, 5), (330.0, 116.0, 6), (400.0, 96.0, 7), (-470.0, 100.0, 8)]) {
-            final at = x + u * (seen ? .74 : 1);
-            if (at < -30 || at > end + 30) continue;
-            _pine(at, bank(at) + 10, h, const [0xff16264a, 0xff26406e, 0xffa8806a, 0xffe4ecfa], seed, white: .95, lit: .3, wide: .23, sun: u < 0 ? 1 : -1);
-          }
-          // The bath house.
-          place(bath, 113, 1, () {
-            _lay(_ragged([-42, 3, 44, 3, 44, -26, -42, -26], .3, 1), 0xff5a3636);
-            for (final u in const [-36.0, -18.0, 0.0, 18.0]) {
-              box(u, -21, 14, 19, 0xffffcf82);
-              for (final k in const [4.6, 9.2]) {
-                line(u + k, -21, u + k, -2, 0xff8a5040, .8);
-              }
-              line(u, -12, u + 14, -12, 0xff8a5040, .8);
+        _painting(id, .72 + .12 * sin(phase * 2) + .07 * sin(phase * 5 + 1), (from, to) {
+          // Rings go out over the water from the two in it.
+          for (final (x, y, w) in const [(549.0, 132.5, 46.0), (651.0, 130.5, 42.0)]) {
+            for (int i = 0; i < 3; i++) {
+              final t = (time * 2 + i / 3) % 1, r = w * (.62 + .42 * t);
+              c.drawArc(
+                Rect.fromCenter(center: Offset(x, y), width: r * 2, height: r * .3),
+                .25,
+                pi - .5,
+                false,
+                pen(_thin(0xffd8fff8, .75 * (1 - t) * min(1, t * 5)), .8),
+              );
             }
-            for (final u in const [-41.0, -20.0, -2.0, 16.0, 38.0]) {
-              box(u, -27, 3, 30, 0xff321c26);
-            }
-            box(-46, 1, 94, 4, 0xff3c2430);
-            _lay(_ragged([-56, -23, -30, -44, 32, -44, 58, -23, 50, -25, -48, -25], .4, 3), 0xff2a2238);
-            _lay(_ragged([-57, -25, -31, -47, 33, -47, 59, -25, 40, -30, 18, -28, -8, -31, -34, -28], .9, 4, step: 1.8), 0xffe8eefb);
-            _lay(_ragged([4, -46, 33, -47, 59, -25, 40, -30, 18, -28], .8, 5), 0xffb4c4e8);
-          });
-          // The pool, stones round it.
-          final pool = _ragged([x - 118, 131, x - 92, 121, x - 40, 116, x + 30, 116, x + 84, 121, x + 104, 131, x + 88, 144, x + 30, 152, x - 60, 152, x - 104, 143], 1.4, 7);
-          _lay(pool, 0xff3f9aa8);
-          c.save();
-          c.clipPath(pool);
-          _brushed((_) => 114, 152, 22, 0xff7accc8, 8, long: 60, thick: 4, from: x - 120, to: x + 110);
-          _brushed((_) => 114, 152, 16, 0xff256a84, 9, long: 60, thick: 4, from: x - 120, to: x + 110);
-          _brushed((_) => 114, 134, 12, 0xffffd4a8, 10, long: 40, thick: 2.6, from: x + 6, to: x + 100);
-          c.restore();
-          for (int i = 0; i < 25; i++) {
-            final a = i / 25 * 2 * pi, u = x - 7 + 112 * cos(a), v = 134 + 18 * sin(a);
-            if (v > 150) continue;
-            _boulder(u, v + 5, 15 + 9 * any(i, 3), 8 + 5 * any(i, 5) + (v - 116) * .08, rock, i + 3, sun: u < x ? 1 : -1);
           }
+          // Steam comes off it all over.
+          _softDots(_Dot.glow, [
+            for (int i = 0; i < 40; i++)
+              if ((time * (1 + i % 2) + i * .618034) % 1 case final t)
+                (
+                  602 + 262 * (any(i, 3) - .5) + 20 * t + 5 * sin(phase * 2 + i),
+                  133 - 12 * any(i, 4) - 58 * t,
+                  9 + 17 * t,
+                  _thin(0xfffff0f4, .40 * sin(pow(t, .7) * pi)),
+                ),
+          ]);
+          _lightUp(_springLights);
+          _snowfall(from, to, 12);
         });
-        // Two capybaras having the time of their lives.
-        for (final (i, (u, y, way)) in [(x - 34, 134.0, 1.0), (x + 22, 139.0, -1.0)].indexed) {
-          c.save();
-          c.translate(u, y + .7 * sin(phase + i * 2));
-          c.scale(way * 1.06, 1.06);
-          oval(-5, 2, 22, 3.4, 0xffa8e4dc, 1);
-          still(3, () {
-            shape(0xff7a4e3a, 'M-22 2C-23-7-16-13-6-13C0-13 3-12 5-10L9 2Z');
-            shape(0xff9c6a48, 'M-19-4C-16-10-10-12-4-12C1-12 4-10 5-8C-3-10-12-8-19-4Z');
-            shape(0xff8a5a40, 'M2 2C1-9 4-20 12-21C18-22 23-20 25-17C27-14 26-9 24-7.6C20-5 15-5 12-2C10 0 9 1 8 2Z');
-            shape(0xffb88058, 'M4-8C5-15 8-19.6 13-20C17-20.4 21-19 22-17.6C17-18 13-17 11-14C9-11 7-9 4-8Z');
-            shape(0xff54342e, 'M21-19.4C25-18.4 27-14 25.4-9C24-7.4 21-7.6 20.4-10C20-13 20-17 21-19.4Z');
-            disc(23.6, -16.4, .7, 0xff241418);
-            oval(7.4, -20.6, 1.8, 2.4, 0xff54342e);
-            arc(16, -16.4, 1.7, .3, 2.5, 0xff241418, 1);
-            for (final (u, v) in const [(-14.0, -5.0), (-8.0, -8.0), (-6.0, -4.0), (-1.0, -7.0), (6.0, -6.0)]) {
-              line(u, v, u - 3, v + 1.6, 0xff5c3a30, .8);
-            }
-            disc(12, -23, 3.4, 0xffff9a3a);
-            disc(11, -24, 1.1, 0xffffd088);
-            line(12, -26, 13.4, -27.6, 0xff4a8a4a, 1.2);
-          }, at: const Rect.fromLTRB(-24, -30, 24, 5));
-          c.restore();
-        }
-        for (int i = 0; i < 5; i++) {
-          _vapour(x - 84 + i * 40.0, 128 + 8 * _strewn(i, 2), 84, 5, 14, 0xfff4f4fc, drift: 18 - 6.0 * i, thick: .5);
-        }
-        for (final (i, u) in const [-41.0, 40.0].indexed) {
-          final v = bath + u + 1.5 * sin(phase + i);
-          glow(v, 95, 24, _thin(0xffffa040, .6 + .1 * sin(phase * 3 + i)));
-          oval(v, 95, 4.4, 5.4, 0xffff8a42);
-          oval(v, 95, 2.4, 4, 0xffffe08a);
-          box(v - 2, 89, 4, 1.4, 0xff2a1c28);
-          box(v - 2, 99.6, 4, 1.4, 0xff2a1c28);
-        }
       case 'above-clouds':
         const cloud = [0xff8a74b8, 0xffbf94c0, 0xfff6bcb4, 0xfffff0d8], rock = [0xff2e2850, 0xff5a4674, 0xffe8a48c];
         // A pillar of rock standing in the clouds.
@@ -1226,104 +1132,52 @@ extension _PaintedBanners on _BannerArt {
           );
         }
       case 'starry-camp':
-        double floor(double u) => 118 + _land(u, 4, 3) - 8 * (1 - exp(-pow((u - x) / 220, 2)));
-        still(1, () {
-          _heaven([0xff0c1440, 0xff1c2a6c, 0xff3d5a9c, 0xff7a94bc], to: 116);
-          // The Milky Way, from the left edge up over the tent.
-          c.save();
-          c.translate(x - 60, 40);
-          c.rotate(-.24);
-          for (final (color, thick, n, seed) in const [(0x334a5ab0, 26.0, 9, 1), (0x3a8a7ac8, 16.0, 11, 2), (0x44c8a4dc, 9.0, 12, 3), (0x55ffe4e0, 4.0, 12, 4)]) {
-            final d = _Dice(seed), path = Path();
-            for (int i = 0; i < n * 2; i++) {
-              _stroke(path, d.between(-end, end), d.between(-9, 9), d.between(80, 220), thick * d.between(.5, 1), d.between(-.05, .05), d);
-            }
-            _lay(path, color);
+        final flicker = .72 + .13 * sin(phase * 7) + .08 * sin(phase * 11 + 1) + .06 * sin(phase * 17 + 2);
+        _painting(id, flicker, (from, to) {
+          _twinkles(from, to, 40, 5);
+          // A shooting star, once every time round.
+          final t = (time * 6 - 3.4).clamp(0.0, 1.0);
+          if (t > 0 && t < 1) {
+            final head = Offset(470 + 96 * t, 8 + 25 * t), tail = head - Offset(38 * sin(t * pi), 10 * sin(t * pi));
+            c.drawLine(
+              tail,
+              head,
+              pen(0xffffffff, 1.1)
+                ..shader = LinearGradient(
+                  colors: [const Color(0x00ffffff), Color(_thin(0xffffffff, sin(t * pi)))],
+                ).createShader(Rect.fromPoints(tail, head)),
+            );
           }
-          final d = _Dice(8), dust = Path();
-          for (int i = 0; i < end * .7; i++) {
-            final u = d.between(-end, end), v = (d.roll + d.roll + d.roll - 1.5) * 28;
-            dust.addOval(Rect.fromCircle(center: Offset(u, v), radius: d.between(.2, .6)));
-          }
-          _lay(dust, 0xccfff4f0);
-          c.restore();
+          // Smoke, and sparks that go up with it.
+          _softDots(_Dot.glow, [
+            for (int i = 0; i < 12; i++)
+              if ((time + i / 12) % 1 case final t)
+                (603 + 24 * t * t + 5 * sin(phase * 2 + i) * t, 106 - 88 * t, 5 + 11 * t, _thin(0xffa8a4c8, .20 * sin(pow(t, .6) * pi))),
+            (603, 124, 38, _thin(0xffff7a20, .5 * flicker)),
+          ]);
+          _softDots(_Dot.flake, [
+            for (int i = 0; i < 22; i++)
+              if ((time * (1 + i % 2) + i * .618034) % 1 case final t)
+                (
+                  603 + 9 * (any(i, 3) - .5) + 30 * (any(i, 4) - .4) * t + 4 * sin(phase * 3 + i * 2),
+                  122 - (56 + 44 * any(i, 5)) * t,
+                  1.1 * (1 - t * .6),
+                  _thin(0xffffa040, sin(pow(t, .5) * pi)),
+                ),
+          ], plus: true);
+          _flames(603, 134, 34);
+          // Fireflies in the grass, away from the fire.
+          _softDots(_Dot.glow, [
+            for (int i = 0; i < 18; i++)
+              if ((20 + 1000 * ((i + .5) * .7548777 % 1)) case final x when (x - 640).abs() > 110)
+                (
+                  x + 9 * sin(phase + i * 2.1),
+                  112 + 26 * any(i, 6) + 5 * sin(phase * 2 + i),
+                  3.4,
+                  _thin(0xffd8ff70, .95 * pow(.5 + .5 * sin(phase * 2 + i * 1.7), 3)),
+                ),
+          ], plus: true);
         });
-        _nightStars((end / 5).round(), 92, 0xfff4f4ff, 12);
-        // One falling star a loop.
-        final fall = (time * 3).clamp(0, 1).toDouble();
-        if (fall < 1) {
-          final u = x - 90 + 130 * fall, v = 12 + 34 * fall;
-          line(u - 32 * sin(pi * fall), v - 8 * sin(pi * fall), u, v, _thin(0xffffffff, sin(pi * fall)), 1.2);
-        }
-        still(2, () {
-          const alp = [0xff1e2f66, 0xff31477f, 0xff4f69a4, 0xff9fb4dc];
-          _mountain(x + 60, 120, 340, 60, alp, 7, snow: .5, sun: -1);
-          _mountain(x - 230, 120, 330, 48, alp, 11, snow: .44, sun: -1);
-          _mountain(x + 370, 120, 330, 52, alp, 16, snow: .44, sun: -1);
-          _mountain(x - 500, 120, 330, 54, alp, 21, snow: .44, sun: -1);
-          _haze(114, 24, 0x99708cc0);
-          _forest((u) => floor(u) - 1, 14, 30, 7, 0xff1f3a68, 5);
-          _forest((u) => floor(u) + 2, 18, 38, 9, 0xff152a52, 6);
-          _drifts(floor, 3, 11, const [0xff3a5a5e, 0xff26424e, 0xff14263a], 5);
-          _tufts(floor, 152, (end / 5).round(), 0xff5a7a68, 8, tall: 5);
-          _tufts(floor, 152, (end / 4).round(), 0xff102034, 9, tall: 6);
-          const dark = [0xff0a1430, 0xff13274a, 0xff27466e, 0], warm = [0xff0e1a34, 0xff1c3448, 0xffb06a3a, 0];
-          for (final (u, deep, h, tones, seed) in <(double, double, double, List<int>, int)>[
-            (-450, 16, 150, dark, 1), (-360, 8, 122, dark, 2), (-268, 18, 158, dark, 3), (-190, 6, 116, dark, 4), (-120, 12, 134, warm, 5), //
-            (104, 10, 128, warm, 6), (176, 18, 156, dark, 7), (262, 8, 120, dark, 8), (350, 18, 154, dark, 9), (440, 10, 130, dark, 10),
-          ]) {
-            final at = x + u * (seen ? .74 : 1);
-            if (at < -36 || at > end + 36) continue;
-            _pine(at, floor(at) + deep, h, tones, 30 + seed, wide: .22, bare: .16, lit: tones == warm ? .44 : .3, sun: u < 0 ? 1 : -1, barkLit: tones == warm ? 0xffc87a44 : 0xff2f4666);
-          }
-          // What the fire lights on the ground.
-          _brushed((_) => 126, 148, 22, 0xccb8703a, 21, long: 60, thick: 4, from: x - 84, to: x + 76);
-          _brushed((_) => 130, 144, 12, 0xffeca050, 22, long: 40, thick: 3, from: x - 40, to: x + 30);
-          // The tent.
-          place(x + 38, 134, 1.1, () {
-            _lay(_ragged([-30, 2, -8, -34, 26, -30, 46, 1], .4, 1), 0xff8a4a30);
-            _lay(_ragged([-8, -34, 26, -30, 46, 1, 14, 3], .4, 2), 0xff5a3038);
-            _lay(_ragged([-30, 2, -8, -34, 14, 3], .4, 3), 0xffe8a04a);
-            _lay(_ragged([-24, 2, -8, -28, 0, -12, -10, 3], .4, 4), 0xffffd07a);
-            _lay(Path()..addPolygon(const [Offset(-14, 2.6), Offset(-8, -26), Offset(2, 2.8)], true), 0xff6a3a2c);
-            _lay(Path()..addPolygon(const [Offset(-11, 2.6), Offset(-7.6, -19), Offset(-1.6, 2.7)], true), 0xffffe8a8);
-            line(-8, -34, 26, -30, 0xffffc070, 1);
-            line(-8, -34, 14, 3, 0xff8a4a30, 1);
-            line(-8, -34, -40, 4, 0xff20263e, .7);
-            line(26, -30, 58, 3, 0xff20263e, .7);
-          });
-          // Someone by the fire, seen from behind, on a log.
-          _lay(_ragged([x - 62, 139, x - 26, 139, x - 25, 133, x - 61, 133], .5, 6), 0xff2e1c28);
-          _lay(_ragged([x - 61, 134.6, x - 25, 134.6, x - 25, 132.6, x - 61, 132.6], .4, 7), 0xffa8643c);
-          shape(0xff141a34, 'M${x - 50} 133C${x - 53} 122 ${x - 49} 114 ${x - 43} 114C${x - 37} 114 ${x - 34} 122 ${x - 35} 133Z');
-          disc(x - 43, 110, 4.4, 0xff141a34);
-          line(x - 35.6, 130, x - 38, 117, 0xffffa04a, 1);
-          arc(x - 43, 110, 4.4, -.6, 1.6, 0xffffb060, 1);
-          for (final (a, b) in const [(-9.0, 4.0), (-5.0, 9.0), (-8.0, 8.0)]) {
-            line(x - 12 + a, 142, x - 12 + b, 137, 0xff2a1a24, 2.6);
-          }
-          for (int i = 0; i < 9; i++) {
-            final a = i / 9 * 2 * pi;
-            _boulder(x - 12 + 13 * cos(a), 143.4 + 3 * sin(a), 7, 4, const [0xff1a2036, 0xff3a3a50, 0xffc8803f, 0], i + 3, sun: cos(a) > 0 ? -1 : 1);
-          }
-        });
-        final burn = .84 + .1 * sin(phase * 3) + .06 * sin(phase * 7);
-        glow(x - 12, 134, 78, _thin(0xffff8a36, .5 * burn));
-        for (final (color, w, h, k) in const [(0xffff5a22, 8.0, 25.0, 0.0), (0xffff9a32, 5.6, 18.0, 1.4), (0xffffe482, 3.0, 11.0, 2.6)]) {
-          final lean = 2.4 * sin(phase * 2 + k), tall = h * (1 + .12 * sin(phase * 3 + k));
-          c.drawPath(
-            Path()
-              ..moveTo(x - 12 - w, 140)
-              ..cubicTo(x - 12 - w * 1.3, 140 - tall * .5, x - 12 - w * .1, 140 - tall * .55, x - 12 + lean, 140 - tall)
-              ..cubicTo(x - 12 + w * .4, 140 - tall * .6, x - 12 + w * 1.3, 140 - tall * .45, x - 12 + w, 140)
-              ..close(),
-            pen(color),
-          );
-        }
-        for (int i = 0; i < 10; i++) {
-          final t = (time * 2 + i / 10) % 1;
-          disc(x - 12 + 9 * sin(phase * 2 + i * 2.1) * t + 14 * (_strewn(i, 3) - .5), 122 - 74 * t, 1 - .5 * t, _thin(0xffffb858, 1 - t));
-        }
       case 'rice-terraces':
         still(1, () {
           _heaven([0xff5a86c0, 0xffb0c4d4, 0xffffdcae, 0xffffc48c], to: 100);
@@ -1443,105 +1297,13 @@ extension _PaintedBanners on _BannerArt {
         c.restore();
         _gulls(x - 90, 34 + 2 * sin(phase), 6, 0xff5a6a80, 3);
       case 'aurora-lake':
-        const shore = 92.0;
-        void peaks() {
-          const alp = [0xff13294e, 0xff20466c, 0xff3c7a94, 0xffc0e8e4];
-          _mountain(x - 10, shore + 3, 280, 62, alp, 7, snow: .62, sun: -1);
-          _mountain(x - 230, shore + 3, 320, 50, alp, 14, snow: .56, sun: 1);
-          _mountain(x + 220, shore + 3, 320, 56, alp, 9, snow: .56);
-          _mountain(x - 490, shore + 3, 330, 58, alp, 23, snow: .56, sun: 1);
-          _mountain(x + 480, shore + 3, 330, 52, alp, 26, snow: .56);
-          _forest((u) => shore + _land(u, 2, 3), 7, 16, 5, 0xff143250, 5);
-        }
-
-        still(1, () => _heaven([0xff081434, 0xff10305a, 0xff1f6478, 0xff62a89c], to: shore));
-        _nightStars((end / 7).round(), 78, 0xffeafcff, 4);
-        // Curtains of light, folding slowly; the lake has them once more.
-        void lights(double thick) {
-          for (final (i, (base, high, low, top, seed)) in const [(66.0, 50.0, 0xff4affb0, 0xff3a8ad8, 1.0), (54.0, 52.0, 0xff6affc8, 0xffa05ae0, 2.6), (74.0, 30.0, 0xff8affc0, 0xff3ac8c8, 4.4)].indexed) {
-            final path = Path(), crest = Path();
-            double foot(double u) => base + 13 * sin(u * .011 + seed + .5 * sin(phase)) + 6 * sin(u * .027 + seed * 2 + phase);
-            for (double u = -8; u <= end + 8; u += 9) {
-              u == -8 ? path.moveTo(u, foot(u)) : path.lineTo(u, foot(u));
-              u == -8 ? crest.moveTo(u, foot(u)) : crest.lineTo(u, foot(u));
-            }
-            path
-              ..lineTo(end + 8, base - high - 8)
-              ..lineTo(-8, base - high - 8);
-            c.drawPath(
-              path..close(),
-              pen(0xffffffff)..shader = LinearGradient(begin: Alignment.bottomCenter, end: Alignment.topCenter, colors: [Color(_thin(low, .62 * thick)), Color(_thin(low, .34 * thick)), Color(_thin(top, .2 * thick)), Color(_thin(top, 0))], stops: const [0, .3, .66, 1]).createShader(Rect.fromLTRB(0, base - high - 8, end, base + 14)),
-            );
-            ink.shader = null;
-            // The brush strokes in them.
-            for (int j = 0; j < end / 22; j++) {
-              final u = end * _strewn(j, 5 + i), h = high * (.3 + .5 * _strewn(j, 9 + i)), v = foot(u);
-              line(u, v - 1, u + 3, v - h, _thin(i == 1 ? 0xffd0ffe8 : low, (.12 + .2 * _strewn(j, 12 + i)) * thick * (.7 + .3 * sin(phase + j))), 1.6 + 3 * _strewn(j, 14 + i));
-            }
-            c.drawPath(crest, pen(_thin(0xffd8fff0, .55 * thick), 1.3));
-          }
-        }
-
-        lights(1);
-        still(2, () {
-          peaks();
-          final ice = Rect.fromLTRB(-4, shore, end + 4, 156);
-          _shadeDown(Path()..addRect(ice), const [0xff4a9c9c, 0xff24607c, 0xff102c50], shore, 150);
-        }, top: 20);
-        c.save();
-        c.clipRect(Rect.fromLTRB(0, shore, end, 152));
-        c.translate(0, shore);
-        c.scale(1, -.8);
-        c.translate(0, -shore);
-        lights(.8);
-        c.restore();
-        still(3, () {
-          c.save();
-          c.clipRect(Rect.fromLTRB(0, shore, end, 156));
-          _mirrored(shore, .7, peaks);
-          _shadeDown(Path()..addRect(Rect.fromLTRB(-4, shore, end + 4, 156)), const [0x332a7a8c, 0x661a4a70, 0xaa102c50], shore, 150);
-          _brushed((_) => shore + 1, 152, (end / 26).round(), 0x669ae8dc, 7, long: 90, thick: 3.2);
-          _brushed((_) => shore + 1, 152, (end / 26).round(), 0x88143a60, 8, long: 90, thick: 4);
-          // Cracks through the ice.
-          final d = _Dice(11), cracks = Path();
-          for (int i = 0; i < end / 60; i++) {
-            var p = Offset(d.between(0, end), d.between(shore + 12, 150));
-            for (int k = 0; k < 2; k++) {
-              var q = p, a = d.between(-.5, .5) + k * pi;
-              cracks.moveTo(q.dx, q.dy);
-              for (int j = 0; j < 5; j++) {
-                q += Offset(cos(a) * d.between(10, 24), sin(a) * d.between(3, 8));
-                a += d.between(-.6, .6);
-                cracks.lineTo(q.dx, q.dy);
-              }
-            }
-          }
-          c.drawPath(cracks, pen(0x55d8fff8, 2.2));
-          c.drawPath(cracks, pen(0xccd8fff8, .7));
-          c.restore();
-          // The near shore under snow, pines on it.
-          double snow(double u) => 146 - 30 * exp(-pow((u - x + (seen ? 230 : 330)) / 150, 2)) - 26 * exp(-pow((u - x - (seen ? 220 : 330)) / 140, 2)) + _land(u, 3, 4);
-          _drifts(snow, 2, 12, const [0xffc8f0ec, 0xff7fb4c4, 0xff3a6a90], 6);
-          for (final (u, h, seed) in const [(-400.0, 116.0, 1), (-330.0, 94.0, 2), (-262.0, 108.0, 3), (-206.0, 72.0, 4), (236.0, 80.0, 5), (296.0, 112.0, 6), (364.0, 96.0, 7), (430.0, 114.0, 8)]) {
-            final at = x + u * (seen ? .72 : 1);
-            if (at < -30 || at > end + 30) continue;
-            _pine(at, min(150, snow(at) + 8), h, const [0xff0a1c38, 0xff143a54, 0xff3c9a90, 0xffc4ece8], 60 + seed, wide: .23, bare: .13, white: .7, lit: .36, sun: u < 0 ? 1 : -1);
-          }
-          // Someone with a sledge, stopped to look up.
-          place(x + 20, 134, 1, () {
-            oval(8, 1, 40, 3, 0x66102c50);
-            shape(0xff0c1e38, 'M-6 0L-5-14C-6-20-1-23 2-20C5-17 5-10 5 0H1L0-7L-2 0Z');
-            disc(-.4, -25, 3.8, 0xffc8483c);
-            disc(-1.2, -29.4, 1.4, 0xfff0f8f8);
-            arc(-.4, -25, 3.8, 3, 1.4, 0xff8affd0, .8);
-            line(5, -12, 20, -4, 0xff0c1e38, .8);
-            line(19, -1, 42, -1, 0xff6a3a2c, 1.8);
-            c.drawPath(_shapeOf('M42-1Q47-2 46-7'), pen(0xff6a3a2c, 1.6));
-            box(22, -5, 20, 2, 0xffa8643c);
-            box(25, -12, 13, 7, 0xff3a5a8a);
-            line(25, -9, 38, -9, 0xffe8c078, 1);
-          });
-        }, top: shore - 86);
+        // Three moments of the northern lights, each going over into the next.
+        double up(int i) => (.44 + .44 * cos(phase - i * 2 * pi / 3)) * (1 + .1 * sin(phase * 3 + i * 2));
+        _painting(id, up(0), more: [('$id-light-2', up(1)), ('$id-light-3', up(2))], (from, to) {
+          _twinkles(from, to, 30, 5);
+          _lightUp(_lakeLights);
+          _snowfall(from, to, 16);
+        });
       case 'shipwreck-bay':
         const sea = 88.0;
         double sand(double u) => 116 + 7 * sin((u - x) * .008 + .6) + _land(u, 2, 3);
@@ -1671,3 +1433,7 @@ extension _PaintedBanners on _BannerArt {
     return true;
   }
 }
+
+// Where the lanterns are in the pictures, as in [_villageLights].
+const _springLights = <(double, double, int)>[(762.4, 80.6, 7), (890.1, 80.7, 7), (423.5, 94.2, 7), (743, 90, 7)];
+const _lakeLights = <(double, double, int)>[(637.9, 101.8, 7)];
