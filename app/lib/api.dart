@@ -3480,7 +3480,17 @@ class Api {
   /// Someone's profile picture: (bytes or null if they have none, its version). Given the [version] you already
   /// have, returns null when it hasn't changed, without downloading it again.
   Future<(Uint8List?, String?)?> avatar(String username, {String? version}) async {
-    final uri = Uri.parse('${baseUrl.replaceAll(RegExp(r'/$'), '')}/api/avatars/${Uri.encodeComponent(username)}');
+    final answer = await _avatar(username, version);
+    return answer == null ? null : (answer.$1, answer.$2);
+  }
+
+  /// The same, but of a moving picture (a GIF) only its first frame, as a PNG: then the last value is true. A server from
+  /// before that sends the picture itself.
+  Future<(Uint8List?, String?, bool)?> avatarStill(String username, {String? version}) =>
+      _avatar(username, version, '?still=1');
+
+  Future<(Uint8List?, String?, bool)?> _avatar(String username, String? version, [String query = '']) async {
+    final uri = Uri.parse('${baseUrl.replaceAll(RegExp(r'/$'), '')}/api/avatars/${Uri.encodeComponent(username)}$query');
     late http.Response response;
     try {
       response = await _fetch(
@@ -3496,9 +3506,9 @@ class Api {
       throw ApiException(0, 'Can’t reach the server. Check your connection.');
     }
     if (response.statusCode == 304) return null;
-    if (response.statusCode == 404) return (null, null);
+    if (response.statusCode == 404) return (null, null, false);
     if (response.statusCode >= 400) throw ApiException(response.statusCode, 'Couldn’t load the picture.');
-    return (response.bodyBytes, response.headers['etag']);
+    return (response.bodyBytes, response.headers['etag'], response.headers['x-moving'] == '1');
   }
 
   /// Which of these people's profile pictures ([known]: the version the app has, null for "has none") aren't that any

@@ -1,6 +1,9 @@
+import 'dart:async';
 import 'dart:math';
 
+import 'package:destinova/api.dart';
 import 'package:destinova/avatars.dart';
+import 'package:destinova/picture_cache.dart';
 import 'package:destinova/ui/chat_preview.dart';
 import 'package:destinova/ui/small_picture.dart';
 import 'package:destinova/ui/theme.dart';
@@ -23,11 +26,30 @@ Uint8List _gif(int seed, {int size = 0}) {
   return Uint8List(max(size, gif.length))..setAll(0, gif);
 }
 
+/// A server with one moving profile picture: [frame] is its first frame, [gif] all of it, sent once [go] is done.
+class _Moving extends Api {
+  _Moving(this.frame, this.gif) : super('https://moving.invalid', token: 'me');
+  final Uint8List frame, gif;
+  final go = Completer<void>();
+  int whole = 0;
+
+  @override
+  Future<(Uint8List?, String?, bool)?> avatarStill(String username, {String? version}) async => (frame, '"1"', true);
+  @override
+  Future<(Uint8List?, String?)?> avatar(String username, {String? version}) async {
+    whole++;
+    await go.future;
+    return (gif, '"1"');
+  }
+}
+
 void main() {
   final cache = TestWidgetsFlutterBinding.ensureInitialized().imageCache;
   final apps = const TargetPlatformVariant({TargetPlatform.windows, TargetPlatform.android, TargetPlatform.iOS});
   final phones = const TargetPlatformVariant({TargetPlatform.android, TargetPlatform.iOS});
   setUp(cache.clear);
+  // Outside the tests' own clocks: the folder is only looked up once.
+  setUpAll(() => cachedPicture('', ''));
 
   Future<void> run(WidgetTester tester, int ms) async {
     for (var t = 0; t < ms; t += 20) {
@@ -240,6 +262,72 @@ void main() {
       await run(tester, 100);
       expect(await cardFrame(tester), 0);
     }
+    await gone(tester);
+  }, variant: apps);
+
+  testWidgets('an avatar fetches its moving picture only to play it, and shows the still one till it moves', (tester) async {
+    final gif = _gif(90);
+    final api = _Moving(img.encodePng(img.decodeGif(gif, frame: 0)!), gif);
+    Avatars.instance.api = api;
+    addTearDown(() {
+      Avatars.instance
+        ..clear()
+        ..api = null;
+      Appearance.picturesAlwaysMove.value = false;
+    });
+    Future<void> show({required bool playing}) => tester.pumpWidget(
+      MaterialApp(
+        home: Row(
+          children: [
+            GifsPlay(playing: playing, child: const Avatar('sam', key: Key('card'), size: 96)),
+            const Avatar('sam', size: 32),
+          ],
+        ),
+      ),
+    );
+    /// What shows of it: some picture at every frame, never a gap.
+    Future<int> frame() async {
+      final shown = tester.widgetList<RawImage>(
+        find.descendant(of: find.byKey(const Key('card')), matching: find.byType(RawImage)),
+      );
+      expect(shown.map((s) => s.image), isNot(contains(null)));
+      return ((await tester.runAsync(shown.last.image!.clone().toByteData))!.getUint8(0) / 20).round();
+    }
+
+    await show(playing: false);
+    await run(tester, 600);
+    expect(find.byType(RawImage), findsNWidgets(2));
+    expect([api.whole, await frame()], [0, 0]);
+    // The mouse over it, a profile card…
+    await show(playing: true);
+    for (var t = 0; t < 300; t += 20) {
+      await run(tester, 20);
+      expect(await frame(), 0);
+    }
+    expect(api.whole, 1);
+    api.go.complete();
+    for (var t = 0; t < 700; t += 20) {
+      await run(tester, 20);
+      await frame();
+    }
+    expect(await frame(), greaterThan(2));
+    // …and still again, then from the start.
+    for (var i = 0; i < 2; i++) {
+      await show(playing: false);
+      await run(tester, 200);
+      expect(await frame(), 0);
+      await show(playing: true);
+      await run(tester, 100);
+      expect(await frame(), lessThan(2));
+      await run(tester, 500);
+      expect(await frame(), greaterThan(3));
+    }
+    // "Keep profile pictures moving": everywhere.
+    await show(playing: false);
+    await run(tester, 100);
+    Appearance.picturesAlwaysMove.value = true;
+    await run(tester, 600);
+    expect([await frame(), api.whole], [greaterThan(3), 1]);
     await gone(tester);
   }, variant: apps);
 }

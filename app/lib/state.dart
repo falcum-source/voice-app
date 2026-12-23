@@ -1672,7 +1672,7 @@ class AppState extends ChangeNotifier {
     final mine = user;
     if (mine == null || mine.id != before.id) return;
     if (now.username != before.username) {
-      Avatars.instance.put(now.username, Avatars.instance.of(before.username).value);
+      Avatars.instance.renamed(before.username, now.username);
     }
     user = User(
       now.id,

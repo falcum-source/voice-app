@@ -23,6 +23,7 @@ import { createPieces } from './pieces.mjs';
 import { createChat, isEmoji, isLoneGifLink, MAX_VIDEO_BYTES, readsEncrypted, viewer, viewerBuild, viewerPlatform } from './chat.mjs';
 import { hasProfanity, muteMinutesFor, punishmentOf, tidyBlockedWords, tidyPunishment } from './word-filter.mjs';
 import { createLinks } from './links.mjs';
+import { createCopies } from './picture-copies.mjs';
 import { createGifs } from './gifs.mjs';
 import { createTranslate } from './translate.mjs';
 import { createCom, comRoom } from './com.mjs';
@@ -434,7 +435,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     insertFriend: db.prepare('INSERT OR IGNORE INTO friends (user_id, friend_id, created_at) VALUES (?, ?, ?)'),
     dropFriends: db.prepare('DELETE FROM friends WHERE (user_id = ? AND friend_id = ?) OR (user_id = ? AND friend_id = ?)'),
     avatar: db.prepare('SELECT a.image, a.type, a.updated_at FROM avatars a JOIN users u ON u.id = a.user_id WHERE u.username = ?'),
-    avatarAt: db.prepare('SELECT a.updated_at FROM avatars a JOIN users u ON u.id = a.user_id WHERE u.username = ?'),
+    avatarAt: db.prepare('SELECT a.user_id, a.updated_at FROM avatars a JOIN users u ON u.id = a.user_id WHERE u.username = ?'),
     hasAvatar: db.prepare('SELECT 1 AS yes FROM avatars a JOIN users u ON u.id = a.user_id WHERE u.username = ?'),
     putAvatar: db.prepare(`INSERT INTO avatars (user_id, image, type, updated_at) VALUES (?, ?, ?, ?)
       ON CONFLICT(user_id) DO UPDATE SET image = excluded.image, type = excluded.type, updated_at = excluded.updated_at`),
@@ -2472,6 +2473,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   }
 
   // ---------- Profile pictures ----------
+  const copies = createCopies({ db });
   // The app makes a still picture small and square before sending it, as the raw image bytes (PNG, JPEG or WebP).
   // GIFs are sent as they are, so they stay animated. Up to 5 MB either way.
   const MAX_AVATAR_BYTES = 5 * 1024 * 1024;
@@ -2947,15 +2949,29 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   // Anyone signed in can see anyone's picture, by username (the app shows people by name everywhere). The answer has
   // an ETag, so the app's regular re-checks get a short "not modified" instead of the whole picture again. Browsers may
   // keep it too, but have to ask before each use: a picture that was changed, or taken down, doesn't show again.
+  // With ?still=1 a moving one (a GIF) comes as its first frame, a PNG, and x-moving says so: that's all the apps show of
+  // it nearly everywhere, and they fetch the picture itself (up to 5 MB) only where it plays.
   const avatarVersion = avatar => (avatar ? `"${avatar.updated_at.toString(36)}"` : null);
-  app.get('/api/avatars/:username', auth, (req, res, next) => {
-    const avatar = q.avatarAt.get(req.params.username); // the picture itself (up to 5 MB) is only read to send it
-    if (!avatar) return next(new ApiError(404, 'No picture.'));
-    const etag = avatarVersion(avatar);
-    res.set({ etag, 'last-modified': new Date(avatar.updated_at).toUTCString(), 'cache-control': 'private, no-cache' });
-    if (req.get('if-none-match') === etag) return res.status(304).end();
-    const { image, type } = q.avatar.get(req.params.username);
-    res.set('content-type', type).end(asBuffer(image));
+  // Someone's picture as it is now, to send, or null without one. `still`: a moving one (a GIF) as its first frame. That's
+  // made the first time, and by then the picture may have been changed or taken away: then it starts over.
+  async function avatarNow(username, still) {
+    for (;;) {
+      const at = q.avatarAt.get(username); // the picture itself (up to 5 MB) is only read to send it
+      if (!at) return null;
+      const frame = still ? await copies.avatarStill(at.user_id, at.updated_at) : null;
+      const avatar = frame ? q.avatarAt.get(username) : q.avatar.get(username);
+      if (avatar?.updated_at !== at.updated_at) continue;
+      return frame ? { type: 'image/png', bytes: frame, moving: true, at } : { type: avatar.type, bytes: asBuffer(avatar.image), at };
+    }
+  }
+  app.get('/api/avatars/:username', auth, async (req, res) => {
+    const { username } = req.params, had = q.avatarAt.get(username);
+    const same = had && req.get('if-none-match') === avatarVersion(had);
+    const avatar = same ? { at: had } : await avatarNow(username, req.query.still === '1');
+    if (!avatar) fail(404, 'No picture.');
+    res.set({ etag: avatarVersion(avatar.at), 'last-modified': new Date(avatar.at.updated_at).toUTCString(), 'cache-control': 'private, no-cache' });
+    if (same) return res.status(304).end();
+    res.set({ 'content-type': avatar.type, ...(avatar.moving && { 'x-moving': '1' }) }).end(avatar.bytes);
   });
 
   // Which of these people's pictures aren't the ones an app has any more: given { name: the ETag it has, null for none },

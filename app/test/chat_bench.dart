@@ -22,7 +22,7 @@ class _Live extends LiveWatch {
 class _Api extends Api {
   _Api() : super('https://bench.invalid');
   @override
-  Future<(Uint8List?, String?)?> avatar(String username, {String? version}) async => (null, null);
+  Future<(Uint8List?, String?, bool)?> avatarStill(String username, {String? version}) async => (null, null, false);
 
   late ChannelPage nextPage;
   @override

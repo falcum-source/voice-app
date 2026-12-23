@@ -192,6 +192,15 @@ export function openDatabase(dataDir) {
       type TEXT NOT NULL,
       updated_at INTEGER NOT NULL
     );
+    -- The first frame of a moving profile picture (a GIF), made by picture-copies.mjs: what the apps show of it nearly
+    -- everywhere. Without an image: that picture has none, it's sent itself. It goes with the picture it's from.
+    CREATE TABLE IF NOT EXISTS avatar_stills (
+      user_id TEXT PRIMARY KEY REFERENCES avatars(user_id) ON DELETE CASCADE,
+      updated_at INTEGER NOT NULL,
+      image BLOB
+    );
+    CREATE TRIGGER IF NOT EXISTS avatar_still_gone AFTER UPDATE ON avatars
+      BEGIN DELETE FROM avatar_stills WHERE user_id = OLD.user_id; END;
     CREATE INDEX IF NOT EXISTS channels_by_group ON channels(group_id);
     -- Role pings start with @, but survive edits that remove the role name.
     CREATE INDEX IF NOT EXISTS messages_by_mention ON messages(channel_id, seq)

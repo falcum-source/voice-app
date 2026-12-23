@@ -25,10 +25,11 @@ class Avatars {
 
   /// How many people's pictures are kept (and how many bytes in all), besides the ones on screen: the ones used
   /// longest ago that nothing shows are forgotten, and fetched again if they show again.
-  static const _keep = 200;
-  static const _keepBytes = 25 << 20;
-  final _pictures = <String, _Picture>{}; // in the order they were last asked for
-  int _bytes = 0; // of the pictures in [_pictures]
+  late final _shown = _Shelf(200, 25 << 20, _forget);
+
+  /// The moving pictures (GIFs, up to 5 MB) of people whose [_shown] one is only its first frame: just the ones that
+  /// play, and a few that did a moment ago.
+  final _playing = _Shelf(8, 12 << 20);
   final _fetchedAt = <String, DateTime>{};
   final _loading = <String, Object>{};
   final _versions = <String, String?>{}; // null for someone without a picture
@@ -36,10 +37,11 @@ class Avatars {
   DateTime _checkedAt = DateTime(0);
 
   /// Someone's picture (null while loading or when they have none). Fetched the first time it's asked for, and
-  /// again once it's a few minutes old, so other people's changes show up.
+  /// again once it's a few minutes old, so other people's changes show up. Of a moving one it's the first frame (see
+  /// [moves] and [playing]), or the GIF itself from a server that has no still ones.
   ValueListenable<Uint8List?> of(String username) {
     final key = username.toLowerCase();
-    final picture = _used(key);
+    final picture = _shown.used(key);
     final at = _fetchedAt[key];
     if (api != null && !_loading.containsKey(key) && (at == null || DateTime.now().difference(at) > _fresh)) {
       unawaited(_load(key, picture));
@@ -47,24 +49,24 @@ class Avatars {
     return picture;
   }
 
-  /// [key]'s picture, now the last used, and the oldest unshown ones forgotten past [_keep] or [_keepBytes].
-  _Picture _used(String key) {
-    final picture = _pictures.remove(key) ?? _Picture();
-    _pictures[key] = picture;
-    _trim(key);
+  /// Whether what [of] gives for someone is the first frame of a moving picture.
+  bool moves(String username) => _shown.pictures[username.toLowerCase()]?.moves ?? false;
+
+  /// The moving picture of someone who [moves], to play: null until it's here (fetched once, then kept on this device
+  /// until they change it).
+  ValueListenable<Uint8List?> playing(String username) {
+    final key = username.toLowerCase();
+    final picture = _playing.used(key);
+    final tried = picture.triedAt;
+    if (api != null && picture.value == null && picture.loading == null && moves(key) &&
+        (tried == null || DateTime.now().difference(tried).abs() > const Duration(seconds: 10))) {
+      unawaited(_loadPlaying(key, picture));
+    }
     return picture;
   }
 
-  void _trim(String key) {
-    final remove = evictionKeys(_pictures, _bytes, _keep, _keepBytes,
-        (id, p) => id == key || p.shown ? -1 : (p.value?.length ?? 0));
-    for (final old in remove) {
-      final p = _pictures[old]!;
-      _pictures.remove(old);
-      p.value = null; // counted out of [_bytes]
-      _forget(old);
-    }
-  }
+  /// The one [playing] gave, if it's still here, without fetching it.
+  Uint8List? played(String username) => _playing.pictures[username.toLowerCase()]?.value;
 
   void _forget(String key) {
     _loading.remove(key);
@@ -72,22 +74,42 @@ class Avatars {
     _versions.remove(key);
   }
 
-  Future<void> _load(String key, ValueNotifier<Uint8List?> picture) async {
+  static String _keptKey(String key) => 'avatar:$key';
+  static String _stillKey(String key) => 'avatar still:$key';
+
+  /// [key]'s picture is now [bytes]: the first frame of a moving one, if it [moves].
+  void _show(String key, _Picture picture, Uint8List? bytes, String? version, {bool moves = false}) {
+    // Before the new one shows, and asks for its own to play.
+    if (!moves || _playing.pictures[key]?.version != version) _playing.drop(key);
+    picture.moves = moves;
+    picture.value = bytes;
+    _versions[key] = version;
+    _shown.trim(key);
+  }
+
+  Future<void> _load(String key, _Picture picture) async {
     // A trim can remove and then recreate this entry before the old fetch finishes.
     final request = _loading[key] = Object();
     final asked = api!;
-    bool current() => api == asked && identical(_loading[key], request) && identical(_pictures[key], picture);
-    final server = asked.baseUrl, kept = 'avatar:$key', none = 'no avatar:$key';
+    bool current() => api == asked && identical(_loading[key], request) && identical(_shown.pictures[key], picture);
+    final server = asked.baseUrl, kept = _keptKey(key), still = _stillKey(key), none = 'no avatar:$key';
     try {
       // The one kept on this device from before shows at once; the server is then asked only whether it changed.
       if (picture.value == null) {
-        final had = await cachedPicture(server, kept);
+        final frame = await cachedPicture(server, still);
+        final had = frame ?? await cachedPicture(server, kept);
         if (had == null) {
           if (!_versions.containsKey(key) && await cachedPicture(server, none) != null && current()) _versions[key] = null;
         } else if (current() && picture.value == null) {
-          picture.value = had.$1;
-          _versions[key] = had.$2;
-          _trim(key);
+          var (bytes, version) = had;
+          // A GIF kept by an app from before the first frame was kept by itself (or from a server without those): from
+          // now on it's only read to play it.
+          final first = frame == null && isGif(bytes) ? await _firstOf(bytes) : null;
+          if (first != null) {
+            bytes = first;
+            unawaited(cachePicture(server, still, bytes, version: version));
+          }
+          if (current() && picture.value == null) _show(key, picture, bytes, version, moves: frame != null || first != null);
         }
       }
       if (!current()) return;
@@ -97,20 +119,20 @@ class Avatars {
       final changed = known ? await _changed(asked, key, version) : null;
       if (!current() || (changed != null && !changed.containsKey(key))) return;
       final answer = changed != null && changed[key] == null
-          ? (null, null)
-          : await asked.avatar(key, version: picture.value == null ? null : version);
+          ? (null, null, false)
+          : await asked.avatarStill(key, version: picture.value == null ? null : version);
       // (Not if it was forgotten meanwhile: it would count towards the kept bytes.)
       if (answer != null && current()) {
-        picture.value = answer.$1;
-        _versions[key] = answer.$2;
-        _trim(key);
-        final bytes = answer.$1;
+        final (bytes, newest, moves) = answer;
+        _show(key, picture, bytes, newest, moves: moves);
         if (bytes == null) {
           unawaited(uncachePicture(server, kept));
+          unawaited(uncachePicture(server, still));
           unawaited(cachePicture(server, none, Uint8List(1)));
         } else {
           if (known && version == null) unawaited(uncachePicture(server, none));
-          unawaited(cachePicture(server, kept, bytes, version: answer.$2));
+          unawaited(cachePicture(server, moves ? still : kept, bytes, version: newest));
+          unawaited(uncachePicture(server, moves ? kept : still)); // of the picture before
         }
       }
     } catch (_) {
@@ -118,6 +140,47 @@ class Avatars {
     } finally {
       if (current()) _fetchedAt[key] = DateTime.now();
       if (identical(_loading[key], request)) _loading.remove(key);
+    }
+  }
+
+  static Future<Uint8List?> _firstOf(Uint8List gif) async {
+    try {
+      final first = await stillOf(gif);
+      return identical(first, gif) ? null : first;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _loadPlaying(String key, _Picture picture) async {
+    final asked = api!, version = _versions[key], server = asked.baseUrl;
+    final request = picture.loading = Object();
+    picture.version = version;
+    bool current() => api == asked && identical(picture.loading, request) && identical(_playing.pictures[key], picture);
+    try {
+      var bytes = switch (await cachedPicture(server, _keptKey(key))) {
+        (final had, final its) when its == version && isGif(had) => had,
+        _ => null,
+      };
+      if (!current()) return;
+      if (bytes == null) {
+        final answer = await asked.avatar(key);
+        if (!current() || answer == null) return;
+        if (answer.$2 != version) {
+          // Changed since: the still one first.
+          if (!_loading.containsKey(key)) unawaited(_load(key, _shown.used(key)));
+          return;
+        }
+        bytes = answer.$1;
+        if (bytes != null) unawaited(cachePicture(server, _keptKey(key), bytes, version: version));
+      }
+      picture.value = bytes;
+      _playing.trim(key);
+    } catch (_) {
+      // The still one stays; tried again when it next plays.
+      picture.triedAt = DateTime.now();
+    } finally {
+      if (identical(picture.loading, request)) picture.loading = null;
     }
   }
 
@@ -142,7 +205,7 @@ class Avatars {
   /// fresh, else fetched (waiting a few seconds at most). Null when they have none or it can't be had.
   Future<Uint8List?> still(String username) async {
     final key = username.toLowerCase();
-    final picture = _used(key);
+    final picture = _shown.used(key);
     final at = _fetchedAt[key];
     if (api != null && (at == null || DateTime.now().difference(at) > _fresh) && !_loading.containsKey(key)) {
       await _load(key, picture).timeout(const Duration(seconds: 5), onTimeout: () {});
@@ -161,29 +224,32 @@ class Avatars {
   void put(String username, Uint8List? bytes) {
     final key = username.toLowerCase();
     _loading.remove(key);
+    _show(key, _shown.used(key), bytes, null);
     _versions.remove(key);
-    _used(key).value = bytes;
-    _trim(key);
     _fetchedAt[key] = DateTime.now();
+  }
+
+  /// Your username changed: your picture goes with it, also one that moves.
+  void renamed(String before, String after) {
+    final (from, to) = (before.toLowerCase(), after.toLowerCase());
+    final had = _shown.used(from), moving = _playing.pictures[from]?.value, version = _versions[from];
+    put(after, had.value);
+    if (!had.moves) return;
+    _show(to, _shown.used(to), had.value, version, moves: true);
+    if (moving != null) _playing.used(to)..version = version..value = moving;
   }
 
   /// Keep live notifiers intact when the OS asks for memory.
   void forgetUnused() {
-    _pictures.removeWhere((key, picture) {
-      if (picture.shown) return false;
-      picture.value = null;
-      _forget(key);
-      return true;
-    });
+    _shown.forgetUnused();
+    _playing.forgetUnused();
   }
 
   /// Forgets every picture, when signing out or changing server.
   void clear() {
     _loading.clear();
-    for (final picture in _pictures.values) {
-      picture.value = null;
-    }
-    _pictures.removeWhere((_, picture) => !picture.shown); // (each already emptied, so [_bytes] is 0)
+    _shown.clear();
+    _playing.clear();
     _fetchedAt.clear();
     _versions.clear();
   }
@@ -205,13 +271,78 @@ class _Check {
 
 /// A picture, and whether anything on screen is showing it.
 class _Picture extends ValueNotifier<Uint8List?> {
-  _Picture() : super(null);
+  _Picture(this._shelf) : super(null);
+  final _Shelf _shelf;
+  bool moves = false; // the first frame of a moving one
+
+  // Of one to play: whose version it is (or will be), its fetch, and when that last failed.
+  String? version;
+  Object? loading;
+  DateTime? triedAt;
   bool get shown => hasListeners;
 
   @override
   set value(Uint8List? bytes) {
-    Avatars.instance._bytes += (bytes?.length ?? 0) - (value?.length ?? 0);
+    _shelf.bytes += (bytes?.length ?? 0) - (value?.length ?? 0);
     super.value = bytes;
+  }
+}
+
+/// Pictures by name, in the order they were last asked for: past [most] of them, or [mostBytes] in all, the ones used
+/// longest ago that nothing shows are let go.
+class _Shelf {
+  _Shelf(this.most, this.mostBytes, [this.gone]);
+  final int most, mostBytes;
+  final void Function(String key)? gone;
+  final pictures = <String, _Picture>{};
+  int bytes = 0;
+
+  /// [key]'s picture, now the last used.
+  _Picture used(String key) {
+    final picture = pictures.remove(key) ?? _Picture(this);
+    pictures[key] = picture;
+    trim(key);
+    return picture;
+  }
+
+  void trim(String key) {
+    final remove = evictionKeys(pictures, bytes, most, mostBytes,
+        (id, p) => id == key || p.shown ? -1 : (p.value?.length ?? 0));
+    for (final old in remove) {
+      _remove(old);
+    }
+  }
+
+  void _remove(String key) {
+    pictures.remove(key)?.value = null; // counted out of [bytes]
+    gone?.call(key);
+  }
+
+  /// [key]'s is another one now. Whatever shows it keeps listening.
+  void drop(String key) {
+    final picture = pictures[key];
+    if (picture == null) return;
+    if (!picture.shown) return _remove(key);
+    picture
+      ..loading = null
+      ..triedAt = null
+      ..value = null;
+  }
+
+  void forgetUnused() {
+    for (final key in [for (final MapEntry(:key, :value) in pictures.entries) if (!value.shown) key]) {
+      _remove(key);
+    }
+  }
+
+  void clear() {
+    for (final picture in pictures.values) {
+      picture
+        ..moves = false
+        ..loading = null
+        ..value = null;
+    }
+    pictures.removeWhere((_, picture) => !picture.shown); // (each already emptied, so [bytes] is 0)
   }
 }
 

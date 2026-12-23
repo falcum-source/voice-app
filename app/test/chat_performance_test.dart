@@ -23,7 +23,7 @@ class _Live extends LiveWatch {
 class _Api extends Api {
   _Api() : super('http://localhost:1');
   @override
-  Future<(Uint8List?, String?)?> avatar(String username, {String? version}) async => (null, null);
+  Future<(Uint8List?, String?, bool)?> avatarStill(String username, {String? version}) async => (null, null, false);
 
   List<ChatMessage> batch = [];
   int read = 0;
