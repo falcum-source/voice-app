@@ -19,19 +19,20 @@ trap 'rm -rf "$work"' EXIT
 source_file=$out/ffmpeg-$version.tar.xz
 [ -f "$source_file" ] || curl -fsSL --retry 5 --retry-all-errors -o "$source_file" "https://ffmpeg.org/releases/ffmpeg-$version.tar.xz"
 echo "$sha256  $source_file" | sha256sum -c -
-mkdir "$work/source" "$work/build"
+mkdir "$work/source"
 tar xf "$source_file" -C "$work/source" --strip-components=1
 
-cd "$work/build"
-# -static: the DLLs need nothing but Windows and each other (the app folder has no mingw libraries).
+cd "$work/source"
+# -static: the DLLs need nothing but Windows and each other (the app folder has no mingw libraries). -s and no
+# timestamp: small, and the same bytes from every build (strip would write the time into them).
 options=(
   --arch=x86_64 --target-os=mingw32 --enable-cross-compile --cross-prefix=x86_64-w64-mingw32-
   --cc=x86_64-w64-mingw32-gcc-posix --enable-shared --disable-static --disable-everything --disable-autodetect
   --disable-programs --disable-doc --disable-network --disable-debug --disable-avdevice --disable-avformat
   --disable-avfilter --disable-swscale --disable-swresample --enable-w32threads --enable-x86asm
-  --enable-decoder=hevc "--extra-ldflags=-static -static-libgcc -Wl,--no-insert-timestamp"
+  --enable-decoder=hevc "--extra-ldflags=-static -static-libgcc -s -Wl,--no-insert-timestamp"
 )
-"$work/source/configure" --prefix=/ "${options[@]}" >configure.log || { tail -30 configure.log; exit 1; }
+./configure --prefix=/ "${options[@]}" >configure.log || { tail -30 configure.log; exit 1; }
 # Without threads or the assembly it would still build, and be far too slow for a 1440p screen.
 for needed in HAVE_W32THREADS HAVE_X86ASM HAVE_AVX2_EXTERNAL; do
   grep -q "^#define $needed 1$" config.h || { echo "FFmpeg was configured without $needed"; exit 1; }
@@ -39,9 +40,8 @@ done
 grep -q '^#define CONFIG_HEVC_DECODER 1$' config_components.h
 grep -qE '^#define CONFIG_(GPL|NONFREE|VERSION3) 1$' config.h && { echo 'Not an LGPL build'; exit 1; }
 make -j"$(nproc)" >make.log 2>&1 || { tail -30 make.log; exit 1; }
-x86_64-w64-mingw32-strip --strip-unneeded libavcodec/avcodec-62.dll libavutil/avutil-60.dll
 cp libavcodec/avcodec-62.dll libavutil/avutil-60.dll "$out/"
-cp "$work/source/COPYING.LGPLv2.1" "$out/FFMPEG-LICENSE.txt"
+cp COPYING.LGPLv2.1 "$out/FFMPEG-LICENSE.txt"
 {
   echo
   echo "avcodec-62.dll and avutil-60.dll are FFmpeg $version (https://ffmpeg.org), built with only its H.265 decoder:"

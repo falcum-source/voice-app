@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main, 'claude/**']
-    paths: ['native/ffmpeg/**', '.github/workflows/ffmpeg.yml']
+    paths: ['native/ffmpeg/**', '.github/workflows/ffmpeg.yml', '.github/add-ffmpeg.ps1']
 
 permissions:
   contents: read
@@ -71,6 +71,8 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
+      - uses: actions/checkout@v4
+        with: { sparse-checkout: .github }
       - uses: actions/download-artifact@v4
         with: { name: ffmpeg-h265, path: dist }
       - uses: actions/download-artifact@v4
@@ -100,6 +102,20 @@ jobs:
             Write-Host "$($clip.Name): $right. $ours ms a picture, FFmpeg's own build $($best[$whole])"
             if ($ours -gt $best[$whole] * 1.2 + 0.1) { throw 'Slower than the full build' }
           }
+      # The app builds' script with these files as its download: it has to have the right hash, and take them.
+      - name: The app builds take it
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $release = 'build\windows\x64\runner\Release'
+          New-Item -ItemType Directory $release | Out-Null
+          'old' | Set-Content "$release\swresample-6.dll"
+          $built = "$PWD\dist\ffmpeg-h265-win64.zip"
+          function global:gh { Copy-Item $built "$env:RUNNER_TEMP\ffmpeg\"; $global:LASTEXITCODE = 0 }
+          .github/add-ffmpeg.ps1
+          $names = (Get-ChildItem $release | Sort-Object Name).Name -join ' '
+          if ($names -ne 'avcodec-62.dll avutil-60.dll FFMPEG-LICENSE.txt') { throw "The app would get: $names" }
+          if ((Get-FileHash "$release\avcodec-62.dll").Hash -ne (Get-FileHash dist\avcodec-62.dll).Hash) { throw 'Not these files: is the hash in add-ffmpeg.ps1 the one of this build?' }
 
   publish:
     needs: try
