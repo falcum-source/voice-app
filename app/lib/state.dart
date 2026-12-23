@@ -1612,6 +1612,7 @@ class AppState extends ChangeNotifier {
     _screenAdminRequest++;
     _stopPolls();
     windowActive.removeListener(_backInFront);
+    _chatBehind?.cancel();
     windowShown.removeListener(_shownOrHidden);
     unawaited(_networks?.cancel());
     Features.keys.removeListener(_thankBetaTester);
@@ -2500,6 +2501,24 @@ class AppState extends ChangeNotifier {
   /// earlier (still on its way) may still count what you read there, so that count isn't shown.
   final Map<String, int> _dmReadTicket = {};
 
+  Timer? _chatBehind;
+  (String, int)? _caughtUp;
+
+  /// The list has a newer message than the open chat: usually the chat is just getting it too. When it still isn't there
+  /// a moment later, its wait on the server is stuck (a dead connection can look alive for 40 seconds): it's asked again.
+  void _catchUpChat(List<DmChat> loaded) {
+    final open = chat;
+    final at = open == null || open.isServer ? null : loaded.where((d) => d.channelId == open.channelId).firstOrNull?.lastAt;
+    bool behind() => (open!.newestAt?.millisecondsSinceEpoch ?? at!) < at!;
+    // Once per message: one the chat never shows mustn't have it asked for again and again.
+    if (at == null || !behind() || _caughtUp == (open!.channelId, at)) return;
+    _caughtUp = (open.channelId, at);
+    _chatBehind?.cancel();
+    _chatBehind = Timer(const Duration(milliseconds: 1500), () {
+      if (identical(chat, open) && open.active && behind()) live.retry('channel:${open.channelId}');
+    });
+  }
+
   /// Loads your DMs and group chats, and keeps them (and their unread counts) fresh every 8 seconds.
   Future<void> loadDms({bool poll = false}) async {
     // Not once signed out: a load that comes late (hanging up while signing out) mustn't start the poll again.
@@ -2524,6 +2543,7 @@ class AppState extends ChangeNotifier {
     final (loaded, requests, raw, restrictedDms, loadedStories) = await api.dms();
     if (ticket < _dmsShown || api.token != session) return;
     _dmsShown = ticket;
+    _catchUpChat(loaded);
     final answer = (session, raw);
     final same = answer == _dmsAnswer;
     _dmsAnswer = answer;
