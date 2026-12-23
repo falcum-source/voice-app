@@ -16,6 +16,7 @@ import '../font_file.dart';
 import '../sounds.dart';
 import 'font_choices.dart';
 import 'glass_window.dart';
+import 'glow_picture.dart';
 import 'small_picture.dart';
 import 'motion.dart';
 import 'window_active.dart' show WhileActive;
@@ -640,30 +641,32 @@ class AppBackground extends StatelessWidget {
     Color hue(double shift, double alpha) => seasonGlows != null
         ? seasonGlows[shift == 0 ? 0 : (shift > 0 ? 1 : 2)].withValues(alpha: alpha)
         : hsl.withHue((hsl.hue + shift) % 360).withSaturation(min(1, hsl.saturation * .9)).toColor().withValues(alpha: alpha);
-    Widget glow(Alignment at, Color color, double radius) => Positioned.fill(
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          gradient: RadialGradient(center: at, radius: radius, colors: [color, color.withValues(alpha: 0)]),
-        ),
-      ),
-    );
+    final base = clear ? Colors.black.withValues(alpha: look.seeThroughShade) : const Color(0xFF07080A);
+    final glows = [
+      (const Alignment(-1, -1.1), hue(0, .6 * glow0), 1.2),
+      (const Alignment(1.1, -.2), hue(55, .45 * glow0), 1.0),
+      (const Alignment(-.2, 1.2), hue(-50, .5 * glow0), 1.1),
+    ];
     return Stack(
       children: [
         // Drawn once and kept: nothing in it moves, so it isn't painted again while the app is used.
         Positioned.fill(
           child: RepaintBoundary(
-            child: Stack(
-              children: [
-                Positioned.fill(
-                  child: ColoredBox(
-                    color: clear ? Colors.black.withValues(alpha: look.seeThroughShade) : const Color(0xFF07080A),
+            child: !kIsWeb && !clear && defaultTargetPlatform == TargetPlatform.android
+                ? GlowPicture(base: base, glows: glows, main: grain)
+                : Stack(
+                    children: [
+                      Positioned.fill(child: ColoredBox(color: base)),
+                      for (final (at, color, radius) in glows)
+                        Positioned.fill(
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              gradient: RadialGradient(center: at, radius: radius, colors: [color, color.withValues(alpha: 0)]),
+                            ),
+                          ),
+                        ),
+                    ],
                   ),
-                ),
-                glow(const Alignment(-1, -1.1), hue(0, .6 * glow0), 1.2),
-                glow(const Alignment(1.1, -.2), hue(55, .45 * glow0), 1),
-                glow(const Alignment(-.2, 1.2), hue(-50, .5 * glow0), 1.1),
-              ],
-            ),
           ),
         ),
         Positioned.fill(child: RepaintBoundary(child: child)),
