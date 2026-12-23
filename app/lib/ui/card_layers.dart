@@ -25,7 +25,7 @@ class _Layers {
 
   static void clear() {
     for (final layer in _made.values) {
-      layer.image.dispose();
+      layer.dispose();
     }
     _made.clear();
     _asked.clear();
@@ -37,12 +37,16 @@ class _Layers {
 
   /// The picture for [key], [width] by [height] pixels, made by [paint] the second time it's asked for: a still
   /// preview, or a card whose size is changing, never needs one. Null while there's none; draw it directly then.
-  static Image? of(Object key, int width, int height, void Function(Canvas canvas) paint) {
+  static Image? of(Object key, int width, int height, void Function(Canvas canvas) paint) =>
+      layer(key, width, height, paint)?.image;
+
+  /// [of], with what's kept along with the picture.
+  static _LayerImage? layer(Object key, int width, int height, void Function(Canvas canvas) paint) {
     final made = _made.remove(key);
     if (made != null) {
       made.used = _clock.elapsed;
       _made[key] = made;
-      return made.image;
+      return made;
     }
     if (width < 1 || height < 1 || width > 4096 || height > 4096) return null;
     if (_asked.add(key)) {
@@ -55,7 +59,7 @@ class _Layers {
       if (oldest == null || _clock.elapsed - oldest.value.used < _idle) return null;
       _made.remove(oldest.key);
       _bytes -= oldest.value.bytes;
-      oldest.value.image.dispose();
+      oldest.value.dispose();
     }
     _asked.remove(key);
     final recorder = PictureRecorder();
@@ -63,9 +67,8 @@ class _Layers {
     final picture = recorder.endRecording();
     final image = picture.toImageSync(width, height);
     picture.dispose();
-    _made[key] = _LayerImage(image, size, _clock.elapsed);
     _bytes += size;
-    return image;
+    return _made[key] = _LayerImage(image, size, _clock.elapsed);
   }
 }
 
@@ -74,6 +77,22 @@ class _LayerImage {
   final Image image;
   final int bytes;
   Duration used;
+
+  /// The picture as a paint, for drawing it on a mesh. It holds on to the picture's memory, so it goes with it.
+  ImageShader get shader => _shader ??= ImageShader(
+    image, TileMode.clamp, TileMode.clamp, Matrix4.identity().storage,
+    filterQuality: FilterQuality.low,
+  );
+  ImageShader? _shader;
+
+  /// The meshes this picture of a glow is drawn on, by the size of the card's edge. Null the first time a size is
+  /// asked for: a card whose size is changing never needs one.
+  final meshes = <Rect, _GlowMesh?>{};
+
+  void dispose() {
+    _shader?.dispose();
+    image.dispose();
+  }
 }
 
 /// Frees the kept card artwork (the phone is short of memory). A card on screen makes its own again.
