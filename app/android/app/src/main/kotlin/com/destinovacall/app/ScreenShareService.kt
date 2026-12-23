@@ -61,6 +61,8 @@ class ScreenShareService : Service() {
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION else 0
         ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, type)
         running = true
+        starting = false
+        if (stopAsked) stopSelf()
         return START_NOT_STICKY
     }
 
@@ -82,6 +84,11 @@ class ScreenShareService : Service() {
         private var channel: MethodChannel? = null
         @Volatile private var running = false
 
+        // Asked to stop before Android had started it: ended then, as Android closes the app when a service it was told
+        // to expect in the foreground goes before that.
+        private var starting = false
+        private var stopAsked = false
+
         /** "destinova/screen": start (once the person said yes to Android's prompt) and stop. */
         fun register(context: Context, messenger: BinaryMessenger) {
             val appContext = context.applicationContext
@@ -91,6 +98,8 @@ class ScreenShareService : Service() {
                         when (call.method) {
                             "start" -> {
                                 val intent = Intent(appContext, ScreenShareService::class.java)
+                                stopAsked = false
+                                starting = !running
                                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                                     appContext.startForegroundService(intent)
                                 } else {
@@ -100,7 +109,8 @@ class ScreenShareService : Service() {
                                 waitUntilRunning(result, 40)
                             }
                             "stop" -> {
-                                appContext.stopService(Intent(appContext, ScreenShareService::class.java))
+                                if (starting) stopAsked = true
+                                else appContext.stopService(Intent(appContext, ScreenShareService::class.java))
                                 result.success(null)
                             }
                             else -> result.notImplemented()
@@ -113,7 +123,10 @@ class ScreenShareService : Service() {
         }
 
         private fun waitUntilRunning(result: MethodChannel.Result, triesLeft: Int) {
-            if (running || triesLeft <= 0) return result.success(running)
+            if (running || triesLeft <= 0) {
+                if (!running) stopAsked = true // too slow: the app gives up on it
+                return result.success(running)
+            }
             Handler(Looper.getMainLooper()).postDelayed({ waitUntilRunning(result, triesLeft - 1) }, 50)
         }
     }
