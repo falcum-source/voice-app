@@ -4789,6 +4789,10 @@ class VoiceController extends ChangeNotifier {
           await _closeDropped(room, roomId, dmCall: dmCall);
           return;
         }
+        // Closed by the server meanwhile, which goes unheard until the room is ours (below).
+        if (room.connectionState == ConnectionState.disconnected) {
+          throw ConnectException('Closed while joining', reason: ConnectionErrorReason.InternalError);
+        }
       }
       _room = room;
       if (isIOS) BroadcastManager().addListener(_syncScreenSound);

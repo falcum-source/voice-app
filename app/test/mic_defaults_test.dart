@@ -3,11 +3,13 @@ import 'dart:async';
 import 'package:destinova/api.dart';
 import 'package:destinova/audio_mode.dart';
 import 'package:destinova/device_heat.dart';
+import 'package:destinova/l10n/language.dart';
 import 'package:destinova/main.dart';
 import 'package:destinova/sounds.dart';
 import 'package:destinova/state.dart';
 import 'package:destinova/ui/settings_screen.dart';
 import 'package:destinova/ui/theme.dart';
+import 'package:destinova/ui/voice_input_settings.dart';
 import 'package:destinova/voice.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -385,4 +387,37 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(seconds: 3));
   }, variant: platforms);
+
+  testWidgets('picking the mute shortcut as the talk key doesn’t mute you', (tester) async {
+    final voice = VoiceController();
+    addTearDown(voice.dispose);
+    await tester.pump(const Duration(seconds: 1)); // its saved shortcuts are read first
+    await voice.setToggleKey(deafen: false, key: ToggleKey(LogicalKeyboardKey.keyM.keyId, 0, 'M'));
+    await voice.setPushToTalk(on: true);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildTheme(),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLanguage.names.keys,
+        home: Scaffold(
+          body: SingleChildScrollView(child: Builder(builder: (context) => pushToTalkSection(context, voice))),
+        ),
+      ),
+    );
+    await tester.pump();
+    final on = voice.micOn;
+    await tester.tap(find.byType(OutlinedButton).first);
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyM);
+    await tester.pumpAndSettle();
+    expect(voice.talkKey?.code, LogicalKeyboardKey.keyM.keyId);
+    expect(voice.micOn, on);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyM);
+    await tester.pumpAndSettle();
+    expect(voice.micOn, !on); // the shortcut itself still works
+    await voice.setToggleKey(deafen: false);
+    await voice.setPushToTalk(on: false);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 3));
+  }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
 }

@@ -86,8 +86,13 @@ Future<void> _recordKey(BuildContext context, VoiceController voice) async {
     await dialog;
     if (got != null) picked = TalkKey(got.$1, got.$3);
   } else {
-    final got = await showAppDialog<ToggleKey>(context: context, builder: (context) => const _PressAKey(mouseToo: false));
-    if (got != null) picked = TalkKey(got.code, got.name);
+    voice.pickingKey = true;
+    try {
+      final got = await showAppDialog<ToggleKey>(context: context, builder: (context) => const _PressAKey(mouseToo: false));
+      if (got != null) picked = TalkKey(got.code, got.name);
+    } finally {
+      voice.pickingKey = false;
+    }
   }
   if (picked != null) await voice.setPushToTalk(key: picked);
 }
