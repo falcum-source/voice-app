@@ -1,5 +1,13 @@
-<!-- id: 1.0.4-windows-com-leavers -->
+<!-- id: 1.0.4-windows-com-banners -->
 ## Added
+- COM: a banner across the top of your profile
+  Each player card you own comes with its own banner. Pick one on your COM profile
+- COM: five Christmas banners to collect
+  You get one a day when you open COM, the next few days only. They’re yours to keep
+- COM: staff can void a game, and everyone gets their Elo back
+- COM: your Critical Ops account has to be at least a month old to play
+- Updates download while you’re away from your PC, and are smaller
+  A download that breaks off goes on where it was
 - Stories can be videos, up to 30 seconds with sound
   Add text, links and stickers on top, like on a picture
 - Delete your own story, or give a link in it your own text
@@ -15,6 +23,12 @@
 - COM: report teammates too, and say what they did
   Staff have preset timeouts that get longer each time
 ## Fixed
+- The app is lighter: less memory, processor and data
+  It does less behind a full-screen game, and lets go of pictures you scrolled past
+- Joining a call or switching voice rooms no longer freezes the window
+- Big videos send without filling your memory, and big photos look sharper
+- A message that’s too long stays in the box instead of getting lost
+- Two people calling each other at the same moment end up in one call
 - Streams you don't watch no longer use your internet and PC
 - Smoother screen sharing while a full-screen game is open
 - Mute and deafen shortcuts like F1 also work while you type
@@ -24,9 +38,10 @@
 - GIFs and link pictures keep loading after an update
 - Role gradients cover the whole letters in every name font
 - The mouse wheel scrolls the story row
+- Many small fixes in chats, stories, tickets and server settings
 ## To test
-- Posting a video story and watching a friend’s
+- Opening COM: do you get the Christmas banner of the day?
 - Sharing a game: is it smooth, and does your game keep its frame rate?
+- Joining, leaving and switching voice rooms
+- Sending a big video, also in an encrypted chat
 - A 5v5 COM match where someone leaves: is the Elo right?
-- A COM match with a party, using its voice room
-- Finishing a daily mission and claiming the XP
