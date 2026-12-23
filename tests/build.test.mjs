@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 
 const workflow = readFileSync('.github/workflows/build.yml', 'utf8');
@@ -146,5 +146,69 @@ test('phone packages come without LiveKit\'s native data-stream library, and a b
     assert.notEqual(bindings.status, 0);
     assert.match(bindings.stderr, /bindings in arm64-v8a/);
     assert.notEqual(check(name, {}).status, 0);
+  }
+});
+
+test('iPhone screen frames are decoded the lighter way only where the Mac found the same picture', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'frame-reader-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  // Runs the real script as on a Mac, with stand-ins for the compiler (it makes the two checks) and the plugin.
+  const bin = join(dir, 'bin');
+  const root = join(dir, 'webrtc');
+  const reader = join(root, 'ios/flutter_webrtc/Sources/flutter_webrtc/Broadcast/FlutterSocketConnectionFrameReader.m');
+  for (const path of [bin, join(dir, 'app/ios'), join(dir, 'app/.dart_tool'), join(reader, '..')]) mkdirSync(path, { recursive: true });
+  cpSync('app/ios/BroadcastSupport', join(dir, 'app/ios/BroadcastSupport'), { recursive: true });
+  writeFileSync(join(dir, 'app/.dart_tool/package_config.json'),
+    JSON.stringify({ packages: [{ name: 'flutter_webrtc', rootUri: 'file://' + root }] }));
+  writeFileSync(join(bin, 'uname'), '#!/bin/sh\necho Darwin\n', { mode: 0o755 });
+  writeFileSync(join(bin, 'xcrun'), '#!/bin/bash\nout="${@: -1}"\ncode=0\n[[ "$out" == */image-test ]] && code=$IMAGE_TEST\n'
+    + '[ "$code" = compile ] && exit 1\nprintf "#!/bin/sh\\nexit $code\\n" > "$out"; chmod +x "$out"\n', { mode: 0o755 });
+  // The parts of flutter_webrtc 1.7.0's file that the patch goes by.
+  const original = `#import <ReplayKit/ReplayKit.h>
+#import "FlutterSocketConnectionFrameReader.h"
+@interface Message : NSObject
+@property(nonatomic, copy, nullable) void (^didComplete)(BOOL succes, Message* message);
+@end
+@interface FlutterSocketConnectionFrameReader () <NSStreamDelegate>
+@end
+@implementation FlutterSocketConnectionFrameReader {
+  NSInteger _readLength;
+}
+- (instancetype)initWithDelegate:(__weak id<RTCVideoCapturerDelegate>)delegate {
+}
+- (void)readBytesFromStream:(NSInputStream*)stream {
+  uint8_t buffer[_readLength];
+}
+- (void)didCaptureVideoFrame:(CVPixelBufferRef)pixelBuffer
+  RTCVideoFrame* videoFrame = [[RTCVideoFrame alloc] initWithBuffer:[rtcPixelBuffer toI420]
+}
+@end
+`;
+  const patch = imageTest => {
+    const run = spawnSync('bash', [resolve('.github/ios-webrtc-detach-fix.sh')], {
+      cwd: join(dir, 'app'), encoding: 'utf8', env: { ...process.env, PATH: bin + ':' + process.env.PATH, IMAGE_TEST: imageTest },
+    });
+    return { run, warned: run.stdout.includes('::warning::iPhone screen sharing'), source: readFileSync(reader, 'utf8') };
+  };
+  writeFileSync(reader, original);
+  const good = patch('0');
+  assert.equal(good.run.status, 0, good.run.stderr);
+  assert.equal(good.warned, false);
+  assert.match(good.source, /kLightScreenFrames = YES;/);
+  assert.equal(patch('0').source, good.source);
+  // The package cache may still hold the last build's file.
+  for (const result of ['1', 'compile']) {
+    const usual = patch(result);
+    assert.equal(usual.run.status, 0, usual.run.stderr);
+    assert.equal(usual.warned, true);
+    assert.equal(usual.source, good.source.replace('kLightScreenFrames = YES;', 'kLightScreenFrames = NO;'));
+  }
+  // A new flutter_webrtc whose reader works differently stops the build.
+  for (const changed of [original.replace('[rtcPixelBuffer toI420]', 'rtcPixelBuffer'),
+    original.replace('@implementation FlutterSocketConnectionFrameReader {', '@implementation FlutterSocketConnectionFrameReader')]) {
+    writeFileSync(reader, changed);
+    const review = patch('0');
+    assert.notEqual(review.run.status, 0);
+    assert.equal(review.source, changed);
   }
 });
