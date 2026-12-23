@@ -15,6 +15,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc;
 import 'package:livekit_client/livekit_client.dart';
 import 'package:livekit_client/src/core/engine.dart';
 import 'package:livekit_client/src/core/signal_client.dart';
+import 'package:livekit_client/src/core/transport.dart';
 import 'package:livekit_client/src/extensions.dart';
 import 'package:livekit_client/src/internal/events.dart';
 import 'package:livekit_client/src/proto/livekit_models.pb.dart' as lk;
@@ -64,6 +65,7 @@ class _Engine extends Engine {
     FastConnectOptions? fastConnectOptions,
     RegionUrlProvider? regionUrlProvider,
   }) async {
+    if (call.sends) publisher = _Publisher(call);
     await signalClient.connect('ws://test.invalid', token, connectOptions: this.connectOptions, roomOptions: this.roomOptions);
     _joined();
     await Future<void>.delayed(const Duration(milliseconds: 100));
@@ -79,14 +81,74 @@ class _Engine extends Engine {
   ));
 
   @override
-  Future<lk.TrackInfo> addTrack(lk_rtc.AddTrackRequest req) async =>
-      lk.TrackInfo(sid: 'TR_me_${req.cid}', name: req.name, type: req.type, source: req.source, muted: req.muted);
+  Future<lk.TrackInfo> addTrack(lk_rtc.AddTrackRequest req) async {
+    if (req.source == lk.TrackSource.CAMERA) await call.publishing?.call();
+    return lk.TrackInfo(sid: 'TR_me_${req.cid}', name: req.name, type: req.type, source: req.source, muted: req.muted);
+  }
 
   @override
   Future<void> sendDataPacket(lk.DataPacket packet, {Reliability reliability = Reliability.lossy}) async {
     await call.sending?.call();
     call.packets.add(packet.user);
   }
+}
+
+/// The connection your own sound and pictures go out on.
+class _Publisher extends Fake implements Transport {
+  _Publisher(this.call);
+  final FakeCall call;
+  @override
+  late final rtc.RTCPeerConnection pc = _Connection(call);
+  @override
+  void setTrackBitrateInfo(TrackBitrateInfo info) {}
+  @override
+  Function(void) get negotiate => (_) {};
+  @override
+  Future<bool> dispose() async => true;
+}
+
+class _Connection extends Fake implements rtc.RTCPeerConnection {
+  _Connection(this.call);
+  final FakeCall call;
+  @override
+  Future<rtc.RTCRtpTransceiver> addTransceiver({
+    rtc.MediaStreamTrack? track,
+    rtc.RTCRtpMediaType? kind,
+    rtc.RTCRtpTransceiverInit? init,
+  }) async {
+    final sender = FakeSender(track, init?.sendEncodings ?? []);
+    if (kind == rtc.RTCRtpMediaType.RTCRtpMediaTypeVideo) call.sent.add(sender);
+    return _Transceiver(sender);
+  }
+
+  @override
+  Future<bool> removeTrack(rtc.RTCRtpSender sender) async => call.sent.remove(sender);
+  @override
+  Future<List<rtc.StatsReport>> getStats([rtc.MediaStreamTrack? track]) async => [];
+}
+
+class _Transceiver extends Fake implements rtc.RTCRtpTransceiver {
+  _Transceiver(this.sender);
+  @override
+  final FakeSender sender;
+  @override
+  Future<void> setCodecPreferences(List<rtc.RTCRtpCodecCapability> codecs) async {
+    sender.codec = codecs.first.mimeType;
+  }
+}
+
+/// Something you send: a picture in [parameters]' copies.
+class FakeSender extends Fake implements rtc.RTCRtpSender {
+  FakeSender(this.track, List<rtc.RTCRtpEncoding> copies) : parameters = rtc.RTCRtpParameters(encodings: copies);
+  @override
+  rtc.MediaStreamTrack? track;
+  String codec = '';
+  @override
+  rtc.RTCRtpParameters parameters;
+  @override
+  Future<bool> setParameters(rtc.RTCRtpParameters parameters) async => true;
+  @override
+  Future<void> replaceTrack(rtc.MediaStreamTrack? track) async => this.track = track;
 }
 
 class _Media extends Fake implements rtc.MediaStreamTrack {
@@ -213,6 +275,16 @@ class FakeCall {
 
   /// Before a new view of a video is ready: to hold it back.
   Future<void> Function()? drawing;
+
+  /// Set before joining, for a test of what you send yourself: your pictures then go out in [sent].
+  bool sends = false;
+  final sent = <FakeSender>[];
+
+  /// Before your camera starts, and before the voice server takes it: to hold it back, or to fail (throw).
+  Future<void> Function()? filming, publishing;
+
+  /// The microphones and cameras that were stopped, by their track.
+  final stopped = <String>{};
 
   /// Before a message goes out: to hold it back, or to lose it (throw).
   Future<void> Function()? sending;
@@ -423,6 +495,26 @@ class FakeCall {
         final args = call.arguments;
         if (name == 'destinova/mic') mic.add(call);
         switch (call.method) {
+          case 'getRtpReceiverCapabilities' when sends:
+            return {
+              'codecs': [
+                for (final codec in ['VP8', 'H264']) {'mimeType': 'video/$codec', 'clockRate': 90000, 'channels': 0, 'sdpFmtpLine': ''},
+              ],
+              'headerExtensions': <Object>[],
+              'fecMechanisms': <Object>[],
+            };
+          case 'trackDispose':
+            stopped.add((args as Map)['trackId'] as String);
+          case 'getUserMedia' when ((args as Map)['constraints'] as Map)['video'] is Map:
+            await filming?.call();
+            final id = 'camera${_opened++}';
+            return {
+              'streamId': 'stream-$id',
+              'audioTracks': <Object>[],
+              'videoTracks': [
+                {'id': id, 'label': id, 'kind': 'video', 'enabled': true, 'settings': {'width': 1280, 'height': 720}},
+              ],
+            };
           case 'getUserMedia':
             final id = 'mic${_opened++}';
             return {

@@ -2838,12 +2838,12 @@ class VoiceController extends ChangeNotifier {
         return 'Allow camera access for Destinova in your phone’s settings to turn your camera on.';
       }
       try {
-        await local.setCameraEnabled(true, cameraCaptureOptions: _cameraOptions());
+        await _startCamera(local, _cameraOptions());
       } catch (e) {
         // The camera picked in Settings may be unplugged: the default one instead.
         if (cameraId == null) rethrow;
         debugPrint('Chosen camera: $e');
-        await local.setCameraEnabled(true, cameraCaptureOptions: _cameraOptions(chosen: false));
+        await _startCamera(local, _cameraOptions(chosen: false));
       }
       // Left (the call, or a phone's app: see below) while the camera was starting: it mustn't stay on.
       final away = onPhone && WidgetsBinding.instance.lifecycleState == AppLifecycleState.paused;
@@ -2864,6 +2864,24 @@ class VoiceController extends ChangeNotifier {
     } finally {
       _cameraBusy = false;
       notifyListeners();
+    }
+  }
+
+  Future<void> _startCamera(LocalParticipant local, CameraCaptureOptions options) async {
+    // One that's there already (switched off by something other than this app) only has to go on again.
+    if (!_iPhone || local.getTrackPublicationBySource(TrackSource.camera) != null) {
+      await local.setCameraEnabled(true, cameraCaptureOptions: options);
+      return;
+    }
+    // LiveKit would publish it with the room's own options, which are the shared screen's here.
+    final track = await LocalVideoTrack.createCameraTrack(options);
+    try {
+      await local.publishVideoTrack(track, publishOptions: iPhoneCamera);
+    } catch (_) {
+      // Or the phone would go on filming for nobody.
+      await track.stop();
+      await track.dispose();
+      rethrow;
     }
   }
 
@@ -2952,6 +2970,22 @@ class VoiceController extends ChangeNotifier {
     videoCodec: 'h264',
     screenShareEncoding: VideoEncoding(maxBitrate: 5000 * 1000, maxFramerate: 30),
     simulcast: false,
+    degradationPreference: DegradationPreference.maintainFramerate,
+  );
+
+  /// How the iPhone's and iPad's camera goes out: in H.264 too, with a smaller copy for everyone who shows it small.
+  /// The camera's frames can be scaled, which the shared screen's can't (see [_iPhonePublish]). Both copies have limits
+  /// of their own, which is also what lets a warm phone send fewer frames (PhoneCameraRates).
+  @visibleForTesting
+  static const iPhoneCamera = VideoPublishOptions(
+    videoCodec: 'h264',
+    videoEncoding: VideoEncoding(maxBitrate: 2500 * 1000, maxFramerate: 30),
+    videoSimulcastLayers: [
+      VideoParameters(
+        dimensions: VideoDimensions(640, 360),
+        encoding: VideoEncoding(maxBitrate: 700 * 1000, maxFramerate: 30),
+      ),
+    ],
     degradationPreference: DegradationPreference.maintainFramerate,
   );
 
