@@ -22,6 +22,7 @@ import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'api.dart' show ApiException;
+import 'browser_bytes.dart';
 import 'device_secrets.dart';
 import 'attachment_aes_stub.dart' if (dart.library.ffi) 'attachment_aes_io.dart';
 
@@ -528,6 +529,10 @@ class E2ee extends ChangeNotifier {
       if (native != null) return native;
       return compute(_sealInBackground, (secret, aad, bytes));
     }
+    if (kIsWeb && bytes.length > _bigBytes) {
+      final packet = await sealInBrowser(await key.$1.extractBytes(), _bound(chatId), _aes.newNonce(), bytes);
+      if (packet != null) return packet;
+    }
     final box = await _aes.encrypt(bytes, secretKey: key.$1, aad: _bound(chatId));
     return box.concatenation();
   }
@@ -557,7 +562,8 @@ class E2ee extends ChangeNotifier {
   /// Keep large attachments off the UI thread. iOS uses CryptoKit, Windows
   /// and Android ARM64 use RustCrypto on the worker, and Dart remains the
   /// fallback. Browsers already have Web Crypto.
-  static bool _offThread(int length) => !kIsWeb && length > 64 * 1024;
+  static bool _offThread(int length) => !kIsWeb && length > _bigBytes;
+  static const _bigBytes = 64 * 1024;
 
   /// Opens [bytes] (nonce, scrambled bytes, tag) with [key] in the background (see [_offThread]); null if it can't.
   static Future<List<int>?> _openOffThread(SecretKey key, List<int> aad, List<int> bytes) async {
@@ -647,6 +653,10 @@ class E2ee extends ChangeNotifier {
     final key = await _keyOf(chatId, version);
     if (key == null || bytes.length < 28) return null;
     if (_offThread(bytes.length)) return _openOffThread(key, _bound(chatId), bytes);
+    if (kIsWeb && bytes is Uint8List && bytes.length > _bigBytes) {
+      final opened = await openInBrowser(await key.extractBytes(), _bound(chatId), bytes);
+      if (opened.done) return opened.bytes;
+    }
     try {
       return await _aes.decrypt(
         SecretBox.fromConcatenation(bytes, nonceLength: 12, macLength: 16),

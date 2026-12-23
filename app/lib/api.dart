@@ -10,6 +10,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'browser_bytes.dart';
 import 'com.dart';
 import 'e2ee.dart';
 import 'features.dart';
@@ -3165,9 +3166,10 @@ class Api {
     Uri uri,
     Map<String, String> headers,
     Uint8List? body,
-    Duration timeout, [
+    Duration timeout, {
     SendingVideo? file,
-  ]) async {
+    bool video = false,
+  }) async {
     final took = Stopwatch()..start();
     final session = token;
     final base = _base;
@@ -3180,7 +3182,7 @@ class Api {
     // and stop before sending anything else if the account or server changes.
     final cut = await _inPieces;
     check();
-    final response = await _fetchAnyway(method, uri, headers, body, file, timeout, cut, check);
+    final response = await _fetchAnyway(method, uri, headers, body, file, timeout, cut, check, video: video);
     check();
     PerfContextCollector.instance.request(uri.path, took.elapsedMilliseconds, response.bodyBytes.length);
     return response;
@@ -3194,8 +3196,9 @@ class Api {
     SendingVideo? file,
     Duration timeout,
     bool cut,
-    void Function() check,
-  ) async {
+    void Function() check, {
+    required bool video,
+  }) async {
     final attachment = method == 'POST' && RegExp(r'/api/(channels/[^/]+/(pictures|videos|files|voice)|(destinova/)?stories/videos)$').hasMatch(uri.path);
     final size = file?.length ?? body?.length;
     if (size != null && headers.containsKey('authorization') &&
@@ -3207,6 +3210,7 @@ class Api {
       if (method == 'GET') return _downInPieces(uri, headers, check);
       return _fresh(method, uri, headers, body, timeout: timeout, tries: 1);
     }
+    if (kIsWeb && video && method == 'GET') return fetchBytes(method, uri, headers, null, timeout);
     final request = http.Request(method, uri)
       ..followRedirects = kIsWeb
       ..headers.addAll(headers);
@@ -3316,6 +3320,7 @@ class Api {
       current: () => _base == base && auth == 'Bearer $token',
       request: (verb, target, metadata, data) {
         if (cut) return _fresh(verb, target, metadata, data, tries: 1);
+        if (kIsWeb) return fetchBytes(verb, target, metadata, data, const Duration(seconds: 60));
         final request = http.Request(verb, target)
           ..followRedirects = kIsWeb
           ..headers.addAll(metadata)
@@ -3339,6 +3344,7 @@ class Api {
     String? type,
     (String, String?)? session,
     Duration timeout = const Duration(seconds: 30),
+    bool video = false,
   }) async {
     if (session != null && session != (baseUrl, token)) {
       throw ApiException(0, 'Your sign-in changed. Try again.');
@@ -3347,7 +3353,7 @@ class Api {
     final headers = {..._byteHeaders, 'content-type': ?type, 'x-story-layers': ?storyLayers};
     late http.Response response;
     try {
-      response = await _fetch(method, uri, headers, body, timeout, file);
+      response = await _fetch(method, uri, headers, body, timeout, file: file, video: video);
     } on ApiException {
       rethrow;
     } catch (_) {
@@ -3501,7 +3507,7 @@ class Api {
 
   /// A story's whole video, where it can't be streamed.
   Future<Uint8List?> storyVideo(String id) =>
-      _bytes('GET', '/api/stories/$id/video', timeout: const Duration(minutes: 10));
+      _bytes('GET', '/api/stories/$id/video', timeout: const Duration(minutes: 10), video: true);
   Future<List<String>> storyViewers(String id) async =>
       ((await _send('GET', '/api/stories/$id/viewers'))['viewers'] as List).cast<String>();
   Future<void> viewStory(String id) => _send('POST', '/api/stories/$id/view');
@@ -5374,6 +5380,7 @@ class Api {
         'GET',
         '/api/pictures/${picture.id}',
         timeout: Duration(minutes: picture.video ? 10 : 1),
+        video: picture.video,
       );
       if (bytes != null && !picture.video && bytes.length <= _keptPictureBytes && token != null) {
         unawaited(cachePicture(server, key, bytes, chat: true));
