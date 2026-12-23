@@ -1,0 +1,124 @@
+# The H.265 decoder the Windows app falls back on (native/ffmpeg/build.sh): FFmpeg with only that in it, 3.4 MB in place
+# of the 93 MB of its ready-made DLLs. Takes a few minutes. Runs when native/ffmpeg changes, or by hand. From main the
+# result goes to a pre-release of its own per FFmpeg version, never over an earlier one: .github/add-ffmpeg.ps1 names
+# the one the app builds take, with its hash (the run's summary shows it, on a branch too: the files come out the same
+# every time).
+name: FFmpeg H.265 decoder for Windows
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, 'claude/**']
+    paths: ['native/ffmpeg/**', '.github/workflows/ffmpeg.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ffmpeg-${{ github.ref }}
+
+env:
+  RELEASE_TAG: ffmpeg-h265-8.1.4
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: { sparse-checkout: native/ffmpeg }
+      - name: Install the compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64-posix nasm ffmpeg
+      - name: Build
+        run: |
+          native/ffmpeg/build.sh dist
+          cd dist
+          touch -d 2026-01-01T00:00:00Z avcodec-62.dll avutil-60.dll FFMPEG-LICENSE.txt
+          TZ=UTC zip -X ffmpeg-h265-win64.zip avcodec-62.dll avutil-60.dll FFMPEG-LICENSE.txt
+          sha256sum ffmpeg-h265-win64.zip | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Clips to try it with
+        # Pictures in four slices, as graphics cards send a screen, without B-frames. The right answer is what another
+        # FFmpeg makes of them: H.265 leaves a decoder no choice in any pixel.
+        run: |
+          mkdir check
+          x86_64-w64-mingw32-gcc-posix -O2 -Wall -Werror -static -o check/decode_test.exe native/ffmpeg/decode_test.c
+          gcc -O2 -x c -o hash - <<'C'
+          #include <stdint.h>
+          #include <stdio.h>
+          int main(void) {
+            static uint8_t b[1 << 20];
+            uint64_t h = 1469598103934665603ull;
+            for (size_t n; (n = fread(b, 1, sizeof b, stdin));)
+              for (size_t i = 0; i < n; i++) h = (h ^ b[i]) * 1099511628211ull;
+            printf("%016llx\n", (unsigned long long)h);
+          }
+          C
+          for size in 1920x1080 2560x1440 1366x768; do
+            ffmpeg -v error -f lavfi -i "testsrc2=size=$size:rate=60,noise=alls=12:allf=t" -frames:v 150 -pix_fmt yuv420p \
+              -c:v libx265 -preset fast -x265-params 'bframes=0:slices=4:keyint=60:repeat-headers=1:log-level=error' "check/$size.h265"
+            echo "150 pictures $size hash $(ffmpeg -v error -i "check/$size.h265" -f rawvideo -pix_fmt yuv420p - | ./hash)" > "check/$size.txt"
+            cat "check/$size.txt"
+          done
+      - uses: actions/upload-artifact@v4
+        with: { name: ffmpeg-h265, path: dist }
+      - uses: actions/upload-artifact@v4
+        with: { name: check, path: check, retention-days: 7 }
+
+  try:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: ffmpeg-h265, path: dist }
+      - uses: actions/download-artifact@v4
+        with: { name: check, path: check }
+      - name: The same pictures as FFmpeg's own build, and as fast
+        shell: pwsh
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          $ErrorActionPreference = 'Stop'
+          gh release download latest -R BtbN/FFmpeg-Builds -p 'ffmpeg-n8.1-latest-win64-lgpl-shared-*.zip' -D full
+          Expand-Archive full/*.zip full
+          $whole = (Get-ChildItem full -Recurse -Filter avcodec-62.dll).DirectoryName
+          foreach ($clip in Get-ChildItem check/*.h265) {
+            $right = (Get-Content ($clip.FullName -replace '\.h265$', '.txt')).Trim()
+            $best = @{}
+            # In turns, the fastest of five each: these computers are shared.
+            foreach ($round in 1..5) {
+              foreach ($dlls in "$PWD\dist", $whole) {
+                $said = & check/decode_test.exe $dlls $clip.FullName 2> time.txt
+                if ($LASTEXITCODE -ne 0) { throw "$($clip.Name) with ${dlls}: $said" }
+                if ($said -ne $right) { throw "$($clip.Name) with ${dlls}: $said, should be: $right" }
+                $ms = [double]((Get-Content time.txt) -split ' ')[0]
+                if (-not $best[$dlls] -or $ms -lt $best[$dlls]) { $best[$dlls] = $ms }
+              }
+            }
+            $ours = $best["$PWD\dist"]
+            Write-Host "$($clip.Name): $right. $ours ms a picture, FFmpeg's own build $($best[$whole])"
+            if ($ours -gt $best[$whole] * 1.2 + 0.1) { throw 'Slower than the full build' }
+          }
+
+  publish:
+    needs: try
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: ffmpeg-h265, path: dist }
+      - name: Publish
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          cd dist
+          if gh release view "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "$RELEASE_TAG is out already and stays as it is (the apps check its hash)." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          gh release create "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title 'FFmpeg H.265 decoder for Windows' \
+            --notes "The H.265 decoder for Windows computers without one: FFmpeg (LGPL) with only that in it, built by native/ffmpeg/build.sh from the source next to it. Used by build.yml; not an app release." \
+            ffmpeg-h265-win64.zip ffmpeg-*.tar.xz
