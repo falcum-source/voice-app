@@ -25,6 +25,20 @@ test('the site requires all four independent jobs and same-run artifacts', () =>
   assert.ok(site.includes('chmod 755 out/picture-check/picture-check'));
 });
 
+test('the website is checked and squeezed before it is handed over, and checked again before it goes out', () => {
+  const web = job('web'), site = job('deploy-site');
+  const order = ['run: flutter build web ', 'rm -rfv build/web/canvaskit/', 'run: node --test ../tests/web-build.test.mjs',
+    'node ../.github/squeeze-web.mjs build/web', 'name: destinova-web,'].map(text => web.indexOf(text));
+  assert.ok(order[0] > 0);
+  assert.deepEqual(order, order.toSorted((a, b) => a - b));
+  // Squeezed in exactly the runs that deploy the site.
+  const squeeze = web.split(/^      - /m).find(step => step.includes('squeeze-web.mjs'));
+  assert.equal(squeeze.match(/^        if: (.+)$/m)[1], site.match(/^    if: (.+)$/m)[1]);
+  const check = site.split(/^      - /m).find(step => step.includes('tests/web-build.test.mjs'));
+  assert.match(check, /env: \{ WEB_BUILD: out\/web, SQUEEZED: 1 \}/);
+  assert.ok(site.indexOf('name: destinova-web,') < site.indexOf(check) && site.indexOf(check) < site.indexOf('git push'));
+});
+
 test('Windows native cache covers the shared core and the standalone audio object', () => {
   const windows = job('windows');
   assert.ok(windows.includes('rust-cache-key.sh app/native/dfn app/native/core native/flutter_webrtc/loopback_mix.rs'));

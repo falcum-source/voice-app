@@ -1,11 +1,14 @@
 // Checks the finished website: index.html asks for the engine, the app and the fonts by name before Flutter's own
-// loader does, so a Flutter upgrade that renames one, or picks another file, has to show itself here. Run by the web
-// job of build.yml; by hand, from the repository root, after the "flutter build web" line there. WEB_BUILD: another folder.
+// loader does, so a Flutter upgrade that renames one, or picks another file, has to show itself here. Run by build.yml's
+// web and deploy-site jobs; by hand, from the repository root, after the "flutter build web" line there.
+// WEB_BUILD: another folder. SQUEEZED=1: also the squeezed files (.github/squeeze-web.mjs).
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import vm from 'node:vm';
+import { brotliDecompressSync } from 'node:zlib';
+import { bigFiles } from '../.github/squeeze-web.mjs';
 
 const dir = process.env.WEB_BUILD ?? 'app/build/web';
 // Without a build here there is nothing to check; where one was asked for, it has to be there.
@@ -167,4 +170,13 @@ test('without WebGL, or when they were never taken, the early files are stopped'
   const usual = await open(today);
   usual.listeners['flutter-first-frame']();
   assert.deepEqual(usual.stopped, []);
+});
+
+test('every big file is there squeezed too, and opens to the same', { skip: skip || !process.env.SQUEEZED && 'not squeezed here' }, () => {
+  const files = bigFiles(dir);
+  for (const file of ['main.dart.wasm', 'main.dart.js', 'canvaskit/skwasm.wasm']) assert.ok(files.includes(join(dir, file)), file);
+  for (const file of files) {
+    assert.ok(existsSync(file + '.br'), `${file} isn't squeezed`);
+    assert.ok(brotliDecompressSync(readFileSync(file + '.br')).equals(readFileSync(file)), `${file}.br is another file`);
+  }
 });

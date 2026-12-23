@@ -255,10 +255,20 @@ jobs:
       # APP_VERSION: the website says which version it is (Settings), like the apps.
       # Serve the bundled renderer from the same origin, including on networks that block the external CDN.
       - run: flutter build web --no-pub --release --wasm --no-web-resources-cdn --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }}
-      # index.html asks for the engine, the app and the fonts by name before Flutter's loader does: are they still the
-      # ones that loader picks?
+      # Engines the loader only takes with settings our page doesn't have, and debug files: 18 MB in every deploy, with
+      # their squeezed copies, that no browser asks for.
+      - name: Leave out what the website never loads
+        run: |
+          rm -rfv build/web/canvaskit/{wimp.*,webparagraph} build/web/flutter.js.map
+          find build/web/canvaskit -name '*.symbols' -print -delete
+      # Opens the page in every kind of browser: all it asks for is there, and index.html, which asks for the engine, the
+      # app and the fonts by name before Flutter's loader does, still names the ones that loader picks.
       - run: node --test ../tests/web-build.test.mjs
         env: { WEB_BUILD: build/web }
+      # Here and not in deploy-site, so it's done while the tests are still running. Only for a run that deploys the site.
+      - name: Squeeze the browser version
+        if: inputs.phone_check != true && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && !(github.event_name == 'workflow_dispatch' && inputs.apps && inputs.app_tag)
+        run: UV_THREADPOOL_SIZE=$(nproc) node ../.github/squeeze-web.mjs build/web
       - uses: actions/upload-artifact@v4
         with: { name: destinova-web, path: app/build/web, if-no-files-found: error }
 
@@ -343,23 +353,11 @@ jobs:
       # first time (app/lib/noise_models_io.dart).
       - name: Noise removal models
         run: app/native/dfn/fetch-models.sh out/web/dfn
-      # The big files squeezed as small as they go (file.br next to each), once here, instead of lightly on every
-      # request: the server sends these to browsers that can open them (most), so the site loads faster.
-      - name: Squeeze the browser version
-        run: |
-          # All the files at once, one per processor core (it was one after the other).
-          UV_THREADPOOL_SIZE=$(nproc) node -e '
-            const fs = require("fs"), path = require("path"), zlib = require("zlib"), { promisify } = require("util");
-            const brotli = promisify(zlib.brotliCompress);
-            const walk = dir => fs.readdirSync(dir, { withFileTypes: true }).flatMap(e =>
-              e.isDirectory() ? (e.name === "downloads" ? [] : walk(path.join(dir, e.name))) : [path.join(dir, e.name)]);
-            Promise.all(walk("out/web").filter(f => /\.(wasm|m?js|json|otf|ttf)$/.test(f)).map(async file => {
-              const data = fs.readFileSync(file);
-              if (data.length < 1024) return;
-              const br = await brotli(data, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 11, [zlib.constants.BROTLI_PARAM_SIZE_HINT]: data.length } });
-              fs.writeFileSync(file + ".br", br);
-              console.log(file, data.length, "->", br.length);
-            })).catch(e => { console.error(e); process.exit(1); });'
+      # The web job squeezed the big files (file.br next to each): are they all here, and do they open to the same file?
+      # Without them the site works, only much slower, so nothing else would tell.
+      - name: Check the browser version
+        run: node --test tests/web-build.test.mjs
+        env: { WEB_BUILD: out/web, SQUEEZED: 1 }
       - uses: actions/download-artifact@v4
         with: { name: destinova-scanner, path: out/picture-check }
       - name: Package the picture checker and both models
