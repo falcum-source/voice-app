@@ -125,6 +125,12 @@ class _MediaStream extends Fake implements rtc.MediaStream {
   Future<void> dispose() async {}
 }
 
+/// Someone's camera, by itself.
+VideoTrack fakeCamera(String id) {
+  final media = _Media(id, 'video');
+  return RemoteVideoTrack(TrackSource.camera, _MediaStream('stream-$id', media), media);
+}
+
 /// Someone else in the call, as the voice server has them.
 class FakePerson {
   FakePerson(this.id, {Set<TrackSource> sends = const {TrackSource.microphone}, this.active = true}) : sends = {...sends};
