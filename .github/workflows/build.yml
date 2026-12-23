@@ -173,9 +173,8 @@ jobs:
           echo "app=$([ -n "$changed" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
 
   # These jobs use the same commit, including the checked-in WASM files.
-  # The site waits for every check, but compiling it can start immediately.
+  # The site waits for every check (phone-policy too), but compiling and testing it start immediately.
   server-tests:
-    needs: phone-policy
     if: inputs.phone_check != true && !inputs.ios_release
     runs-on: ubuntu-latest
     permissions: { contents: read }
@@ -220,7 +219,6 @@ jobs:
   # The app's tests on several machines at once: each part takes its share of the test files, and the first also what
   # can't be split (.github/app-test-parts.mjs). The site waits for all of them.
   app-tests:
-    needs: phone-policy
     if: inputs.phone_check != true && !inputs.ios_release
     strategy:
       fail-fast: false
@@ -256,7 +254,6 @@ jobs:
           RUSTUP_TOOLCHAIN: 1.90.0
 
   web:
-    needs: phone-policy
     if: inputs.phone_check != true && !inputs.ios_release
     runs-on: ubuntu-latest
     permissions: { contents: read }
@@ -300,7 +297,6 @@ jobs:
   # Build the static scanner alongside the other jobs, even on a cold
   # cache. The model files come from the deployment checkout, never the cache.
   picture-check:
-    needs: phone-policy
     if: inputs.phone_check != true && !inputs.ios_release && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && !(github.event_name == 'workflow_dispatch' && inputs.apps && inputs.app_tag)
     runs-on: ubuntu-latest
     permissions: { contents: read }
@@ -356,7 +352,7 @@ jobs:
   # uploaded to App Store Connect (ios job). The server reads that file every minute and posts what's new.
   deploy-site:
     if: inputs.phone_check != true && !inputs.ios_release && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && !(github.event_name == 'workflow_dispatch' && inputs.apps && inputs.app_tag)
-    needs: [server-tests, app-tests, web, picture-check]
+    needs: [phone-policy, server-tests, app-tests, web, picture-check]
     runs-on: ubuntu-latest
     permissions: { contents: write }
     concurrency: { group: "${{ (github.event_name == 'workflow_dispatch' && inputs.release) && 'deploy' || 'deploy-test' }}", cancel-in-progress: false }

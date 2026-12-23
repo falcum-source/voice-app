@@ -39,14 +39,25 @@ function runOf(event, inputs = {}, { ends = {}, outputs = {}, vars = {}, ref = '
 }
 const ran = result => Object.keys(result).filter(name => result[name] !== 'skipped');
 
-test('the site requires all four independent jobs and same-run artifacts', () => {
+test('the site requires all four independent jobs, the phone workflow check and same-run artifacts', () => {
   const site = job('deploy-site');
-  assert.match(site, /needs: \[server-tests, app-tests, web, picture-check\]/);
+  assert.match(site, /needs: \[phone-policy, server-tests, app-tests, web, picture-check\]/);
   assert.doesNotMatch(site.split('    runs-on:')[0], /always\(|cancelled\(|failure\(/);
   for (const name of ['server-tests', 'app-tests', 'web', 'picture-check']) {
-    assert.match(job(name), /needs: phone-policy\s+if: inputs.phone_check != true/);
+    assert.match(job(name), /^    if: inputs.phone_check != true/m);
+    assert.doesNotMatch(job(name), /^    needs:/m);
     assert.doesNotMatch(job(name), /continue-on-error: true/);
   }
+  // The phone jobs still wait for that check, and nothing is published when it fails.
+  for (const name of ['ios', 'android', 'store', 'play', 'play-key']) assert.match(job(name), /^    needs: phone-policy$/m, name);
+  const everything = { apps: true, ios: true, play: true, store: true, play_key: 'key' };
+  for (const [event, inputs] of [['push'], ['workflow_dispatch', everything], ['workflow_dispatch', { ...everything, release: true }]]) {
+    const outputs = { changes: { app: 'true' } };
+    const all = ran(runOf(event, inputs, { outputs })), refused = ran(runOf(event, inputs, { outputs, ends: { 'phone-policy': 'failure' } }));
+    assert.ok(all.includes('deploy-site') && all.includes('deploy-apps'));
+    assert.deepEqual(refused.filter(name => !['phone-policy', 'changes', 'server-tests', 'app-tests', 'web', 'picture-check', 'windows', 'windows-account-check'].includes(name)), []);
+  }
+  assert.deepEqual(ran(runOf('workflow_dispatch', { phone_check: true })), ['phone-policy', 'android', 'ios']);
   const condition = body => body.match(/^    if: .+$/m)[0];
   assert.equal(condition(job('picture-check')), condition(site));
   for (const [producer, artifact] of [['web', 'destinova-web'], ['picture-check', 'destinova-scanner']]) {
