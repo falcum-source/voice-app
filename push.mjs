@@ -131,10 +131,11 @@ export function createPush({ db, now, sessionCutoff, sender, fcm, fail }) {
       (SELECT token FROM push_devices WHERE user_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 10)`),
     forget: db.prepare('DELETE FROM push_devices WHERE token = ? AND session = ? AND created_at = ? AND sandbox = ?'),
     // Only tokens whose sign-in is still there: signing out (or a password change ending it) stops them.
+    // From the person's iPhones (CROSS JOIN keeps that order), not from each of their sign-ins: most people have none.
     devices: db.prepare(`SELECT d.token, d.sandbox, d.session, d.created_at, u.username, u.status, u.settings FROM push_devices d
-      JOIN sessions s ON s.token_hash = d.session JOIN users u ON u.id = d.user_id WHERE d.user_id = ? AND s.user_id = d.user_id AND s.used_at >= ?`),
+      CROSS JOIN sessions s ON s.token_hash = d.session JOIN users u ON u.id = d.user_id WHERE d.user_id = ? AND s.user_id = d.user_id AND s.used_at >= ?`),
     name: db.prepare('SELECT username FROM users WHERE id = ?'),
-    show: db.prepare('INSERT OR IGNORE INTO push_shown (user_id, target) VALUES (?, ?)'),
+    show: db.prepare('INSERT OR IGNORE INTO push_shown (user_id, target) SELECT value, ? FROM json_each(?)'),
     shown: db.prepare('SELECT 1 FROM push_shown WHERE user_id = ? AND target = ?'),
     unshow: db.prepare('DELETE FROM push_shown WHERE user_id = ? AND target = ?'),
     // Every saved iPhone, for the admins' check: whether its sign-in is still there (gone: it gets nothing).
@@ -214,13 +215,28 @@ export function createPush({ db, now, sessionCutoff, sender, fcm, fail }) {
   /// `seconds` (a match): how long it's any use. It has its own sound, and isn't shown once that's over.
   function tell(recipients) {
     if (!sender && !fcm) return;
+    // Who was sent a push about each target, noted in one go: noted one by one, each person tagged by an @everyone
+    // made everyone else wait for the disk.
+    const told = new Map();
+    try {
+      tellEach(recipients, told);
+    } finally {
+      for (const [target, userIds] of told) q.show.run(target, JSON.stringify([...userIds]));
+    }
+  }
+  function tellEach(recipients, told) {
+    const noteTold = r => {
+      if (r.kind === 'match') return;
+      if (!told.has(r.target)) told.set(r.target, new Set());
+      told.get(r.target).add(r.userId);
+    };
     for (const r of recipients) {
       if (!KINDS.includes(r.kind)) continue;
       if (fcm && r.kind !== 'alert') {
         for (const d of android.all(r.userId, sessionCutoff())) {
           const choice = pushChoice(d, r.kind, r.groupId);
           if (!choice) continue;
-          if (r.kind !== 'match') q.show.run(r.userId, r.target);
+          noteTold(r);
           deliver(d, { target: r.target, kind: r.kind, sound: String(choice.sound),
             ...(r.channelId && { channelId: r.channelId, messageId: r.messageId }), ...(r.call && { call: '1' }) });
         }
@@ -265,7 +281,7 @@ export function createPush({ db, now, sessionCutoff, sender, fcm, fail }) {
       }
       if (tooBig()) delete payload.e;
       if (tooBig()) delete payload.aps.alert.subtitle;
-      if (r.kind !== 'match') q.show.run(r.userId, r.target);
+      noteTold(r);
       const headers = r.seconds ? { 'apns-expiration': String(Math.floor(now() / 1000) + r.seconds) } : {};
       for (const d of devices) {
         sender.send(d.token, d.sandbox === 1, payload, headers).then(answered(d, { event: 'sent', kind: r.kind }), () => {});

@@ -11,8 +11,10 @@ import { copsName } from './cops.mjs';
 import { sameClip } from './media.mjs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { setImmediate as yieldToLoop } from 'node:timers/promises';
 import { pictureType, videoType, recordingType as audioType } from './core.mjs';
 import { liveEntries } from './live.mjs';
+import { createMentions } from './mentions.mjs';
 import { shownName } from './db.mjs';
 import { BLOCKED_TEXT, hasBlockedWord, hasProfanity } from './word-filter.mjs';
 import { hasLink } from './links.mjs';
@@ -269,20 +271,6 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     unread: db.prepare(`SELECT ${unreadColumns}
       FROM channels c WHERE c.group_id = @group`),
     unreadIn: db.prepare(`SELECT ${unreadMessages} AS n FROM channels c WHERE c.id = @channel`),
-    // Drive the range scan from each channel and its read cursor. Otherwise
-    // ORDER BY seq can make SQLite walk history across unrelated servers.
-    // Unread messages that might be for you: naming @you, or replying to one of yours with its ping on (checked exactly in `forMe`).
-    // Match the partial index in db.mjs. Include edits since role pings persist.
-    mentionsOf: db.prepare(`SELECT m.id, m.channel_id, c.name AS channel_name, m.text, CASE WHEN m.no_reply_ping = 0 THEN r.user_id END AS reply_user, u.username,
-      EXISTS (SELECT 1 FROM message_pings p WHERE p.message_id = m.id AND p.user_id = ?) AS role_ping FROM channels c
-      CROSS JOIN messages m INDEXED BY messages_by_mention ON m.channel_id = c.id LEFT JOIN messages r ON r.id = m.reply_to LEFT JOIN users u ON u.id = m.user_id
-      WHERE c.group_id = ? AND m.user_id != ? AND m.deleted = 0
-        AND (instr(m.text, '@') > 0 OR m.reply_to IS NOT NULL OR m.edited_at IS NOT NULL)
-        AND m.seq > COALESCE((SELECT seq FROM channel_reads cr WHERE cr.channel_id = c.id AND cr.user_id = ?), 0)
-        AND ((r.user_id = ? AND m.no_reply_ping = 0) OR m.text LIKE '%@' || ? || '%' OR role_ping)
-        AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = ? AND b.blocked_id = m.user_id)
-        AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.user_id = ? AND h.message_id = m.id)
-      ORDER BY m.seq DESC LIMIT 500`),
     usernameOf: db.prepare('SELECT username FROM users WHERE id = ?'),
     pin: db.prepare('UPDATE messages SET pinned_at = ?, pinned_by = ? WHERE id = ?'),
     pinCount: db.prepare('SELECT COUNT(*) AS n FROM messages WHERE channel_id = ? AND pinned_at IS NOT NULL AND deleted = 0'),
@@ -347,6 +335,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       ORDER BY seq DESC LIMIT 1`),
     blockedWords: db.prepare('SELECT blocked_words, profanity_filter FROM server_settings WHERE group_id = ?'),
   };
+  // Unread messages that name someone, ping them or answer them, kept between the server list's polls.
+  const mentionsFor = createMentions({ db });
 
   // ---------- Live marks: what each open channel waits on ----------
   const bootId = randomBytes(4).toString('hex');
@@ -924,16 +914,16 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     const counts = new Map();
     if (!username) return counts;
     const named = viewerInfo.named ??= namesYou(username);
-    for (const row of q.mentionsOf.all(userId, groupId, userId, userId, userId, username, userId, userId)) {
-      if (!visible.has(row.channel_id)) continue;
-      const tagged = named.test(row.text) || row.role_ping === 1;
-      if (row.reply_user === userId || tagged) {
-        counts.set(row.channel_id, (counts.get(row.channel_id) ?? 0) + 1);
-        if (tags && !tags.latest && row.username) {
-          tags.latest = { channelId: row.channel_id, messageId: row.id, username: row.username, channel: row.channel_name, text: notificationPreview(row.text ?? '') };
+    for (const row of mentionsFor.of(userId, groupId, username, named)) {
+      if (!visible.has(row.channelId)) continue;
+      if (row.reply || row.tagged) {
+        counts.set(row.channelId, (counts.get(row.channelId) ?? 0) + 1);
+        const newest = tags && !tags.latest && mentionsFor.message(row.seq);
+        if (newest?.username) {
+          tags.latest = { channelId: row.channelId, messageId: newest.id, username: newest.username, channel: newest.channel, text: notificationPreview(newest.text ?? '') };
         }
       }
-      if (tagged && tags) tags.n++;
+      if (row.tagged && tags) tags.n++;
     }
     return counts;
   }
@@ -945,15 +935,18 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   // role or @everyone / @here, or reply to you, in channels you can see. ?beforeSeq= gets the next page. Each says
   // its server and channel, whether you've read it yet (`unread`), and why it's here (`reason`: 'mention' or 'reply').
   const INBOX_PAGE = 30;
-  const INBOX_BATCH = 300;
+  // Looked for from the newest message back, this many of the site's messages at a time (then more), letting other
+  // requests go first in between: reading all there ever were at once held everyone up.
+  const INBOX_STEP = 4096;
+  const INBOX_MOST = 16_384;
+  const INBOX_BATCH = 300; // at most this many that might be for you
   const inboxGroups = db.prepare(`SELECT g.id, g.name FROM groups g JOIN members m ON m.group_id = g.id
     WHERE m.user_id = ? AND g.kind = 'server' ORDER BY m.joined_at`);
-  const inboxRows = db.prepare(`SELECT m.*, u.username, CASE WHEN m.no_reply_ping = 0 THEN r.user_id END AS reply_user,
-      EXISTS (SELECT 1 FROM message_pings p WHERE p.message_id = m.id AND p.user_id = @me) AS role_ping,
-      m.seq > COALESCE((SELECT seq FROM channel_reads cr WHERE cr.channel_id = m.channel_id AND cr.user_id = @me), 0) AS is_unread
-    FROM messages m INDEXED BY messages_by_mention JOIN users u ON u.id = m.user_id LEFT JOIN messages r ON r.id = m.reply_to
+  const inboxQuery = (columns, from, which) => db.prepare(`SELECT ${columns}, CASE WHEN m.no_reply_ping = 0 THEN r.user_id END AS reply_user,
+      EXISTS (SELECT 1 FROM message_pings p WHERE p.message_id = m.id AND p.user_id = @me) AS role_ping
+    FROM ${from} JOIN users u ON u.id = m.user_id LEFT JOIN messages r ON r.id = m.reply_to
     WHERE (instr(m.text, '@') > 0 OR m.reply_to IS NOT NULL OR m.edited_at IS NOT NULL)
-      AND m.channel_id IN (SELECT value FROM json_each(@channels)) AND m.seq < @before AND m.user_id != @me
+      AND m.channel_id IN (SELECT value FROM json_each(@channels)) AND ${which} AND m.user_id != @me
       AND m.deleted = 0 AND m.enc IS NULL AND m.kind IS NULL
       AND (m.platform IS NULL OR viewer_platform() IS NULL OR m.platform = viewer_platform() AND viewer_has_build(m.build)) AND (m.held = 0 OR viewer_sees_held(m.platform, m.held))
       AND ((r.user_id = @me AND m.no_reply_ping = 0) OR m.text LIKE '%@' || @name || '%' OR role_ping)
@@ -963,45 +956,59 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.user_id = @me AND b.blocked_id = m.user_id)
       AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.user_id = @me AND h.message_id = m.id)
     ORDER BY m.seq DESC LIMIT ${INBOX_BATCH}`);
-  function inbox(req) {
+  const inboxFind = inboxQuery('m.seq, m.text', 'messages m INDEXED BY messages_by_mention', 'm.seq >= @from AND m.seq < @before');
+  const inboxRows = inboxQuery(`m.*, u.username,
+      m.seq > COALESCE((SELECT seq FROM channel_reads cr WHERE cr.channel_id = m.channel_id AND cr.user_id = @me), 0) AS is_unread`,
+    'json_each(@seqs) j CROSS JOIN messages m ON m.seq = j.value', 'TRUE');
+  const inboxNewest = db.prepare('SELECT MAX(seq) AS seq FROM messages');
+  const inboxSession = db.prepare('SELECT 1 FROM sessions WHERE token_hash = ? AND user_id = ?');
+  async function inbox(req, res) {
     const me = req.user.id;
-    const username = shownName(q.usernameOf.get(me)?.username);
-    let groups = inboxGroups.all(me);
-    if (req.query.groupId) {
-      groups = groups.filter(g => g.id === String(req.query.groupId));
-      if (!groups.length) fail(404, 'That server was not found.');
-    }
-    const channels = new Map();
-    const visible = visibleChannelSets(groups.map(g => g.id), me);
-    for (const g of groups) for (const c of visible.get(g.id) ?? []) channels.set(c.id, { channel: c, group: g });
-    const channelIds = JSON.stringify([...channels.keys()]);
-    const named = namesYou(username);
-    const found = [];
-    let before = Number(req.query.beforeSeq) || Number.MAX_SAFE_INTEGER;
-    let exhausted = false;
-    // Rows the words only might tag you in are checked here; a batch can hold few real ones, so a few batches at most.
-    for (let batch = 0; batch < 5 && found.length <= INBOX_PAGE; batch++) {
-      const rows = inboxRows.all({ me, name: username, before, channels: channelIds });
-      for (const row of rows) {
-        const tagged = named.test(row.text) || row.role_ping === 1;
-        if (tagged || row.reply_user === me) found.push({ row, reason: tagged ? 'mention' : 'reply' });
+    // The channels you can see now, in all your servers or the one asked for.
+    const channelsNow = () => {
+      let groups = inboxGroups.all(me);
+      if (req.query.groupId) {
+        groups = groups.filter(g => g.id === String(req.query.groupId));
+        if (!groups.length) fail(404, 'That server was not found.');
       }
-      if (rows.length < INBOX_BATCH) { exhausted = true; break; }
-      before = rows.at(-1).seq;
+      const channels = new Map();
+      const visible = visibleChannelSets(groups.map(g => g.id), me);
+      for (const g of groups) for (const c of visible.get(g.id) ?? []) channels.set(c.id, { channel: c, group: g });
+      return channels;
+    };
+    let channels = channelsNow();
+    let ids = JSON.stringify([...channels.keys()]);
+    const who = { me, name: shownName(q.usernameOf.get(me)?.username) };
+    const named = namesYou(who.name);
+    // The query's words only might tag you: checked exactly here.
+    const reasonOf = row => named.test(row.text) || row.role_ping === 1 ? 'mention' : row.reply_user === me ? 'reply' : null;
+    const found = []; // their numbers, newest first: one more than a page, or all there are
+    let before = channels.size ? Math.min(Number(req.query.beforeSeq) || Infinity, (inboxNewest.get().seq ?? 0) + 1) : 0;
+    for (let step = INBOX_STEP; before > 0; step = Math.min(step * 2, INBOX_MOST)) {
+      const from = before - step;
+      const rows = inboxFind.all({ ...who, channels: ids, from, before });
+      for (const row of rows) if (reasonOf(row)) found.push(row.seq);
+      if (found.length > INBOX_PAGE) break;
+      before = rows.length < INBOX_BATCH ? from : rows.at(-1).seq;
+      await yieldToLoop();
+      if (res.destroyed) return;
     }
-    const more = found.length > INBOX_PAGE || !exhausted;
-    const page = found.slice(0, INBOX_PAGE);
-    const shaped = shape(page.map(f => f.row), me, readsEncrypted(req));
+    // Meanwhile you may have signed out or left, or a message was deleted: this page's are read as they are now.
+    if (!inboxSession.get(req.tokenHash, me)) fail(401, 'Please sign in again.');
+    channels = channelsNow();
+    ids = JSON.stringify([...channels.keys()]);
+    const seqs = found.slice(0, INBOX_PAGE);
+    const page = inboxRows.all({ ...who, channels: ids, seqs: JSON.stringify(seqs) }).filter(reasonOf);
+    const shaped = shape(page, me, readsEncrypted(req));
+    const more = found.length > INBOX_PAGE;
     return {
       messages: shaped.map((m, i) => {
-        const { row, reason } = page[i];
-        const { channel, group } = channels.get(row.channel_id);
+        const { channel, group } = channels.get(page[i].channel_id);
         return { ...m, channelId: channel.id, channelName: channel.name, groupId: group.id, groupName: group.name,
-          reason, ...(row.is_unread === 1 && { unread: true }) };
+          reason: reasonOf(page[i]), ...(page[i].is_unread === 1 && { unread: true }) };
       }),
       more,
-      // Where the next page starts (also past rows that turned out not to tag you).
-      ...(more && { nextBeforeSeq: found.length > INBOX_PAGE ? page.at(-1).row.seq : before }),
+      ...(more && { nextBeforeSeq: seqs.at(-1) }),
     };
   }
   // A server's channels as you see them: only those you can see, whether you can write in them, and (for those who
@@ -1886,7 +1893,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     }));
 
     // The messages that tagged you, in all your servers or one (see `inbox`).
-    app.get('/api/me/mentions', auth, route(req => inbox(req)));
+    app.get('/api/me/mentions', auth, route((req, res) => inbox(req, res)));
 
     // Your 5 most recently used emoji (newest first), for the reactions bar. Fewer if you haven't used 5 yet.
     app.get('/api/me/emojis', auth, route(req => ({
