@@ -33,8 +33,9 @@ bool IsFocused(HWND window);
 void TakeForeground(HWND to);
 
 // The push-to-talk key: a virtual-key code (VK_*; 4, 5 and 6 are the middle and side mouse buttons), or 0 for none.
-// [on_change] hears it go down (true) and up (false), from anywhere in Windows.
-void SetPushToTalkKey(int key, std::function<void(bool)> on_change);
+// [on_change] hears it go down (true) and up (false), from anywhere in Windows. With [held], also that it's down
+// already.
+void SetPushToTalkKey(int key, bool held, std::function<void(bool)> on_change);
 
 // The mute ([0]), deafen ([1]) and in-game chat ([2]) shortcuts: each a virtual-key code | modifiers << 16 (Ctrl 1,
 // Shift 2, Alt 4), or 0 for none. [on_press] hears which one was pressed, from anywhere in Windows (once per press, not while held).

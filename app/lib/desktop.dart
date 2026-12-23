@@ -137,11 +137,12 @@ class Desktop {
   static Future<bool?> focused() => _call<bool>('focused');
 
   /// Listens for [key] (a Windows key code; 0 for none) anywhere in Windows: [onChange] hears it go down and up.
-  static Future<void> setPushToTalkKey(int key, void Function(bool down)? onChange) async {
+  /// With [held], also that it's down already.
+  static Future<void> setPushToTalkKey(int key, void Function(bool down)? onChange, {bool held = false}) async {
     if (!available) return;
     _onPushToTalk = onChange;
     _listen();
-    await _call('pushToTalkKey', {'key': key});
+    await _call('pushToTalkKey', {'key': key, 'held': held});
   }
 
   /// The mute and deafen shortcuts (each a Windows key code | modifiers << 16, Ctrl 1, Shift 2, Alt 4; 0 for none),

@@ -409,7 +409,8 @@ bool FlutterWindow::OnCreate() {
         } else if (method == "focused") {
           result->Success(flutter::EncodableValue(desktop::IsFocused(GetHandle())));
         } else if (method == "pushToTalkKey") {
-          desktop::SetPushToTalkKey(static_cast<int>(IntArgument(args, "key")), [this](bool down) {
+          const bool held = BoolArgument(args, "held");
+          desktop::SetPushToTalkKey(static_cast<int>(IntArgument(args, "key")), held, [this](bool down) {
             if (desktop_channel_) {
               desktop_channel_->InvokeMethod("pushToTalk", std::make_unique<flutter::EncodableValue>(down));
             }
