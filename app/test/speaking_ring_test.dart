@@ -1,6 +1,8 @@
 import 'package:destinova/api.dart';
+import 'package:destinova/desktop.dart';
 import 'package:destinova/main.dart' show AppScope;
 import 'package:destinova/state.dart';
+import 'package:destinova/ui/home_screen.dart' show UserBar;
 import 'package:destinova/ui/theme.dart';
 import 'package:destinova/ui/voice_view.dart';
 import 'package:destinova/voice.dart';
@@ -100,4 +102,38 @@ void main() {
     expect(start, phone ? 1 : inInclusiveRange(13, 16));
     expect(stop, phone ? 1 : inInclusiveRange(27, 29));
   }, variant: both);
+
+  testWidgets('behind a game the rings change in one frame, and are right', (tester) async {
+    final state = await open(
+      tester,
+      (state) => Column(children: [Expanded(child: VoiceView(state, showHeader: false)), UserBar(state)]),
+    );
+    addTearDown(() => Desktop.covered.value = false);
+    Iterable<bool> rings() => tester.widgetList<Avatar>(find.byType(Avatar)).map((a) => a.speaking);
+    // The people in the call, then your own picture in your bar.
+    expect(rings(), [false, false, false, false]);
+    final pictures = tester.stateList(find.byType(PlayGifsOnHover)).toList();
+    await _frames(tester);
+    Desktop.covered.value = true;
+    await _frames(tester);
+    var frames = 0;
+    for (final (id, on, lit) in [
+      ('ann', true, [false, true, false, false]),
+      ('me', true, [true, true, false, true]),
+      ('ann', false, [true, false, false, true]),
+      ('me', false, [false, false, false, false]),
+    ]) {
+      state.voice.speak(id, on);
+      frames += await _frames(tester);
+      expect(rings(), lit);
+    }
+    expect(frames, 4);
+    expect(tester.stateList(find.byType(PlayGifsOnHover)), pictures, reason: 'the pictures inside are kept');
+
+    // Seen again: it fades as before.
+    Desktop.covered.value = false;
+    await _frames(tester);
+    state.voice.speak('ann', true);
+    expect(await _frames(tester), inInclusiveRange(13, 16));
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 }
