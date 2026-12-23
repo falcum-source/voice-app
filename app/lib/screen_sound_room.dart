@@ -8,6 +8,7 @@ import 'package:livekit_client/livekit_client.dart';
 import 'package:livekit_client/src/core/engine.dart' show Engine;
 import 'package:livekit_client/src/proto/livekit_models.pb.dart' as lk_models;
 import 'package:livekit_client/src/proto/livekit_rtc.pb.dart' as lk_rtc;
+import 'package:livekit_client/src/track/video_track_view_registration.dart' show VideoTrackViewRegistration;
 
 // On a phone a visible shared screen uses VideoReceiverStatsEvent to detect
 // decoder pressure. Remember this across unmute and subscription callbacks.
@@ -47,6 +48,30 @@ void syncTrackStats(Track? track, {bool? watchScreen}) {
 void keepUnseenOff(RemoteTrackPublication publication) {
   if (publication.kind != TrackType.VIDEO || !publication.subscribed || publication.enabled) return;
   publication.sendUpdateTrackSettings();
+}
+
+// The views of a track that LiveKit doesn't count now.
+final _unseenViews = Expando<List<VideoTrackViewRegistration>>();
+
+/// Whether the views of [track] can be [seen]. LiveKit only looks at whether they're there. While they aren't seen it
+/// finds none, and has the voice server stop sending the picture; after that it's asked for again at once, in the size
+/// it's shown. (Not with disable() and enable(): there's no way back from those to LiveKit's own look at the layout,
+/// and an enabled picture comes in full size until its next view is measured.)
+void viewsSeen(RemoteVideoTrack track, bool seen) {
+  if (seen) {
+    final views = _unseenViews[track];
+    if (views == null) return;
+    _unseenViews[track] = null;
+    // Not those that went meanwhile.
+    track.viewRegistrations.addAll(views.where((view) => view.key.currentContext != null));
+    track.onVideoViewBuild?.call();
+  } else {
+    // One that has yet to be built stays: LiveKit doesn't count it before that.
+    final built = [for (final view in track.viewRegistrations) if (view.key.currentContext != null) view];
+    if (built.isEmpty) return;
+    (_unseenViews[track] ??= []).addAll(built);
+    track.viewRegistrations.removeWhere(built.contains);
+  }
 }
 
 /// A room as `Room(roomOptions: options)` makes it, except that a shared screen's sound is published as stereo, and

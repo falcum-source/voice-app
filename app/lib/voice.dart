@@ -36,6 +36,7 @@ import 'desktop.dart';
 import 'device_heat.dart';
 import 'headphones.dart';
 import 'l10n/language.dart' show AppLocalizations, englishStrings;
+import 'memory_trim.dart';
 import 'mic_chain.dart';
 import 'mic_publication.dart';
 import 'noise_filter.dart';
@@ -4976,6 +4977,7 @@ class VoiceController extends ChangeNotifier {
       }
       // Left (or switched rooms) while notifying listeners.
       if (_room != room) return;
+      _sight.addListener(_camerasSeen);
       _applyListening();
       unawaited(_useChosenOutput());
       // The silentPush fix: iPhone notifications come without a sound while you're in voice (renewed every minute).
@@ -5113,6 +5115,7 @@ class VoiceController extends ChangeNotifier {
   }
 
   void _cleanUp({bool switching = false}) {
+    _sight.removeListener(_camerasSeen);
     _phoneLevels?.dispose();
     _phoneLevels = null;
     windowActive.removeListener(_refreshSpeakers);
@@ -5682,6 +5685,20 @@ class VoiceController extends ChangeNotifier {
     }
     _unseenChecks.clear();
   }
+
+  /// With the app out of sight for a while (a locked phone, a minimised window) nobody's camera is sent to this device:
+  /// no frames are made then, so LiveKit goes by the views of the last one and keeps asking for them all.
+  void _camerasSeen() {
+    // Not on a quick look at another app. [windowShown] too: an iPhone doesn't always say that it's back, and then the
+    // first touch counts.
+    final away = MemoryTrim.hidden.value && !windowShown.value;
+    for (final person in _room?.remoteParticipants.values ?? const <RemoteParticipant>[]) {
+      final track = person.getTrackPublicationBySource(TrackSource.camera)?.track;
+      if (track is RemoteVideoTrack) viewsSeen(track, !away);
+    }
+  }
+
+  late final _sight = Listenable.merge([MemoryTrim.hidden, windowShown]);
 
   void _applyScreenPlayback() {
     final room = _room;

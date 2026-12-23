@@ -5,6 +5,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:destinova/api.dart';
+import 'package:destinova/audio_mode.dart' show audioEngineReady;
 import 'package:destinova/voice.dart';
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter/foundation.dart';
@@ -174,6 +175,23 @@ class FakeCall {
   FakeCall(this.platform, {Future<void> Function(Duration duration)? wait}) {
     this.wait = wait ?? _wait;
   }
+
+  /// For a widget test, in its own time.
+  FakeCall.inWidgets(WidgetTester tester) : this(defaultTargetPlatform, wait: (duration) async {
+    // Futures that Dart itself hands out only go on outside the test's time, a step for each turn (as in [run]).
+    var left = duration;
+    do {
+      const small = Duration(milliseconds: 50);
+      final step = left < small ? left : left > const Duration(seconds: 3) ? const Duration(seconds: 1) : small;
+      await tester.pump(step);
+      for (var i = 0; i < 12; i++) {
+        await tester.runAsync(() async {});
+        await tester.pump();
+      }
+      left -= step;
+    } while (left > Duration.zero);
+  });
+
   final TargetPlatform platform;
   late final Future<void> Function(Duration duration) wait;
 
@@ -188,6 +206,13 @@ class FakeCall {
 
   /// What the app asked the microphone's clean-up in the phone's or Windows' own code (`destinova/mic`).
   final mic = <MethodCall>[];
+
+  /// The video views the app made and still has: by their number, the stream each one draws.
+  final pictures = <int, String>{};
+  int _views = 0;
+
+  /// Before a new view of a video is ready: to hold it back.
+  Future<void> Function()? drawing;
 
   /// Before a message goes out: to hold it back, or to lose it (throw).
   Future<void> Function()? sending;
@@ -272,6 +297,7 @@ class FakeCall {
   Future<void> pass([Duration duration = Duration.zero]) => wait(duration);
 
   void start() {
+    audioEngineReady = Future.value(); // one of this test's own time
     voice = VoiceController()
       ..makeRoom = (options) {
         _engine = _Engine(this, options);
@@ -408,6 +434,16 @@ class FakeCall {
             };
           case 'getSources':
             return {'sources': <Object>[]};
+          case 'createVideoRenderer':
+            await drawing?.call();
+            final id = ++_views;
+            messenger.setMockMethodCallHandler(MethodChannel('FlutterWebRTC/Texture$id'), (_) async => null);
+            pictures[id] = '';
+            return {'textureId': id};
+          case 'videoRendererSetSrcObject':
+            pictures[(args as Map)['textureId'] as int] = args['streamId'] as String;
+          case 'videoRendererDispose':
+            pictures.remove((args as Map)['textureId']);
           case 'setVolume':
             volumes.add(((args as Map)['trackId'] as String, args['volume'] as double));
         }
