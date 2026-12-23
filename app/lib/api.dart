@@ -2663,6 +2663,19 @@ class _Poll<T> {
       other == null || tag == other || 'W/$tag' == other || tag == 'W/$other';
 }
 
+// A chat's page as it came. Opening its messages writes into it, so it's read from the text again each time after.
+class _ChatPage {
+  _ChatPage(this._json, this._text);
+  Map<String, dynamic>? _json;
+  final String _text;
+
+  Map<String, dynamic> open() {
+    final json = _json ?? jsonDecode(_text) as Map<String, dynamic>;
+    _json = null;
+    return json;
+  }
+}
+
 // Channel read markers and voice room occupants are updated optimistically.
 // Recreate those from the authoritative response, sharing only member models.
 class _GroupPage {
@@ -2792,6 +2805,7 @@ class Api {
   final _server = _Poll<_GroupPage?>();
   // The last of those, when it's a big server: what changes in it is put into it (see groupUpdate).
   ({String server, String id, _GroupPage page, DateTime at})? _bigServer;
+  final _chat = _Poll<_ChatPage>();
   final _com = _Poll<ComState>();
   final _friends = _Poll<(Friends, String)>();
   // The inbox already retains its raw response alongside the opened previews.
@@ -2802,6 +2816,7 @@ class Api {
     _sidebar.clear();
     _server.clear();
     _bigServer = null;
+    _chat.clear();
     _com.clear();
     _friends.clear();
     _inbox.clear();
@@ -4767,12 +4782,12 @@ class Api {
       if (mark != null) 'mark=${Uri.encodeQueryComponent(mark)}',
       if (since != null) 'since=${Uri.encodeQueryComponent(since)}',
     ].join('&');
-    final json = await _send(
-      'GET',
-      '/api/channels/$channelId/messages${query.isEmpty ? '' : '?$query'}',
-      null,
-      Duration(seconds: mark != null ? 45 : 15),
-    );
+    final path = '/api/channels/$channelId/messages';
+    // The newest page is fetched again every 25 seconds while nothing happens: the server then only says it's still
+    // the one that came last.
+    final json = query.isEmpty
+        ? (await _poll(_chat, path, _ChatPage.new)).open()
+        : await _send('GET', '$path?$query', null, Duration(seconds: mark != null ? 45 : 15));
     final same = json['same'] == true && json['mark'] is String;
     // Someone joined or left: who has read is another list than the one the chat has.
     if ((same || json['readsSince'] == true) && json['members'] != members) return _messages(channelId);

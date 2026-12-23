@@ -2,10 +2,26 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:destinova/api.dart';
-import 'package:destinova/e2ee.dart' show unreadableText;
+import 'package:destinova/e2ee.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+/// Its conversations open with [_Keys.key], once it has one.
+class _Locked extends Api {
+  _Locked(SharedPreferences prefs) : keys = _Keys(prefs), super('https://test.invalid', token: 'first', prefs: prefs);
+  final _Keys keys;
+  @override
+  E2ee get e2ee => keys;
+}
+
+class _Keys extends E2ee {
+  _Keys(super.prefs);
+  String? key;
+  @override
+  Future<String?> decryptText(String chatId, int epoch, String text) async => key == null ? null : '$key $text';
+}
 
 void main() {
   const person = {'id': 'u', 'username': 'person#4821', 'displayName': 'One', 'nameFont': 'serif'};
@@ -31,6 +47,13 @@ void main() {
     },
     'mark': '$id.$read',
   }, '"$id.$read"');
+
+  http.Response chat(String id, {String text = 'hello', String kind = 'server', String tag = '"one"'}) => ok({
+    'channel': {'id': id, 'kind': kind, 'name': 'room', 'groupId': 'g'},
+    'retrySafe': true, 'mark': 'm.1', 'typing': [], 'members': 2, 'reads': [],
+    'messages': [{'id': 'one', 'seq': 1, 'userId': 'u', 'username': 'person#4821', 'text': text, 'at': 1,
+      if (kind != 'server') ...{'cipher': 'words', 'enc': 1}}],
+  }, tag);
 
   test('only an authenticated 304 can reuse the matching sidebar', () async {
     final api = Api('https://test.invalid', token: 'first');
@@ -279,6 +302,59 @@ void main() {
         return ok(body);
       }),
     );
+  });
+
+  test('an idle chat only comes again when something in it changed', () async {
+    final api = Api('https://test.invalid', token: 'first');
+    final asked = <(String, String?)>[];
+    var answer = chat('c');
+    final client = MockClient((req) async {
+      asked.add(('${req.url.pathSegments[2]}?${req.url.query}', req.headers['if-none-match']));
+      return answer;
+    });
+    await http.runWithClient(() async {
+      final first = await api.messages('c');
+      answer = unchanged();
+      for (var i = 0; i < 2; i++) {
+        final again = await api.messages('c');
+        expect((again.mark, again.messages.single.text, again.messages.single.username), ('m.1', 'hello', 'person#4821'));
+        // Reactions and the like are written into these: they're never the ones of the last page.
+        expect(again.messages.single, isNot(same(first.messages.single)));
+      }
+      answer = chat('c', text: 'edited', tag: '"two"');
+      expect((await api.messages('c')).messages.single.text, 'edited');
+      // Older messages, a wait, changes, another chat and another account ask as before.
+      await api.messages('c', before: 1);
+      await api.messages('c', mark: 'm.1');
+      await api.channelChanges('c', 'm.1', reads: [], members: 2);
+      answer = chat('d');
+      await api.messages('d');
+      await api.messages('c');
+      await api.messages('c');
+      api.token = 'second';
+      await api.messages('c');
+      api.trimPolls();
+      await api.messages('c');
+    }, () => client);
+    expect(asked, [
+      ('c?', null), ('c?', '"one"'), ('c?', '"one"'), ('c?', '"one"'),
+      ('c?before=1', null), ('c?mark=m.1', null), ('c?since=m.1', null),
+      ('d?', null), ('c?', null), ('c?', '"one"'), ('c?', null), ('c?', null),
+    ]);
+  });
+
+  test('an idle chat opens its messages once their key has arrived, also when nothing changed', () async {
+    SharedPreferences.setMockInitialValues({});
+    final api = _Locked(await SharedPreferences.getInstance());
+    var answer = chat('c', kind: 'dm');
+    await http.runWithClient(() async {
+      expect((await api.messages('c')).messages.single.text, unreadableText);
+      answer = unchanged();
+      api.keys.key = 'opened';
+      expect((await api.messages('c')).messages.single.text, 'opened words');
+      api.keys.key = null;
+      expect((await api.messages('c')).messages.single.text, unreadableText);
+    }, () => MockClient((_) async => answer));
   });
 
   test('large responses and unauthenticated requests do not seed a validator', () async {
