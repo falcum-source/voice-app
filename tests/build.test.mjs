@@ -11,29 +11,30 @@ const job = name => workflow.split('\n  ' + name + ':\n')[1].split(/\n  [\w-]+:\
 
 // Which jobs a run of Build goes through and how each ends, worked out from their needs and conditions as GitHub does.
 // `ends` says how a job ends (it succeeds otherwise), `outputs` what it hands on.
-const jobs = Object.fromEntries(('\n' + workflow.split('\njobs:\n')[1]).split(/\n  (?=[\w-]+:\n)/).slice(1)
+const jobsOf = file => Object.fromEntries(('\n' + file.split('\njobs:\n')[1]).split(/\n  (?=[\w-]+:\n)/).slice(1)
   .map(text => [text.slice(0, text.indexOf(':')), text]));
+const jobs = jobsOf(workflow);
 const defaults = Object.fromEntries([...workflow.split('\n    inputs:\n')[1].split(/\n\S/)[0].matchAll(/^ {6}(\w+):\n(?: {8}.+\n)*? {8}default: '?(.*?)'?$/gm)]
   .map(([, name, value]) => [name, value === 'true' || value !== 'false' && value]));
 const orEmpty = values => new Proxy(values, { get: (all, name) => all[name] ?? '' }); // what isn't there is '' to GitHub
-function runOf(event, inputs = {}, { ends = {}, outputs = {}, vars = {}, ref = 'refs/heads/main', cancelled = false } = {}) {
+function runOf(event, inputs = {}, { ends = {}, outputs = {}, vars = {}, ref = 'refs/heads/main', cancelled = false, all = jobs } = {}) {
   const result = {}, before = {};
   const work = name => {
     if (result[name]) return result[name];
-    const needs = (jobs[name].match(/^    needs: \[?([^\]\n]+)/m)?.[1] ?? '').split(', ').filter(Boolean);
+    const needs = (all[name].match(/^    needs: \[?([^\]\n]+)/m)?.[1] ?? '').split(', ').filter(Boolean);
     for (const need of needs) work(need);
     // success() looks at everything the job waited for, also through others: a skipped one skips the next, too.
     before[name] = new Set(needs.flatMap(need => [need, ...before[need]]));
     const fine = () => !cancelled && [...before[name]].every(job => result[job] === 'success');
-    const [, folded, line = ''] = jobs[name].match(/^    if: (?:>-\n((?: {6}.*\n)+)|(.+)$)/m) ?? [];
+    const [, folded, line = ''] = all[name].match(/^    if: (?:>-\n((?: {6}.*\n)+)|(.+)$)/m) ?? [];
     const condition = (folded ?? line).replace(/^\$\{\{ | \}\}$/g, '').replace(/\.([\w-]+)/g, '["$1"]').replace(/\s+/g, ' ').trim();
     const pass = !condition || new Function('needs', 'inputs', 'github', 'vars', 'always', 'cancelled', `return ${condition}`)(
-      Object.fromEntries(needs.map(need => [need, { result: result[need], outputs: orEmpty(result[need] === 'success' ? outputs[need] ?? {} : {}) }])),
+      Object.fromEntries(needs.map(need => [need, { result: result[need], outputs: orEmpty(result[need] === 'skipped' ? {} : outputs[need] ?? {}) }])),
       orEmpty(event === 'workflow_dispatch' ? { ...defaults, ...inputs } : {}),
       { event_name: event, ref }, orEmpty(vars), () => true, () => cancelled);
     return result[name] = pass && (/(always|cancelled)\(\)/.test(condition) || fine()) ? ends[name] ?? 'success' : 'skipped';
   };
-  Object.keys(jobs).forEach(work);
+  Object.keys(all).forEach(work);
   return result;
 }
 const ran = result => Object.keys(result).filter(name => result[name] !== 'skipped');
@@ -356,6 +357,25 @@ test('an iPhone build looks for a free Mac again until one took it, but never ke
   }
   for (const name of checks) assert.match(jobs[name], /^    permissions: \{ contents: read \}$/m);
   for (const name of checks.slice(1)) assert.match(jobs[name], /^    steps: \*ios-retry-steps$/m);
+});
+
+test('the iPhone compile check waits for one Mac at a time, and only looks again when none came', () => {
+  const check = readFileSync('.github/workflows/ios-check.yml', 'utf8'), all = jobsOf(check);
+  const names = Object.keys(all);
+  assert.deepEqual(names, ['ios', 'ios-2', 'ios-3', 'ios-4']);
+  assert.match(check, /^concurrency: \{ group: ios-check, cancel-in-progress: true \}$/m);
+  const macs = names.map(name => all[name].match(/^    runs-on: (macos-[\w-]+)/m)[1]);
+  names.forEach((name, i) => {
+    assert.doesNotMatch(all[name], /matrix/);
+    if (i) assert.ok(macs[i] !== macs[i - 1] && all[name].includes('\n    needs: ' + names[i - 1] + '\n') && all[name].includes('\n    steps: *steps'));
+  });
+  // A job that got no Mac ends without an output; one that ran always has it, however it ended.
+  const search = (lasts, end, cancelled) => ran(runOf('push', {}, { all, cancelled,
+    ends: Object.fromEntries(names.map((name, i) => [name, i === lasts ? end : 'cancelled'])),
+    outputs: { [names[lasts]]: { started: 'success' } } }));
+  assert.deepEqual(search(9), names);
+  for (const end of ['success', 'failure', 'cancelled']) for (const i of [0, 1, 2, 3]) assert.deepEqual(search(i, end), names.slice(0, i + 1));
+  assert.deepEqual(search(9, null, true), []);
 });
 
 test('a release hands its iPhone app on with its own version and commit, and that run builds exactly those', t => {

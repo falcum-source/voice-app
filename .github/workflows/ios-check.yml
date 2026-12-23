@@ -11,6 +11,8 @@ on:
 
 # One check at a time, for all branches together: a newer push cancels the check that's waiting or running, so
 # checks of old pushes don't take GitHub's few free Macs (about 5 at once) from each other and from iPhone builds.
+# For the same reason it waits for one Mac at a time: when none came within about 15 minutes (GitHub then drops the
+# job), the next round waits for one of the other kind, for about an hour in all.
 concurrency: { group: ios-check, cancel-in-progress: true }
 
 env:
@@ -21,9 +23,12 @@ jobs:
   ios:
     runs-on: macos-latest # as build.yml's iPhone build
     timeout-minutes: 90
+    # Empty when no Mac took the job.
+    outputs: { started: '${{ steps.checkout.outcome }}' }
     defaults: { run: { working-directory: app } }
-    steps:
+    steps: &steps
       - uses: actions/checkout@v4
+        id: checkout
       - name: Newest Xcode
         working-directory: .
         timeout-minutes: 15
@@ -72,3 +77,34 @@ jobs:
           fi
       - name: App size
         run: du -sh build/ios/iphoneos/Runner.app && du -sh build/ios/iphoneos/Runner.app/Runner
+      # GitHub also shows a run as failed when only an earlier round got no Mac.
+      - name: Say that it compiles
+        run: echo "The iPhone app compiles (${{ runner.arch }} Mac). A round that got no Mac still makes GitHub show the run as failed." >> "$GITHUB_STEP_SUMMARY"
+
+  # No Mac: the same check on another kind, then again. Not after a check that ran, however it ended.
+  ios-2:
+    needs: ios
+    if: ${{ !cancelled() && needs.ios.result != 'success' && needs.ios.result != 'skipped' && needs.ios.outputs.started == '' }}
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    outputs: { started: '${{ steps.checkout.outcome }}' }
+    defaults: { run: { working-directory: app } }
+    steps: *steps
+
+  ios-3:
+    needs: ios-2
+    if: ${{ !cancelled() && needs.ios-2.result != 'success' && needs.ios-2.result != 'skipped' && needs.ios-2.outputs.started == '' }}
+    runs-on: macos-latest
+    timeout-minutes: 90
+    outputs: { started: '${{ steps.checkout.outcome }}' }
+    defaults: { run: { working-directory: app } }
+    steps: *steps
+
+  ios-4:
+    needs: ios-3
+    if: ${{ !cancelled() && needs.ios-3.result != 'success' && needs.ios-3.result != 'skipped' && needs.ios-3.outputs.started == '' }}
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    outputs: { started: '${{ steps.checkout.outcome }}' }
+    defaults: { run: { working-directory: app } }
+    steps: *steps
