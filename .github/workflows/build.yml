@@ -1477,6 +1477,27 @@ jobs:
           defaults write com.apple.dt.Xcode IDEPackageSupportUseBuiltinSCM -bool YES
           defaults write com.apple.dt.Xcode IDESkipPackagePluginFingerprintValidatation -bool YES
           defaults write com.apple.dt.Xcode IDESkipMacroFingerprintValidation -bool YES
+      # Use a Python with broad wheel support on Intel and Apple Silicon.
+      # Only pip's downloads and wheels are cached, never the signing files.
+      - uses: actions/setup-python@v6
+        if: ${{ steps.claim.outputs.won == 'true' && (env.ASC_KEY_ID != '') }}
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: .github/ios-requirements.txt
+      # The signing tools are only needed near the end, but on an Intel Mac pip compiles a part of them, which took 100 to
+      # 257 s with nothing else going on. So it starts here (Xcode, whose compiler it uses, is set by now) and goes on
+      # behind the next steps; "Install App Store tools" waits for it and says how it went.
+      - name: Start installing the App Store tools in the background
+        if: ${{ steps.claim.outputs.won == 'true' && (env.ASC_KEY_ID != '') }}
+        run: |
+          set -euo pipefail
+          # Rust's downloads in a folder of its own: the next steps put back and use the one in the home folder.
+          CARGO_HOME="$RUNNER_TEMP/ios-tools-cargo" nohup bash -c '
+            python3 -m venv ~/codemagic &&
+              ~/codemagic/bin/python -m pip install --disable-pip-version-check -r ../.github/ios-requirements.txt
+            echo $? > "$RUNNER_TEMP/ios-tools.exit"
+          ' > "$RUNNER_TEMP/ios-tools.log" 2>&1 < /dev/null &
       # Only reuse the unsigned static libraries for identical sources,
       # locked dependencies, Rust, Xcode and device SDK. Never prefix-match.
       - id: ios-native
@@ -1568,21 +1589,19 @@ jobs:
           flutter build ios --release --config-only --no-codesign --no-pub -v --build-name=${{ env.BUILD_NAME }} --build-number=${{ github.run_number }} \
             --dart-define=API_URL=${{ env.API_URL }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }} \
             --dart-define=TEST_APP=${{ env.TEST_APP }}
-      # Use a Python with broad wheel support on Intel and Apple Silicon.
-      # Only pip's downloads and wheels are cached, never the signing files.
-      - uses: actions/setup-python@v6
-        if: ${{ steps.claim.outputs.won == 'true' && (env.ASC_KEY_ID != '') }}
-        with:
-          python-version: '3.12'
-          cache: pip
-          cache-dependency-path: .github/ios-requirements.txt
       - name: Install App Store tools
         if: ${{ steps.claim.outputs.won == 'true' && (env.ASC_KEY_ID != '') }}
         timeout-minutes: 10
         run: |
           set -euo pipefail
-          python3 -m venv ~/codemagic
-          ~/codemagic/bin/python -m pip install --disable-pip-version-check -r ../.github/ios-requirements.txt
+          # Started near the beginning; this gives up just before the step's own time is over, to show what it did.
+          for ((s = 0; s < 570; s++)); do if [ -s "$RUNNER_TEMP/ios-tools.exit" ]; then break; fi; sleep 1; done
+          cat "$RUNNER_TEMP/ios-tools.log"
+          code=$(cat "$RUNNER_TEMP/ios-tools.exit" 2>/dev/null || true)
+          if [ "$code" != 0 ]; then
+            echo "::error::The App Store tools aren't installed (${code:-pip is still busy})."
+            exit "${code:-1}"
+          fi
           echo "$HOME/codemagic/bin" >> "$GITHUB_PATH"
       # Signing for the App Store, without a Mac of our own: Codemagic's free command-line tools (they only talk to
       # Apple, with the API key) make a fresh signing key, get an App Store certificate and profile for it, and set the

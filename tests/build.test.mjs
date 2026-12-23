@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -201,4 +201,33 @@ test('the Store package takes the kept C++ build, but nothing of the app it was 
   const [before, after] = store.split('path: app/build/windows\n');
   assert.ok(before.endsWith('      - uses: actions/cache/restore@v4\n        with:\n          '));
   assert.match(after.split('run: flutter build windows')[0], /\$dir = 'build\\windows\\x64\\runner\\Release'\n +if \(Test-Path \$dir\) \{ Remove-Item -Recurse -Force \$dir \}\n/);
+});
+
+test('the iPhone signing tools install behind the other steps, and signing waits for them or fails with them', t => {
+  const ios = job('ios');
+  const step = name => ios.split('      - name: ' + name + '\n')[1].split('\n      - ')[0];
+  const script = name => step(name).split('        run: |\n')[1].replace(/\n {6}#[^]*$/, '').replace(/^ {10}/gm, '');
+  const [start, wait] = ['Start installing the App Store tools in the background', 'Install App Store tools'];
+  const order = ['name: Newest Xcode', 'uses: actions/setup-python@', 'name: ' + start, 'id: ios-native', 'name: ' + wait, 'name: Get App Store signing files'];
+  assert.deepEqual(order.map(name => ios.indexOf(name)).sort((a, b) => a - b), order.map(name => ios.indexOf(name)));
+  for (const name of [start, wait]) assert.match(step(name), /^ +if: \$\{\{ steps\.claim\.outputs\.won == 'true' && \(env\.ASC_KEY_ID != ''\) \}\}$/m);
+  // Both for real, with a pip that isn't done until told (or after 20 s) and then works or not.
+  for (const code of [0, 3]) {
+    const dir = mkdtempSync(join(tmpdir(), 'ios-tools-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const [home, bin, work] = ['home', 'bin', 'app'].map(name => { mkdirSync(join(dir, name)); return join(dir, name); });
+    const pip = `#!/bin/bash\necho "pip $*"; for _ in {1..200}; do if [ -e "$RUNNER_TEMP/go" ]; then break; fi; sleep .1; done; exit ${code}\n`;
+    writeFileSync(join(bin, 'python3'), `#!/bin/bash\nmkdir -p "$3/bin"; cat > "$3/bin/python" <<'PIP'\n${pip}PIP\nchmod +x "$3/bin/python"\n`, { mode: 0o755 });
+    const env = { ...process.env, HOME: home, PATH: bin + ':' + process.env.PATH, RUNNER_TEMP: dir, GITHUB_PATH: join(dir, 'path') };
+    writeFileSync(env.GITHUB_PATH, '');
+    const run = text => spawnSync('bash', ['-e', '-c', text], { cwd: work, env, encoding: 'utf8' });
+    const first = run(script(start));
+    assert.equal(first.status, 0, first.stderr);
+    assert.ok(!existsSync(join(dir, 'ios-tools.exit')), 'the first step must not wait for pip');
+    writeFileSync(join(dir, 'go'), '');
+    const second = run(script(wait));
+    assert.equal(second.status, code, second.stderr);
+    assert.match(second.stdout, /pip -m pip install .*-r \.\.\/\.github\/ios-requirements\.txt/);
+    assert.equal(readFileSync(env.GITHUB_PATH, 'utf8'), code ? '' : join(home, 'codemagic/bin') + '\n');
+  }
 });
