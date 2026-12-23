@@ -16,6 +16,11 @@ import { eloChanges, eloBoost, shortShare, winValue, withPerformance } from '../
 // Scope each app’s background sweeps to its test and advance host polling without real delays.
 beforeEach(t => t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: Date.now() }));
 
+// What a timer set off gets a few turns: on a busy computer its answer isn't always there after one.
+async function turns() {
+  for (let n = 0; n < 5; n++) await new Promise(resolve => setImmediate(resolve));
+}
+
 async function fixture(t, testSite = true, cops, directory = ':memory:', extra = {}) {
   const db = openDatabase(directory);
   const removed = [], kicked = [];
@@ -1207,9 +1212,9 @@ test('auto-host creates one private room, checks IDs, scores once without votes 
     players: [{ user_id: 202, team: 1, kills: 7, deaths: 13, assists: 0, damage_dealt: 600 }, { user_id: 101, team: 2, kills: 13, deaths: 7, assists: 0, damage_dealt: 1200 }] };
   // No client has to keep pulsing for the worker to finish.
   t.mock.timers.tick(5000);
-  await new Promise(resolve => setImmediate(resolve));
+  await turns();
   t.mock.timers.tick(5000);
-  await new Promise(resolve => setImmediate(resolve));
+  await turns();
   const result = await com(a);
   assert.equal(result.match, undefined);
   const { scoreboard, matchId, team, firstTeam, mode, performance, boost, ...summary } = result.result;
@@ -1567,7 +1572,7 @@ async function hostedGame(t) {
   const advance = async seconds => {
     for (let n = 0; n < seconds; n += 5) {
       t.mock.timers.tick(5000);
-      await new Promise(resolve => setImmediate(resolve));
+      await turns();
     }
   };
   return { ...f, host, cops, a, b, advance, join, closed };
@@ -1823,7 +1828,7 @@ test('COM 2v2 goes on when one player leaves, and only a whole team gone loses d
   const advance = async seconds => {
     for (let n = 0; n < seconds; n += 5) {
       t.mock.timers.tick(5000);
-      await new Promise(resolve => setImmediate(resolve));
+      await turns();
     }
   };
   await advance(together);
@@ -1882,7 +1887,7 @@ for (const wins of [true, false]) {
     const advance = async seconds => {
       for (let n = 0; n < seconds; n += 5) {
         t.mock.timers.tick(5000);
-        await new Promise(resolve => setImmediate(resolve));
+        await turns();
       }
     };
     const room = gone => { host.players = all.filter(id => !gone.includes(id)).map(row); };
@@ -2072,7 +2077,7 @@ test('2v2 releases both teams and penalises only the absent player, even after a
       assert.equal((await api(squad[3], chat)).messages[0].text, 'Ready');
     }
     t.mock.timers.tick(5000);
-    await new Promise(resolve => setImmediate(resolve));
+    await turns();
   }
   await api(squad[0], chat, null, 404);
   for (const [i, p] of squad.entries()) {
@@ -2112,8 +2117,7 @@ for (const size of [1, 2, 5]) test(`COM ${size}v${size} ${size > 1 ? 'makes one 
   await acceptAndVote(com, people);
   const tick = async () => {
     t.mock.timers.tick(5000);
-    // (a few turns: on a busy computer the answer isn't always there after one)
-    for (let turn = 0; turn < 5; turn++) await new Promise(resolve => setImmediate(resolve));
+    await turns();
   };
   await tick();
   assert.deepEqual(asked, []); // The room isn't open yet.
@@ -2165,7 +2169,7 @@ test('COM stops asking for a room owner Critical Ops keeps refusing, and the mat
   await acceptAndVote(com, people);
   for (let i = 0; i < 20; i++) {
     t.mock.timers.tick(5000);
-    await new Promise(resolve => setImmediate(resolve));
+    await turns();
   }
   assert.equal(asked, 20); // Ten times for each of the two.
   assert.equal((await com(people[0])).match.lobby, 'OWN');
