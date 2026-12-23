@@ -6,11 +6,13 @@ import 'dart:convert';
 import 'package:cryptography/cryptography.dart';
 import 'package:destinova/api.dart';
 import 'package:destinova/chat.dart' show ChatCache;
+import 'package:destinova/device_heat.dart';
 import 'package:destinova/e2ee.dart';
 import 'package:destinova/memory_trim.dart';
 import 'package:destinova/state.dart';
 import 'package:destinova/ui/window_active.dart' show windowActive;
 import 'package:flutter/foundation.dart';
+import 'package:flutter/painting.dart' show PaintingBinding;
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -123,6 +125,9 @@ class _Server {
     for (final id in ['g', 'h']) id: ['main', 'other'],
   };
 
+  /// Who's in them.
+  var people = <Map<String, dynamic>>[];
+
   /// The last message of each chat, by channel (a DM's as it was sent, scrambled). The others can't be read.
   final chats = <String, Map<String, dynamic>>{};
 
@@ -166,7 +171,7 @@ class _Server {
         'isOwner': false,
         'inviteCode': '',
         'rooms': <Object>[],
-        'members': <Object>[],
+        'members': people,
         // What you may do there is your own.
         'permissions': [if (me.id == 'ana') 'manage_channels'],
         'channels': [
@@ -336,6 +341,35 @@ void main() {
     await app.loadDms();
     expect(server.count('GET /api/dms'), 2);
   });
+
+  // (A font loads once per run: each start here has its own.)
+  for (final (how, fonts, comes) in [
+    ('signed in before', ['caveat', 'comfortaa'], true),
+    ('signing in', ['fredoka', 'spacemono'], true),
+    ('while the phone is hot', ['lobster', 'marker'], false),
+  ]) {
+    run('the fonts people picked for their names are there before a page shows them ($how)', () async {
+      var came = 0;
+      void count() => came++;
+      PaintingBinding.instance.systemFonts.addListener(count);
+      if (!comes) DeviceHeat.state.value = 2;
+      try {
+        server.people = [
+          for (final (i, font) in [...fonts, fonts.first].indexed) {'id': 'p$i', 'username': 'p$i#0001', 'nameFont': font},
+          {'id': 'p9', 'username': 'p9#0001'},
+        ];
+        final app = await open(account: how == 'signing in' ? null : ana);
+        if (how == 'signing in') await app.signIn('ana', _password);
+        await until(() => !app.starting && app.dms.isNotEmpty);
+        if (comes) await until(() => came >= 2);
+        await settle();
+        expect(came, comes ? 2 : 0);
+      } finally {
+        DeviceHeat.state.value = 0;
+        PaintingBinding.instance.systemFonts.removeListener(count);
+      }
+    });
+  }
 
   run('keys that can’t be had leave the DMs locked, not waiting', () async {
     server.refused['/api/me/keys'] = 500;

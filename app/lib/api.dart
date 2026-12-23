@@ -540,6 +540,9 @@ final _displayNames = <String, String?>{};
 /// for the app's own font.
 String? nameFontOf(String username) => _nameFonts[username];
 
+/// Every font someone the app knows of picked for their name, by its id.
+Set<String> get nameFontsInUse => _nameFonts.values.toSet();
+
 /// Name fonts by username, as the server last sent them (only people who picked one).
 final _nameFonts = <String, String>{};
 

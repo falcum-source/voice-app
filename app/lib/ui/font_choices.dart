@@ -7,10 +7,11 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart' show Uint8List, kIsWeb, defaultTargetPlatform, TargetPlatform;
-import 'package:flutter/services.dart' show FontLoader, rootBundle;
+import 'package:flutter/services.dart' show ByteData, FontLoader, rootBundle;
 import 'package:material_ui/material_ui.dart';
 
 import '../api.dart' show nameFontOf;
+import '../calm.dart';
 
 export '../core/font_match.dart' show likelyFonts, fontStartingWith;
 
@@ -54,22 +55,64 @@ NameFont? nameFontById(String? id) {
 }
 
 final _loads = <String, Future<void>>{};
+final _wanted = <NameFont>{};
 
 /// Loads [font]'s file, once. Text already in its family is laid out again when it's in.
-Future<void> loadNameFont(NameFont font) => _loads[font.id] ??= () async {
-  try {
-    await (FontLoader(font.family)..addFont(rootBundle.load('assets/fonts/names/${font.file}'))).load();
-  } catch (_) {
-    // Names stay in the app's font.
+Future<void> loadNameFont(NameFont font) => _loads[font.id] ?? _load([font]);
+
+/// Loads the fonts [ids] stand for, the ones that aren't yet, once nothing moves. Every text in the app is laid out again
+/// when a font comes in, so they're read first and then handed over in one go.
+Future<void> loadNameFonts(Iterable<String> ids) => _load([for (final id in ids) ?nameFontById(id)], calmly: true);
+
+Future<void> _load(Iterable<NameFont> fonts, {bool calmly = false}) async {
+  final all = [for (final font in fonts) if (!_loads.containsKey(font.id)) font];
+  // (The website has to download them: there each comes in as soon as it's here.)
+  for (final some in kIsWeb ? [for (final font in all) [font]] : [all]) {
+    final loaded = _loadTogether(some, calmly);
+    for (final font in some) {
+      _loads[font.id] = loaded;
+    }
   }
-}();
+  await Future.wait([for (final font in all) _loads[font.id]!]);
+}
+
+Future<void> _loadTogether(List<NameFont> fonts, bool calmly) async {
+  final files = await Future.wait([for (final font in fonts) _file(font)]);
+  if (calmly) await Calm.still();
+  await Future.wait([for (final (i, file) in files.indexed) if (file != null) _handOver(fonts[i], file)]);
+}
+
+// (One that can't be read or used: names stay in the app's font.)
+Future<ByteData?> _file(NameFont font) async {
+  try {
+    return await rootBundle.load('assets/fonts/names/${font.file}');
+  } catch (_) {
+    return null;
+  }
+}
+
+Future<void> _handOver(NameFont font, ByteData file) async {
+  try {
+    await (FontLoader(font.family)..addFont(Future.value(file))).load();
+  } catch (_) {}
+}
+
+/// A name in [font] is being built: loads it if nothing did yet, together with the others built in the same frame.
+void _want(NameFont font) {
+  if (_loads.containsKey(font.id) || !_wanted.add(font) || _wanted.length > 1) return;
+  scheduleMicrotask(() {
+    final fonts = _wanted.toList();
+    _wanted.clear();
+    unawaited(_load(fonts, calmly: true));
+  });
+}
 
 /// [base] in the name font [id], or [base] as it is for none (or one this app doesn't have). Letters the font lacks
 /// (emoji, other alphabets) come from the app's font.
 TextStyle? nameFontStyle(String? id, TextStyle? base) {
   final font = nameFontById(id);
   if (font == null) return base;
-  unawaited(loadNameFont(font));
+  _want(font);
   return (base ?? const TextStyle()).copyWith(
     fontFamily: font.family,
     fontFamilyFallback: appFontFallback,

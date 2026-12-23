@@ -50,6 +50,7 @@ import 'voice_messages.dart';
 import 'ui/card_styles.dart' show cardRegistry;
 import 'ui/link_card.dart' show LinkCards;
 import 'ui/custom_emoji.dart' show iconPictures;
+import 'ui/font_choices.dart' show loadNameFonts;
 import 'ui/swipe_back.dart' show phonePages;
 import 'ui/window_active.dart' show windowActive, windowShown;
 
@@ -615,6 +616,7 @@ class AppState extends ChangeNotifier {
       if (_askedForTap?.startsWith('group:') ?? false) unawaited(push.ready());
       _deliverNotification();
       await _restoreView(dmsLoaded, early).catchError((Object error) => _retryGroups(session, error));
+      unawaited(dmsLoaded.then((_) => _loadNameFonts()));
     } catch (error) {
       if (session != api.token) return;
       if (error is ApiException && error.status == 401) {
@@ -1470,6 +1472,13 @@ class AppState extends ChangeNotifier {
     if (token != api.token) return;
     _deliverNotification();
     unawaited(push.ready());
+    _loadNameFonts();
+  }
+
+  /// The fonts people picked for their names, once your server and chats are here: a page that opens later has them, and
+  /// isn't held up by its first one coming in halfway. The website only downloads the ones it shows.
+  void _loadNameFonts() {
+    if (!kIsWeb && !MemoryTrim.constrained) unawaited(loadNameFonts(nameFontsInUse));
   }
 
   Future<void> _syncPhoneNotifications(String session, {bool first = false}) async {
