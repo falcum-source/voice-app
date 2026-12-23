@@ -242,6 +242,25 @@ test('in a DM: typing and "Seen" without the messages, and neither from someone 
   assert.deepEqual([(await viewer.look()).typing, viewer.page.reads], [[], []]);
 });
 
+test('a conversation deleted for yourself is empty on your other device too', async t => {
+  const { api, ana, ben } = await setup(t);
+  const dm = (await api(ana, 'dms', { userIds: [ben.id] })).dm, path = `channels/${dm.channelId}`;
+  await api(ana, `${path}/messages`, { text: 'hey' });
+  await api(ben, `${path}/messages`, { text: 'hello' });
+  const other = follower(api, ana, path), bens = follower(api, ben, path);
+  assert.deepEqual((await other.look()).messages.map(m => m.text), ['hey', 'hello']);
+  await bens.look();
+  await api(ana, `dms/${dm.id}/delete`, {});
+  assert.deepEqual((await other.look()).messages, []);
+  assert.deepEqual(sorted(other.page), sorted(await other.full()));
+  // Ben keeps them, without getting them again.
+  assert.deepEqual((await bens.look()).messages.map(m => m.text), ['hey', 'hello']);
+  assert.equal(bens.small, 1);
+  // And from then on only what changes is sent again.
+  await api(ben, `${path}/typing`, { typing: true });
+  assert.deepEqual([(await other.look()).typing, other.small], [[ben.username], 1]);
+});
+
 test('whatever happens, putting the changes together gives the page as the server has it', async t => {
   const { api, signUp, ana, ben, cy, group, path } = await setup(t);
   const dan = await signUp('dan');

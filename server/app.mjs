@@ -4156,6 +4156,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   // and it's closed. Writing again, or their next message, starts it afresh in your list.
   app.post('/api/dms/:chatId/delete', auth, route(req => {
     const group = memberChat(req);
+    chat.viewChanged(req.user.id); // your other devices, with it open, have messages that are gone now
     transaction(() => {
       q.hideAllIn.run(req.user.id, group.id);
       chat.readAllIn(group.id, req.user.id);
