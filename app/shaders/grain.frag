@@ -2,7 +2,8 @@
 #include <flutter/runtime_effect.glsl>
 
 // Faint noise for the frosted-glass background (see _Grain in lib/ui/theme.dart): 0, 1 or 2 levels per pixel,
-// different for every pixel and never repeating, drawn with BlendMode.plus.
+// different for every pixel and never repeating, drawn with BlendMode.plus. It runs for every pixel of every frame, so
+// one random number a pixel does: a quarter of them give 0, half 1 and a quarter 2, as two coins tossed would.
 out vec4 fragColor;
 
 float hash(vec2 p) {
@@ -12,7 +13,6 @@ float hash(vec2 p) {
 }
 
 void main() {
-  vec2 p = FlutterFragCoord().xy;
-  float v = (step(.5, hash(p)) + step(.5, hash(p + vec2(113.0, 271.0)))) / 255.0;
+  float v = floor(hash(FlutterFragCoord().xy) * 2.0 + .5) / 255.0;
   fragColor = vec4(v, v, v, v);
 }

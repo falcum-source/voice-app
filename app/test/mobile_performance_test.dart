@@ -362,6 +362,53 @@ void main() {
     expect(enabled(), isTrue);
   }, variant: phones);
 
+  testWidgets('an open chat has a shadow only while it moves, and always in glass, where it shows through', (tester) async {
+    final look = Appearance.instance;
+    final original = look.frosted;
+    addTearDown(() => look.frosted = original);
+    bool shadow() => tester
+        .widgetList<DecoratedBox>(find.ancestor(of: find.text('chat'), matching: find.byType(DecoratedBox)))
+        .any((box) => (box.decoration as BoxDecoration).boxShadow?.isNotEmpty ?? false);
+    for (final glass in [false, true]) {
+      look.frosted = glass;
+      final nav = GlobalKey<NavigatorState>();
+      await tester.pumpWidget(MaterialApp(key: UniqueKey(), navigatorKey: nav, home: const SizedBox()));
+      nav.currentState!.push(SwipeBackRoute<void>(
+        builder: (_) => Scaffold(body: StatefulBuilder(builder: (_, _) => const Text('chat'))),
+      ));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(shadow(), isTrue);
+      await tester.pumpAndSettle();
+      expect(shadow(), glass);
+      final page = tester.state(find.byType(StatefulBuilder));
+      final finger = await tester.startGesture(const Offset(40, 200));
+      await finger.moveBy(const Offset(40, 0));
+      await finger.moveBy(const Offset(60, 0));
+      await tester.pump();
+      expect(shadow(), isTrue);
+      await finger.up();
+      await tester.pumpAndSettle();
+      expect(shadow(), glass);
+      expect(tester.state(find.byType(StatefulBuilder)), same(page));
+      nav.currentState!.pop();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 40));
+      expect(shadow(), isTrue);
+      await tester.pumpAndSettle();
+    }
+  }, variant: phones);
+
+  test('a page of the solid look is never see-through, whatever the seasonal theme', () {
+    // What an open chat covers isn't drawn (its own shadow, see SwipeBackRoute).
+    final look = Appearance.instance;
+    addTearDown(look.reset);
+    for (final season in [null, ...seasonalThemes.map((theme) => theme.id)]) {
+      look.setSeason(season);
+      expect(buildTheme().scaffoldBackgroundColor.a, 1, reason: '$season');
+    }
+  });
+
   testWidgets('glass stops blurring once the page background covers the previous page', (tester) async {
     final look = Appearance.instance;
     final original = look.frosted;
@@ -375,8 +422,25 @@ void main() {
     expect(find.byType(BackdropFilter), findsOneWidget);
     await tester.pump(const Duration(milliseconds: 120));
     expect(find.byType(BackdropFilter), findsNothing);
+    expect(find.byType(AppBackground), findsOneWidget); // the route's own: this app has none
     await tester.pumpAndSettle();
+    // Fully in: the app's own background is right behind, a second one on top of it would be drawn for nothing.
+    expect(find.byType(AppBackground), findsNothing);
+    final finger = await tester.startGesture(const Offset(40, 200));
+    await finger.moveBy(const Offset(40, 0));
+    await finger.moveBy(const Offset(60, 0));
+    await tester.pump();
+    expect(find.byType(AppBackground), findsOneWidget);
+    await finger.moveBy(const Offset(-200, 0)); // all the way back in, the finger still down
+    await tester.pump();
+    expect(find.byType(AppBackground), findsNothing);
+    await finger.up();
+    await tester.pumpAndSettle();
+    expect(find.byType(AppBackground), findsNothing);
     nav.currentState!.pop();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 40));
+    expect(find.byType(AppBackground), findsOneWidget);
     await tester.pumpAndSettle();
     expect(find.text('chat'), findsNothing);
   }, variant: phones);

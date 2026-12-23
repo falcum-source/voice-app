@@ -14,6 +14,7 @@ import 'pictures.dart';
 import 'voice_messages.dart';
 import 'ui/card_styles.dart' show trimCardLayers;
 import 'ui/custom_emoji.dart' show iconPictures;
+import 'ui/glow_picture.dart' show trimGlowPicture;
 import 'ui/link_card.dart';
 import 'ui/small_picture.dart' show trimHiddenPreviews;
 import 'ui/window_active.dart' show windowShown;
@@ -102,6 +103,7 @@ class MemoryTrim with WidgetsBindingObserver {
           PaintingBinding.instance.imageCache.clear();
         }
         trimCardLayers();
+        trimGlowPicture();
         ChatCache.trimMemory();
         trimRequests.value++;
       });
@@ -127,6 +129,7 @@ class MemoryTrim with WidgetsBindingObserver {
     // Flutter's own binding empties the decoded pictures already; the files the app keeps go too.
     PaintingBinding.instance.imageCache.clear();
     trimCardLayers();
+    trimGlowPicture();
     ChatCache.trimMemory();
     Avatars.instance.forgetUnused();
     _releaseDownloads();
