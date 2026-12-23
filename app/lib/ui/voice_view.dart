@@ -133,6 +133,28 @@ class _SpeakerBuilderState extends State<SpeakerBuilder> {
   }
 }
 
+/// Everyone's part of a call view, as it was last made: while it shows the same, the same one is handed out again and
+/// Flutter leaves it alone. The call and the app say something changed for every little thing, mostly about one person
+/// or nobody here. The language, the appearance and the size still reach the parts, as they ask for those themselves.
+class _KeptPeople {
+  final _parts = <String, (Object, Widget)>{};
+
+  /// [id]'s part: made again when [shows], a record of all it's made from, differs from last time.
+  Widget of(String id, Object shows, Widget Function() make) {
+    final kept = _parts[id];
+    if (kept != null && kept.$1 == shows) return kept.$2;
+    final made = make();
+    _parts[id] = (shows, made);
+    return made;
+  }
+
+  /// Lets go of whoever isn't here any more.
+  void only(Iterable<String> ids) {
+    final here = ids.toSet();
+    _parts.removeWhere((id, _) => !here.contains(id));
+  }
+}
+
 class _VoiceViewState extends State<VoiceView> {
   AppState get state => widget.state;
   bool get showHeader => widget.showHeader;
@@ -140,6 +162,85 @@ class _VoiceViewState extends State<VoiceView> {
   // Pause the quiet-speaker check while a route covers the call.
   late final VoiceController _voice;
   bool _counted = false;
+
+  final _tiles = _KeptPeople(), _row = _KeptPeople();
+
+  // The server whose room this is (null in a DM's call): names in their role's colours, with its icon, and the
+  // nicknames people go by there. The turn, and the server the parts are made with, stay the same for as long as only
+  // other things about it change (a part from an hour ago would else keep that hour's whole member list in memory).
+  Group? _server;
+  int _serverTurn = 0;
+  Group? _newest; // compared with it last
+
+  void _readServer() {
+    final group = !_voice.dmCall && state.group?.id == _voice.groupId ? state.group : null;
+    if (identical(group, _newest)) return;
+    final shown = _server;
+    if (group == null || shown == null || !group.sameInChat(shown)) {
+      _serverTurn++;
+      _server = group;
+    }
+    _newest = group;
+  }
+
+  // What someone's part does and shows. Both are kept (see [_KeptPeople]), so what can change meanwhile is looked up at
+  // the tap.
+  // Someone's camera opens bigger; otherwise their profile.
+  void _open(VoiceMember m) => m.camera != null
+      ? openCamera(context, _voice, m)
+      : personMenu(
+          context,
+          state,
+          User(m.id, m.name),
+          server: state.group?.id == _voice.groupId ? state.group : null,
+        );
+
+  void Function(Offset at)? _menuOf(VoiceMember m) =>
+      m.isYou ? null : (at) => showVoicePersonMenu(context, state, at, id: m.id, name: m.name);
+
+  Widget _tile(VoiceMember m, bool speaking) {
+    final blocked = state.isBlocked(m.id), mutedForYou = !m.isYou && _voice.isMutedForMe(m.id);
+    final shows = (
+      (m.name, namesTurn, _serverTurn),
+      (speaking, m.muted, m.deafened, m.sharing, blocked, mutedForYou),
+      (m.camera, m.isYou, m.mirrorCamera),
+    );
+    return _tiles.of(m.id, shows, () => _MemberTile(
+      name: m.name,
+      id: m.id,
+      group: _server,
+      speaking: speaking,
+      muted: m.muted,
+      deafened: m.deafened,
+      sharing: m.sharing,
+      blocked: blocked,
+      mutedForYou: mutedForYou,
+      camera: m.camera == null
+          ? null
+          : CameraPicture(
+              m.camera!,
+              mirror: m.isYou && m.mirrorCamera,
+              onSwitch: m.isYou && onPhone ? _voice.switchCamera : null,
+            ),
+      onMenu: _menuOf(m),
+      onTap: () => _open(m),
+    ));
+  }
+
+  Widget _inRow(VoiceMember m, bool speaking) {
+    final shows = (
+      (m.name, namesTurn, _serverTurn),
+      (speaking, m.muted, m.sharing),
+      (m.camera, m.isYou, m.mirrorCamera),
+    );
+    return _row.of(m.id, shows, () => _RowPerson(
+      m,
+      group: _server,
+      speaking: speaking,
+      onTap: () => _open(m),
+      onMenu: _menuOf(m),
+    ));
+  }
 
   @override
   void initState() {
@@ -171,6 +272,9 @@ class _VoiceViewState extends State<VoiceView> {
   Widget _build(BuildContext context) {
     final voice = state.voice;
     final members = voice.members;
+    _readServer();
+    _tiles.only(members.map((m) => m.id));
+    _row.only(members.map((m) => m.id));
     // As in a DM's call panel: the stream you watch (someone's before your own) has its fill, full screen and stop
     // buttons in the call's row; filling the room, the people, soundboard and buttons hide and the call's buttons come
     // in a bar over the stream that slides away.
@@ -238,53 +342,9 @@ class _VoiceViewState extends State<VoiceView> {
                         child: ListView(
                           scrollDirection: Axis.horizontal,
                           children: [
+                            // (by person, so someone leaving doesn't hand everyone after them, and their picture, on)
                             for (final m in members)
-                              Padding(
-                                padding: const EdgeInsets.only(right: 14),
-                                child: GestureDetector(
-                                  // Someone's camera opens bigger; otherwise their profile.
-                                  onTap: () => m.camera != null
-                                      ? openCamera(context, voice, m)
-                                      : personMenu(
-                                          context,
-                                          state,
-                                          User(m.id, m.name),
-                                          server: state.group?.id == voice.groupId ? state.group : null,
-                                        ),
-                                  onSecondaryTapDown: m.isYou
-                                      ? null
-                                      : (d) => showVoicePersonMenu(
-                                          context,
-                                          state,
-                                          d.globalPosition,
-                                          id: m.id,
-                                          name: m.name,
-                                        ),
-                                  child: SizedBox(
-                                    width: 72,
-                                    child: Column(
-                                      children: [
-                                        SpeakerBuilder(voice, m.id, (speaking) => m.camera != null
-                                            ? CameraBubble(m, size: 52, speaking: speaking)
-                                            : Avatar(m.name, size: 52, speaking: speaking)),
-                                        const SizedBox(height: 6),
-                                        if (m.sharing) ...[const LiveBadge(small: true), const SizedBox(height: 2)],
-                                        Text(
-                                          // In the server's voice room: the nickname they go by there, if any.
-                                          (state.group?.id == voice.groupId ? state.group?.nameOf(m.name) : null) ??
-                                              shownName(m.name),
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(
-                                            fontSize: 12,
-                                            fontWeight: FontWeight.w600,
-                                            color: m.muted ? mutedText : null,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                              ),
+                              SpeakerBuilder(voice, m.id, (speaking) => _inRow(m, speaking), key: ValueKey(m.id)),
                           ],
                         ),
                       ),
@@ -305,37 +365,7 @@ class _VoiceViewState extends State<VoiceView> {
                           childAspectRatio: 1.15,
                           children: [
                             for (final m in members)
-                              SpeakerBuilder(voice, m.id, (speaking) => _MemberTile(
-                                name: m.name,
-                                id: m.id,
-                                // A server's room: names in their role's colours, with its icon.
-                                group: !voice.dmCall && state.group?.id == voice.groupId ? state.group : null,
-                                speaking: speaking,
-                                muted: m.muted,
-                                deafened: m.deafened,
-                                sharing: m.sharing,
-                                blocked: state.isBlocked(m.id),
-                                mutedForYou: !m.isYou && voice.isMutedForMe(m.id),
-                                camera: m.camera == null
-                                    ? null
-                                    : CameraPicture(
-                                        m.camera!,
-                                        mirror: m.isYou && m.mirrorCamera,
-                                        onSwitch: m.isYou && onPhone ? voice.switchCamera : null,
-                                      ),
-                                onMenu: m.isYou
-                                    ? null
-                                    : (at) => showVoicePersonMenu(context, state, at, id: m.id, name: m.name),
-                                // Someone's camera opens bigger; otherwise their profile.
-                                onTap: () => m.camera != null
-                                    ? openCamera(context, voice, m)
-                                    : personMenu(
-                                        context,
-                                        state,
-                                        User(m.id, m.name),
-                                        server: state.group?.id == state.voice.groupId ? state.group : null,
-                                      ),
-                              )),
+                              SpeakerBuilder(voice, m.id, (speaking) => _tile(m, speaking), key: ValueKey(m.id)),
                           ],
                         ),
                       ),
@@ -395,6 +425,48 @@ class _VoiceViewState extends State<VoiceView> {
       ],
     );
   }
+}
+
+/// Someone in the row under a stream: their round picture (or camera), and their name.
+class _RowPerson extends StatelessWidget {
+  const _RowPerson(this.member, {this.group, required this.speaking, required this.onTap, this.onMenu});
+  final VoiceMember member;
+
+  /// The server, in its room: the nickname they go by there, if any.
+  final Group? group;
+  final bool speaking;
+  final VoidCallback onTap;
+  final void Function(Offset at)? onMenu;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(right: 14),
+    child: GestureDetector(
+      onTap: onTap,
+      onSecondaryTapDown: onMenu == null ? null : (d) => onMenu!(d.globalPosition),
+      child: SizedBox(
+        width: 72,
+        child: Column(
+          children: [
+            member.camera != null
+                ? CameraBubble(member, size: 52, speaking: speaking)
+                : Avatar(member.name, size: 52, speaking: speaking),
+            const SizedBox(height: 6),
+            if (member.sharing) ...[const LiveBadge(small: true), const SizedBox(height: 2)],
+            Text(
+              group?.nameOf(member.name) ?? shownName(member.name),
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: member.muted ? mutedText : null,
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
 }
 
 class _MemberTile extends StatelessWidget {
@@ -1303,7 +1375,7 @@ class ReturnToCallBar extends StatelessWidget {
 
 /// At the top of a DM or group chat while its call is going: who's in it (lighting up as they talk), how long you've
 /// been in it, and the call's buttons; or, if you're not in it, who is and a Join button.
-class DmCallPanel extends StatelessWidget {
+class DmCallPanel extends StatefulWidget {
   const DmCallPanel(this.state, this.channelId, {super.key, this.keyboard});
   final AppState state;
   final String channelId;
@@ -1313,12 +1385,56 @@ class DmCallPanel extends StatelessWidget {
   final ValueNotifier<double>? keyboard;
 
   @override
+  State<DmCallPanel> createState() => _DmCallPanelState();
+}
+
+class _DmCallPanelState extends State<DmCallPanel> {
+  AppState get state => widget.state;
+  String get channelId => widget.channelId;
+  ValueNotifier<double>? get keyboard => widget.keyboard;
+
+  final _people = _KeptPeople();
+
+  /// One person: kept while they show the same (see [_KeptPeople]).
+  Widget _person(_CallPerson p, {required bool inIt, VoiceMember? camera, double cameraHeight = 0, bool speaking = false}) {
+    final voice = state.voice;
+    final blocked = state.isBlocked(p.id), mutedForYou = inIt && voice.isMutedForMe(p.id);
+    final menu = voice.connected && inIt && p.id != state.user?.id;
+    final shows = (
+      (p, namesTurn, speaking, blocked, mutedForYou, menu),
+      camera == null ? null : (camera.camera, camera.isYou, camera.mirrorCamera, cameraHeight),
+    );
+    return _people.of(p.id, shows, () => _CallPersonPart(
+      p,
+      key: ValueKey(p.id),
+      voice: voice,
+      camera: camera,
+      cameraHeight: cameraHeight,
+      speaking: speaking,
+      blocked: blocked,
+      mutedForYou: mutedForYou,
+      // Someone's camera opens bigger; otherwise their profile (with mute and volume while they're in your call).
+      onTap: () => camera != null
+          ? openCamera(context, voice, camera)
+          : personMenu(
+              context,
+              state,
+              User(p.id, p.name),
+              server: state.group?.id == voice.groupId ? state.group : null,
+            ),
+      // Right-click or hold someone in your call to mute them for you or set their volume.
+      onMenu: menu ? (at) => showVoicePersonMenu(context, state, at, id: p.id, name: p.name) : null,
+    ));
+  }
+
+  @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: Listenable.merge([state, state.voice]),
     builder: (context, _) {
       final dm = state.dms.where((d) => d.channelId == channelId).firstOrNull;
       final inIt = dm != null && state.inCallOf(dm);
       final show = dm != null && (inIt || dm.inCall.isNotEmpty);
+      if (!show) _people.only(const []);
       // An idle DM has no reason to follow the keyboard animation or another call's speakers.
       if (!show && state.dmCallHeight != null && !(state.voice.dmCall && (state.voice.connected || state.voice.connecting))) {
         WidgetsBinding.instance.addPostFrameCallback((_) => state.setDmCallHeight(null));
@@ -1358,6 +1474,7 @@ class DmCallPanel extends StatelessWidget {
             for (final u in dm.inCall)
               if (u.id != state.user?.id) (id: u.id, name: u.username, muted: no, deafened: no, sharing: no),
           ];
+    _people.only(people.map((p) => p.id));
     // Who in the call has their camera on: their picture shows in place of their round one.
     final cameras = {
       if (inIt)
@@ -1554,10 +1671,14 @@ class DmCallPanel extends StatelessWidget {
       children: [
         for (final p in people)
           if (inIt)
-            SpeakerBuilder(voice, p.id, (speaking) =>
-                _callPerson(context, state, voice, true, p, cameras[p.id], cameraHeight, speaking))
+            SpeakerBuilder(
+              voice,
+              p.id,
+              (speaking) => _person(p, inIt: true, camera: cameras[p.id], cameraHeight: cameraHeight, speaking: speaking),
+              key: ValueKey(p.id),
+            )
           else
-            _callPerson(context, state, voice, false, p, null, cameraHeight, false),
+            _person(p, inIt: false),
       ],
     );
     return ResizeEdge(
@@ -1639,90 +1760,90 @@ class DmCallPanel extends StatelessWidget {
 typedef _CallPerson = ({String id, String name, bool muted, bool deafened, bool sharing});
 
 /// One person in [DmCallPanel]: their round picture, or their camera ([cameraHeight] tall) while it's on.
-Widget _callPerson(
-  BuildContext context,
-  AppState state,
-  VoiceController voice,
-  bool inIt,
-  _CallPerson p,
-  VoiceMember? camera,
-  double cameraHeight,
-  bool speaking,
-) => GestureDetector(
-  // Someone's camera opens bigger; otherwise their profile (with mute and volume while
-  // they're in your call).
-  onTap: camera != null
-      ? () => openCamera(context, voice, camera)
-      : () => personMenu(
-          context,
-          state,
-          User(p.id, p.name),
-          server: state.group?.id == voice.groupId ? state.group : null,
-        ),
-  // Right-click or hold someone in your call to mute them for you or set their volume.
-  onSecondaryTapDown: !voice.connected || !inIt || p.id == state.user?.id
-      ? null
-      : (d) => showVoicePersonMenu(context, state, d.globalPosition, id: p.id, name: p.name),
-  onLongPressStart: !voice.connected || !inIt || p.id == state.user?.id
-      ? null
-      : (d) => showVoicePersonMenu(context, state, d.globalPosition, id: p.id, name: p.name),
-  child: SizedBox(
-    width: camera != null ? cameraHeight * 4 / 3 : 72,
-    child: Column(
-      children: [
-        Stack(
-          clipBehavior: Clip.none,
-          children: [
-            Opacity(
-              opacity: state.isBlocked(p.id) ? .35 : 1,
-              child: camera == null
-                  ? Avatar(p.name, size: 56, speaking: speaking)
-                  : _CallCamera(voice, camera, speaking: speaking, height: cameraHeight),
-            ),
-            if (p.muted || p.deafened)
-              Positioned(
-                right: -4,
-                bottom: -4,
-                child: CircleAvatar(
-                  radius: 11,
-                  backgroundColor: railColor,
-                  child: MotionIcon(p.deafened ? Icons.headset_off : Icons.mic_off, size: 14, color: danger),
-                ),
+class _CallPersonPart extends StatelessWidget {
+  const _CallPersonPart(
+    this.p, {
+    super.key,
+    required this.voice,
+    this.camera,
+    required this.cameraHeight,
+    required this.speaking,
+    required this.blocked,
+    required this.mutedForYou,
+    required this.onTap,
+    this.onMenu,
+  });
+  final _CallPerson p;
+  final VoiceController voice;
+  final VoiceMember? camera;
+  final double cameraHeight;
+  final bool speaking, blocked, mutedForYou;
+  final VoidCallback onTap;
+  final void Function(Offset at)? onMenu;
+
+  @override
+  Widget build(BuildContext context) => GestureDetector(
+    onTap: onTap,
+    onSecondaryTapDown: onMenu == null ? null : (d) => onMenu!(d.globalPosition),
+    onLongPressStart: onMenu == null ? null : (d) => onMenu!(d.globalPosition),
+    child: SizedBox(
+      width: camera != null ? cameraHeight * 4 / 3 : 72,
+      child: Column(
+        children: [
+          Stack(
+            clipBehavior: Clip.none,
+            children: [
+              Opacity(
+                opacity: blocked ? .35 : 1,
+                child: camera == null
+                    ? Avatar(p.name, size: 56, speaking: speaking)
+                    : _CallCamera(voice, camera!, speaking: speaking, height: cameraHeight),
               ),
-            if (p.sharing) const Positioned(left: -6, top: -4, child: LiveBadge(small: true)),
-            if (inIt && voice.isMutedForMe(p.id))
-              Positioned(
-                right: -4,
-                top: -4,
-                child: CircleAvatar(
-                  radius: 11,
-                  backgroundColor: railColor,
-                  child: const Icon(Icons.volume_off_rounded, size: 14, color: danger),
+              if (p.muted || p.deafened)
+                Positioned(
+                  right: -4,
+                  bottom: -4,
+                  child: CircleAvatar(
+                    radius: 11,
+                    backgroundColor: railColor,
+                    child: MotionIcon(p.deafened ? Icons.headset_off : Icons.mic_off, size: 14, color: danger),
+                  ),
                 ),
-              ),
-          ],
-        ),
-        const SizedBox(height: 6),
-        SpeakingFade(
-          speaking: speaking,
-          builder: (context, t, _) => Text(
-            shownName(p.name),
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-              color: Color.lerp(
-                DefaultTextStyle.of(context).style.color ?? Theme.of(context).colorScheme.onSurface,
-                speakingGreen,
-                t,
+              if (p.sharing) const Positioned(left: -6, top: -4, child: LiveBadge(small: true)),
+              if (mutedForYou)
+                Positioned(
+                  right: -4,
+                  top: -4,
+                  child: CircleAvatar(
+                    radius: 11,
+                    backgroundColor: railColor,
+                    child: const Icon(Icons.volume_off_rounded, size: 14, color: danger),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          SpeakingFade(
+            speaking: speaking,
+            builder: (context, t, _) => Text(
+              shownName(p.name),
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: Color.lerp(
+                  DefaultTextStyle.of(context).style.color ?? Theme.of(context).colorScheme.onSurface,
+                  speakingGreen,
+                  t,
+                ),
               ),
             ),
           ),
-        ),
-      ],
+        ],
+      ),
     ),
-  ),
-);
+  );
+}
 
 /// Someone's camera in a DM or group call, in place of their round picture: wider, ringed green while they talk.
 class _CallCamera extends StatelessWidget {

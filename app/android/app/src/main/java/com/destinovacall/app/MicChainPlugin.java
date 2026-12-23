@@ -52,6 +52,13 @@ public final class MicChainPlugin implements AudioProcessingAdapter.ExternalAudi
             result.success(shared.attach());
             break;
           }
+          case "releaseCleanup":
+            // After a call: DeepFilterNet's model isn't kept in memory until the next one.
+            synchronized (shared.lock) {
+              MicCleanupNative.releaseModel();
+            }
+            result.success(null);
+            break;
           case "chain":
             shared.set(call.arguments());
             result.success(shared.attach());

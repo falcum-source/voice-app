@@ -64,6 +64,7 @@ public final class RunAndroidChain {
     s.level = true;
     MicCleanupNative.setLevel(s);
     MicCleanupNative.setCleanup(3, 1, "");
+    MicCleanupNative.releaseModel(); // as after a call: what cleans without a model stays set up
     MicCleanupNative.startOver();
     float[] silence = new float[480];
     int flags = MicCleanupNative.process(silence, 480, true, false);

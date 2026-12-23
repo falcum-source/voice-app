@@ -116,12 +116,12 @@ void main() {
     expect(calls, isNot(contains('set')));
     calls.clear();
     await setAppMicCleanup(3, 1);
-    releaseWindowsMicCleanup(standby: true);
+    releaseMicCleanup(standby: true);
     await tester.pump(const Duration(seconds: 3));
     await setAppMicCleanup(3, 1);
     await tester.pump(const Duration(seconds: 13));
     expect(calls, ['set']);
-    releaseWindowsMicCleanup(standby: true);
+    releaseMicCleanup(standby: true);
     await tester.pump(const Duration(seconds: 13));
     expect(calls, ['set', 'releaseCleanup']);
     await setAppMicCleanup(3, 1);
@@ -131,7 +131,7 @@ void main() {
     // Cancel while the selected model's folder lookup is pending.
     await tester.runAsync(() async {
       final opening = setAppMicCleanup(2, 2);
-      releaseWindowsMicCleanup();
+      releaseMicCleanup();
       await opening;
     });
     expect(calls, ['releaseCleanup']);

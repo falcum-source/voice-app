@@ -851,6 +851,10 @@ typedef struct {
 } DfnUse;
 static _Atomic(DfnBox *) gDfnReady; // made, waiting for the audio thread to take it
 static atomic_int gDfnAsked;        // the model asked for last, plus 1 (0: none)
+static atomic_int gDfnRequest;      // goes up each time one is asked for or let go of: only the last one counts
+// Held (briefly, never on the audio thread) to hand over a finished model or let go of it, so that none is handed over
+// after a call.
+static os_unfair_lock gDfnHandover = OS_UNFAIR_LOCK_INIT;
 
 static dispatch_queue_t dfnQueue(void) {
   static dispatch_queue_t queue;
@@ -875,31 +879,29 @@ static int dfnModelFor(int engine) { return engine == 0 ? DFN_STANDARD : engine 
 // Makes DeepFilterNet's model for the engine, unless it was the one asked for last.
 static void askForDfn(int engine) {
   const int model = dfnModelFor(engine);
-  if (atomic_exchange(&gDfnAsked, model + 1) == model + 1 || model < 0) return;
+  if (atomic_exchange(&gDfnAsked, model + 1) == model + 1) return;
+  const int request = atomic_fetch_add(&gDfnRequest, 1) + 1;
+  if (model < 0) return;
   dispatch_async(dfnQueue(), ^{
-    if (atomic_load(&gDfnAsked) != model + 1) return; // another was asked for since
+    if (atomic_load(&gDfnRequest) != request) return; // another was asked for since, or it was let go of
     Dfn *dfn = dfn_create(model, 100);
     if (dfn == NULL || dfn_frame_length(dfn) != 480 || dfn_sample_rate(dfn) != 48000) {
       NSLog(@"DeepFilterNet: model %d couldn't be set up", model);
       dfn_free(dfn);
-      int expected = model + 1;
-      atomic_compare_exchange_strong(&gDfnAsked, &expected, 0); // retry if still wanted
-      return;
-    }
-    if (atomic_load(&gDfnAsked) != model + 1) {
-      dfn_free(dfn);
+      if (atomic_load(&gDfnRequest) == request) atomic_store(&gDfnAsked, 0); // asked again next time
       return;
     }
     DfnBox *box = malloc(sizeof(DfnBox));
     if (box == NULL) {
       dfn_free(dfn);
-      int expected = model + 1;
-      atomic_compare_exchange_strong(&gDfnAsked, &expected, 0);
+      if (atomic_load(&gDfnRequest) == request) atomic_store(&gDfnAsked, 0);
       return;
     }
     box->dfn = dfn;
     box->model = model;
-    DfnBox *old = atomic_exchange(&gDfnReady, box);
+    os_unfair_lock_lock(&gDfnHandover);
+    DfnBox *old = atomic_load(&gDfnRequest) == request ? atomic_exchange(&gDfnReady, box) : box;
+    os_unfair_lock_unlock(&gDfnHandover);
     if (old != NULL) {
       dfn_free(old->dfn);
       free(old);
@@ -907,8 +909,19 @@ static void askForDfn(int engine) {
   });
 }
 
+// Lets go of a model the audio thread hasn't taken yet, also one still being made.
+static void dropReadyDfn(void) {
+  os_unfair_lock_lock(&gDfnHandover);
+  atomic_fetch_add(&gDfnRequest, 1);
+  atomic_store(&gDfnAsked, 0); // asked for again at the next call
+  DfnBox *ready = atomic_exchange(&gDfnReady, NULL);
+  os_unfair_lock_unlock(&gDfnHandover);
+  freeDfnBox(ready);
+}
+
 @interface MicCleanup () <ExternalAudioProcessingDelegate>
 - (void)setLevel:(MicChainSettings)settings;
+- (void)releaseModel;
 @end
 
 @implementation MicCleanup {
@@ -926,6 +939,7 @@ static void askForDfn(int engine) {
   BOOL _wasCall;
   int _usedEngine;     // the noise removal set up (on the audio thread)
   DfnUse _dfnUse;      // DeepFilterNet, for the Lighter and Standard engines
+  os_unfair_lock _dfnLock; // held while the audio thread uses it, and (a moment) to take it away after a call
   float _dfnAtten;     // how far it was last told it may turn noise down, in dB
 }
 
@@ -982,6 +996,9 @@ static void askForDfn(int engine) {
         });
       }
       atomic_store(&cleanup->_strength, level);
+      result(nil);
+    } else if ([call.method isEqualToString:@"releaseCleanup"]) {
+      [cleanup releaseModel];
       result(nil);
     } else if ([call.method isEqualToString:@"settle"]) {
       const BOOL guarded = cleanup->_cleanup != NULL &&
@@ -1093,6 +1110,7 @@ static void askForDfn(int engine) {
     atomic_init(&_strength, 0);
     atomic_init(&_chimeUntil, 0);
     _levelLock = OS_UNFAIR_LOCK_INIT;
+    _dfnLock = OS_UNFAIR_LOCK_INIT;
     _cleanup = mic_cleanup_new(1);
   }
   return self;
@@ -1102,6 +1120,16 @@ static void askForDfn(int engine) {
   os_unfair_lock_lock(&_levelLock);
   _levelSettings = (MicAutoLevelSettings){s.level, s.level_target_db, s.level_max_db, s.gate_db, s.boost};
   os_unfair_lock_unlock(&_levelLock);
+}
+
+// After a call: DeepFilterNet's model (8 or 36 MB before it's unpacked) isn't kept until the next one.
+- (void)releaseModel {
+  dropReadyDfn(); // first: from here on the audio thread finds none to take
+  os_unfair_lock_lock(&_dfnLock);
+  DfnBox *box = _dfnUse.box;
+  _dfnUse.box = NULL;
+  os_unfair_lock_unlock(&_dfnLock);
+  freeDfnBox(box);
 }
 
 - (void)dealloc {
@@ -1156,6 +1184,7 @@ static void askForDfn(int engine) {
     return;
   }
   _startup.blocks = 0;
+  os_unfair_lock_lock(&_dfnLock); // (until the model has cleaned this block, below)
   _dfnUse.wanted = dfnModelFor(engine);
   if (reset || changed) _dfnAtten = -1;
   if (reset) mic_auto_level_reset(&_level);
@@ -1179,6 +1208,7 @@ static void askForDfn(int engine) {
   Dfn *model = _dfnUse.box ? _dfnUse.box->dfn : NULL;
   const float speech = mic_cleanup_process(_cleanup, first, (int)frames, strength, reset, changed, model,
                                            engine == 2, call, strength >= 3 && touching(), blocked);
+  os_unfair_lock_unlock(&_dfnLock);
   os_unfair_lock_lock(&_levelLock);
   const MicAutoLevelSettings settings = _levelSettings;
   os_unfair_lock_unlock(&_levelLock);

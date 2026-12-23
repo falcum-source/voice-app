@@ -36,9 +36,11 @@ import 'desktop.dart';
 import 'device_heat.dart';
 import 'headphones.dart';
 import 'l10n/language.dart' show AppLocalizations, englishStrings;
+import 'memory_trim.dart';
 import 'mic_chain.dart';
 import 'mic_publication.dart';
 import 'noise_filter.dart';
+import 'noise_models.dart';
 import 'phone_audio.dart';
 import 'screen_adaptation.dart';
 import 'screen_playback.dart';
@@ -1429,7 +1431,8 @@ class VoiceController extends ChangeNotifier {
         onMicError?.call(microphoneProblem(e));
       }
     } finally {
-      if (_room == room && !micLive) releaseWindowsMicCleanup(standby: true);
+      // Phones keep it until the call ends, so unmuting never waits for the model.
+      if (Desktop.available && _room == room && !micLive) releaseMicCleanup(standby: true);
     }
   }
 
@@ -2237,17 +2240,27 @@ class VoiceController extends ChangeNotifier {
   /// someone else) and the server (for people not in the room, see [onAnnounce]) whether your microphone is off or
   /// you're deafened: push to talk only silences the microphone between presses, which isn't muted. The room also
   /// hears whose screens you watch, so someone live sees how many are watching (see [yourViewers]).
-  void _announce(LocalParticipant local, {bool again = false}) {
+  ///
+  /// With [newcomer], only that person is told, as everyone else knows it. When that isn't sure (a change whose turn
+  /// hasn't come yet, or that is still on its way or couldn't be sent), everyone is, whoever it's for.
+  void _announce(LocalParticipant local, {bool again = false, String? newcomer}) {
     final micOff = !micOn || serverMuted;
     final watching = _watching.toList()..sort();
     final plays = _plays;
     final mine = '$micOff $deafened';
     final key = '$mine ${watching.join(',')} ${plays?.join(',')}';
-    if (!again && _announced[local] == key) return;
+    if (!again && newcomer == null && _announced[local] == key) return;
     final previous = _announced[local];
+    final toAll = newcomer == null || _allHeard[local] != key;
     final micChanged = previous == null ? _initialState[local] != (micOff: micOff, deafened: deafened)
         : !previous.startsWith('$mine ');
     _announced[local] = key;
+    if (toAll) {
+      _allHeard[local] = null;
+      for (final person in _room?.remoteParticipants.values ?? const <RemoteParticipant>[]) {
+        if (person.state != ParticipantState.active) _comingIn.add(person.identity);
+      }
+    }
     unawaited(
       local
           .publishData(
@@ -2261,9 +2274,18 @@ class VoiceController extends ChangeNotifier {
               }),
             ),
             reliable: true,
+            destinationIdentities: toAll ? null : [newcomer],
             topic: _stateTopic,
           )
-          .catchError((Object e) => debugPrint('Voice state: $e')),
+          .then(
+            (_) {
+              if (toAll && _announced[local] == key) _allHeard[local] = key;
+            },
+            onError: (Object e) {
+              _allHeard[local] = null; // the next time someone comes in, everyone hears it again
+              debugPrint('Voice state: $e');
+            },
+          ),
     );
     final id = roomId;
     // Also when it's told again: someone may come in between a mute and its turn here (see [_applyMic]).
@@ -2413,6 +2435,13 @@ class VoiceController extends ChangeNotifier {
     ];
   }
   final _announced = Expando<String>();
+
+  /// What the last message to everyone said (see [_announce]), once it's sent. Null while another is on its way.
+  final _allHeard = Expando<String>();
+
+  /// Who may not hear it yet, as they're only just coming in (by id): they're told once more when their media
+  /// connection is up (see [_announce]).
+  final _comingIn = <String>{};
   final _initialState = Expando<({bool micOff, bool deafened})>();
 
   /// What the others in the room said about themselves (see [_announce]), by id. Older apps say nothing.
@@ -2484,7 +2513,8 @@ class VoiceController extends ChangeNotifier {
         }
       }
       _checkScreenCodec();
-      // Everyone says theirs again whenever someone joins (see [_announce]): mostly what we knew.
+      // It's said more than once (see [_announce]), and older apps tell everyone again whenever someone joins:
+      // mostly what we knew.
       final same = before != null &&
           before.micOff == now.micOff &&
           before.deafened == now.deafened &&
@@ -2816,12 +2846,12 @@ class VoiceController extends ChangeNotifier {
         return 'Allow camera access for Destinova in your phone’s settings to turn your camera on.';
       }
       try {
-        await local.setCameraEnabled(true, cameraCaptureOptions: _cameraOptions());
+        await _startCamera(local, _cameraOptions());
       } catch (e) {
         // The camera picked in Settings may be unplugged: the default one instead.
         if (cameraId == null) rethrow;
         debugPrint('Chosen camera: $e');
-        await local.setCameraEnabled(true, cameraCaptureOptions: _cameraOptions(chosen: false));
+        await _startCamera(local, _cameraOptions(chosen: false));
       }
       // Left (the call, or a phone's app: see below) while the camera was starting: it mustn't stay on.
       final away = onPhone && WidgetsBinding.instance.lifecycleState == AppLifecycleState.paused;
@@ -2842,6 +2872,24 @@ class VoiceController extends ChangeNotifier {
     } finally {
       _cameraBusy = false;
       notifyListeners();
+    }
+  }
+
+  Future<void> _startCamera(LocalParticipant local, CameraCaptureOptions options) async {
+    // One that's there already (switched off by something other than this app) only has to go on again.
+    if (!_iPhone || local.getTrackPublicationBySource(TrackSource.camera) != null) {
+      await local.setCameraEnabled(true, cameraCaptureOptions: options);
+      return;
+    }
+    // LiveKit would publish it with the room's own options, which are the shared screen's here.
+    final track = await LocalVideoTrack.createCameraTrack(options);
+    try {
+      await local.publishVideoTrack(track, publishOptions: iPhoneCamera);
+    } catch (_) {
+      // Or the phone would go on filming for nobody.
+      await track.stop();
+      await track.dispose();
+      rethrow;
     }
   }
 
@@ -2930,6 +2978,22 @@ class VoiceController extends ChangeNotifier {
     videoCodec: 'h264',
     screenShareEncoding: VideoEncoding(maxBitrate: 5000 * 1000, maxFramerate: 30),
     simulcast: false,
+    degradationPreference: DegradationPreference.maintainFramerate,
+  );
+
+  /// How the iPhone's and iPad's camera goes out: in H.264 too, with a smaller copy for everyone who shows it small.
+  /// The camera's frames can be scaled, which the shared screen's can't (see [_iPhonePublish]). Both copies have limits
+  /// of their own, which is also what lets a warm phone send fewer frames (PhoneCameraRates).
+  @visibleForTesting
+  static const iPhoneCamera = VideoPublishOptions(
+    videoCodec: 'h264',
+    videoEncoding: VideoEncoding(maxBitrate: 2500 * 1000, maxFramerate: 30),
+    videoSimulcastLayers: [
+      VideoParameters(
+        dimensions: VideoDimensions(640, 360),
+        encoding: VideoEncoding(maxBitrate: 700 * 1000, maxFramerate: 30),
+      ),
+    ],
     degradationPreference: DegradationPreference.maintainFramerate,
   );
 
@@ -4713,22 +4777,31 @@ class VoiceController extends ChangeNotifier {
           if (audio is RemoteTrackPublication<RemoteAudioTrack>) {
             // LiveKit can subscribe during connect(), before _applyListening
             // has a room to iterate. Silence an unwatched stream immediately.
-            if (_room != room) applyAudioPlayback(audio);
+            applyAudioPlayback(audio);
             // On the web LiveKit creates the audio element after this event.
             if (kIsWeb) {
               unawaited(Future<void>.delayed(Duration.zero, () {
                 if (attempt == _joins && audio.track == e.track) applyAudioPlayback(audio);
               }));
             }
+            if (_room == room) _volumeAgain(audio);
           }
           _checkWatchedPlays();
-          _applyListening();
+          if (_room == room && e.track is RemoteVideoTrack) _applyNewVideo(e.publication);
           notifyListeners();
         })
-        ..on<TrackPublishedEvent>((_) {
+        ..on<TrackPublishedEvent>((e) {
           _checkStreams(room);
           _checkWatchedPlays();
-          _applyListening();
+          // Not there to hear or see yet: this only tells the voice server whether you want it.
+          if (_room == room) {
+            final publication = e.publication;
+            if (publication is RemoteTrackPublication<RemoteAudioTrack>) {
+              applyAudioPlayback(publication);
+            } else {
+              _applyNewVideo(publication);
+            }
+          }
           notifyListeners();
           unawaited(_applyScreenLimit());
         })
@@ -4737,12 +4810,23 @@ class VoiceController extends ChangeNotifier {
           if (_room == room && !_blocked.contains(e.participant.identity)) Sounds.instance.otherJoined();
           // Someone new: tell them whether you're muted or deafened.
           final local = room.localParticipant;
-          if (_room == room && local != null) _announce(local, again: true);
+          if (_room == room && local != null) {
+            _announce(local, newcomer: e.participant.identity);
+            _comingIn.add(e.participant.identity);
+          }
           if (_room == room) _checkAlone();
           notifyListeners();
         })
+        ..on<ParticipantStateUpdatedEvent>((e) {
+          if (_room != room || e.state != ParticipantState.active) return;
+          final local = room.localParticipant;
+          if (_comingIn.remove(e.participant.identity) && local != null) {
+            _announce(local, newcomer: e.participant.identity);
+          }
+        })
         ..on<ParticipantDisconnectedEvent>((e) {
           if (_room != room) return;
+          _comingIn.remove(e.participant.identity);
           _syncScreenSpeaker();
           _peerStates.remove(e.participant.identity);
           _energy.remove(e.participant.identity);
@@ -4935,6 +5019,7 @@ class VoiceController extends ChangeNotifier {
       }
       // Left (or switched rooms) while notifying listeners.
       if (_room != room) return;
+      _sight.addListener(_camerasSeen);
       _applyListening();
       unawaited(_useChosenOutput());
       // The silentPush fix: iPhone notifications come without a sound while you're in voice (renewed every minute).
@@ -5080,6 +5165,7 @@ class VoiceController extends ChangeNotifier {
   }
 
   void _cleanUp({bool switching = false}) {
+    _sight.removeListener(_camerasSeen);
     _phoneLevels?.dispose();
     _phoneLevels = null;
     windowActive.removeListener(_refreshSpeakers);
@@ -5112,17 +5198,21 @@ class VoiceController extends ChangeNotifier {
     _mediaPing = null;
     _micStartup.leave();
     _restartOnUnmute = false;
-    releaseWindowsMicCleanup(standby: switching);
+    releaseMicCleanup(standby: switching);
     _talking = {};
     _micStopped = false;
     serverMuted = false;
     _watching.clear();
+    _comingIn.clear();
     _preferredScreen = null;
     _watchSoon?.cancel();
     _watchSoon = null;
     _stopWatchingChecks();
     _volumeRetry?.cancel();
     _volumeRetry = null;
+    _newSoundsRetry?.cancel();
+    _newSoundsRetry = null;
+    _newSounds.clear();
     _codecSwitch?.cancel();
     _codecSwitch = null;
     _liveCodec = null;
@@ -5493,9 +5583,13 @@ class VoiceController extends ChangeNotifier {
     final before = processing;
     processing = next;
     notifyListeners();
-    if ((!Desktop.available || ((connected || connecting) && micLive)) &&
-        (before.noiseStrength != next.noiseStrength || before.noiseEngine != next.noiseEngine)) {
-      unawaited(setAppMicCleanup(next.noiseStrength, _noiseEngine));
+    if (before.noiseStrength != next.noiseStrength || before.noiseEngine != next.noiseEngine) {
+      if ((connected || connecting) && (micLive || !Desktop.available)) {
+        unawaited(setAppMicCleanup(next.noiseStrength, _noiseEngine));
+      } else if (isAndroid && next.noiseStrength > 0) {
+        // Joining sends it. Its model is fetched now already, so the next call doesn't start without it.
+        unawaited(fetchNoiseModel(_noiseEngine));
+      }
     }
     // The sound chain changes live (in the apps; the browser's is part of its filter, below).
     unawaited(setMicChain(next));
@@ -5588,6 +5682,37 @@ class VoiceController extends ChangeNotifier {
     _volumeRetry = Timer(const Duration(milliseconds: 600), _applyVolumes);
   }
 
+  /// Sounds that arrived a moment ago, waiting for their volume to be set once more ([_volumeAgain]).
+  final _newSounds = <RemoteTrackPublication<RemoteAudioTrack>>{};
+  Timer? _newSoundsRetry;
+
+  /// Sets a new sound's volume again in a moment, as [_applyListening] does for everyone's. Only the new ones: coming
+  /// into a crowded room brings a sound for every person, and going through the whole room for each took over a
+  /// thousand calls to the voice engine.
+  void _volumeAgain(RemoteTrackPublication<RemoteAudioTrack> publication) {
+    _newSounds.add(publication);
+    _newSoundsRetry?.cancel();
+    _newSoundsRetry = Timer(const Duration(milliseconds: 600), () {
+      final sounds = _newSounds.toList();
+      _newSounds.clear();
+      for (final sound in sounds) {
+        // Not one that's gone again by now.
+        if (identical(sound.participant.trackPublications[sound.sid], sound)) applyAudioPlayback(sound, volumeOnly: true);
+      }
+    });
+  }
+
+  /// Someone's camera or shared screen arrived. A stream's sound only plays with its picture there, so it's looked at
+  /// again when that comes last.
+  void _applyNewVideo(RemoteTrackPublication publication) {
+    _applyScreenPlayback();
+    if (publication.source != TrackSource.screenShareVideo) return;
+    for (final sound in publication.participant.audioTrackPublications.where(_isScreenSound)) {
+      applyAudioPlayback(sound);
+      _volumeAgain(sound);
+    }
+  }
+
   final _unseenChecks = <Timer>[];
 
   /// Usually the server says when it starts sending a picture (see TrackStreamStateUpdatedEvent), which is when an
@@ -5610,6 +5735,20 @@ class VoiceController extends ChangeNotifier {
     }
     _unseenChecks.clear();
   }
+
+  /// With the app out of sight for a while (a locked phone, a minimised window) nobody's camera is sent to this device:
+  /// no frames are made then, so LiveKit goes by the views of the last one and keeps asking for them all.
+  void _camerasSeen() {
+    // Not on a quick look at another app. [windowShown] too: an iPhone doesn't always say that it's back, and then the
+    // first touch counts.
+    final away = MemoryTrim.hidden.value && !windowShown.value;
+    for (final person in _room?.remoteParticipants.values ?? const <RemoteParticipant>[]) {
+      final track = person.getTrackPublicationBySource(TrackSource.camera)?.track;
+      if (track is RemoteVideoTrack) viewsSeen(track, !away);
+    }
+  }
+
+  late final _sight = Listenable.merge([MemoryTrim.hidden, windowShown]);
 
   void _applyScreenPlayback() {
     final room = _room;

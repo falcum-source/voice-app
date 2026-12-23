@@ -4,10 +4,10 @@ import 'package:livekit_client/livekit_client.dart'
     show AdaptiveStreamPixelDensity, VideoTrack, VideoTrackRenderer, VideoViewFit, VideoViewMirrorMode;
 import 'package:material_ui/material_ui.dart';
 
-import '../audio_mode.dart' show isPhone;
+import '../audio_mode.dart' show isPhone, onPhone;
 import '../api.dart' show shownName;
 import '../voice.dart';
-import 'screen_share.dart' show ScreensOnView, openVideo;
+import 'screen_share.dart' show ScreensOnView, openVideo, watchedVideo;
 import 'theme.dart';
 
 /// Turns your camera on or off, saying why when it can't be turned on.
@@ -30,6 +30,20 @@ void openCamera(BuildContext context, VoiceController voice, VoiceMember member)
   );
 }
 
+/// A view of a camera, only there while it can be seen: not under another page (see ScreensOnView.hidden), or once a
+/// Windows window has been covered for a while. LiveKit has the voice server send a camera for as long as a view of it
+/// is there.
+class SeenCamera extends StatelessWidget {
+  const SeenCamera(this.picture, {super.key});
+  final Widget picture;
+
+  @override
+  Widget build(BuildContext context) =>
+      ScreensOnView.hidden(context) || (onPhone && !TickerMode.valuesOf(context).enabled)
+      ? const SizedBox.expand()
+      : watchedVideo(picture);
+}
+
 /// A camera's picture filling its space (cropped to fit). Your own has a switch-camera button on phones.
 class CameraPicture extends StatelessWidget {
   const CameraPicture(this.track, {super.key, this.mirror = false, this.onSwitch});
@@ -43,17 +57,16 @@ class CameraPicture extends StatelessWidget {
     child: Stack(
       children: [
         Positioned.fill(
-          // Not drawn while a page covers the call (see ScreensOnView.hidden).
-          child: ScreensOnView.hidden(context)
-              ? const SizedBox.expand()
-              : VideoTrackRenderer(
-                  track,
-                  fit: VideoViewFit.cover,
-                  adaptiveStreamPixelDensity: isPhone
-                      ? AdaptiveStreamPixelDensity.fixed(MediaQuery.devicePixelRatioOf(context).clamp(1.0, 2.0))
-                      : AdaptiveStreamPixelDensity.auto,
-                  mirrorMode: mirror ? VideoViewMirrorMode.mirror : VideoViewMirrorMode.off,
-                ),
+          child: SeenCamera(
+            VideoTrackRenderer(
+              track,
+              fit: VideoViewFit.cover,
+              adaptiveStreamPixelDensity: isPhone
+                  ? AdaptiveStreamPixelDensity.fixed(MediaQuery.devicePixelRatioOf(context).clamp(1.0, 2.0))
+                  : AdaptiveStreamPixelDensity.auto,
+              mirrorMode: mirror ? VideoViewMirrorMode.mirror : VideoViewMirrorMode.off,
+            ),
+          ),
         ),
         if (onSwitch != null)
           Positioned(

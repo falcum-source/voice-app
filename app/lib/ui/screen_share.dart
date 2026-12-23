@@ -27,6 +27,7 @@ import '../track_volume.dart' show maxStreamVolume;
 import '../visible_timer.dart';
 import '../voice.dart';
 import '../voice_library.dart';
+import 'camera.dart' show SeenCamera;
 import 'pc_pip.dart';
 import 'phone_chat_box.dart';
 import 'snowfall.dart' show SnowShield;
@@ -1934,6 +1935,12 @@ class _FullScreen extends StatelessWidget {
                     child: RepaintBoundary(
                       child: stream != null
                           ? ScreenVideo(voice, stream!, ScreenSurface.fullScreen)
+                          : track.source == TrackSource.camera
+                          ? SeenCamera(VideoTrackRenderer(
+                              track,
+                              fit: VideoViewFit.contain,
+                              mirrorMode: mirror ? VideoViewMirrorMode.mirror : VideoViewMirrorMode.off,
+                            ))
                           : VideoTrackRenderer(
                               track,
                               fit: VideoViewFit.contain,
