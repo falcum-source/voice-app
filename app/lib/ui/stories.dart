@@ -11,6 +11,7 @@ import 'package:video_player/video_player.dart';
 
 import '../api.dart';
 import '../l10n/language.dart';
+import '../picked_files.dart';
 import '../pictures.dart';
 import '../state.dart';
 import 'profile_card.dart' show showProfile;
@@ -400,12 +401,17 @@ Future<Uint8List?> pickStoryPicture(BuildContext context, {bool camera = false, 
     }
     return null;
   }
-  // Refused before it's read into memory: a long video can be gigabytes.
-  if (file != null && await file.length() > maxVideoBytes) {
-    if (context.mounted) showMessage(context, context.l10n.storyVideoTooBig);
-    return null;
+  if (file == null) return null;
+  try {
+    // Refused before it's read into memory: a long video can be gigabytes.
+    if (await file.length() > maxVideoBytes) {
+      if (context.mounted) showMessage(context, context.l10n.storyVideoTooBig);
+      return null;
+    }
+    return await file.readAsBytes();
+  } finally {
+    unawaited(dropPicked([file.path]));
   }
-  return file?.readAsBytes();
 }
 
 /// Opens a story's video, ready to play (null when it's gone or no longer [wanted]); tests put their own in.

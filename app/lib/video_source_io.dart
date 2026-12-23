@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path_provider/path_provider.dart';
 import 'package:video_player/video_player.dart';
 
@@ -17,13 +18,17 @@ Future<void> clearPlaybackVideos() {
   for (final client in _clients) {
     client.close(force: true);
   }
-  return _cache.clear();
+  return _cache.clear().whenComplete(() => _kept = 0);
 }
 
 const _types = {'mp4': 'video/mp4', 'mov': 'video/quicktime', 'webm': 'video/webm'};
 
-// Videos played or downloaded ahead are kept here; past this, the oldest are let go (once a run, before any is written).
-const _keepBytes = 1500 << 20;
+/// Videos played or downloaded ahead are kept here; past this, the ones not played for longest are let go.
+@visibleForTesting
+int keepBytes = 1500 << 20;
+
+// How much is kept, about.
+var _kept = 0;
 
 Future<Directory>? _made;
 Future<Directory> _folder() => _made ??= () async {
@@ -39,17 +44,52 @@ Future<Directory> _folder() => _made ??= () async {
   }
 }();
 
-Future<void> _trim(Directory folder) async {
+Future<void> _trim(Directory folder, {String? justWritten}) async {
+  _kept = 0; // what's written meanwhile is added to this, and at most counted twice
   final files = <(File, FileStat)>[];
   await for (final entry in folder.list(followLinks: false)) {
     if (entry is File && _cache.generated.hasMatch(entry.uri.pathSegments.last)) files.add((entry, await entry.stat()));
   }
   files.sort((a, b) => b.$2.modified.compareTo(a.$2.modified)); // newest first
-  var kept = 0;
+  final busy = {for (final id in _pending.keys) _name(id)};
+  var room = keepBytes, kept = 0;
   for (final (file, stat) in files) {
-    kept += stat.size;
-    if (kept > _keepBytes || file.path.endsWith('.part')) await file.delete().catchError((Object _) => file);
+    room -= stat.size;
+    // What's being written or fetched now is left alone. The first time nothing is: a part was cut off by the app closing.
+    final inUse =
+        justWritten != null &&
+        (file.path == justWritten ||
+            file.path.endsWith('.part') ||
+            busy.contains(file.uri.pathSegments.last.split('.').first));
+    if (inUse || (room >= 0 && !file.path.endsWith('.part'))) {
+      kept += stat.size;
+      continue;
+    }
+    try {
+      await file.delete();
+    } catch (_) {
+      kept += stat.size; // on Windows one that's playing can't be: another time
+    }
   }
+  _kept += kept;
+}
+
+/// Puts a complete [partial] in its place, and makes room for it.
+Future<File> _publish(File partial, String path) async {
+  final file = await partial.rename(path);
+  try {
+    _kept += await file.length();
+    if (_kept > keepBytes) await _trim(file.parent, justWritten: file.path);
+  } catch (_) {}
+  return file;
+}
+
+/// About to be played: the last to be let go. Before the player opens it, as Windows can't do both at once.
+Future<void> _played(File file) async {
+  try {
+    final now = DateTime.now();
+    if (now.difference(await file.lastModified()) > const Duration(hours: 1)) await file.setLastModified(now);
+  } catch (_) {}
 }
 
 String _name(String id) => id.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
@@ -66,7 +106,7 @@ Future<File> _write(String id, Uint8List bytes) async {
   final partial = File('${file.path}.part');
   try {
     await partial.writeAsBytes(bytes);
-    return await partial.rename(file.path);
+    return await _publish(partial, file.path);
   } catch (_) {
     await partial.delete().catchError((Object _) => partial);
     rethrow;
@@ -145,7 +185,9 @@ Future<bool> fetchVideo(String id, String link) async => await _downloaded(id, l
 /// Players share file preparation, never a playback controller.
 Future<VideoPlayerController?> videoController(String id, Future<Uint8List?> Function() load) async {
   final file = await _obtain(id, load);
-  return file == null ? null : VideoPlayerController.file(file);
+  if (file == null) return null;
+  await _played(file);
+  return VideoPlayerController.file(file);
 }
 
 /// Windows' own player streams poorly (it stalls and stutters), so there a video is downloaded from its [link] first
@@ -153,7 +195,9 @@ Future<VideoPlayerController?> videoController(String id, Future<Uint8List?> Fun
 /// when the size isn't known). Kept like the others, so playing it again starts at once. Null when it couldn't be.
 Future<VideoPlayerController?> downloadedVideo(String id, String link, {void Function(double?)? progress}) async {
   final file = await _downloaded(id, link, progress);
-  return file == null ? null : VideoPlayerController.file(file);
+  if (file == null) return null;
+  await _played(file);
+  return VideoPlayerController.file(file);
 }
 
 Future<File?> _downloaded(String id, String link, void Function(double?)? progress) {
@@ -202,7 +246,7 @@ Future<File?> _download(String id, String link, void Function(double?)? progress
       await sink.close();
     }
     if (total > 0 && got != total) throw const HttpException('The download stopped part way.');
-    return await partial.rename(file.path);
+    return await _publish(partial, file.path);
   } catch (_) {
     await partial?.delete().catchError((Object _) => partial!);
     return null;

@@ -11,6 +11,7 @@ import 'package:pasteboard/pasteboard.dart';
 
 import '../api.dart';
 import '../browser_pictures.dart';
+import '../picked_files.dart';
 import '../pictures.dart';
 import 'picture_full.dart';
 import 'small_picture.dart';
@@ -160,8 +161,12 @@ class TicketPictureDraft extends ChangeNotifier {
       if (context.mounted) showError(context, 'Couldn’t open your pictures and videos.');
       return;
     }
-    if (files.isEmpty || !context.mounted) return;
-    await add(context, [for (final file in files) () => _read(file)]);
+    try {
+      if (files.isEmpty || !context.mounted) return;
+      await add(context, [for (final file in files) () => _read(file)]);
+    } finally {
+      unawaited(dropPicked([for (final file in files) file.path]));
+    }
   }
 
   /// A picked or pasted file's bytes; refused straight away when it's bigger than any video can be (so a long video

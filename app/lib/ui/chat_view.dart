@@ -34,6 +34,7 @@ import '../chat_places.dart';
 import '../e2ee.dart';
 import '../translate.dart';
 import '../main.dart';
+import '../picked_files.dart';
 import '../picture_clipboard.dart';
 import '../pictures.dart';
 import '../state.dart';
@@ -1629,8 +1630,11 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       if (mounted) showError(context, 'Couldn’t open your files.');
       return;
     }
-    if (mounted && chat == target) {
+    try {
+      if (!mounted || chat != target) return;
       await _addFiles([for (final file in picked) (name: file.name, size: null, read: () => _readFile(file))]);
+    } finally {
+      unawaited(dropPicked([for (final file in picked) file.path]));
     }
   }
 
@@ -1746,8 +1750,12 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       if (mounted) showError(context, 'Couldn’t open your pictures and videos.');
       return;
     }
-    if (files.isEmpty || !mounted || chat != target) return;
-    await _addPictures([for (final file in files) () => _read(file)], 0);
+    try {
+      if (files.isEmpty || !mounted || chat != target) return;
+      await _addPictures([for (final file in files) () => _read(file)], 0);
+    } finally {
+      unawaited(dropPicked([for (final file in files) file.path]));
+    }
   }
 
   /// The camera: one picture, added to the message like a picked one.
@@ -1767,9 +1775,14 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       if (mounted) showError(context, 'Couldn’t open the camera. Check that $appName is allowed to use it.');
       return;
     }
-    if (file == null || !mounted || chat != target) return;
+    if (file == null) return;
     final taken = file;
-    await _addPictures([() => _read(taken)], 0);
+    try {
+      if (!mounted || chat != target) return;
+      await _addPictures([() => _read(taken)], 0);
+    } finally {
+      unawaited(dropPicked([taken.path]));
+    }
   }
 
   /// Whether pictures can go into the message box now (not while editing, nor where you can't write).
