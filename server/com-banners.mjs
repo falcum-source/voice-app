@@ -1,5 +1,18 @@
-// The banners anyone can put over their COM profile. The app draws them (app/lib/ui/com_banners.dart, the same ids);
-// each COM card also has one of its own, under the card's id, for whoever has that card. Ids are kept with people's
-// profiles: never reuse or rename one.
+// The banners anyone can put over their COM profile. The app draws them (app/lib/ui/com_banners.dart and
+// com_banners_more.dart, the same ids in the same order); every card style also has one of its own, under the style's id,
+// for whoever may use that style. Ids are kept with people's profiles: never reuse or rename one.
 export const comBanners = ['clutch', 'sigil', 'starfall', 'panels', 'great-wave', 'jade-dragon', 'insert-coin',
-  'last-train', 'site-plan', 'jelly-drift'];
+  'last-train', 'site-plan', 'jelly-drift', 'one-tap', 'no-mercy', 'ace-up', 'last-round', 'boom', 'hard-carry',
+  'glitch', 'zero-fear', 'fast-hands', 'mvp', 'street-king', 'sticker-bomb', 'rival', 'rooftop', 'after-school',
+  'final-boss', 'ramen-break', 'speed-run', 'cat-paws', 'cold-stare', 'ink-crane', 'ink-bamboo', 'ink-carp',
+  'ink-raven', 'cloud-peaks', 'white-serpent', 'lone-wolf', 'bone-garden', 'wanderer', 'ink-octopus', 'red-fan',
+  'thousand-cranes', 'snow-bridge', 'koi-leap', 'fox-wedding', 'thunder-drum', 'maple-boat', 'iris-marsh', 'owl-moon',
+  'tiger-grass', 'moon-swing', 'glass-heart', 'pearl-tide', 'cloud-castle', 'sky-tram', 'wish-jar', 'aurora-fox',
+  'angel-wing', 'soap-bubbles', 'snow-globe', 'moon-rabbit', 'paper-sea', 'pixel-dungeon', 'pixel-racer',
+  'pixel-ocean', 'pixel-cafe', 'pixel-space', 'pixel-farm', 'pixel-dragon', 'pixel-snow', 'pixel-city',
+  'pixel-castle', 'gas-station', 'ferris-wheel', 'drive-in', 'harbor-lights', 'desert-road', 'phone-booth',
+  'rooftop-cats', 'night-market', 'night-diner', 'windmill-field', 'camp-van', 'canal-lanterns', 'field-strip',
+  'sub-plan', 'star-map', 'radar-sweep', 'thermal', 'drone-view', 'circuit-heart', 'safe-cracker', 'sky-whale',
+  'manta-night', 'coral-city', 'kraken', 'turtle-isle', 'mushroom-grove', 'firefly-river', 'hidden-falls', 'bonsai',
+  'hummingbird', 'sleeping-giant', 'floating-isles', 'gryphon', 'potion-shelf', 'sword-stone', 'checkmate',
+  'ice-throne', 'sun-gate', 'grand-final', 'trophy-room', 'breach', 'ten-seconds', 'night-vision', 'paper-planes'];

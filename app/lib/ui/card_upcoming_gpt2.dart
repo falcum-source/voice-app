@@ -308,9 +308,8 @@ const upcomingGpt2CardStyles = <CardStyle>[
 /// The least height (in the stage's 340-unit width) a gpt-2 scene is laid out on; a card shorter than that squashes it.
 const gpt2MinHeight = 350.0;
 
-void _paintPrivate(Canvas canvas, Size size, CardDecor decor, double time) {
-  if (size.isEmpty) return;
-  final art = switch (decor) {
+/// The two colours of each scene and what draws it.
+(int, int, void Function(_Panorama p))? _gpt2Art(CardDecor decor) => switch (decor) {
     CardDecor.gpt2Bloodwood => (0xffff3840, 0xffff9970, (_Panorama p) => p.bloodwood()),
     CardDecor.gpt2WidowGlass => (0xffa778ff, 0xffe5c6ff, (_Panorama p) => p.widowGlass()),
     CardDecor.gpt2PaleRider => (0xff64d2e7, 0xffe6fcfe, (_Panorama p) => p.paleRider()),
@@ -363,6 +362,10 @@ void _paintPrivate(Canvas canvas, Size size, CardDecor decor, double time) {
     CardDecor.gpt2Sandstorm => (0xffc47337, 0xffffe2a0, (_Panorama p) => p.sandstorm()),
     _ => null,
   };
+
+void _paintPrivate(Canvas canvas, Size size, CardDecor decor, double time) {
+  if (size.isEmpty) return;
+  final art = _gpt2Art(decor);
   if (art == null) return _paintGpt1(canvas, size, decor, time);
   final unit = size.width / 340;
   canvas.scale(unit);

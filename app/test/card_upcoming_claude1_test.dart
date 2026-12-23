@@ -30,6 +30,7 @@ void main() {
         for (final s in styles) s.decor,
         for (final s in upcomingGpt1CardStyles) s.decor,
         for (final s in upcomingGpt2CardStyles) s.decor,
+        for (final s in upcomingClaude2CardStyles) s.decor,
         for (final s in upcomingComCardStyles) s.decor,
       },
       CardDecor.values.where((d) => d.isPrivate).toSet(),

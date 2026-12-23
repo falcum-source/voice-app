@@ -2392,7 +2392,7 @@ class _ProfileState extends State<_Profile> {
                   ),
                 ],
               ),
-              if (cardStyleOf(look.cardStyle).decor.isCom)
+              if (cardStyleOf(look.cardStyle).decor.coversBanner)
                 ComBannerChoice(look, (cover) => _setCardStyle(look.cardStyle, keepBannerEffect: cover))
               else if (cardStyleOf(look.cardStyle).decor.scene)
                 SwitchListTile(
