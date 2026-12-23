@@ -360,10 +360,54 @@ class FriendsScreen extends StatelessWidget {
   final AppState state;
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: Text(context.l10n.friends)),
-    body: ListenableBuilder(listenable: state, builder: (context, _) => FriendsView(state, showHeader: false)),
-  );
+  Widget build(BuildContext context) =>
+      Scaffold(appBar: AppBar(title: Text(context.l10n.friends)), body: _SlidingFriends(state));
+}
+
+/// The page asks for the newest list as it opens, and the answer comes in the middle of its slide, mostly with someone's
+/// new status or game. Building every row again right then made the page stand still and jump: who was shown already
+/// stays as they were until it's in its place. An empty list shows its people at once.
+class _SlidingFriends extends StatefulWidget {
+  const _SlidingFriends(this.state);
+  final AppState state;
+
+  @override
+  State<_SlidingFriends> createState() => _SlidingFriendsState();
+}
+
+class _SlidingFriendsState extends State<_SlidingFriends> {
+  bool _filled = false, _behind = false;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.state.addListener(_heard);
+    phonePages.addListener(_pageMoved);
+  }
+
+  @override
+  void dispose() {
+    widget.state.removeListener(_heard);
+    phonePages.removeListener(_pageMoved);
+    super.dispose();
+  }
+
+  void _heard() {
+    _behind = true;
+    if (!_filled || !phonePages.moving) setState(() {});
+  }
+
+  void _pageMoved() {
+    if (_behind && !phonePages.moving) setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final f = widget.state.friends;
+    _filled = f.friends.isNotEmpty || f.incoming.isNotEmpty || f.outgoing.isNotEmpty;
+    _behind = false;
+    return FriendsView(widget.state, showHeader: false);
+  }
 }
 
 /// Your "add me as a friend" link, with buttons to copy it and to make a new one (the old one stops working).

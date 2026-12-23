@@ -1707,10 +1707,9 @@ class _RailItem extends StatelessWidget {
   );
 }
 
-void openFriendsScreen(BuildContext context, AppState state) {
-  state.loadFriends().catchError((Object _) {});
-  Navigator.push(context, PhonePageRoute<void>(builder: (_) => FriendsScreen(state)));
-}
+/// (The page asks for the newest list itself.)
+void openFriendsScreen(BuildContext context, AppState state) =>
+    Navigator.push(context, PhonePageRoute<void>(builder: (_) => FriendsScreen(state)));
 
 /// The server list in the phone menu.
 class GroupList extends StatelessWidget {

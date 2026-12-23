@@ -4,9 +4,10 @@ import 'dart:async' show unawaited;
 
 import 'package:destinova/ui/chat_view.dart' show ChatScreen;
 import 'package:destinova/ui/dms_view.dart' show HomeSidebar, openDm;
+import 'package:destinova/ui/friends_view.dart' show FriendsScreen;
 import 'package:destinova/ui/home_screen.dart';
 import 'package:destinova/ui/swipe_back.dart' show PhonePageRoute, SwipeBackRoute, phonePages;
-import 'package:destinova/ui/theme.dart' show Appearance;
+import 'package:destinova/ui/theme.dart' show Appearance, Avatar;
 import 'package:destinova/ui/voice_view.dart' show VoiceScreen, VoiceStatusCard, openCurrentCall;
 import 'package:destinova/ui/window_active.dart' show windowShown;
 import 'package:flutter_test/flutter_test.dart';
@@ -412,6 +413,68 @@ void main() {
       server.change(() => server.channel('c5')['name'] = 'cellar');
       await frames(tester, 3);
       expect(inHome(find.text('cellar')), findsOneWidget);
+    });
+  }, variant: phones);
+
+  testWidgets('Friends keeps who it shows while it slides in, and has what is new right after', (tester) async {
+    final server = busy();
+    var asked = 0, status = 'online', wait = const Duration(milliseconds: 70);
+    server
+      ..also['/api/friends'] = () {
+        asked++;
+        return {
+          'friends': [
+            for (var i = 1; i < 9; i++) {'id': 'u$i', 'username': 'person$i#100$i', 'status': i == 4 ? status : 'online'},
+          ],
+          'incoming': <Object>[],
+          'outgoing': <Object>[],
+        };
+      }
+      ..takes['/api/friends'] = () => wait;
+    await withHome(tester, server, size: _phone, (state) async {
+      Finder person(String name) => find.descendant(
+        of: find.byType(FriendsScreen),
+        matching: find.byWidgetPredicate((w) => w is Avatar && w.name == name),
+      );
+      await frames(tester, 40);
+
+      // Nobody known yet: they show as soon as the server says who.
+      asked = 0;
+      openFriendsScreen(home(tester), state);
+      for (var i = 0; i < 12; i++) {
+        await refresh(tester);
+      }
+      expect(phonePages.moving, isTrue);
+      expect(person('person4#1004'), findsOneWidget);
+      expect(asked, 1);
+      await slide(tester);
+      back(tester);
+      await slide(tester);
+      await frames(tester, 4);
+
+      // Someone's status is another one by now.
+      status = 'dnd';
+      asked = 0;
+      final counts = await built({..._home, 'FriendsView', 'Avatar'}, () async {
+        openFriendsScreen(home(tester), state);
+        await refresh(tester);
+        await refresh(tester);
+        expect(tester.widget<Avatar>(person('person4#1004')).status, 'online');
+        await slide(tester);
+      });
+      expect(counts['FriendsView'], 1, reason: 'as it opened');
+      expect(counts.keys.where(_home.contains), isEmpty);
+      expect(asked, 1);
+      expect(state.friends.friends[3].status, 'dnd', reason: 'the app has it');
+      await tester.pump();
+      expect(tester.widget<Avatar>(person('person4#1004')).status, 'dnd');
+
+      // Once it's there, everything shows at once.
+      status = 'idle';
+      wait = Duration.zero;
+      await tester.pump(const Duration(seconds: 16)); // it looks again every 15
+      await tester.pump();
+      expect(tester.widget<Avatar>(person('person4#1004')).status, 'idle');
     });
   }, variant: phones);
 
