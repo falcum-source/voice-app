@@ -808,5 +808,5 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
   // a beta tester claimed before it's out shows on their card too ([wearerId]: whose card it is).
   const cardStyleVisibleTo = (viewer, style, wearerId = null) => hiddenAllowed(viewer, style, { beta: false, wearerId });
 
-  return { routes, launch, catalog, earnings, isMember, supporterUntil, shown, standing, cardStyleAllowed, cardStyleVisibleTo, cards, shape, beta, noWatermark, mayStream1440: user => { const s = standing(user); return allOpen(s) || Boolean(s.memberUntil); } };
+  return { routes, launch, catalog, earnings, isMember, supporterUntil, shown, standing, seesAll, cardStyleAllowed, cardStyleVisibleTo, cards, shape, beta, noWatermark, mayStream1440: user => { const s = standing(user); return allOpen(s) || Boolean(s.memberUntil); } };
 }

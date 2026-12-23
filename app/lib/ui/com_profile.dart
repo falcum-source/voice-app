@@ -203,7 +203,7 @@ class _ComProfileState extends State<_ComProfile> {
                                       inset: inset,
                                       wide: wide,
                                       settled: settled,
-                                      onChange: mine && settled ? () => _pickBanner(profile) : null,
+                                      onChange: mine && settled ? () => _pickBanner(profile, data.christmas) : null,
                                     ),
                                     SizedBox(height: wide ? 26 : 18),
                                     Center(
@@ -243,10 +243,10 @@ class _ComProfileState extends State<_ComProfile> {
     );
   }
 
-  Future<void> _pickBanner(Profile? profile) async {
+  Future<void> _pickBanner(Profile? profile, ComChristmas? christmas) async {
     final saved = await showAppDialog<bool>(
       context: context,
-      builder: (_) => _ComBannerPicker(widget.state, widget.groupId, profile),
+      builder: (_) => _ComBannerPicker(widget.state, widget.groupId, profile, christmas),
     );
     if (mounted && saved == true) setState(() => revision++);
   }

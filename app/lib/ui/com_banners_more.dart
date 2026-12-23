@@ -1,7 +1,7 @@
 part of 'card_styles.dart';
 
 /// How a banner is drawn, to find one by.
-enum ComBannerKind { painted, comic, ink, print, dream, pixel, dusk, plans, wild, legend }
+enum ComBannerKind { painted, comic, ink, print, dream, pixel, dusk, plans, wild, legend, christmas }
 
 /// The kinds of [newComBanners], in their order.
 const _newKinds = [
@@ -175,11 +175,19 @@ const _moreBanners = <ComBannerKind, List<ComBanner>>{
     ComBanner('night-vision', 'Night Vision', shade: Color(0xFF04140B), accent: Color(0xFF9AFFB8)),
     ComBanner('paper-planes', 'Paper Planes', shade: Color(0xFF1D4470), accent: Color(0xFFFFD0C0)),
   ],
+  // Painted pictures, one for each day of the Christmas event (com_banners_christmas.dart).
+  ComBannerKind.christmas: [
+    ComBanner('christmas-village', 'Christmas Village', shade: Color(0xFF1B2352), accent: Color(0xFFFFC98A)),
+    ComBanner('santa-flight', 'Santa’s Flight', shade: Color(0xFF111C4A), accent: Color(0xFFF6EBC4)),
+    ComBanner('christmas-hearth', 'Christmas Fireside', shade: Color(0xFF2A1512), accent: Color(0xFFFFB870)),
+    ComBanner('christmas-fir', 'The Great Fir', shade: Color(0xFF1C2450), accent: Color(0xFFFFC6A4)),
+    ComBanner('christmas-cabin', 'Christmas Cabin', shade: Color(0xFF14284C), accent: Color(0xFFFFC27A)),
+  ],
 };
 
 final moreComBanners = <ComBanner>[for (final banners in _moreBanners.values) ...banners];
 
-/// Every banner of a [kind] for everyone.
+/// Every scene of a [kind].
 List<ComBanner> comBannersOf(ComBannerKind kind) => [
   for (final (i, banner) in newComBanners.indexed)
     if (_newKinds[i] == kind) banner,
@@ -200,11 +208,15 @@ const _moreMotes = <String, (_ComMote, int, int, bool)>{
   'hot-spring': (_ComMote.dust, 0xffffffff, 0xffe4ecff, false),
   'aurora-lake': (_ComMote.dust, 0xffd8fff4, 0xffffffff, false),
   'no-mercy': (_ComMote.ember, 0xffff4a5a, 0xffffc9b0, true),
+  'christmas-village': (_ComMote.dust, 0xffffffff, 0xffe4e4ff, false),
+  'santa-flight': (_ComMote.dust, 0xffffffff, 0xffdce8ff, false),
+  'christmas-fir': (_ComMote.dust, 0xffffffff, 0xffffe8dc, false),
+  'christmas-cabin': (_ComMote.dust, 0xffffffff, 0xffdcecff, false),
   'last-round': (_ComMote.ember, 0xffffb04a, 0xffffe4b0, true),
   'bone-garden': (_ComMote.leaf, 0xffe8303f, 0xff8a1828, false),
   'tiger-grass': (_ComMote.ember, 0xffffe08a, 0xfffff4c8, true),
 };
 
 extension _MoreBanners on _BannerArt {
-  void drawMore(String id) => drawPainted(id) || drawComic(id) || drawInk(id) || drawPrint(id) || drawDream(id) || drawPixel(id) || drawDusk(id) || drawPlan(id) || drawWild(id) || drawLegend(id);
+  void drawMore(String id) => drawPainted(id) || drawComic(id) || drawInk(id) || drawPrint(id) || drawDream(id) || drawPixel(id) || drawDusk(id) || drawPlan(id) || drawWild(id) || drawLegend(id) || drawChristmas(id);
 }

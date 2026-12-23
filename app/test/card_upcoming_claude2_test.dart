@@ -1,4 +1,4 @@
-// The private styles of the batch claude-2 (card_upcoming_claude2.dart), one for every COM banner for everyone: nobody may
+// The private styles of the batch claude-2 (card_upcoming_claude2.dart), one for every scene of the COM banners: nobody may
 // see, pick or save them until the owner releases them, and they must draw on a card without trouble.
 import 'dart:io';
 

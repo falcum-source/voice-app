@@ -163,6 +163,7 @@ class _Api extends Api {
       'canClose': true,
       'canBoost': true,
       'boost': boost,
+      'christmas': christmas,
       'paused': false,
       'day': {'found': 9, 'ended': 7, 'cancelled': 2},
       'queue': [
@@ -491,6 +492,7 @@ class _Api extends Api {
   String? peerStyle;
   ComCard? comCard, peerComCard;
   String? comBanner, peerComBanner;
+  Map<String, dynamic>? christmas;
 
   @override
   Future<String?> setComBanner(String groupId, String? banner) async {
@@ -719,6 +721,7 @@ class _Api extends Api {
       'isStaff': staff,
       'canReview': admin || staff,
       'boost': boost,
+      'christmas': christmas,
       'paused': paused,
       'result': result,
       'roomNotice': roomNotice,
@@ -1810,7 +1813,10 @@ void main() {
     testWidgets('your COM profile wears the banner you pick at ${size.width}', (tester) async {
       tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
       addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
-      CardAccess.take({'all': false, 'added': ['com-neon']});
+      CardAccess.take({
+        'all': false,
+        'added': ['com-neon', 'claude2-site-plan', 'claude2-sigil'],
+      });
       addTearDown(CardAccess.clear);
       final phone = size.width < 700;
       final api = _Api()..comCard = const ComCard('com-tide', false);
@@ -1845,10 +1851,16 @@ void main() {
       await pick(cardStyleOf('com-neon').name);
       expect(api.calls.last, {'comBanner': 'com-neon'});
       expect(shown(), 'com-neon');
-      // One whose card you don't have stays shut.
-      await pick(cardStyleOf('com-legend').name);
-      expect(api.calls.last, {'comBanner': 'com-neon'});
-      expect(find.text('Choose your COM banner'), findsOneWidget);
+      await tester.tap(phone ? find.byTooltip('Change banner') : find.text('Change banner'));
+      await tester.pumpAndSettle();
+      // Those whose card you don't have don't show, nor does a kind you have none of.
+      for (final name in [cardStyleOf('com-legend').name, 'Jade Dragon', 'Christmas Village']) {
+        await tester.enterText(find.byType(TextField).last, name);
+        await tester.pumpAndSettle();
+        expect(find.text('No banner by that name.'), findsOneWidget, reason: name);
+      }
+      expect(find.widgetWithText(ChoiceChip, 'Painted landscapes'), findsNothing);
+      expect(find.widgetWithText(ChoiceChip, 'Christmas'), findsNothing);
       await tester.enterText(find.byType(TextField).last, 'no such banner');
       await tester.pumpAndSettle();
       expect(find.text('No banner by that name.'), findsOneWidget);
@@ -1896,6 +1908,103 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     });
   }
+
+  testWidgets('without a card that has a banner, a COM profile has the plain one and the picker says why', (
+    tester,
+  ) async {
+    tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    addTearDown(CardAccess.clear);
+    CardAccess.take({
+      'all': false,
+      'hidden': [for (final s in cardStyles) s.id],
+    });
+    final api = _Api()..comCard = const ComCard('plain', false);
+    await _open(tester, api, const Size(1400, 900), phoneRoute: false);
+    await tester.tap(find.byTooltip('Profile'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<ComBannerView>(find.byType(ComBannerView).first).banner, same(plainComBanner));
+    await tester.tap(find.text('Change banner'));
+    await tester.pumpAndSettle();
+    expect(find.byWidgetPredicate((w) => w is ComBannerView && w.still), findsOneWidget);
+    expect(find.text('Automatic'), findsOneWidget);
+    expect(find.byType(ChoiceChip), findsNothing);
+    expect(find.textContaining('Banners come with player cards.'), findsOneWidget);
+    // The owners and admins have them all.
+    CardAccess.take({'all': true});
+    await tester.pumpAndSettle();
+    for (final name in ['Christmas', 'Painted landscapes', 'Pixel', 'From COM cards', 'From player cards']) {
+      expect(find.widgetWithText(ChoiceChip, name), findsOneWidget, reason: name);
+    }
+    for (final banner in [...moreComBanners.reversed.take(5), ...cardComBanners.take(2)]) {
+      await tester.enterText(find.byType(TextField).last, banner.name);
+      await tester.pumpAndSettle();
+      expect(find.byWidgetPredicate((w) => w is ComBannerView && w.still && w.banner == banner), findsOneWidget);
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final size in [const Size(320, 640), const Size(1400, 900)]) {
+    testWidgets('opening COM shows the Christmas banner of the day once at ${size.width}', (tester) async {
+      tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(
+        disableAnimations: true,
+      );
+      addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+      CardAccess.take({'all': false, 'added': const <String>[]});
+      addTearDown(CardAccess.clear);
+      final phone = size.width < 700;
+      final until = DateTime.now().add(const Duration(days: 4)).millisecondsSinceEpoch;
+      final api = _Api()
+        ..christmas = {
+          'banners': ['christmas-village', 'santa-flight'],
+          'today': 'santa-flight',
+          'total': 5,
+          'until': until,
+        };
+      await _open(tester, api, size, phoneRoute: phone);
+      expect(find.text('You got a Christmas banner'), findsOneWidget);
+      expect(find.text('Santa’s Flight'), findsOneWidget);
+      expect(find.text('2 of 5 collected. Open COM tomorrow for the next one.'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.tap(find.text('Use it'));
+      await tester.pumpAndSettle();
+      expect(api.calls.last, {'comBanner': 'santa-flight'});
+      expect(find.text('You got a Christmas banner'), findsNothing);
+      // Not again at the next answers.
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      expect(find.text('You got a Christmas banner'), findsNothing);
+      await tester.tap(find.byTooltip('Profile'));
+      await tester.pumpAndSettle();
+      expect(tester.widget<ComBannerView>(find.byType(ComBannerView).first).banner.id, 'santa-flight');
+      // Both can be picked, though their cards aren't out.
+      await tester.tap(phone ? find.byTooltip('Change banner') : find.text('Change banner'));
+      await tester.pumpAndSettle();
+      for (final (name, there) in [('Christmas Village', true), ('Santa’s Flight', true), ('The Great Fir', false)]) {
+        await tester.enterText(find.byType(TextField).last, name);
+        await tester.pumpAndSettle();
+        expect(
+          find.byWidgetPredicate((w) => w is ComBannerView && w.still && w.banner.name == name),
+          there ? findsOneWidget : findsNothing,
+          reason: name,
+        );
+      }
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets('the Christmas banner waits while you’re in a match', (tester) async {
+    final api = _Api()
+      ..match = _match
+      ..christmas = {
+        'banners': ['christmas-village'],
+        'today': 'christmas-village',
+      };
+    await _open(tester, api, const Size(1400, 900));
+    expect(find.text('You got a Christmas banner'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets('someone else’s COM profile shows their banner, without a way to change it', (tester) async {
     final api = _Api()..peerComBanner = 'jade-dragon';

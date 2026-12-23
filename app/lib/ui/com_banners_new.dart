@@ -16,6 +16,8 @@ part of 'card_styles.dart';
 extension _NewBanners on _BannerArt {
   void drawNew(String id) {
     switch (id) {
+      case 'com':
+        _plain();
       case 'clutch':
         _clutch();
       case 'sigil':
@@ -39,6 +41,28 @@ extension _NewBanners on _BannerArt {
       default:
         drawMore(id);
     }
+  }
+
+  /// Slanted panes in the dark, with a light going slowly over them.
+  void _plain() {
+    const lean = 62.0, step = 74.0;
+    Path pane(double x, double w) => _points([x + lean, 0, x + lean + w, 0, x + w, 150, x, 150]);
+    still(1, () {
+      _shadeDown(Path()..addRect(Rect.fromLTRB(-2, -2, end + 2, 152)), const [0xff232c3e, 0xff181f2d, 0xff0f131c], 0, 150);
+      for (int i = -1; i * step < end; i++) {
+        final x = i * step + 16 * any(i, 3), w = 22 + 46 * any(i, 4);
+        c.drawPath(pane(x, w), pen(const [0x0cb9c6dc, 0x14b9c6dc, 0x1e8fa4c8][(any(i, 5) * 3).floor()]));
+        line(x + lean, 0, x, 150, 0x22d4def0, .8);
+      }
+    });
+    for (int i = -1; i * step < end; i++) {
+      // Each lit in turn, from the left to the right.
+      final on = max(0.0, cos(phase - i * step / end * 2 * pi));
+      final x = i * step + 16 * any(i, 3), w = 22 + 46 * any(i, 4);
+      c.drawPath(pane(x, w), pen(_thin(0xffa9bce0, .09 * on * on)));
+      line(x + lean, 0, x, 150, _thin(0xffe4ecff, .26 * on * on), .9);
+    }
+    glow(mid, 40, 130, _thin(0xff8fa8d8, .13 + .03 * sin(phase)));
   }
 
   // ---- Shared ----

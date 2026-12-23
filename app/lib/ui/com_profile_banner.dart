@@ -46,7 +46,6 @@ ComBanner _bannerFor(AppState state, User user, Profile? profile, {bool automati
       ? state.profileCards.myComBanner
       : profile?.comBanner,
   cardStyle: _comLook(state, user, profile)?.cardStyle,
-  player: user.id,
 );
 
 /// Gives what's under it on the profile the [banner]'s colours: the boxes with their stats, the graph.
@@ -68,9 +67,11 @@ class _BannerTone extends InheritedWidget {
   bool updateShouldNotify(_BannerTone old) => old.banner != banner;
 }
 
-/// Whether you can use [banner]: everyone has the ones without a card, the others come with theirs.
-bool _bannerMine(AppState state, ComBanner banner) =>
-    banner.style == null || (cardStyleShown(banner.id) && shopAllows(state.shop, banner.id));
+/// Whether you can use [banner]: you collected it, or you may use the card it goes with. The owners and Destinova's
+/// admins have them all.
+bool _bannerMine(AppState state, ComChristmas? christmas, ComBanner banner) =>
+    christmas?.banners.contains(banner.id) == true ||
+    (cardStyleShown(banner.card) && shopAllows(state.shop, banner.card));
 
 /// The top of a COM profile: the banner from edge to edge, with who it is and their Elo in [rank]'s mode below it.
 class _ComHero extends StatelessWidget {
@@ -315,9 +316,10 @@ class _ComHero extends StatelessWidget {
   }
 }
 
-/// Every banner, to put one over your COM profile. True once a choice is saved.
+/// The banners you have, to put one over your COM profile. True once a choice is saved.
 class _ComBannerPicker extends StatefulWidget {
-  const _ComBannerPicker(this.state, this.groupId, this.profile);
+  const _ComBannerPicker(this.state, this.groupId, this.profile, this.christmas);
+  final ComChristmas? christmas;
   final AppState state;
   final String groupId;
   final Profile? profile;
@@ -348,7 +350,7 @@ class _ComBannerPickerState extends State<_ComBannerPicker> {
     }
   }
 
-  /// Which are listed: one kind of those for everyone, [_comCards], [_cards], or all of them.
+  /// Which are listed: one kind of the scenes, [_comCards], [_cards], or all of them.
   Object? only;
   static const _comCards = 'com', _cards = 'cards';
   String search = '';
@@ -376,28 +378,29 @@ class _ComBannerPickerState extends State<_ComBannerPicker> {
     ComBannerKind.plans => s.comBannerPlans,
     ComBannerKind.wild => s.comBannerWild,
     ComBannerKind.legend => s.comBannerLegend,
+    ComBannerKind.christmas => s.comBannerChristmas,
   };
 
-  /// What's listed now, the ones you can use first.
-  List<(String, String?, List<ComBanner>)> _sections(AppLocalizations s) {
-    final words = search.toLowerCase();
-    List<ComBanner> found(Iterable<ComBanner> banners) {
-      final named = [for (final b in banners) if (b.name.toLowerCase().contains(words)) b];
-      return [
-        for (final mine in [true, false])
-          for (final b in named)
-            if (_bannerMine(widget.state, b) == mine) b,
-      ];
-    }
-
+  /// The groups you have any of: what it is, its name, a line about it, its banners. Those you don't have don't show.
+  List<(Object, String, String?, List<ComBanner>)> _groups(AppLocalizations s) {
+    final gifts = widget.christmas;
+    List<ComBanner> mine(List<ComBanner> banners) => [
+      for (final b in banners)
+        if (_bannerMine(widget.state, gifts, b)) b,
+    ];
     return [
       for (final kind in ComBannerKind.values)
-        if (only == null || only == kind) (_kindName(s, kind), null, found(comBannersOf(kind))),
-      if (only == null || only == _comCards) (s.comBannerCards, s.comBannerCardsHint, found(cardComBanners)),
-      if (only == null || only == _cards)
-        // Of cards that aren't out yet, only for who sees those cards.
-        (s.comBannerStyles, s.comBannerStylesHint, found(styleComBanners.where((b) => cardStyleShown(b.id)))),
-    ].where((section) => section.$3.isNotEmpty).toList();
+        (
+          kind,
+          _kindName(s, kind),
+          kind == ComBannerKind.christmas && gifts?.goesOn == true
+              ? s.comChristmasMore(gifts!.banners.length, gifts.total!)
+              : null,
+          mine(comBannersOf(kind)),
+        ),
+      (_comCards, s.comBannerCards, s.comBannerCardsHint, mine(cardComBanners)),
+      (_cards, s.comBannerStyles, s.comBannerStylesHint, mine(styleComBanners)),
+    ].where((group) => group.$4.isNotEmpty).toList();
   }
 
   @override
@@ -411,20 +414,47 @@ class _ComBannerPickerState extends State<_ComBannerPicker> {
       inputFormatters: [LengthLimitingTextInputFormatter(40)],
       onChanged: (value) => _list(() => search = value.trim()),
     );
+    return ValueListenableBuilder(
+      valueListenable: CardAccess.now,
+      builder: (context, _, _) => _dialog(context, s, user, phone, field, _groups(s)),
+    );
+  }
+
+  Widget _dialog(
+    BuildContext context,
+    AppLocalizations s,
+    User user,
+    bool phone,
+    Widget field,
+    List<(Object, String, String?, List<ComBanner>)> groups,
+  ) {
+    final only = groups.any((group) => group.$1 == this.only) ? this.only : null;
+    final words = search.toLowerCase();
+    final sections = [
+      for (final (what, name, detail, banners) in groups)
+        if (only == null || only == what)
+          (
+            name,
+            detail,
+            [
+              for (final b in banners)
+                if (b.name.toLowerCase().contains(words)) b,
+            ],
+          ),
+    ].where((section) => section.$3.isNotEmpty).toList();
     final chips = [
-      for (final (what, name) in <(Object?, String)>[
-        (null, s.comStaffAll),
-        for (final kind in ComBannerKind.values) (kind, _kindName(s, kind)),
-        (_comCards, s.comBannerCards),
-        (_cards, s.comBannerStyles),
-      ])
-        ChoiceChip(
-          label: Text(name),
-          selected: only == what,
-          showCheckmark: false,
-          visualDensity: VisualDensity.compact,
-          onSelected: (_) => _list(() => only = what),
-        ),
+      if (groups.length > 1)
+        for (final (what, name) in <(Object?, String)>[
+          (null, s.comStaffAll),
+          for (final group in groups) (group.$1, group.$2),
+        ])
+          ChoiceChip(
+            label: Text(name),
+            selected: only == what,
+            showCheckmark: false,
+            visualDensity: VisualDensity.compact,
+            onSelected: (_) => _list(() => this.only = what),
+          ),
     ];
     return Dialog(
       backgroundColor: pageDialogColor,
@@ -451,7 +481,9 @@ class _ComBannerPickerState extends State<_ComBannerPicker> {
               ),
             ),
             if (phone) Padding(padding: const EdgeInsets.fromLTRB(20, 0, 20, 8), child: field),
-            if (phone)
+            if (chips.isEmpty)
+              const SizedBox.shrink()
+            else if (phone)
               SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
                 padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
@@ -463,61 +495,66 @@ class _ComBannerPickerState extends State<_ComBannerPicker> {
                 child: Wrap(spacing: 6, runSpacing: 6, children: chips),
               ),
             Expanded(
-              child: ValueListenableBuilder(
-                valueListenable: CardAccess.now,
-                builder: (context, _, _) => LayoutBuilder(
-                  builder: (context, space) {
-                    final sections = _sections(s);
-                    final columns = space.maxWidth < 560 ? 1 : 2;
-                    final width = (space.maxWidth - 40 - 12 * (columns - 1)) / columns;
-                    return CustomScrollView(
-                      controller: _scroll,
-                      slivers: [
-                        if (only == null && search.isEmpty)
-                          SliverPadding(
-                            padding: const EdgeInsets.fromLTRB(20, 4, 20, 0),
-                            sliver: SliverToBoxAdapter(
-                              child: _tile(
-                                _bannerFor(widget.state, user, widget.profile, automatic: true),
-                                null,
-                                s.comBannerAuto,
-                                detail: s.comBannerAutoHint,
+              child: LayoutBuilder(
+                builder: (context, space) {
+                  final columns = space.maxWidth < 560 ? 1 : 2;
+                  final width = (space.maxWidth - 40 - 12 * (columns - 1)) / columns;
+                  return CustomScrollView(
+                    controller: _scroll,
+                    slivers: [
+                      if (only == null && search.isEmpty)
+                        SliverPadding(
+                          padding: const EdgeInsets.fromLTRB(20, 4, 20, 0),
+                          sliver: SliverToBoxAdapter(
+                            child: _tile(
+                              _bannerFor(widget.state, user, widget.profile, automatic: true),
+                              null,
+                              s.comBannerAuto,
+                              detail: s.comBannerAutoHint,
+                            ),
+                          ),
+                        ),
+                      if (sections.isEmpty)
+                        SliverFillRemaining(
+                          hasScrollBody: false,
+                          child: Padding(
+                            padding: const EdgeInsets.all(24),
+                            child: Center(
+                              child: Text(
+                                search.isEmpty ? s.comBannerEmpty : s.comBannerNone,
+                                textAlign: TextAlign.center,
+                                style: _ComProfileState._label,
                               ),
                             ),
                           ),
-                        if (sections.isEmpty)
-                          SliverFillRemaining(
-                            hasScrollBody: false,
-                            child: Center(child: Text(s.comBannerNone, style: _ComProfileState._label)),
-                          ),
-                        for (final (title, detail, banners) in sections) ...[
-                          SliverPadding(
-                            padding: const EdgeInsets.symmetric(horizontal: 20),
-                            sliver: SliverToBoxAdapter(child: _section(title, detail)),
-                          ),
-                          SliverPadding(
-                            padding: const EdgeInsets.symmetric(horizontal: 20),
-                            // Hundreds of them: only what's in sight is drawn.
-                            sliver: SliverGrid.builder(
-                              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                                crossAxisCount: columns,
-                                crossAxisSpacing: 12,
-                                mainAxisSpacing: 10,
-                                mainAxisExtent: width / 5 + 10 + MediaQuery.textScalerOf(context).scale(14) * 1.5,
-                              ),
-                              itemCount: banners.length,
-                              itemBuilder: (_, i) => KeyedSubtree(
-                                key: ValueKey(banners[i].id),
-                                child: _tile(banners[i], banners[i].id, banners[i].name),
-                              ),
+                        ),
+                      for (final (title, detail, banners) in sections) ...[
+                        SliverPadding(
+                          padding: const EdgeInsets.symmetric(horizontal: 20),
+                          sliver: SliverToBoxAdapter(child: _section(title, detail)),
+                        ),
+                        SliverPadding(
+                          padding: const EdgeInsets.symmetric(horizontal: 20),
+                          // Hundreds of them: only what's in sight is drawn.
+                          sliver: SliverGrid.builder(
+                            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                              crossAxisCount: columns,
+                              crossAxisSpacing: 12,
+                              mainAxisSpacing: 10,
+                              mainAxisExtent: width / 5 + 10 + MediaQuery.textScalerOf(context).scale(14) * 1.5,
+                            ),
+                            itemCount: banners.length,
+                            itemBuilder: (_, i) => KeyedSubtree(
+                              key: ValueKey(banners[i].id),
+                              child: _tile(banners[i], banners[i].id, banners[i].name),
                             ),
                           ),
-                        ],
-                        const SliverToBoxAdapter(child: SizedBox(height: 22)),
+                        ),
                       ],
-                    );
-                  },
-                ),
+                      const SliverToBoxAdapter(child: SizedBox(height: 22)),
+                    ],
+                  );
+                },
               ),
             ),
           ],
@@ -539,10 +576,8 @@ class _ComBannerPickerState extends State<_ComBannerPicker> {
 
   Widget _tile(ComBanner banner, String? id, String name, {String? detail}) {
     final active = picked == id;
-    final mine = id == null || _bannerMine(widget.state, banner);
     return Semantics(
       selected: active,
-      enabled: mine,
       button: true,
       label: name,
       excludeSemantics: true,
@@ -557,14 +592,13 @@ class _ComBannerPickerState extends State<_ComBannerPicker> {
               side: BorderSide(color: active ? accent : lineColor, width: active ? 2 : 1),
             ),
             child: InkWell(
-              onTap: mine && saving == null ? () => _save(id) : null,
+              onTap: saving == null ? () => _save(id) : null,
               child: AspectRatio(
                 aspectRatio: detail == null ? 5 : 6.8,
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
                     ComBannerView(banner, still: true),
-                    if (!mine) const ColoredBox(color: Color(0x8C000000)),
                     if (saving == (id ?? ''))
                       const ColoredBox(
                         color: Colors.black45,
@@ -572,18 +606,14 @@ class _ComBannerPickerState extends State<_ComBannerPicker> {
                           child: SizedBox.square(dimension: 22, child: CircularProgressIndicator(strokeWidth: 2.4)),
                         ),
                       ),
-                    if (active || !mine)
+                    if (active)
                       Align(
                         alignment: Alignment.topRight,
                         child: Container(
                           margin: const EdgeInsets.all(7),
                           padding: const EdgeInsets.all(4),
                           decoration: const BoxDecoration(color: Colors.black87, shape: BoxShape.circle),
-                          child: Icon(
-                            mine ? Icons.check_rounded : Icons.lock_outline_rounded,
-                            size: 15,
-                            color: mine ? accent : Colors.white,
-                          ),
+                          child: Icon(Icons.check_rounded, size: 15, color: accent),
                         ),
                       ),
                   ],
@@ -596,11 +626,79 @@ class _ComBannerPickerState extends State<_ComBannerPicker> {
             name,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(fontWeight: FontWeight.w700, color: active ? accent : (mine ? null : mutedText)),
+            style: TextStyle(fontWeight: FontWeight.w700, color: active ? accent : null),
           ),
           if (detail != null) Text(detail, style: _ComProfileState._label),
         ],
       ),
+    );
+  }
+}
+
+/// "You got a Christmas banner": the one of today, moving, with a button to put it over your COM profile.
+class _ComGift extends StatefulWidget {
+  const _ComGift(this.state, this.groupId, this.banner, this.christmas);
+  final AppState state;
+  final String groupId;
+  final ComBanner banner;
+  final ComChristmas christmas;
+  @override
+  State<_ComGift> createState() => _ComGiftState();
+}
+
+class _ComGiftState extends State<_ComGift> {
+  bool saving = false;
+
+  Future<void> _use() async {
+    final session = (widget.state.api.token, widget.state.user?.id);
+    setState(() => saving = true);
+    try {
+      final saved = await widget.state.api.setComBanner(widget.groupId, widget.banner.id);
+      if (session == (widget.state.api.token, widget.state.user?.id)) widget.state.profileCards.myComBanner = saved;
+      if (mounted) Navigator.pop(context);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => saving = false);
+      showError(context, e);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = context.l10n;
+    final got = widget.christmas.banners.length, total = widget.christmas.total;
+    return AlertDialog(
+      scrollable: true,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+      title: Text(s.comChristmasTitle, textAlign: TextAlign.center),
+      content: SizedBox(
+        width: 480,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(14),
+              child: AspectRatio(aspectRatio: 3, child: ComBannerView(widget.banner)),
+            ),
+            const SizedBox(height: 14),
+            Text(widget.banner.name, style: _ComProfileState._title, textAlign: TextAlign.center),
+            const SizedBox(height: 6),
+            Text(
+              widget.christmas.goesOn
+                  ? s.comChristmasMore(got, total!)
+                  : got == total
+                  ? s.comChristmasAll
+                  : s.comChristmasKeep,
+              textAlign: TextAlign.center,
+              style: _ComProfileState._label,
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: Text(s.close)),
+        FilledButton(onPressed: saving ? null : _use, child: Text(s.comBannerUse)),
+      ],
     );
   }
 }

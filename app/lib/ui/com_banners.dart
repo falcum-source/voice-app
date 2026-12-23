@@ -1,7 +1,8 @@
 part of 'card_styles.dart';
 
-// The banners across the top of COM profiles: ten of their own, for everyone, and one to go with each COM card, for
-// whoever has that card. Drawn like the cards themselves, on a grid 150 units high and as wide as the place they're
+// The banners across the top of COM profiles. Each is a card's and for whoever has that card: the scenes here and in
+// com_banners_more.dart go with the cards of batch claude-2 (card_upcoming_claude2.dart), every other card has one of
+// its own. The Christmas ones can also be collected (server/com-christmas.mjs). Drawn like the cards themselves, on a grid 150 units high and as wide as the place they're
 // in, so the same banner fits a wide window and a phone.
 
 class ComBanner {
@@ -14,11 +15,17 @@ class ComBanner {
   /// The dark it fades into on the page below, and a light colour that goes with it.
   final Color shade, accent;
 
-  /// The card it goes with; null for one that's for everyone.
+  /// The card it's made of; null for a scene, which has a card made of it instead.
   final CardStyle? style;
+
+  /// The card whoever puts it up needs.
+  String get card => style?.id ?? 'claude2-$id';
 }
 
-/// For everyone.
+/// For a profile whose card has no banner of its own: quiet, and nothing to pick.
+const plainComBanner = ComBanner('com', 'COM', shade: Color(0xFF0F131C), accent: Color(0xFFB9C6DC));
+
+/// The first scenes.
 const newComBanners = <ComBanner>[
   ComBanner('clutch', 'Clutch or Kick', shade: Color(0xFF16060A), accent: Color(0xFFFF3B47)),
   ComBanner('sigil', 'Night Sigil', shade: Color(0xFF0C0C0E), accent: Color(0xFFE9E9EE)),
@@ -68,12 +75,10 @@ final _comBanners = {
   for (final banner in [...newComBanners, ...moreComBanners, ...cardComBanners, ...styleComBanners]) banner.id: banner,
 };
 
-/// The banner a COM profile shows: the one they picked, else the one that goes with the card they wear in COM, else one
-/// of [newComBanners] that stays the same for this [player].
-ComBanner comBannerOf(String? picked, {String? cardStyle, required String player}) =>
-    _comBanners[picked] ??
-    _cardBanner(cardStyle) ??
-    newComBanners[player.codeUnits.fold(0, (sum, unit) => (sum * 31 + unit) & 0xffffff) % newComBanners.length];
+/// The banner a COM profile shows: the one they picked, else the one that goes with the card they wear in COM, else the
+/// plain one.
+ComBanner comBannerOf(String? picked, {String? cardStyle}) =>
+    _comBanners[picked] ?? _cardBanner(cardStyle) ?? plainComBanner;
 
 /// The banner that goes with a card: its own, for one of batch claude-2 the scene it's made of, and for one put together
 /// in the Customise menu its colours' or its frame's.
@@ -159,7 +164,7 @@ class _ComBannerViewState extends State<ComBannerView> {
 }
 
 class _BannerPainter extends CustomPainter {
-  _BannerPainter(this.banner, this.clock, {required this.still}) : super(repaint: clock);
+  _BannerPainter(this.banner, this.clock, {required this.still}) : super(repaint: Listenable.merge([clock, _Paintings.changes]));
   final ComBanner banner;
   final Listenable? clock;
 
