@@ -497,7 +497,8 @@ class FrameAsks {
 /// 144 or 240 times a second on gaming monitors, and each frame redraws the whole window. Hover and
 /// scrolling are paced on fast displays. Clicks, drags and keys use full speed. Otherwise frames
 /// the app asks for by itself (a loading spinner, a GIF, a toast sliding in, someone typing) come at most
-/// [calmFps] times a second, which looks just as smooth for those and uses a fraction of the processor.
+/// [calmFps] times a second, which looks just as smooth for those and uses a fraction of the processor. Behind a game
+/// that covers the whole window they come about twice a second.
 class PacedBinding extends WidgetsFlutterBinding with CursorStyleBinding {
   /// Frames a second when nothing is being touched.
   static const calmFps = 60;
@@ -517,6 +518,10 @@ class PacedBinding extends WidgetsFlutterBinding with CursorStyleBinding {
   // refresh after a frame, so frames come every other refresh rather than every third when the timer runs late.
   static const _scrollGap = Duration(microseconds: 1000000 ~/ scrollFps - 1500);
 
+  /// While other windows hide all of this one ([Desktop.covered]) nobody sees the frames, and a game needs the
+  /// machine. A few still come, for a program that captures the window (OBS) and for Windows' own small previews of it.
+  static const _coveredGap = Duration(milliseconds: 500);
+
   /// Uses it instead of Flutter's own binding (on Windows only; the website gets Flutter's own with the cursor sets,
   /// see cursors.dart). Called first thing in main.
   static void ensureInitialized() {
@@ -528,9 +533,12 @@ class PacedBinding extends WidgetsFlutterBinding with CursorStyleBinding {
     WidgetsFlutterBinding.ensureInitialized();
   }
 
-  PacedBinding._();
+  PacedBinding._() : _clock = Stopwatch()..start();
 
-  final _clock = Stopwatch()..start();
+  @visibleForTesting
+  PacedBinding.timedBy(this._clock);
+
+  final Stopwatch _clock;
   Duration _lastFrame = Duration.zero;
   Duration _fullUntil = Duration.zero;
   Duration _hoverUntil = Duration.zero;
@@ -553,6 +561,26 @@ class PacedBinding extends WidgetsFlutterBinding with CursorStyleBinding {
   void initInstances() {
     super.initInstances();
     HardwareKeyboard.instance.addHandler(_onKey);
+    Desktop.covered.addListener(_releaseHeld);
+  }
+
+  /// Nothing of the app can be seen. Not while the in-game chat is open over the game: its window is a second view
+  /// of this same binding (game_overlay.dart) and needs its frames as usual.
+  bool get _covered =>
+      Desktop.covered.value && lifecycleState != AppLifecycleState.resumed && platformDispatcher.views.length <= 1;
+
+  // What decides on [_covered] can change while a frame is held back for it: that frame is looked at again, so the
+  // first one back in front, or of the in-game chat, comes at once. This also hears a view being added or removed.
+  @override
+  void handleMetricsChanged() {
+    super.handleMetricsChanged();
+    _releaseHeld();
+  }
+
+  @override
+  void handleAppLifecycleStateChanged(AppLifecycleState state) {
+    super.handleAppLifecycleStateChanged(state);
+    _releaseHeld();
   }
 
   bool _onKey(KeyEvent _) {
@@ -692,8 +720,9 @@ class PacedBinding extends WidgetsFlutterBinding with CursorStyleBinding {
   }
 
   /// How long after the last frame the next may start: none while you use the app, a 120th of a second while a list
-  /// scrolls on a fast screen, a 60th when nothing is touched.
+  /// scrolls on a fast screen, a 60th when nothing is touched, half a second while the window is fully covered.
   Duration _gap(Duration now) {
+    if (_covered) return _coveredGap;
     if (now < _scrollUntil && _fastScreen) return _scrollGap;
     if (now < _fullUntil) return Duration.zero;
     if (now < _hoverUntil) return _fastScreen ? _scrollGap : Duration.zero;
