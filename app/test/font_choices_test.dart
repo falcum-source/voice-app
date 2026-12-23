@@ -71,6 +71,9 @@ void main() {
   });
 
   testWidgets('a name shows in the font its person picked, "You" in your own', (tester) async {
+    // Loaded first: arriving as the test ends, it would still have a frame to draw.
+    await tester.runAsync(() => loadNameFont(nameFonts.firstWhere((f) => f.id == 'pacifico')));
+    await tester.pump();
     learnNames({'username': 'ana#4821', 'nameFont': 'pacifico'});
     String? familyOf(String text) => tester.widget<Text>(find.text(text)).style?.fontFamily;
     await tester.pumpWidget(profileScope(
