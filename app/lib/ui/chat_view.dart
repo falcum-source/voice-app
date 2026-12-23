@@ -47,6 +47,7 @@ import 'chat_preview.dart';
 import 'chat_timeline.dart';
 import 'dialogs.dart';
 import 'gif_picker.dart';
+import 'group_turn.dart';
 import 'dms_view.dart';
 import 'custom_emoji.dart';
 import '../emoji_names.dart';
@@ -702,6 +703,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
 
   /// Goes up with every change from above this view: each message is then built again (see [_messageList]).
   int _outside = 0;
+
+  /// Goes up when the open server changed in a way its messages show.
+  final _server = GroupTurn();
   final _listBox = GlobalKey();
   final _timeline = GlobalKey<ChatTimelineState>();
 
@@ -3597,11 +3601,14 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     var arrived = false;
     // What messages show from around them: names, nicknames and roles, the server's emojis and channels, "yesterday".
     final (state, today) = (widget.state, DateTime.now());
+    final group = _group;
+    final serverTurn = _server.of(group);
+    final kind = group?.channels.where((c) => c.id == chat.channelId).firstOrNull?.kind;
     final around = (
       _outside,
       chat.rowsTurn,
       chat.kind,
-      chat.isServer ? state.group : null,
+      messagesOnly.contains(kind) ? serverTurn : group,
       chat.isServer ? null : state.listedDm(chat.channelId)?.members.map((m) => '${m.id} ${m.username}').join(','),
       state.user,
       state.copsEnabled,

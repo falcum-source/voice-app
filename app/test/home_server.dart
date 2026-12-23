@@ -58,7 +58,7 @@ class HomeServer {
     {'id': 'team', 'name': 'Team', 'isOwner': false},
     {'id': 'other', 'name': 'Other', 'isOwner': false},
   ];
-  final int messages;
+  int messages;
 
   /// How far you have read, where that isn't all of it.
   int? readSeq;

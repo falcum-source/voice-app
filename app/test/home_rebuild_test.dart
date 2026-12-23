@@ -7,6 +7,7 @@ import 'package:destinova/ui/dms_view.dart' show HomeSidebar;
 import 'package:destinova/ui/home_screen.dart';
 import 'package:destinova/ui/theme.dart' show Appearance, Avatar, defaultAccent;
 import 'package:destinova/voice.dart' show VoiceController;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/gestures.dart' show kSecondaryButton;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -229,6 +230,84 @@ void main() {
       expect(inChat('welcome and rules'), findsOneWidget);
     });
   }, variant: windows);
+
+  testWidgets('after someone came or went, the next message builds only itself; what messages show of the server reaches all', (
+    tester,
+  ) async {
+    final phone = defaultTargetPlatform != TargetPlatform.windows;
+    final server = HomeServer(messages: 30)
+      ..newest = 'see #channel1, @team :wave: and @someone';
+    (server.group['members'] as List).add({'id': 'u20', 'username': 'someone#2020', 'status': 'online', 'roleIds': <String>[]});
+    await withHome(tester, server, size: phone ? const Size(400, 800) : const Size(1440, 900), (state) async {
+      if (phone) {
+        openChannel(tester.element(find.byType(HomeScreen)), state, state.group!.channels.first);
+        await frames(tester, 40);
+      }
+      Finder inChat(String text) =>
+          find.descendant(of: find.byType(ChatView), matching: find.textContaining(text, findRichText: true));
+
+      /// How many messages are built again for [edit] and one coming in after it.
+      Future<int> next(void Function() edit) async {
+        final counts = await built({'_MessageRow'}, () async {
+          server.change(edit);
+          await frames(tester);
+          server.messages++;
+          state.live.retry('channel:c0');
+          await frames(tester);
+        });
+        expect(state.chat!.messages, hasLength(server.messages));
+        return counts['_MessageRow'] ?? 0;
+      }
+
+      /// What [text] is drawn with.
+      List<Color?> colours(String text) => [
+        for (final words in tester.widgetList<RichText>(
+          find.descendant(of: find.byType(ChatView), matching: find.byType(RichText)),
+        ))
+          if (words.text.toPlainText() == text) words.text.style?.color,
+      ];
+
+      expect(await next(() {}), inInclusiveRange(1, 2));
+      for (final (what, edit) in <(String, void Function())>[
+        ('someone’s status', () => server.member('u1')['status'] = 'dnd'),
+        ('what they play', () => server.member('u1')['activity'] = {'kind': 'playing', 'name': 'Chess', 'since': 1700000000000}),
+        ('someone in a room', () => server.room('r0')['inVoice'] = [{'id': 'u3', 'username': 'person3#1003'}]),
+        ('unread elsewhere', () => server.channel('c3')['unread'] = 4),
+        ('someone’s status again', () => server.member('u2')['status'] = 'offline'),
+      ]) {
+        final before = state.group;
+        expect(await next(edit), inInclusiveRange(1, 2), reason: what);
+        expect(state.group, isNot(same(before)), reason: 'the app has it');
+      }
+
+      final all = greaterThan(5);
+      final red = (server.group['roles'] as List).cast<Json>().first;
+      expect(await next(() => server.member('u1')['roleIds'] = ['red']), all, reason: 'a role given');
+      expect(colours('person1'), isNotEmpty);
+      expect(colours('person1'), everyElement(const Color(0xffff0000)));
+      expect(await next(() => red['color'] = 0x00ff00), all, reason: 'a role’s colour');
+      expect(colours('person1'), everyElement(const Color(0xff00ff00)));
+      expect(await next(() => red['icon'] = '🌵'), all, reason: 'a role’s icon');
+      expect(inChat('🌵'), findsWidgets);
+      expect(await next(() => server.member('u1')['nickname'] = 'Captain'), all, reason: 'a nickname');
+      expect(inChat('person1'), findsNothing);
+      expect(inChat('Captain'), findsWidgets);
+      expect(await next(() => server.member('u2')['displayName'] = 'Zoë'), all, reason: 'a display name');
+      expect(inChat('person2'), findsNothing);
+      expect(inChat('Zoë'), findsWidgets);
+      expect(await next(() => server.group['emojis'] = [{'id': 'e1', 'name': 'wave', 'version': '1'}]), all, reason: 'an emoji');
+      expect(inChat(':wave:'), findsNothing);
+      expect(await next(() => server.channel('c1')['name'] = 'channel'), all, reason: 'a channel’s name');
+      expect(await next(() => red['name'] = 'team'), all, reason: 'a role that can be mentioned now');
+      expect(
+        await next(() => (server.group['members'] as List).cast<Json>().removeWhere((m) => m['id'] == 'u20')),
+        all,
+        reason: 'someone who left',
+      );
+      expect(await next(() => server.group['permissions'] = ['manage_messages']), all, reason: 'what you may do');
+      expect(await next(() => server.member('u4')['status'] = 'dnd'), inInclusiveRange(1, 2), reason: 'and again nothing for a status');
+    });
+  }, variant: const TargetPlatformVariant({TargetPlatform.windows, TargetPlatform.iOS, TargetPlatform.android}));
 
   testWidgets('tapping a name in a message shows them as they are now, however long ago it was drawn', (tester) async {
     final server = HomeServer()..newest = 'hello @person1 there';
