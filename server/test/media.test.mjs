@@ -176,6 +176,54 @@ test('videos get smaller as they get older: 720p after a week, 480p after a mont
   rmSync(folder, { recursive: true, force: true });
 });
 
+test('the picture check gets the same four frames of a video whether its length is known or not', { skip: (!hasFfmpeg || process.platform === 'win32') && 'no ffmpeg' }, async t => {
+  const folder = mkdtempSync(join(tmpdir(), 'destinova-media-frames-'));
+  const db = openDatabase(':memory:');
+  t.after(() => { db.close(); rmSync(folder, { recursive: true, force: true }); });
+  const real = execFileSync('sh', ['-c', 'command -v ffmpeg']).toString().trim();
+  const ffmpeg = join(folder, 'ffmpeg.sh'), log = join(folder, 'log');
+  writeFileSync(log, '');
+  writeFileSync(ffmpeg, `#!/bin/sh\necho >> '${log}'\nexec '${real}' "$@"\n`);
+  chmodSync(ffmpeg, 0o755);
+  const media = createMedia({ db, dir: folder, fail: () => {}, ffmpeg });
+  const has = execFileSync('ffmpeg', ['-hide_banner', '-encoders'], { stdio: ['ignore', 'pipe', 'ignore'] }).toString();
+  const starts = () => readFileSync(log, 'utf8').length;
+  const all = async (...args) => {
+    const shots = [], before = starts();
+    for await (const shot of media.frames(...args)) shots.push(shot);
+    return [shots, starts() - before];
+  };
+  assert.deepEqual((await all('nothing'))[0], []);
+  for (const [codec, format] of [['libx264', 'mp4'], ['libx265', 'mov'], ['libvpx-vp9', 'webm']]) {
+    if (!has.includes(codec)) continue;
+    // One keyframe in the whole video, and another picture every quarter: the frames are the exact ones.
+    execFileSync('ffmpeg', ['-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc=size=320x180:rate=10', '-t', '4', '-c:v', codec, '-g', '300',
+      ...(codec === 'libx265' ? ['-x265-params', 'log-level=none'] : codec === 'libvpx-vp9' ? ['-deadline', 'realtime', '-cpu-used', '8'] : []),
+      '-f', format, join(folder, codec)]);
+    const [shots, needed] = await all(codec);
+    assert.equal(new Set(shots.map(String)).size, 4, codec);
+    for (const [i, shot] of shots.entries()) {
+      assert.deepEqual([...shot.subarray(0, 3)], [0xff, 0xd8, 0xff]);
+      const exact = execFileSync('ffmpeg', ['-loglevel', 'error', '-i', join(folder, codec), '-vf',
+        `select='gte(t,${i + 0.5}-0.001)',scale=480:-2`, '-frames:v', '1', '-f', 'image2pipe', '-c:v', 'mjpeg', '-q:v', '4', 'pipe:1']);
+      assert.ok(shot.equals(exact), `${codec} ${i}`);
+    }
+    const { length } = await media.look(codec);
+    const [again, fewer] = await all(codec, { length });
+    assert.ok(again.length === 4 && again.every((shot, i) => shot.equals(shots[i])), codec);
+    assert.deepEqual([needed, fewer], [5, 4]);
+  }
+  // The second is taken while the check looks at the first; no more are taken once it has seen enough.
+  const before = starts(), some = media.frames('libx264', { length: 4 });
+  assert.ok((await some.next()).value);
+  for (const end = Date.now() + 60e3; starts() < before + 2; await new Promise(resolve => setTimeout(resolve, 20))) assert.ok(Date.now() < end);
+  await some.return();
+  assert.deepEqual([await some.next(), starts()], [{ value: undefined, done: true }, before + 2]);
+  writeFileSync(join(folder, 'junk'), Buffer.alloc(2000, 5));
+  assert.deepEqual((await all('junk'))[0], []);
+  assert.deepEqual((await all('junk', { length: 0 }))[0], []);
+});
+
 // A folder and database as a server leaves them when it stops: videos sent (or not), made smaller (or not yet).
 function stoppedServer(t) {
   const db = openDatabase(':memory:');

@@ -312,6 +312,30 @@ test('the picture check looks at a story’s video', { skip: !hasFfmpeg && 'no f
   assert.deepEqual([...readdirSync(dir), ...readdirSync(dir + '-stories')], []);
 });
 
+test('each of the four frames of a video can stop it', { skip: !hasFfmpeg && 'no ffmpeg' }, async t => {
+  const own = openDatabase(':memory:'), dir = join(root, 'frames');
+  let bad = 0, frames = [];
+  const at = await start(t, { db: own, mediaDir: dir, scanner: { enabled: true, check: async bytes => (frames.push(bytes),
+    { verdict: frames.length === bad ? 'block' : 'ok', explicit: frames.length === bad ? .99 : 0, sexy: 0 }) } });
+  const a = await person('framed', at);
+  const video = clip(2);
+  const seen = [];
+  for (bad = 1; bad <= 4; bad++) {
+    frames = [];
+    assert.equal((await postVideo(a, video, { at })).status, 400);
+    assert.equal(frames.length, bad); // the others aren't needed any more
+    seen.push(frames.at(-1));
+    // The admins see that very frame.
+    const { evidence } = own.prepare('SELECT evidence FROM reports ORDER BY rowid DESC LIMIT 1').get();
+    assert.ok(frames.at(-1).equals(Buffer.from(evidence)));
+  }
+  assert.equal(new Set(seen.map(String)).size, 4);
+  assert.deepEqual([...readdirSync(dir), ...readdirSync(dir + '-stories')], []);
+  frames = [];
+  assert.equal((await postVideo(a, video, { at })).status, 200);
+  assert.deepEqual(frames.map(String), seen.map(String));
+});
+
 test('a reply in a DM names the story it answers, only the other person’s and only while it is up', async () => {
   const a = await person('storyann'), b = await person('storybob'), c = await person('storycat');
   await befriend(a, b);

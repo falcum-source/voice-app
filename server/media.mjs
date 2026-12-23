@@ -559,22 +559,28 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
     return h == null ? 0 : Number(h) * 3600 + Number(m) * 60 + Number(sec);
   }
   /**
-   * Up to `count` frames spread through a video file (JPEGs, 480 on the long side), for the picture check; [] when
-   * ffmpeg isn't here or can't read it.
+   * Up to `count` frames spread through a video file (JPEGs, 480 on the long side), for the picture check, one by one:
+   * the next is taken while the check looks at the one before. None when ffmpeg isn't here or can't read it. `length`:
+   * how long it is, when that's known already (see look).
    */
-  async function frames(name, count = 4) {
-    if (!(await hasFfmpeg())) return [];
+  async function* frames(name, { count = 4, length } = {}) {
+    if (!(await hasFfmpeg())) return;
     const input = pathOf(name);
-    const length = await lengthOf(input);
+    length ??= await lengthOf(input);
     const times = length > 0.5 ? Array.from({ length: count }, (_, i) => length * (i + 0.5) / count) : [0];
-    const shots = [];
-    for (const at of times) {
-      const { out } = await output(['-hide_banner', '-loglevel', 'error', '-nostdin', '-ss', at.toFixed(2), '-i', input,
-        '-frames:v', '1', '-vf', "scale='if(gte(iw,ih),480,-2)':'if(gte(iw,ih),-2,480)'", '-f', 'image2pipe', '-c:v', 'mjpeg',
-        '-q:v', '4', 'pipe:1'], 20e3);
-      if (out?.length) shots.push(out);
+    const take = at => output(['-hide_banner', '-loglevel', 'error', '-nostdin', '-ss', at.toFixed(2), '-i', input,
+      '-frames:v', '1', '-vf', "scale='if(gte(iw,ih),480,-2)':'if(gte(iw,ih),-2,480)'", '-f', 'image2pipe', '-c:v', 'mjpeg',
+      '-q:v', '4', 'pipe:1'], 20e3);
+    let next = take(times.shift());
+    try {
+      while (next) {
+        const { out } = await next;
+        next = times.length ? take(times.shift()) : null;
+        if (out?.length) yield out;
+      }
+    } finally {
+      await next; // the check saw enough: the file may only go once ffmpeg is done with it
     }
-    return shots;
   }
 
   // ---------- Fingerprints, for spotting the same clip sent twice ----------
