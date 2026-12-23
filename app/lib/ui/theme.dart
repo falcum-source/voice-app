@@ -6,6 +6,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoPageTransitionsBuilder, CupertinoSwitch;
+import 'package:flutter/rendering.dart' show PipelineOwner, RenderProxyBox;
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -635,6 +636,11 @@ class AppBackground extends StatelessWidget {
   /// Lays [_Grain] over everything. Off where another AppBackground with it already covers this one.
   final bool grain;
 
+  /// How many pages cover the whole screen with something opaque: a stream or camera watched full screen on a phone.
+  /// Nothing of the background shows then, so the app's own isn't drawn. An Android phone draws the whole screen again
+  /// for every picture of the video, with everything under and over it.
+  static final covers = ValueNotifier(0);
+
   @override
   Widget build(BuildContext context) {
     final look = Appearance.instance;
@@ -660,7 +666,8 @@ class AppBackground extends StatelessWidget {
       children: [
         // Drawn once and kept: nothing in it moves, so it isn't painted again while the app is used.
         Positioned.fill(
-          child: RepaintBoundary(
+          child: _BackgroundLayer(
+            goes: grain && !clear,
             child: !kIsWeb && !clear && defaultTargetPlatform == TargetPlatform.android
                 ? GlowPicture(base: base, glows: glows, main: grain)
                 : Stack(
@@ -680,9 +687,54 @@ class AppBackground extends StatelessWidget {
         ),
         Positioned.fill(child: RepaintBoundary(child: child)),
         // Not in the see-through window: there Windows blends it with the desktop behind and it shows as grain.
-        if (grain && !clear) const Positioned.fill(child: IgnorePointer(child: RepaintBoundary(child: _Grain()))),
+        if (grain && !clear) const Positioned.fill(child: IgnorePointer(child: _BackgroundLayer(child: _Grain()))),
       ],
     );
+  }
+}
+
+/// Kept as it was painted, as in a [RepaintBoundary], and left out while a page covers the screen
+/// ([AppBackground.covers]) if it [goes] then. What's in it stays made, with the picture kept of the glows, so it's
+/// there again in the very frame in which a menu or another page opens over that page.
+class _BackgroundLayer extends SingleChildRenderObjectWidget {
+  const _BackgroundLayer({this.goes = true, super.child});
+  final bool goes;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) => _RenderBackgroundLayer(goes);
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderBackgroundLayer renderObject) => renderObject.goes = goes;
+}
+
+class _RenderBackgroundLayer extends RenderProxyBox {
+  _RenderBackgroundLayer(this._goes);
+  bool _goes;
+  set goes(bool value) {
+    if (value == _goes) return;
+    _goes = value;
+    markNeedsPaint();
+  }
+
+  @override
+  bool get isRepaintBoundary => true;
+
+  @override
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    AppBackground.covers.addListener(markNeedsPaint);
+  }
+
+  @override
+  void detach() {
+    AppBackground.covers.removeListener(markNeedsPaint);
+    super.detach();
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    if (_goes && AppBackground.covers.value > 0) return;
+    super.paint(context, offset);
   }
 }
 

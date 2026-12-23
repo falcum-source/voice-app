@@ -1691,6 +1691,9 @@ class _TrueFullScreenState extends State<_TrueFullScreen> {
   static bool get _phone =>
       !kIsWeb && (defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS);
 
+  ModalRoute<Object?>? _route;
+  bool _covers = false;
+
   @override
   void initState() {
     super.initState();
@@ -1698,7 +1701,37 @@ class _TrueFullScreenState extends State<_TrueFullScreen> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final route = ModalRoute.of(context);
+    if (route != _route) {
+      _route?.animation?.removeStatusListener(_cover);
+      _route = route?..animation?.addStatusListener(_cover);
+    }
+    _cover();
+  }
+
+  /// This page is black where the picture isn't: once it's all the way in, nothing of the app's background shows on a
+  /// phone. (On a PC the title bar is above it.) It's back as anything opens over the page and before the page leaves.
+  void _cover([AnimationStatus? _]) =>
+      _count(_phone && _route != null && _route!.isCurrent && _route!.animation!.isCompleted);
+
+  void _count(bool covers) {
+    if (covers == _covers) return;
+    _covers = covers;
+    AppBackground.covers.value += covers ? 1 : -1;
+  }
+
+  @override
+  void deactivate() {
+    // Its route may be taken away without leaving first. This comes before the frame without it is drawn.
+    _count(false);
+    super.deactivate();
+  }
+
+  @override
   void dispose() {
+    _route?.animation?.removeStatusListener(_cover);
     _set(false);
     super.dispose();
   }
