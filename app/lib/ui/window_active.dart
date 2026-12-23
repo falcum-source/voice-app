@@ -13,6 +13,7 @@ import 'package:material_ui/material_ui.dart';
 import '../desktop.dart';
 import '../device_heat.dart';
 import 'cursors.dart';
+import 'picture_pace.dart';
 import 'theme.dart' show Appearance;
 
 /// True while the app is in front with the keyboard (on a phone: open); false behind another window or minimized.
@@ -504,7 +505,7 @@ class FrameAsks {
 /// the app asks for by itself (a loading spinner, a GIF, a toast sliding in, someone typing) come at most
 /// [calmFps] times a second, which looks just as smooth for those and uses a fraction of the processor. Behind a game
 /// that covers the whole window they come about twice a second.
-class PacedBinding extends WidgetsFlutterBinding with CursorStyleBinding {
+class PacedBinding extends WidgetsFlutterBinding with CursorStyleBinding, PicturePaceBinding {
   /// Frames a second when nothing is being touched.
   static const calmFps = 60;
 
@@ -528,12 +529,14 @@ class PacedBinding extends WidgetsFlutterBinding with CursorStyleBinding {
   static const _coveredGap = Duration(milliseconds: 500);
 
   /// Uses it instead of Flutter's own binding (on Windows only; the website gets Flutter's own with the cursor sets,
-  /// see cursors.dart). Called first thing in main.
+  /// see cursors.dart, and phones [PhoneBinding]). Called first thing in main.
   static void ensureInitialized() {
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows) {
       PacedBinding._();
     } else if (kIsWeb) {
       CursorBinding();
+    } else {
+      PhoneBinding();
     }
     WidgetsFlutterBinding.ensureInitialized();
   }
@@ -550,16 +553,30 @@ class PacedBinding extends WidgetsFlutterBinding with CursorStyleBinding {
   Duration _scrollUntil = Duration.zero;
   Timer? _held;
 
-  /// Whether the screen the window is on refreshes faster than [scrollFps] (read each time: the window can move to
-  /// another screen).
-  bool get _fastScreen {
+  /// How often the screen the window is on refreshes each second (read each time: the window can move to another
+  /// screen).
+  double get _refreshRate {
     final views = platformDispatcher.views;
-    if (views.isEmpty) return false;
+    if (views.isEmpty) return 60;
     try {
-      return views.first.display.refreshRate > scrollFps + 5;
+      final rate = views.first.display.refreshRate;
+      return rate > 0 ? rate : 60;
     } catch (_) {
-      return false;
+      return 60;
     }
+  }
+
+  /// Whether that is faster than [scrollFps].
+  bool get _fastScreen => _refreshRate > scrollFps + 5;
+
+  // Asked for straight after a picture's frame, the next frame of the window comes at the first refresh after
+  // [_calmGap] and the timer's own millisecond: 33 ms on a 60 Hz screen, 21 on a 144 Hz one. A picture that's due by
+  // then (30 a second on the first, 50 on the second) is shown in it.
+  @override
+  Duration get shortestHeld {
+    final refresh = Duration.microsecondsPerSecond / _refreshRate;
+    final next = ((_calmGap.inMicroseconds + 1000) ~/ refresh + 1) * refresh;
+    return Duration(microseconds: next.floor() + 1);
   }
 
   @override
@@ -775,6 +792,10 @@ class PacedBinding extends WidgetsFlutterBinding with CursorStyleBinding {
     _ask();
   }
 }
+
+/// The phone apps' binding: Flutter's own, with moving pictures drawing one frame for each of theirs
+/// (picture_pace.dart).
+class PhoneBinding extends WidgetsFlutterBinding with PicturePaceBinding {}
 
 /// A mouse wheel's notches still to glide through: what's left to scroll, the last notch (where it was, and when),
 /// and how long the glide is now (longer while the wheel spins fast).

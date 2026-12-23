@@ -13,6 +13,7 @@ import 'window_active.dart' show windowShown;
 import 'cursor_page_stub.dart' if (dart.library.js_interop) 'cursor_page_web.dart';
 import 'server_settings.dart' show pickColor;
 import 'motion.dart';
+import 'picture_pace.dart' show PicturePaceBinding;
 import 'theme.dart' show Appearance, mutedText;
 
 part 'cursor_art.dart';
@@ -674,8 +675,9 @@ mixin CursorStyleBinding on ServicesBinding {
   }
 }
 
-/// The website's binding: Flutter's own, with the cursor sets.
-class CursorBinding extends WidgetsFlutterBinding with CursorStyleBinding {}
+/// The website's binding: Flutter's own, with the cursor sets and moving pictures drawing one frame for each of theirs
+/// (picture_pace.dart).
+class CursorBinding extends WidgetsFlutterBinding with CursorStyleBinding, PicturePaceBinding {}
 
 /// Draws one cursor of a set, as in the picker, in [color] (0xRRGGBB; null for the set's own); a moving one moves
 /// (when moving cursors are on).

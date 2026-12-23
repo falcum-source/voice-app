@@ -1,4 +1,7 @@
+import 'dart:ui' as ui;
+
 import 'package:destinova/desktop.dart';
+import 'package:destinova/ui/picture_pace.dart';
 import 'package:destinova/ui/window_active.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -150,5 +153,30 @@ void main() {
     _screen.windows = 1;
     _screen.pass(_refresh);
     expect(_screen.pass(const Duration(seconds: 10)), inInclusiveRange(18, 21));
+  });
+
+  test('a GIF draws one frame of the window for each of its own, at the same speed or closer to its own', () {
+    // The frames of a real computer start a little after each refresh.
+    _screen.late = const Duration(milliseconds: 1);
+    for (final hz in [60, 75, 120, 144, 240]) {
+      _screen.hz = hz;
+      for (final ms in [20, 30, 33, 40, 60, 100, 250]) {
+        (int, int) count(ui.Codec Function(MovingPicture picture) pace) {
+          final picture = MovingPicture([Duration(milliseconds: ms)]);
+          final shown = ShownPicture(_screen, picture, pace(picture))..pass(_second);
+          final counted = shown.pass(const Duration(seconds: 10));
+          shown.close();
+          return counted;
+        }
+
+        final before = count((picture) => picture), now = count((picture) => DueFrames(picture, binding));
+        if (ms >= 40) expect(before.$1, closeTo(2 * before.$2, 2), reason: '$ms ms at $hz Hz');
+        expect(now.$1, closeTo(now.$2, 1), reason: '$ms ms at $hz Hz');
+        expect(now.$2, inInclusiveRange(before.$2 - 1, 10000 / ms), reason: '$ms ms at $hz Hz');
+      }
+    }
+    _screen
+      ..hz = 144
+      ..late = Duration.zero;
   });
 }
