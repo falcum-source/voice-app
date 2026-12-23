@@ -399,7 +399,12 @@ class AppState extends ChangeNotifier {
     state.roomSounds.soundboard.volume = prefs.getDouble('soundboardVolume') ?? Soundboard.defaultVolume;
     state.roomSounds.soundboard.onVolumeChanged = (volume) => prefs.setDouble('soundboardVolume', volume);
     final window = WidgetsBinding.instance.platformDispatcher.views.firstOrNull;
-    if (window != null) state.wideLayout = window.physicalSize.width / window.devicePixelRatio >= 820;
+    if (window != null) {
+      final width = window.physicalSize.width / window.devicePixelRatio;
+      state._wideLayout = width >= 820;
+      // The Windows app is still in its small first window (main.dart), and a phone may not have told its size yet.
+      state._layoutKnown = width > 0 && !Desktop.available;
+    }
     if (state.api.token != null) {
       // Opened before: the app shows straight away with who you are and your servers as they were last time, while
       // it checks with the server and loads the rest (a loading animation where things are still coming).
@@ -483,8 +488,8 @@ class AppState extends ChangeNotifier {
     notifyListeners();
     try {
       // At the same time, so the app opens sooner: who you are, and this device's encryption key (kept from signing
-      // in), unlocked before the DMs are opened.
-      final unlocking = api.e2ee.start().catchError((Object _) {});
+      // in). Only the DMs wait for the key.
+      _openKeys(api.e2ee.start());
       final (me, isAdmin) = await api.meAndAdmin();
       if (api.token != session) return;
       user = me;
@@ -493,10 +498,6 @@ class AppState extends ChangeNotifier {
       unawaited(settingsSync.start());
       unawaited(loadShop());
       if (starting) notifyListeners();
-      await unlocking;
-      if (session != api.token) return;
-      // If protected storage is unavailable, the DM unlock prompt can
-      // recover the key with the password without ending the session.
       // On the website each page load is a new device (see _deviceId), so it has no call to clear: the app doesn't
       // wait for this (it asks the voice server about every room you're in, which can take a few seconds).
       // The apps don't wait for it either now: joining voice does (VoiceController.startCleared), and the server only
@@ -534,6 +535,20 @@ class AppState extends ChangeNotifier {
         _deliverNotification();
       }
     }
+  }
+
+  /// Your encryption keys being opened, until that ends one way or the other. Only the DMs wait for it (see [loadDms]
+  /// and [_startDm]), servers and channels don't need it. If protected storage is unavailable, the DM unlock prompt can
+  /// recover the key with the password without ending the session.
+  Future<void>? _unlocking;
+  Future<void>? _dmsAfterUnlock;
+
+  void _openKeys(Future<void> opening) {
+    final unlocking = _unlocking = opening.catchError((Object _) {});
+    _dmsAfterUnlock = null;
+    unawaited(unlocking.whenComplete(() {
+      if (identical(_unlocking, unlocking)) _unlocking = null;
+    }));
   }
 
   /// A random id for this install, kept between launches. On the website each page load gets its own, so two tabs
@@ -1106,7 +1121,17 @@ class AppState extends ChangeNotifier {
   }
 
   /// Set by the home screen: true when the PC/tablet layout (chat beside the lists) is showing.
-  bool wideLayout = false;
+  bool get wideLayout => _wideLayout;
+  bool _wideLayout = false;
+  bool _layoutKnown = false;
+
+  set wideLayout(bool wide) {
+    _wideLayout = wide;
+    if (_layoutKnown) return;
+    _layoutKnown = true;
+    // Your server or the DMs can be there before the home screen is, which then opens your last chat.
+    if (wide) scheduleMicrotask(_openLastChat); // (not while it's being built)
+  }
 
   /// The member list on the right of a server (PC/tablet), opened and closed with the members button.
   bool showMembers = true;
@@ -1644,6 +1669,7 @@ class AppState extends ChangeNotifier {
     closeChannel(notify: false);
     voice.forgetSession();
     api.token = null;
+    _unlocking = _dmsAfterUnlock = null; // the next account doesn't wait for this one's keys
     user = null;
     groups = [];
     group = null;
@@ -2005,15 +2031,30 @@ class AppState extends ChangeNotifier {
     showFriends = true;
     notifyListeners();
     await refreshGroups();
-    if (!last.startsWith('dm:') || !wideLayout) return;
+    if (!last.startsWith('dm:') || (_layoutKnown && !wideLayout)) return;
     // Startup already requested the latest DM list while loading the servers.
     await dmsLoaded;
     if (session != api.token) return;
     // Keep the retry for a failed initial request or a newly added chat.
     if (dms.every((d) => d.id != last.substring(3))) await loadDms().catchError((Object _) {});
-    if (session != api.token) return;
-    final dm = dms.where((d) => d.id == last.substring(3)).firstOrNull;
-    if (dm != null && showFriends && chat == null) openDmChat(dm); // unless you've opened something else meanwhile
+    if (session == api.token && wideLayout && showFriends) _openLastChat();
+  }
+
+  /// On a PC or tablet: the channel you had open last in the server on screen (or its first one; COM always opens on
+  /// Play), or the DM Home was left on. Unless you've opened something else meanwhile.
+  void _openLastChat() {
+    if (!signedIn || chat != null) return;
+    if (showFriends) {
+      final last = _prefs.getString('lastView');
+      final dm = dms.where((d) => 'dm:${d.id}' == last).firstOrNull;
+      if (dm != null) openDmChat(dm);
+    } else if (group case final g? when g.channels.isNotEmpty) {
+      final last = _prefs.getString('lastChannel.${g.id}');
+      openChannel(
+        g.channels.where((c) => c.kind == 'com').firstOrNull ??
+            g.channels.firstWhere((c) => c.id == last && !c.isComChat, orElse: () => g.channels.first),
+      );
+    }
   }
 
   /// Groups already loaded, so switching back to one shows it at once while a fresh copy loads.
@@ -2117,14 +2158,8 @@ class AppState extends ChangeNotifier {
     _rememberGroup(g);
     if (left != null && left.id != g.id) _leftGroup(left);
     showFriends = false;
-    // On a PC or tablet the server opens on the channel you had open there last time (or its first one).
-    // COM always opens on Play.
     if (restoreChannel && wideLayout && chat == null && g.channels.isNotEmpty) {
-      final last = _prefs.getString('lastChannel.${g.id}');
-      openChannel(
-        g.channels.where((c) => c.kind == 'com').firstOrNull ??
-            g.channels.firstWhere((c) => c.id == last && !c.isComChat, orElse: () => g.channels.first),
-      );
+      _openLastChat();
     } else {
       notifyListeners();
     }
@@ -2306,6 +2341,16 @@ class AppState extends ChangeNotifier {
     // A real-time update resets the deadline instead of waking again a
     // moment later. Background phones have only one timer per idle minute.
     _scheduleDms();
+    if (_unlocking case final unlocking?) {
+      // Before your keys are open every message would show as unreadable. Whoever asks meanwhile (a tapped
+      // notification, a call, opening Home) gets the one load that follows.
+      final session = api.token;
+      return _dmsAfterUnlock ??= unlocking.then((_) async {
+        if (session != api.token) return;
+        _dmsAfterUnlock = null;
+        await loadDms();
+      });
+    }
     // Loads overlap (the poll, a call or message waking the app, opening Home): an older answer that comes back last
     // is dropped, so it can't put back older unread counts (and play a new message's sound a second time).
     final ticket = ++_dmsAsked;
@@ -2542,8 +2587,16 @@ class AppState extends ChangeNotifier {
 
   Future<DmChat> _startDm(List<String> users, {String? name, bool group = false}) async {
     final session = api.token;
+    void checkSession() {
+      if (!signedIn || session != api.token) throw ApiException(0, 'Your sign-in has changed. Please try again.');
+    }
+
+    if (_unlocking case final unlocking?) {
+      await unlocking; // to read its last message, and to send to it
+      checkSession();
+    }
     final dm = await api.startDm(users, name: name, group: group);
-    if (!signedIn || session != api.token) throw ApiException(0, 'Your sign-in has changed. Please try again.');
+    checkSession();
     _remember(dm);
     return dm;
   }

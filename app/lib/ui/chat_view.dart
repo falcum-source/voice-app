@@ -8056,7 +8056,7 @@ class _ForwardDialogState extends State<_ForwardDialog> {
           title: Text(friend.name, overflow: TextOverflow.ellipsis),
           onTap: () async {
             try {
-              final dm = await widget.state.api.startDm([friend.id]);
+              final dm = await widget.state.dmWithUser(friend.id);
               if (context.mounted) Navigator.pop(context, (dm.channelId, dm.title));
             } catch (e) {
               if (context.mounted) showError(context, e);

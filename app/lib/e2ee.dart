@@ -95,7 +95,10 @@ class E2ee extends ChangeNotifier {
   Future<void> start({String? password}) async {
     final epoch = _beginKeys();
     needsPassword = true;
-    final stored = (await send('GET', '/api/me/keys'))['key'] as Map<String, dynamic>?;
+    final asking = send('GET', '/api/me/keys');
+    // Opening the app, this device mostly has your key already: the conversations' keys are asked for at the same time.
+    final chatKeys = password == null ? (send('GET', '/api/me/chat-keys')..ignore()) : null;
+    final stored = (await asking)['key'] as Map<String, dynamic>?;
     if (epoch != _epoch) return;
     if (stored == null) {
       _forgetKeyPair();
@@ -111,7 +114,7 @@ class E2ee extends ChangeNotifier {
     if (epoch != _epoch) return;
     accountHasKey = stored != null || _keyPair != null;
     needsPassword = _keyPair == null;
-    if (_keyPair != null) await loadChatKeys();
+    if (_keyPair != null) await loadChatKeys(chatKeys);
     if (epoch == _epoch) notifyListeners();
   }
 
@@ -236,11 +239,11 @@ class E2ee extends ChangeNotifier {
 
   // ---------- Conversation keys ----------
 
-  /// Opens the keys of all your conversations at once.
-  Future<void> loadChatKeys() async {
+  /// Opens the keys of all your conversations at once ([asked]: the server's answer, if it's already on its way).
+  Future<void> loadChatKeys([Future<Map<String, dynamic>>? asked]) async {
     if (_keyPair == null) return;
     final epoch = _epoch;
-    final json = await send('GET', '/api/me/chat-keys');
+    final json = await (asked ?? send('GET', '/api/me/chat-keys'));
     final keys = json['keys'] as List? ?? const [];
     if (epoch != _epoch || await _openInWorker(keys)) return;
     for (final k in keys) {
