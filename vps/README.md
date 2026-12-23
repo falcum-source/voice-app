@@ -88,6 +88,17 @@ for u in livekit destinova@; do mkdir -p /etc/systemd/system/$u.service.d
 systemctl daemon-reload
 ```
 
+The test site gives way to the live one when both want the processor or the disk (`CPUWeight=20` against 100, in
+setup.sh). On a server set up before that, once, the first line below: it works at once, restarts nothing and stays
+after a reboot. Don't run setup.sh again for it: that restarts LiveKit, which drops everyone out of their calls.
+
+```sh
+systemctl set-property destinova@test.service CPUWeight=20 IOWeight=20
+systemctl show destinova@test destinova@live -p Id -p CPUWeight -p IOWeight
+```
+
+To undo it: `systemctl set-property destinova@test.service CPUWeight= IOWeight=`.
+
 Dependency (`package.json`) and model changes can't be approved this way: the rollout runs no `npm install`.
 
 In normal operation the bridge is inactive. If it is serving traffic, leave it running until the primary

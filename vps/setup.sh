@@ -310,6 +310,15 @@ LimitNOFILE=100000
 WantedBy=multi-user.target
 EOF
 
+# The test site gives way to the live one: each service gets its own share of the processor and the disk, so the low
+# priority a site makes videos smaller at only counts within that site. The test site still gets all that live leaves.
+mkdir -p /etc/systemd/system/destinova@test.service.d
+cat > /etc/systemd/system/destinova@test.service.d/50-gives-way.conf <<'EOF'
+[Service]
+CPUWeight=20
+IOWeight=20
+EOF
+
 cat > /etc/systemd/system/destinova-update.service <<'EOF'
 [Unit]
 Description=Update the Destinova sites from GitHub
