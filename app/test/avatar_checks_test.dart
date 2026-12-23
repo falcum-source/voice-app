@@ -80,10 +80,11 @@ void main() {
       api.fetched.clear();
     }
 
-    // Nobody known yet: each is fetched at once, without asking about them first.
+    // Nobody known yet: each is fetched at once, without asking about them first. (In any order: each is fetched as
+    // soon as this device was found to have nothing of them.)
     expect(await show(), [1, 2, null]);
     expect(api.asked, isEmpty);
-    expect(api.fetched, [('ann', null), ('bob', null), ('cid', null)]);
+    expect(api.fetched, unorderedEquals([('ann', null), ('bob', null), ('cid', null)]));
     // Still fresh.
     expect(await show(), [1, 2, null]);
     expect(api.fetched, hasLength(3));
