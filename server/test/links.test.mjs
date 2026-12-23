@@ -146,3 +146,64 @@ test('oversized GIPHY originals fall back to a cached smaller animation', async 
     'https://media.giphy.com/media/JIX9t2j0ZTN9S/200w.gif',
   ]);
 });
+
+test('a GIF in pieces counts as one picture, not one for every piece', async () => {
+  // What the app asks for on a network that cuts connections (see pieces.mjs): 700 pieces are far past the 600
+  // pictures a minute.
+  const { preview } = await (await get(open.base, '/api/links/preview?url=' + encodeURIComponent(siteUrl + '/pic.png'), token)).json();
+  const piece = range => fetch(open.base + preview.image, { headers: { authorization: 'Bearer ' + token, range } });
+  const first = await piece('bytes=0-9');
+  assert.equal(first.status, 206);
+  assert.equal(first.headers.get('content-range'), `bytes 0-9/${PNG.length}`);
+  const seen = new Set();
+  for (let i = 0; i < 700; i += 50) {
+    for (const r of await Promise.all(Array.from({ length: 50 }, () => piece('bytes=10-19')))) {
+      seen.add(r.status);
+      await r.arrayBuffer();
+    }
+  }
+  assert.deepEqual([...seen], [206]);
+});
+
+test('a GIF whose site didn’t answer is fetched again seconds later, one that is gone minutes later', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  let status = 503, requests = 0;
+  t.mock.method(https, 'request', (url, options, done) => {
+    requests++;
+    const res = Readable.from([Buffer.from('GIF89a')]);
+    res.statusCode = status;
+    res.headers = { 'content-type': 'image/gif' };
+    return { on() {}, end() { done(res); } };
+  });
+  const app = await start(createApp({ db: openDatabase(':memory:'), liveKit: null, attemptsPerMinute: 1000,
+    links: createLinks({ resolve: async () => [{ address: '151.101.1.1', family: 4 }] }) }));
+  try {
+    const signedIn = await login(app.base);
+    const picture = async id => {
+      const { preview } = await (await get(app.base, `/api/links/preview?url=https://giphy.com/gifs/cat-${id}`, signedIn)).json();
+      const r = await get(app.base, preview.image, signedIn);
+      await r.arrayBuffer();
+      return r.status;
+    };
+    assert.equal(await picture('JIX9t2j0ZTN9S'), 404);
+    status = 200;
+    const asked = requests;
+    assert.equal(await picture('JIX9t2j0ZTN9S'), 404); // not at once
+    assert.equal(requests, asked);
+    t.mock.timers.tick(6e3);
+    assert.equal(await picture('JIX9t2j0ZTN9S'), 200);
+    status = 404;
+    assert.equal(await picture('3o7aD2saalBwwftBIY'), 404);
+    status = 200;
+    t.mock.timers.tick(6e3);
+    assert.equal(await picture('3o7aD2saalBwwftBIY'), 404);
+    t.mock.timers.tick(120e3);
+    assert.equal(await picture('3o7aD2saalBwwftBIY'), 200);
+  } finally { app.server.close(); }
+});
+
+test('a GIPHY link gets its card without looking anything up', async () => {
+  const links = createLinks({ resolve: async () => { throw new Error('no DNS'); } });
+  assert.equal((await links.preview('https://media4.giphy.com/media/v1.Y2lkPTc5MGI3NjEx/JIX9t2j0ZTN9S/giphy.gif')).imageOnly, true);
+  assert.equal(await links.preview('https://example.com/'), null);
+});

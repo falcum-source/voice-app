@@ -319,16 +319,16 @@ export function createLinks({ allowPrivate = false, resolve = lookup } = {}) {
       return { url: String(raw), site: null, brand: null, color: null, title: null, author: null, description: null,
         image: String(raw), large: true, video: false, imageOnly: true, icon: null };
     }
+    // A GIPHY page: its GIF, without reading the page (or looking its address up: nothing is fetched from it here).
+    const gif = gifPage(raw);
+    if (gif?.giphy) {
+      return { url: new URL(raw).href, site: 'GIPHY', brand: null, color: null, title: null, author: null, description: null,
+        image: `https://i.giphy.com/media/${gif.giphy}/giphy.gif`, large: true, video: false, imageOnly: true, icon: null };
+    }
     const url = (await checkUrl(raw)).href;
     const host = new URL(url).hostname.replace(/^www\./, '');
     const brand = brandOf(host);
     const ytId = brand?.id === 'youtube' ? youTubeId(url) : null;
-    // A GIPHY page: its GIF, without reading the page.
-    const gif = gifPage(url);
-    if (gif?.giphy) {
-      return { url, site: 'GIPHY', brand: null, color: null, title: null, author: null, description: null,
-        image: `https://i.giphy.com/media/${gif.giphy}/giphy.gif`, large: true, video: false, imageOnly: true, icon: null };
-    }
     const [page, embed] = await Promise.all([
       (async () => {
         try {
@@ -408,17 +408,17 @@ export function createLinks({ allowPrivate = false, resolve = lookup } = {}) {
     if (own) return own;
     const cached = images.get(url);
     if (cached) return cached;
-    // One that just failed (gone, too big, not a picture) isn't fetched again for a couple of minutes.
+    // One that just failed (gone, too big, not a picture) isn't fetched again for a couple of minutes; one whose site
+    // didn't answer, or was too busy to, for a few seconds.
     if (failed.get(url) > Date.now()) return null;
     let pending = fetching.get(url);
     if (!pending) {
-      pending = fetchImage(url).then(picture => {
-        if (!picture) {
-          if (failed.size >= 2000) failed.clear();
-          failed.set(url, Date.now() + 120e3);
-        }
-        return picture;
-      }).finally(() => fetching.delete(url));
+      const fail = ms => {
+        if (failed.size >= 2000) failed.clear();
+        failed.set(url, Date.now() + ms);
+        return null;
+      };
+      pending = fetchImage(url).then(picture => picture ?? fail(120e3), () => fail(5e3)).finally(() => fetching.delete(url));
       fetching.set(url, pending);
     }
     return pending;
@@ -451,6 +451,10 @@ export function createLinks({ allowPrivate = false, resolve = lookup } = {}) {
       ({ res } = await safeFetch(url.replace('maxresdefault_live', 'mqdefault_live').replace('maxresdefault', 'hqdefault'), 'image/*'));
     }
     const type = (res.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
+    if (res.status === 429 || res.status >= 500) {
+      await res.body?.cancel();
+      throw new Error(`busy (${res.status})`); // worth another try soon
+    }
     if (!res.ok || !/^image\/(png|jpeg|jpg|gif|webp|x-icon|vnd\.microsoft\.icon)$/.test(type)) {
       await res.body?.cancel();
       return null;
