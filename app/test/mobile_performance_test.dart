@@ -409,20 +409,24 @@ void main() {
     }
   });
 
-  testWidgets('glass stops blurring once the page background covers the previous page', (tester) async {
+  testWidgets('glass covers the page before with its own background, and blurs it only under a finger', (tester) async {
     final look = Appearance.instance;
     final original = look.frosted;
     addTearDown(() => look.frosted = original);
     look.frosted = true;
     final nav = GlobalKey<NavigatorState>();
     await tester.pumpWidget(MaterialApp(navigatorKey: nav, home: const SizedBox()));
+    double cover() => tester.widget<Opacity>(find.ancestor(of: find.byType(AppBackground), matching: find.byType(Opacity))).opacity;
     nav.currentState!.push(SwipeBackRoute<void>(builder: (_) => const Text('chat')));
     await tester.pump();
-    await tester.pump(const Duration(milliseconds: 80));
-    expect(find.byType(BackdropFilter), findsOneWidget);
-    await tester.pump(const Duration(milliseconds: 120));
-    expect(find.byType(BackdropFilter), findsNothing);
-    expect(find.byType(AppBackground), findsOneWidget); // the route's own: this app has none
+    // Opened with a tap: no blur in any frame, and all of the page before covered in the same time as ever.
+    var before = 0.0;
+    for (var ms = 16; ms <= 208; ms += 16) {
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(find.byType(BackdropFilter), findsNothing, reason: 'at $ms ms');
+      expect(cover(), ms < 160 ? greaterThan(before) : 1, reason: 'at $ms ms'); // the route's own: this app has none
+      before = cover();
+    }
     await tester.pumpAndSettle();
     // Fully in: the app's own background is right behind, a second one on top of it would be drawn for nothing.
     expect(find.byType(AppBackground), findsNothing);
@@ -431,7 +435,11 @@ void main() {
     await finger.moveBy(const Offset(60, 0));
     await tester.pump();
     expect(find.byType(AppBackground), findsOneWidget);
-    await finger.moveBy(const Offset(-200, 0)); // all the way back in, the finger still down
+    expect(find.byType(BackdropFilter), findsNothing, reason: 'all of it still covered');
+    await finger.moveBy(const Offset(500, 0));
+    await tester.pump();
+    expect(find.byType(BackdropFilter), findsOneWidget, reason: 'under the finger');
+    await finger.moveBy(const Offset(-700, 0)); // all the way back in, the finger still down
     await tester.pump();
     expect(find.byType(AppBackground), findsNothing);
     await finger.up();

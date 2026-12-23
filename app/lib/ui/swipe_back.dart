@@ -67,8 +67,11 @@ class SwipeBackRoute<T> extends PhonePageRoute<T> {
     );
     if (!Appearance.instance.glassy) return page;
     // With the glass look the page is see-through: the page under it would show through it as it slides. So the
-    // page under it is blurred and covered by the app's own background as this one comes in, and only clears near
-    // the end as you swipe it away (it stays mostly hidden for the first half of the swipe, so it doesn't look cheap).
+    // page under it is covered by the app's own background as this one comes in, and only clears near the end as you
+    // swipe it away (it stays mostly hidden for the first half of the swipe, so it doesn't look cheap). Under a finger,
+    // which can hold it halfway, what is still to be seen of that page is blurred too. A page that opens or closes by
+    // itself covers it in a moment: blurring as well there had the graphics chip draw the whole screen some four times
+    // over for each frame, the first ones of a movement that's to start at once.
     final cover = animation.drive(CurveTween(curve: const Interval(0, .55, curve: Curves.easeOut)));
     return Stack(
       children: [
@@ -85,6 +88,8 @@ class SwipeBackRoute<T> extends PhonePageRoute<T> {
                 final background = Opacity(opacity: shown, child: const AppBackground(grain: false, child: SizedBox.expand()));
                 // The background covers it all: no blur needed (and none to pay for).
                 if (shown >= .999) return background;
+                // (A swipe let go is still one until the page is in its place, so it's blurred until then.)
+                if (!(navigator?.userGestureInProgress ?? false)) return background;
                 final sigma = 18 * Curves.easeOut.transform(animation.value.clamp(0, 1).toDouble());
                 return ClipRect(
                   child: BackdropFilter(
