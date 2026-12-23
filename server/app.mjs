@@ -1654,8 +1654,9 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   }
 
   // [found]: for the app's own look at the group (GET): `voiceMoved` is set on it when voice isn't as everyone was
-  // last told (see voiceShown). [changed]: only these members (ids), for an app that has the others already.
-  async function groupDetail(group, viewerId, found = null, batch = null, changed = null) {
+  // last told (see voiceShown). [changed]: only these members (ids), for an app that has the others already. [cap]: how
+  // far to count what's unread in each channel.
+  async function groupDetail(group, viewerId, found = null, batch = null, changed = null, cap) {
     // Private rooms and categories (and the rooms in them) only for those who can see them, with who's in them.
     const roomRows = visibleRooms(group, viewerId);
     const inRooms = await liveKit.occupants(roomRows.map(room => voiceRoom(room.id)));
@@ -1698,7 +1699,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
       ...(changed ? { changedMembers: someFor(viewerId, changed), memberCount: names.size } : { members: membersFor(viewerId) }),
       ...(levelsOn && { levels: true }),
       roles: rq.roles.all(group.id).map(roleJson),
-      channels: chat.channelsFor(group.id, viewerId),
+      channels: chat.channelsFor(group.id, viewerId, cap),
       categories: q.categories.all(group.id).filter(c => chat.seesPlace(c, group, viewerId, snapshot) || roomRows.some(room => room.category_id === c.id))
         .map(c => ({ id: c.id, name: c.name, ...(managing && { viewRoles: chat.viewRolesOf(c, group.id) }) })),
       ...(mine.perms.has('manage_server') && { settings: settingsJson(group.id),
@@ -3486,7 +3487,9 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
 
   // With `mark`, waits until the group has changed since then (see Live group marks). With `have`, the mark the app's
   // copy came with: when only some of its members changed since, `changedMembers` and `memberCount` come in place of
-  // `members`, which in a big server are nearly all of it (older apps don't say it).
+  // `members`, which in a big server are nearly all of it (older apps don't say it). With `dots`, a channel's `unread`
+  // only says whether anything is (0 or 1), which is all the app shows: counting on made it another answer with every
+  // message in a channel that has its dot already.
   app.get('/api/groups/:groupId', auth, route(async (req, res) => {
     const first = memberGroup(req);
     const batch = await waitForGroup(first.id, String(req.query.mark ?? ''), req);
@@ -3494,7 +3497,8 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     const group = memberGroup(req); // may have been deleted, or you removed, while waiting
     const mark = groupMark(group.id); // taken first, so a change during the lookup isn't missed
     const found = {};
-    const detail = await groupDetail(group, req.user.id, found, batch, req.query.have ? groupChangesSince(group.id, req.query.have) : null);
+    const detail = await groupDetail(group, req.user.id, found, batch,
+      req.query.have ? groupChangesSince(group.id, req.query.have) : null, req.query.dots ? 1 : undefined);
     // Voice isn't as everyone was last told (someone's call ended by a crash, say), and this look is the first to
     // find out: everyone else with the group open is told now, instead of each at their own next look. This answer
     // already has it, so it gets the new mark.

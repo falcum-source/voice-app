@@ -2377,12 +2377,34 @@ class AppState extends ChangeNotifier {
         // The check every 25 seconds mostly finds nothing new, like the first one after coming back to a server: then
         // nothing is redrawn (the whole window would be, that first time while its channels still slide in).
         if (!group!.isStill(raw)) _applyGroup(id, fresh..cameAs(raw));
+        unawaited(_checkGroup(id));
         return mark;
       } on ApiException catch (e) {
         if (e.status == 404 && session == api.token) await _groupGone(id);
         return null;
       }
     });
+  }
+
+  // The server that's being checked now.
+  String? _checking;
+
+  /// A change in a big server comes on its own (see [Api.groupUpdate]). When it has done so for a while, all of the
+  /// server is asked for too, for what nobody is told about: after the change is shown, which neither waits for this
+  /// nor fails with it.
+  Future<void> _checkGroup(String id) async {
+    if (_checking == id || !api.wholeDue(id)) return;
+    final session = api.token;
+    _checking = id;
+    try {
+      final (fresh, _, raw) = await api.groupWhenChanged(id, '');
+      if (session == api.token && group?.id == id && !group!.isStill(raw)) _applyGroup(id, fresh..cameAs(raw));
+    } on ApiException catch (e) {
+      if (e.status == 404 && session == api.token) await _groupGone(id);
+    } catch (_) {
+    } finally {
+      if (_checking == id) _checking = null;
+    }
   }
 
   Future<void> _groupGone(String id) async {
@@ -2887,15 +2909,18 @@ class AppState extends ChangeNotifier {
     if (notify) notifyListeners();
   }
 
+  /// [quiet]: something about the open server changed that isn't its members (or that everyone in it is told about), like
+  /// what's for you in one of its channels. Of a big server only what changed comes then, not everyone in it.
   Future<void> reloadGroup({bool quiet = false}) async {
     final id = group?.id;
     if (id == null) return;
     final session = api.token;
     try {
-      final (fresh, _, raw) = await api.groupWhenChanged(id, '');
+      final (fresh, _, raw) = await (quiet ? api.groupUpdate(id) : api.groupWhenChanged(id, ''));
+      if (session != api.token || group?.id != id) return;
       // What changed (you joined a room, say) usually came through _watchGroup already: then nothing is redrawn.
-      if (session != api.token || group?.id != id || group!.isStill(raw)) return;
-      _applyGroup(id, fresh..cameAs(raw));
+      if (!group!.isStill(raw)) _applyGroup(id, fresh..cameAs(raw));
+      unawaited(_checkGroup(id));
     } on ApiException catch (e) {
       if (session != api.token) return;
       if (e.status == 404) {

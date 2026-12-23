@@ -2,6 +2,7 @@
 // server's answer again, once the one waiting request says it changed). For home_rebuild_test.dart and others.
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' show min;
 
 import 'package:destinova/api.dart';
 import 'package:destinova/l10n/language.dart';
@@ -80,6 +81,12 @@ class HomeServer {
     waiting.complete();
   }
 
+  /// The 25 seconds the one waiting request takes are over with no news: the app looks at the open server again.
+  void quiet() {
+    _mark--;
+    change();
+  }
+
   http.Response _json(Object body) =>
       http.Response.bytes(utf8.encode(jsonEncode(body)), 200, headers: {'content-type': 'application/json'});
 
@@ -93,7 +100,13 @@ class HomeServer {
       });
     }
     if (path == '/api/groups') return _json({'groups': groups});
-    if (path == '/api/groups/team') return _json({'group': group, 'mark': '$_mark'});
+    if (path == '/api/groups/team') {
+      final dots = request.url.queryParameters.containsKey('dots');
+      final channels = [
+        for (final c in (group['channels'] as List).cast<Json>()) {...c, if (dots) 'unread': min(1, c['unread'] as int)},
+      ];
+      return _json({'group': {...group, 'channels': channels}, 'mark': '$_mark'});
+    }
     if (path.endsWith('/messages')) {
       return _json({
         'channel': {'id': 'c0', 'name': 'channel0', 'kind': 'server', 'groupId': 'team'},

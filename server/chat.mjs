@@ -245,7 +245,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     reads: db.prepare(`SELECT r.user_id, r.seq, r.at, u.username FROM channel_reads r JOIN users u ON u.id = r.user_id
       JOIN members m ON m.user_id = r.user_id AND m.group_id = ? WHERE r.channel_id = ?`),
     readsBy: db.prepare(`SELECT r.user_id AS userId, u.username, r.seq, r.at FROM channel_reads r JOIN users u ON u.id = r.user_id
-      JOIN members m ON m.user_id = r.user_id AND m.group_id = ? WHERE r.channel_id = ? AND r.user_id = ?`),
+      JOIN members m ON m.user_id = r.user_id AND m.group_id = ? WHERE r.channel_id = ? AND r.user_id IN (SELECT value FROM json_each(?))`),
     markRead: db.prepare(`INSERT INTO channel_reads (channel_id, user_id, seq, at) VALUES (?, ?, ?, ?)
       ON CONFLICT(channel_id, user_id) DO UPDATE SET seq = MAX(seq, excluded.seq), at = excluded.at WHERE excluded.seq > seq`),
     readSeq: db.prepare('SELECT seq FROM channel_reads WHERE channel_id = ? AND user_id = ?'),
@@ -1057,8 +1057,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     };
   }
   // A server's channels as you see them: only those you can see, whether you can write in them, and (for those who
-  // can manage channels) which roles they're limited to.
-  function channelsFor(groupId, userId) {
+  // can manage channels) which roles they're limited to. [cap]: how far to count what's unread in each.
+  function channelsFor(groupId, userId, cap) {
     const group = q.group.get(groupId);
     const snapshot = {};
     const send = new Map();
@@ -1068,7 +1068,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       return allowed.view;
     });
     const visible = new Set(send.keys());
-    const counts = new Map(unreadCounts(groupId, userId).map(row => [row.id, row.n]));
+    const counts = new Map(unreadCounts(groupId, userId, cap).map(row => [row.id, row.n]));
     const mentions = mentionCounts(groupId, userId, visible);
     const managing = group?.kind === 'server' && snapshot.manager;
     const roles = managing ? new Set(q.roleIds.all(groupId).map(r => r.id)) : null;
@@ -1404,8 +1404,10 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       // In a server, where everyone who ever read it can be a long list, an app that has it gets just the ones who read
       // since then (`readsSince`).
       const readsSince = changes !== null && group.kind === 'server';
+      // (In one query: after a message everyone looking at the channel reads it, and each of them asks for the others.)
+      const readers = readsSince ? changes.readers.filter(id => id !== req.user.id) : [];
       const reads = older ? [] : readsSince
-        ? changes.readers.filter(id => id !== req.user.id).map(id => q.readsBy.get(group.id, channel.id, id)).filter(Boolean)
+        ? (readers.length ? q.readsBy.all(group.id, channel.id, JSON.stringify(readers)) : [])
         : readsIn(group, channel).filter(r => r.userId !== req.user.id && !hidden(r.userId));
       const members = q.memberCount.get(group.id).n;
       // How far you had read (0: nothing yet), so the app can put a "New messages" line above the first unread one.
