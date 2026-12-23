@@ -1,6 +1,7 @@
 // The search (Ctrl+F): picking a result with a real mouse click (button down, a few frames, button up) and with
 // Enter opens it. A click once did nothing: every redraw made the rows anew, so the click lost its row.
 import 'dart:async';
+import 'dart:math';
 
 import 'package:destinova/api.dart';
 import 'package:destinova/chat.dart';
@@ -92,7 +93,163 @@ class _Dm extends Fake implements ChannelChat {
   List<ChatMessage> messages = [];
 }
 
+/// A person or channel which counts how often its name is asked for.
+class _CountedUser extends User {
+  _CountedUser(super.id, super.username, {super.status});
+  static int asked = 0;
+  @override
+  String get name {
+    asked++;
+    return super.name;
+  }
+}
+
+class _CountedChannel extends TextChannel {
+  _CountedChannel(super.id, super.name);
+  static int asked = 0;
+  @override
+  String get name {
+    asked++;
+    return super.name;
+  }
+}
+
+Group _server(List<User> members, List<TextChannel> channels) => Group(
+  id: 'g',
+  name: 'Group',
+  isOwner: false,
+  inviteCode: '',
+  rooms: [],
+  members: members,
+  channels: channels,
+);
+
 void main() {
+  test('names are scored as by their words, and the best come first in the order they were in', () {
+    // The words of a name, looked at one by one.
+    int byWords(String query, List<String> names) {
+      var best = 0;
+      for (final name in names) {
+        if (name.startsWith(query)) return 3;
+        if (best < 2 && name.split(RegExp(r'[\s\-_#.&]+')).any((w) => w.startsWith(query))) best = 2;
+        if (best < 1 && name.contains(query)) best = 1;
+      }
+      return best;
+    }
+
+    expect(nameScore('an', ['anna']), 3);
+    expect(nameScore('an', ['big anna']), 2);
+    expect(nameScore('an', ['banana split', 'x_an']), 2);
+    expect(nameScore('an', ['banana-an']), 2); // only its last hit starts a word
+    expect(nameScore('an', ['banana']), 1);
+    expect(nameScore('an', ['ann', 'b']), 3);
+    expect(nameScore('an', ['bob']), 0);
+    expect(nameScore('g a', ['big anna']), 1); // more than one word
+    expect(nameScore('g a', ['g anna']), 3);
+    final random = Random(7);
+    const letters = 'aabbn  -_#.&éü\u2003😀';
+    String word(int most) => [
+      for (var i = random.nextInt(most) + 1; i > 0; i--) letters.runes.elementAt(random.nextInt(letters.runes.length)),
+    ].map(String.fromCharCode).join();
+    for (var i = 0; i < 20000; i++) {
+      final query = word(3), names = [word(9), if (i.isEven) word(9)];
+      expect(nameScore(query, names), byWords(query, names), reason: '"$query" in $names');
+    }
+
+    for (final limit in [4, 50]) {
+      for (var run = 0; run < 200; run++) {
+        final names = [for (var i = random.nextInt(300); i > 0; i--) word(9)];
+        final query = word(2);
+        final all = [for (var i = 0; i < names.length; i++) (i, byWords(query, [names[i]]))];
+        final best = [
+          for (final score in [3, 2, 1]) ...all.where((one) => one.$2 == score),
+        ].take(limit).toList();
+        final numbers = [for (var i = 0; i < names.length; i++) i];
+        expect(bestMatches(numbers, limit, (i) => nameScore(query, [names[i]])), best);
+      }
+    }
+  });
+
+  testWidgets('the arrow keys and the mouse move along what was found without looking for it again', (tester) async {
+    final (state, context) = await _app(tester);
+    state.friends = Friends([for (var i = 0; i < 6; i++) _CountedUser('f$i', 'Annika$i#0001', status: 'online')], [], []);
+    state.group = _server(
+      [for (var i = 0; i < 300; i++) _CountedUser('m$i', 'Member$i#0001'), _CountedUser('z', 'Annabel#0001')],
+      [_CountedChannel('c', 'annex'), _CountedChannel('d', 'other')],
+    );
+    unawaited(showMessageSearch(context, state, null));
+    await _frames(tester);
+    await tester.enterText(find.byType(TextField), 'ann');
+    await _frames(tester);
+    // Friends come before members who match as well.
+    for (final (name, shown) in [('Annika0', true), ('Annika3', true), ('Annika4', false), ('Annabel', false), ('annex', true)]) {
+      expect(find.text(name), shown ? findsWidgets : findsNothing, reason: name);
+    }
+    int asked() => _CountedUser.asked + _CountedChannel.asked;
+    _CountedUser.asked = _CountedChannel.asked = 0;
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pump();
+    expect(asked(), lessThan(40), reason: 'only the few rows ask for their names');
+    // Another letter: the names in small letters are kept, so again only what's shown asks.
+    _CountedUser.asked = 0;
+    await tester.enterText(find.byType(TextField), 'anna');
+    await _frames(tester);
+    expect(find.text('Annabel'), findsWidgets);
+    expect(find.text('Annika0'), findsNothing);
+    expect(_CountedUser.asked, lessThan(100));
+    Navigator.pop(context);
+    await _frames(tester, 8);
+  });
+
+  testWidgets('people, chats, channels and names that change while the search is open are found', (tester) async {
+    final (state, context) = await _app(tester);
+    unawaited(showMessageSearch(context, state, null));
+    await _frames(tester);
+    await tester.enterText(find.byType(TextField), 'smi');
+    await _frames(tester);
+    final field = find.byType(TextField);
+    // Anything that draws the search again, without another letter.
+    Future<void> again() async {
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+      await _frames(tester, 2);
+    }
+
+    expect(find.text('Smith'), findsWidgets);
+    state.friends = Friends([User('a', 'Smith#0001', status: 'online'), User('b', 'Smilla#0001')], [], []);
+    await again();
+    expect(find.text('Smilla'), findsWidgets);
+    expect(tester.widgetList<Avatar>(find.byType(Avatar)).map((a) => a.status), contains('online'));
+    state.group = _server([User('c', 'Smiley#0001')], [TextChannel('x', 'smithy')]);
+    await again();
+    expect(find.text('Smiley'), findsWidgets);
+    expect(find.text('smithy'), findsWidgets);
+    state.dms = [
+      DmChat(
+        id: 'd',
+        isGroup: true,
+        title: 'Smidge',
+        name: 'Smidge',
+        ownerId: 'me',
+        isOwner: true,
+        members: [User('e', 'Eva#0001')],
+        channelId: 'dc',
+        unread: 0,
+      ),
+    ];
+    await again();
+    expect(find.text('Smidge'), findsWidgets);
+    state.groups = [GroupSummary('s', 'Smite', false)];
+    await again();
+    expect(find.text('Smite'), findsWidgets);
+    state.group = _server([User('c', 'Other#0001')], []);
+    await again();
+    expect(find.text('Smiley'), findsNothing);
+    expect(find.text('smithy'), findsNothing);
+    expect(tester.widget<TextField>(field).controller!.text, 'smi');
+    Navigator.pop(context);
+    await _frames(tester, 8);
+  });
+
   testWidgets('Accessibility has one Critical Ops switch per account and device', (tester) async {
     final (state, context) = await _app(tester);
     addTearDown(state.dispose);
