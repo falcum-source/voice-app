@@ -37,7 +37,7 @@ import { canDrawCards, inviteCard } from './invite-card.mjs';
 import { createOutboundGuard } from './outbound.mjs';
 import { createModeration, userByName } from './moderation.mjs';
 import { handleFor, shownName } from './db.mjs';
-import { chatWaits, liveEntries } from './live.mjs';
+import { chatWaits, liveEntries, writeMark } from './live.mjs';
 import { createRoomSounds } from './room-sounds.mjs';
 import { audioLength, soundName, soundType, MAX_SOUNDS, MAX_SOUND_BYTES, MAX_SOUND_MS, SOUND_COOLDOWN_MS } from './soundboard.mjs';
 import { voiceState } from './livekit.mjs';
@@ -1447,23 +1447,46 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     return pending;
   }
 
-  // When one change wakes many viewers, share the database rows only among those
+  // The people of a server and what goes with each (roles, levels, nicknames). Every app with the server open asks
+  // for them after each change in it, one after the other, and in a big server reading them again is most of the work:
+  // the rows are kept (read only) until anything is written to the database, for the last few servers and at most a
+  // minute after they were last asked for.
+  const KEPT_ROWS = 8;
+  const memberRows = new Map(); // server id → { mark, used, … }, the one asked for longest ago first
+  const written = writeMark(db);
+  function rowsOf(id) {
+    const mark = written();
+    let kept = memberRows.get(id);
+    memberRows.delete(id);
+    if (kept?.mark !== mark) {
+      const members = q.members.all(id);
+      const roleIdsOf = new Map();
+      for (const r of rq.memberRoles.all(id)) {
+        if (!roleIdsOf.has(r.user_id)) roleIdsOf.set(r.user_id, []);
+        roleIdsOf.get(r.user_id).push(r.role_id);
+      }
+      const settings = rq.settings.get(id);
+      const levelsOn = Boolean(settings?.levels_on);
+      kept = { mark, members, names: new Map(members.map(m => [m.id, m.username])), roleIdsOf, settings, levelsOn,
+        levelOfMember: levelsOn ? new Map(lq.levels.all(id).map(r => [r.user_id, r.level])) : null,
+        nicknameOf: new Map(q.nicknames.all(id).map(r => [r.user_id, r.nickname])) };
+      if (memberRows.size >= KEPT_ROWS) memberRows.delete(memberRows.keys().next().value);
+    }
+    kept.used = now();
+    memberRows.set(id, kept);
+    return kept;
+  }
+  setInterval(() => {
+    for (const [id, kept] of memberRows) if (now() - kept.used > 60e3) memberRows.delete(id);
+  }, 30e3).unref();
+
+  // When one change wakes many viewers, share how people look only among those
   // responses ready together. Drop them before another I/O turn (e.g. a slower
   // LiveKit lookup). Presence, permissions and stream visibility stay per viewer.
   function groupDirectory(id, batch) {
     if (batch?.directory) return batch.directory;
-    const members = q.members.all(id);
-    const names = new Map(members.map(m => [m.id, m.username]));
-    const roleIdsOf = new Map();
-    for (const r of rq.memberRoles.all(id)) {
-      if (!roleIdsOf.has(r.user_id)) roleIdsOf.set(r.user_id, []);
-      roleIdsOf.get(r.user_id).push(r.role_id);
-    }
-    const settings = rq.settings.get(id);
-    const levelsOn = Boolean(settings?.levels_on);
+    const { members, names, roleIdsOf, settings, levelsOn, levelOfMember, nicknameOf } = rowsOf(id);
     const mutes = new Map(mq.active.all(id, now()).map(m => [m.user_id, m.until]));
-    const levelOfMember = levelsOn ? new Map(lq.levels.all(id).map(r => [r.user_id, r.level])) : null;
-    const nicknameOf = new Map(q.nicknames.all(id).map(r => [r.user_id, r.nickname]));
     function memberFor(m, viewerId) {
       const until = mutes.get(m.id);
       return { ...withStatus(m, viewerId), roleIds: roleIdsOf.get(m.id) ?? [], ...(until != null && { mutedUntil: until }),

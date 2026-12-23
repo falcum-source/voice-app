@@ -73,7 +73,7 @@ test('one directory read for simultaneous voice updates, with separate presence 
   await ready.promise;
   await api(other, 'rooms/' + room.id + '/state', { micOff: true });
   const [a, b, c] = await Promise.all(waits);
-  assert.equal(directories() - before, 1);
+  assert.ok(directories() - before <= 1, 'at most one read (none when nothing was written since the last one)');
   for (const { group: result, mark: next } of [a, b, c]) {
     assert.notEqual(next, mark);
     assert.equal(result.rooms[0].inVoice[0].muted, true);
