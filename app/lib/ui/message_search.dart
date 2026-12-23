@@ -408,17 +408,54 @@ final _pages = [
   ),
 ];
 
-/// How well [names] match [query] (lower case): 3 one starts with it, 2 a word in one does, 1 one has it, 0 none.
-int _scoreOf(String query, Iterable<String> names) {
+/// What the words in a name are apart by.
+final _betweenWords = RegExp(r'[\s\-_#.&]');
+
+/// How well [names] match [query] (all lower case): 3 one starts with it, 2 a word in one does, 1 one has it, 0 none.
+@visibleForTesting
+int nameScore(String query, Iterable<String> names) {
   var best = 0;
-  for (final raw in names) {
-    final name = raw.toLowerCase();
-    if (name.startsWith(query)) return 3;
-    if (best < 2 && name.split(RegExp(r'[\s\-_#.&]+')).any((w) => w.startsWith(query))) best = 2;
-    if (best < 1 && name.contains(query)) best = 1;
+  for (final name in names) {
+    var at = name.indexOf(query);
+    if (at < 0) continue;
+    if (at == 0) return 3;
+    if (best == 2) continue;
+    best = 1;
+    if (query.contains(_betweenWords)) continue; // more than one word: no single one starts with it
+    while (at > 0) {
+      if (_betweenWords.matchAsPrefix(name, at - 1) != null) {
+        best = 2;
+        break;
+      }
+      at = name.indexOf(query, at + 1);
+    }
   }
   return best;
 }
+
+/// The [limit] of [all] that match best, each with its [score] (3 to 1; 0 is left out). Equal ones stay in the order
+/// they come in.
+@visibleForTesting
+List<(T, int)> bestMatches<T>(Iterable<T> all, int limit, int Function(T) score) {
+  final found = [for (var i = 0; i < 3; i++) <(T, int)>[]];
+  for (final one in all) {
+    final s = score(one);
+    if (s == 0) continue;
+    final same = found[3 - s];
+    if (same.length < limit) same.add((one, s));
+    if (found.first.length == limit) break; // none can be better
+  }
+  return [for (final same in found) ...same].take(limit).toList();
+}
+
+/// What was found of each kind, with how well it matches.
+typedef _Found = ({
+  List<(User, int)> people,
+  List<(DmChat, int)> chats,
+  List<(TextChannel, int)> channels,
+  List<(GroupSummary, int)> servers,
+  List<(_Page, int)> pages,
+});
 
 enum _Content {
   image('Images'),
@@ -610,13 +647,22 @@ class _SearchState extends State<_Search> {
 
   // ---- What's found ----
 
-  List<User> get _everyone {
+  /// What everyone's found in. These lists are replaced, never changed.
+  Object get _among => (state.friends.friends, state.dms, state.group, state.user?.id, namesTurn);
+  (Object, List<(User, List<String>)>)? _known;
+
+  /// Friends first, then people in your chats, then the open server's members; each with their names in small letters.
+  List<(User, List<String>)> get _everyone {
+    final among = _among;
+    if (_known case (final from, final people) when from == among) return people;
     final me = state.user?.id;
     final seen = <String>{};
-    return [
+    final people = [
       for (final u in [...state.friends.friends, for (final d in state.dms) ...d.members, ...?state.group?.members])
-        if (u.id != me && seen.add(u.id)) u,
+        if (u.id != me && seen.add(u.id)) (u, [u.name.toLowerCase(), shownName(u.username).toLowerCase()]),
     ];
+    _known = (among, people);
+    return people;
   }
 
   /// Everything that matches what's typed, best first within each kind.
@@ -624,7 +670,6 @@ class _SearchState extends State<_Search> {
     final q = _query;
     final scope = _scope;
     final me = state.user?.id ?? '';
-    bool wants(_Scope s) => scope == _Scope.all || scope == s;
     final items = <_Item>[];
 
     if (q.isEmpty) {
@@ -647,101 +692,101 @@ class _SearchState extends State<_Search> {
       }
       if (scope == _Scope.channels || scope == _Scope.servers || scope == _Scope.settings) {
         // A kind picked with nothing typed: all of it.
-        return _matching(' ', scope, me).where((i) => i.scope == scope).toList();
+        return _items(_matching(' ', scope), me);
       }
       return items;
     }
-    for (final i in _matching(q, scope, me)) {
-      if (wants(i.scope)) items.add(i);
-    }
-    return items;
+    return _items(_matching(q, scope), me);
   }
 
-  /// [q] ' ' matches everything (a kind picked with nothing typed).
-  List<_Item> _matching(String q, _Scope scope, String me) {
+  (Object, _Found)? _lastFound;
+
+  /// The best of each kind [scope] wants. Kept while nothing they come from changes: the arrow keys, the mouse passing
+  /// over the rows or messages coming in don't look through everyone again. [q] ' ' matches everything (a kind picked
+  /// with nothing typed).
+  _Found _matching(String q, _Scope scope) {
+    final from = (q, scope, _among, state.groups);
+    if (_lastFound case (final last, final found) when last == from) return found;
     final all = q == ' ';
-    int score(Iterable<String> names) => all ? 1 : _scoreOf(q, names);
-    final out = <_Item>[];
+    int score(Iterable<String> names) => all ? 1 : nameScore(q, names.map((n) => n.toLowerCase()));
     final limit = scope == _Scope.all ? 4 : 50;
-    List<_Item> best(Iterable<_Item> found) =>
-        (found.where((i) => i.score > 0).toList()..sort((a, b) => b.score.compareTo(a.score))).take(limit).toList();
-
-    out.addAll(
-      best([
-        for (final u in _everyone)
-          _Item(
-            scope: _Scope.people,
-            title: u.name,
-            subtitle: u.name == shownName(u.username) ? null : shownName(u.username),
-            leading: Avatar(u.username, size: 30, status: state.statusOf(u)),
-            action: 'Message',
-            score: score([u.name, shownName(u.username)]),
-            open: () => _message(u),
-          ),
-      ]),
+    List<(T, int)> best<T>(_Scope kind, Iterable<T> Function() of, int Function(T) score) =>
+        scope == _Scope.all || scope == kind ? bestMatches(of(), limit, score) : const [];
+    final found = (
+      people: [
+        for (final (p, score) in best(_Scope.people, () => _everyone, (p) => all ? 1 : nameScore(q, p.$2))) (p.$1, score),
+      ],
+      chats: best(
+        _Scope.chats,
+        () => state.dms.where((d) => d.isGroup),
+        (d) => score([d.title, ...d.members.map((m) => m.name)]),
+      ),
+      channels: best(_Scope.channels, () => state.group?.channels ?? const <TextChannel>[], (c) => score([c.name])),
+      servers: best(_Scope.servers, () => state.groups, (g) => score([g.name])),
+      // The page's own name counts more than the words that also find it.
+      pages: best(
+        _Scope.settings,
+        () => _pages,
+        (p) => all ? 1 : (score([p.title]) == 0 ? (score(p.words.split(' ')) >= 2 ? 1 : 0) : 3),
+      ),
     );
-    out.addAll(
-      best([
-        for (final d in state.dms.where((d) => d.isGroup))
-          _Item(
-            scope: _Scope.chats,
-            title: d.title,
-            subtitle: d.members.map((m) => m.name).take(4).join(', '),
-            leading: DmAvatar(d, myId: me, size: 30),
-            action: 'Open chat',
-            score: score([d.title, ...d.members.map((m) => m.name)]),
-            open: () => _openDm(d),
-          ),
-      ]),
-    );
-    final group = state.group;
-    if (group != null) {
-      out.addAll(
-        best([
-          for (final c in group.channels)
-            _Item(
-              scope: _Scope.channels,
-              title: c.name,
-              subtitle: group.name,
-              leading: const _Tile(Icons.tag),
-              action: 'Open channel',
-              score: score([c.name]),
-              open: () => _openChannel(c),
-            ),
-        ]),
-      );
-    }
-    out.addAll(
-      best([
-        for (final g in state.groups)
-          _Item(
-            scope: _Scope.servers,
-            title: g.name,
-            subtitle: 'Server',
-            leading: ServerAvatar(g.id, g.name, icon: g.icon, size: 30),
-            action: 'Open server',
-            score: score([g.name]),
-            open: () => _openServer(g.id),
-          ),
-      ]),
-    );
-    out.addAll(
-      best([
-        for (final p in _pages)
-          _Item(
-            scope: _Scope.settings,
-            title: p.title,
-            subtitle: p.title == 'Settings' ? null : 'Settings',
-            leading: _Tile(p.icon),
-            action: 'Open',
-            // The page's own name counts more than the words that also find it.
-            score: all ? 1 : (_scoreOf(q, [p.title]) == 0 ? (_scoreOf(q, p.words.split(' ')) >= 2 ? 1 : 0) : 3),
-            open: () => _openPage(p),
-          ),
-      ]),
-    );
-    return out;
+    _lastFound = (from, found);
+    return found;
   }
+
+  /// The rows of what was found. Made each time, so a status or a picture in them isn't an old one.
+  List<_Item> _items(_Found found, String me) => [
+    for (final (u, score) in found.people)
+      _Item(
+        scope: _Scope.people,
+        title: u.name,
+        subtitle: u.name == shownName(u.username) ? null : shownName(u.username),
+        leading: Avatar(u.username, size: 30, status: state.statusOf(u)),
+        action: 'Message',
+        score: score,
+        open: () => _message(u),
+      ),
+    for (final (d, score) in found.chats)
+      _Item(
+        scope: _Scope.chats,
+        title: d.title,
+        subtitle: d.members.map((m) => m.name).take(4).join(', '),
+        leading: DmAvatar(d, myId: me, size: 30),
+        action: 'Open chat',
+        score: score,
+        open: () => _openDm(d),
+      ),
+    for (final (c, score) in found.channels)
+      _Item(
+        scope: _Scope.channels,
+        title: c.name,
+        subtitle: state.group?.name,
+        leading: const _Tile(Icons.tag),
+        action: 'Open channel',
+        score: score,
+        open: () => _openChannel(c),
+      ),
+    for (final (g, score) in found.servers)
+      _Item(
+        scope: _Scope.servers,
+        title: g.name,
+        subtitle: 'Server',
+        leading: ServerAvatar(g.id, g.name, icon: g.icon, size: 30),
+        action: 'Open server',
+        score: score,
+        open: () => _openServer(g.id),
+      ),
+    for (final (p, score) in found.pages)
+      _Item(
+        scope: _Scope.settings,
+        title: p.title,
+        subtitle: p.title == 'Settings' ? null : 'Settings',
+        leading: _Tile(p.icon),
+        action: 'Open',
+        score: score,
+        open: () => _openPage(p),
+      ),
+  ];
 
   List<_Item> _messageItems() {
     final list = hits;

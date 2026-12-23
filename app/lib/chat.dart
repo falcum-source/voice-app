@@ -222,7 +222,9 @@ class ChannelChat extends ChangeNotifier {
     return i;
   }
 
-  List<ChatMessage> _mergePage(ChannelPage page, Set<ChatMessage>? confirmed) {
+  /// [same]: the ids of the messages the server sent again exactly as on its last page. They keep their object, so the
+  /// chat only builds the rows of the others again.
+  List<ChatMessage> _mergePage(ChannelPage page, Set<ChatMessage>? confirmed, Set<String> same) {
     final incoming = page.messages;
     final fresh = [for (final m in incoming) if (!m.deleted) m];
     // After a long absence the live page may start past the end of our cache.
@@ -234,9 +236,19 @@ class ChannelChat extends ChangeNotifier {
       _olderFailed = null;
     }
     if (messages.isEmpty) return fresh;
+    final pending = _pendingStart;
+    if (same.isNotEmpty) {
+      final had = <String, ChatMessage>{};
+      for (var i = keep; i < pending; i++) {
+        if (same.contains(messages[i].id)) had[messages[i].id] = messages[i];
+      }
+      for (var i = 0; i < fresh.length; i++) {
+        fresh[i] = had[fresh[i].id] ?? fresh[i];
+      }
+    }
     // A live page can confirm several optimistic rows. Filter only the
     // pending tail as we merge, without constructing a second full history.
-    for (var i = _pendingStart; i < messages.length; i++) {
+    for (var i = pending; i < messages.length; i++) {
       final row = messages[i];
       if (confirmed == null || !confirmed.contains(row)) fresh.add(row);
     }
@@ -257,10 +269,16 @@ class ChannelChat extends ChangeNotifier {
   }
 
   String? _mark;
-  // The last page put on screen, as text, to see whether the next one is any different. [since]: the mark to ask only
-  // for changes with (see _changesSince), null when the next page has to be a whole one.
-  ({String content, String receipts, String? since})? _lastPage;
+  /// The server's last page as it was sent: each message by its id, and everything around them. Null once something
+  /// here was changed on this device: then every message of the next page is taken from the server. [since]: the mark to
+  /// ask only for changes with (see _changesSince), null when the next page has to be a whole one.
+  ({String around, Map<String, String> rows, String receipts, String? since})? _lastPage;
   DateTime _wholeAt = DateTime(0); // when a page last came whole
+
+  /// Goes up whenever messages may show something else while staying the same objects (a reaction, an edit, a vote).
+  /// A page from the server doesn't raise it: it brings a new object for each message it changes (see [_mergePage]).
+  int rowsTurn = 0;
+
   bool _closed = false;
   Timer? _retry;
   int _readSent = 0;
@@ -460,7 +478,7 @@ class ChannelChat extends ChangeNotifier {
     final last = _lastPage;
     // What was typed, reacted or deleted here meanwhile cleared it: then the next page is a whole one.
     if (last != null) {
-      _lastPage = (content: last.content, receipts: changed ? '' : last.receipts, since: page.mark);
+      _lastPage = (around: last.around, rows: last.rows, receipts: changed ? '' : last.receipts, since: page.mark);
     }
     if (changed) {
       reads = page.reads;
@@ -480,24 +498,34 @@ class ChannelChat extends ChangeNotifier {
     if (!fromCache && (page.readSeq ?? 0) > _readConfirmed) _readConfirmed = page.readSeq!;
     final previous = _lastPage;
     _lastPage = null;
+    final same = <String>{};
     if (!fromCache && page.raw != null) {
-      final content = {...page.raw!}
+      final around = {...page.raw!}
+        ..remove('messages')
         ..remove('mark')
         ..remove('typing')
         ..remove('reads')
         ..remove('members')
         ..remove('readSeq');
-      final text = jsonEncode(content);
+      final rows = {for (final m in page.raw!['messages'] as List) (m as Map)['id'] as String: jsonEncode(m)};
       // A message (or a quoted one) that couldn't be opened yet needs its scrambled words again, once its key is here.
-      final whole = page.raw!['changes'] != true || (page.kind != 'server' && text.contains(unreadableText));
+      final whole = page.raw!['changes'] != true ||
+          (page.kind != 'server' && rows.values.any((row) => row.contains(unreadableText)));
       final next = (
-        content: text,
+        around: jsonEncode(around),
+        rows: rows,
         receipts: jsonEncode([page.raw!['reads'], page.members, page.readSeq]),
         since: whole ? null : page.mark,
       );
       _lastPage = next;
+      if (previous != null) {
+        for (final MapEntry(key: id, value: row) in next.rows.entries) {
+          if (previous.rows[id] == row) same.add(id);
+        }
+      }
       final opening = openedReadSeq == null && page.readSeq != null;
-      if (loaded && !opening && previous != null && previous.content == next.content) {
+      if (loaded && !opening && previous != null && previous.around == next.around &&
+          previous.rows.length == next.rows.length && same.length == next.rows.length) {
         if (previous.receipts != next.receipts) {
           reads = page.reads;
           members = page.members;
@@ -539,11 +567,13 @@ class ChannelChat extends ChangeNotifier {
       if (wanted == null || poll == null) continue;
       _serverPolls[m.id] = poll;
       m.poll = _withPicks(poll, wanted);
+      same.remove(m.id);
     }
     final confirmed = _matchSends(page.messages);
-    messages = _mergePage(page, confirmed);
+    messages = _mergePage(page, confirmed, same);
     loaded = true;
-    notifyListeners();
+    _receipts.value++; // "Seen by" is under a message which may stay as it is
+    if (!_closed) super.notifyListeners(); // not this class's own: see [rowsTurn]
     if (!fromCache) markRead();
   }
 
@@ -1160,6 +1190,7 @@ class ChannelChat extends ChangeNotifier {
     } finally {
       _wantedVotes.remove(id);
       _serverPolls.remove(id);
+      _lastPage = null; // the server's next answer is applied even if it looks the same as before
       if (!_closed) notifyListeners();
     }
   }
@@ -1236,6 +1267,7 @@ class ChannelChat extends ChangeNotifier {
   // opened) by then.
   @override
   void notifyListeners() {
+    rowsTurn++;
     if (!_closed) super.notifyListeners();
   }
 

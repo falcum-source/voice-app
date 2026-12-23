@@ -176,6 +176,7 @@ void main() {
     await live.refresh();
     final held = chat.messages.first; // its menu is open
     api.latest = _page([1, 2, 3]);
+    (api.latest.raw!['messages'] as List).first['level'] = 1; // a message that stays the same keeps its object
     await live.refresh();
     expect(chat.messages.first, isNot(same(held)));
     unawaited(chat.react(held, '👍'));

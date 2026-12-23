@@ -643,6 +643,10 @@ class ChatView extends StatefulWidget {
   State<ChatView> createState() => _ChatViewState();
 }
 
+/// The room the chat has for its message box: whether its buttons go in the + menu, how many lines it grows to, and how
+/// tall the emoji panel may get (null: it isn't open).
+typedef _ComposerRoom = ({bool compact, int lines, double? panel});
+
 typedef _MessageDraft = ({String text, String? replyId, int? seq, ChatMessage? replyTo, bool? ping});
 
 class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
@@ -679,6 +683,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
 
   /// The message rows on screen, by message id: which one the mouse is over while dragging.
   final _rows = <String, BuildContext>{};
+
+  /// Goes up with every change from above this view: each message is then built again (see [_messageList]).
+  int _outside = 0;
   final _listBox = GlobalKey();
   final _timeline = GlobalKey<ChatTimelineState>();
 
@@ -766,7 +773,10 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   /// The panel's own search box is being typed in (the keyboard is up under it): the panel is shorter meanwhile.
   bool _panelSearching = false;
   bool _panelExpanded = false;
-  double? _panelDragHeight;
+
+  /// How tall the panel is while its handle is being dragged (else null). Only the panel's own box follows it: the
+  /// messages and the emojis aren't built again for each move of the finger.
+  final _panelDrag = ValueNotifier<double?>(null);
 
   ChannelChat get chat => widget.chat;
 
@@ -1022,8 +1032,15 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _outside++;
+  }
+
+  @override
   void didUpdateWidget(ChatView old) {
     super.didUpdateWidget(old);
+    _outside++;
     if (old.chat != widget.chat) {
       _keepDraft(old.chat);
       _newestSeq = null;
@@ -1148,6 +1165,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     focus.dispose();
     heldId.dispose();
     _keyboardNow.dispose();
+    _panelDrag.dispose();
     recorder.dispose();
     super.dispose();
   }
@@ -1170,7 +1188,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       _panel = which;
       _panelExpanded = false;
       _panelSearching = false;
-      _panelDragHeight = null;
+      _panelDrag.value = null;
     });
     focus.unfocus();
   }
@@ -3271,7 +3289,21 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     );
   }
 
-  Widget _chatBody(({int count, ChatMessage? first}) unread) => Column(
+  Widget _chatBody(({int count, ChatMessage? first}) unread) {
+    // The keyboard, the member list and a call opening above give the conversation another size on every frame. The
+    // messages and the message box are made once per build of the chat and kept through that. Only locals: anything
+    // that changes in the chat (or the size of the window) runs this again and makes them anew.
+    Widget? history;
+    Widget historyFor(double width) => _ChatWidth(width: width, child: history ??= _history(unread.first));
+    _ComposerRoom? composerRoom;
+    late Widget composer;
+    Widget composerFor(_ComposerRoom room) {
+      if (composerRoom == room) return composer;
+      composerRoom = room;
+      return composer = _composerArea(room);
+    }
+
+    return Column(
         children: [
           if (widget.showHeader && _comChannel == null)
             Container(
@@ -3316,11 +3348,24 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           else if (_isTickets && !chat.unavailable)
             Expanded(child: TicketsView(widget.state, chat, key: ValueKey('tickets:${chat.channelId}')))
           else
-            Expanded(child: LayoutBuilder(builder: (context, space) => _conversation(context, space, unread))),
+            Expanded(child: LayoutBuilder(builder: (context, space) {
+              // The bar at the top goes by itself when the line is already on screen: a few new messages, or a taller
+              // chat (the keyboard went away).
+              if (chat.loaded && unread.first != null && !_newSeen) {
+                WidgetsBinding.instance.addPostFrameCallback((_) => _checkNewLine());
+              }
+              return _conversation(space, unread, historyFor, composerFor);
+            })),
         ],
       );
+  }
 
-  Widget _conversation(BuildContext context, BoxConstraints space, ({int count, ChatMessage? first}) unread) {
+  Widget _conversation(
+    BoxConstraints space,
+    ({int count, ChatMessage? first}) unread,
+    Widget Function(double width) historyFor,
+    Widget Function(_ComposerRoom room) composerFor,
+  ) {
     return Column(
       children: [
             Expanded(
@@ -3354,7 +3399,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                   else if (!chat.loaded)
                     const ChannelLoading()
                   else
-                    _history(unread.first, space.maxWidth),
+                    historyFor(space.maxWidth),
                   // Keep connection status out of the list layout, so a
                   // brief outage never resizes the viewport or moves messages.
                   // Unread messages when the chat opened: how many, and a way up to the first of them.
@@ -3406,47 +3451,52 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                 child: SingleChildScrollView(
                   primary: false,
                   reverse: true,
-              // Messages are highlighted: what to do with them, over the message box. The box stays (hidden) and
-              // keeps its height, so the messages don't jump under the mouse when the first one is highlighted.
-              child: Stack(
-                alignment: Alignment.bottomCenter,
-                children: [
-                  Visibility(
-                    visible: !_picking,
-                    maintainState: true,
-                    maintainAnimation: true,
-                    maintainSize: true,
-                    child: ExcludeFocus(
-                      excluding: _picking,
-                      // A message request: accept it before answering (or decline it).
-                      child: switch (chat.kind == 'dm' ? widget.state.openRequest : null) {
-                        final request? when request.channelId == chat.channelId => MessageRequestBar(
-                          widget.state,
-                          request,
-                          onAnswered: () => setState(() {}),
-                        ),
-                        // A DM with someone you restricted: a line above the composer says so.
-                        _ when chat.kind == 'dm' && widget.state.openRestricted?.channelId == chat.channelId => Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            RestrictedBar(widget.state, widget.state.openRestricted!),
-                            ListenableBuilder(listenable: input, builder: (context, _) => _composer(space)),
-                          ],
-                        ),
-                        // Cursor moves and typing only affect the composer and its suggestions.
-                        _ => ListenableBuilder(listenable: input, builder: (context, _) => _composer(space)),
-                      },
-                    ),
-                  ),
-                  if (_picking) ...[
-                    // Where the box is taller than the bar, the bar's colour fills the rest.
-                    Positioned.fill(child: ColoredBox(color: panelColor)),
-                    MotionIn(child: _pickBar()),
-                  ],
-                ],
-              ),
+                  child: composerFor(_composerRoom(space)),
                 ),
               ),
+      ],
+    );
+  }
+
+  /// The message box, or what takes its place, in [room].
+  Widget _composerArea(_ComposerRoom room) {
+    // Messages are highlighted: what to do with them, over the message box. The box stays (hidden) and keeps its
+    // height, so the messages don't jump under the mouse when the first one is highlighted.
+    return Stack(
+      alignment: Alignment.bottomCenter,
+      children: [
+        Visibility(
+          visible: !_picking,
+          maintainState: true,
+          maintainAnimation: true,
+          maintainSize: true,
+          child: ExcludeFocus(
+            excluding: _picking,
+            // A message request: accept it before answering (or decline it).
+            child: switch (chat.kind == 'dm' ? widget.state.openRequest : null) {
+              final request? when request.channelId == chat.channelId => MessageRequestBar(
+                widget.state,
+                request,
+                onAnswered: () => setState(() {}),
+              ),
+              // A DM with someone you restricted: a line above the composer says so.
+              _ when chat.kind == 'dm' && widget.state.openRestricted?.channelId == chat.channelId => Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  RestrictedBar(widget.state, widget.state.openRestricted!),
+                  ListenableBuilder(listenable: input, builder: (context, _) => _composer(room)),
+                ],
+              ),
+              // Cursor moves and typing only affect the composer and its suggestions.
+              _ => ListenableBuilder(listenable: input, builder: (context, _) => _composer(room)),
+            },
+          ),
+        ),
+        if (_picking) ...[
+          // Where the box is taller than the bar, the bar's colour fills the rest.
+          Positioned.fill(child: ColoredBox(color: panelColor)),
+          MotionIn(child: _pickBar()),
+        ],
       ],
     );
   }
@@ -3475,8 +3525,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   bool get _isGuess =>
       chat.isServer && widget.state.group?.channels.any((c) => c.id == chat.channelId && c.kind == 'guess') == true;
 
-  Widget _history(ChatMessage? firstUnread, double chatWidth) {
-    final timeline = _messageList(firstUnread, chatWidth);
+  Widget _history(ChatMessage? firstUnread) {
+    final timeline = _messageList(firstUnread);
     final body = _touchDevice
         ? GestureDetector(behavior: HitTestBehavior.translucent, onTap: () => focus.unfocus(), child: timeline)
         : timeline;
@@ -3484,7 +3534,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     return widget.showHeader ? PanelEntrance(key: ValueKey(chat.channelId), history: true, child: body) : body;
   }
 
-  Widget _messageList(ChatMessage? firstUnread, double chatWidth) {
+  Widget _messageList(ChatMessage? firstUnread) {
     final messages = chat.messages;
     final previous = _newestSeq;
     final pending = _lastPending;
@@ -3494,8 +3544,21 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     final atBottom = !_restoring && scroll.hasClients && scroll.position.pixels <= 50;
     // Your newest real message: a notice in your name ("you pinned a message", a call) has no receipt of its own.
     final myNewest = messages.reversed.where((m) => m.mine && !m.deleted && m.kind == null).firstOrNull;
-    // The bar at the top goes by itself when the line is already on screen (a few new messages).
-    if (firstUnread != null && !_newSeen) WidgetsBinding.instance.addPostFrameCallback((_) => _checkNewLine());
+    // Scrolled away and back, a row is made again from this same list: it eases in only the first time.
+    var arrived = false;
+    // What messages show from around them: names, nicknames and roles, the server's emojis and channels, "yesterday".
+    final (state, today) = (widget.state, DateTime.now());
+    final around = (
+      _outside,
+      chat.rowsTurn,
+      chat.kind,
+      chat.isServer ? state.group : null,
+      chat.isServer ? null : state.listedDm(chat.channelId)?.members.map((m) => '${m.id} ${m.username}').join(','),
+      state.user,
+      state.copsEnabled,
+      namesTurn,
+      DateTime(today.year, today.month, today.day),
+    );
     Widget buildMessage(int i, Key key) {
       final m = messages[i];
       final prev = i > 0 ? messages[i - 1] : null;
@@ -3539,38 +3602,57 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                 ),
         );
       }
+      final arriving = !arrived && atBottom && previous != null && identical(m, latest) &&
+          (m.pending ? m.id != pending : !m.mine && m.seq > previous);
+      if (arriving) arrived = true;
+      final picked = _lit.contains(m.id);
+      // Highlighted messages right next to each other share one band, rounded only at its outer corners.
+      final pickedAbove = prev != null &&
+          prev.kind == null &&
+          _lit.contains(prev.id) &&
+          !identical(m, firstUnread) &&
+          m.at.difference(prev.at) <= chatTimeGap &&
+          sameChatDay(prev.at, m.at);
+      final pickedBelow = next != null &&
+          next.kind == null &&
+          _lit.contains(next.id) &&
+          !identical(next, firstUnread) &&
+          next.at.difference(m.at) <= chatTimeGap &&
+          sameChatDay(m.at, next.at);
+      final showReceipt = identical(m, myNewest);
+      final editable = _editable(m);
+      // Everything the row is made from. While it's all the same, the row on screen stays as it is: a message coming
+      // in builds itself and the one above it, not every other one too. One still sending is always built again.
+      final madeOf = arriving || m.pending || m.failed ? null : (
+        around,
+        m,
+        (m.rowId, startsRun, endsRun, showReceipt, editable),
+        (_picking, picked, pickedAbove, pickedBelow),
+      );
+      if (_rows[m.id] case final on? when madeOf != null && on.mounted) {
+        final shown = on.widget as _MessageRow;
+        if (shown.madeOf == madeOf) return _focusable(m, key, shown);
+      }
       return _focusable(
         m,
         key,
         _MessageRow(
           key: ValueKey(m.rowId),
+          madeOf: madeOf,
           message: m,
-          chatWidth: chatWidth,
           chat: chat,
           state: widget.state,
-          arriving: atBottom && previous != null && identical(m, latest) &&
-              (m.pending ? m.id != pending : !m.mine && m.seq > previous),
+          arriving: arriving,
           startsRun: startsRun,
           endsRun: endsRun,
           heldId: heldId,
           rows: _rows,
           picking: _picking,
-          picked: _lit.contains(m.id),
-          // Highlighted messages right next to each other share one band, rounded only at its outer corners.
-          pickedAbove: prev != null &&
-              prev.kind == null &&
-              _lit.contains(prev.id) &&
-              !identical(m, firstUnread) &&
-              m.at.difference(prev.at) <= chatTimeGap &&
-              sameChatDay(prev.at, m.at),
-          pickedBelow: next != null &&
-              next.kind == null &&
-              _lit.contains(next.id) &&
-              !identical(next, firstUnread) &&
-              next.at.difference(m.at) <= chatTimeGap &&
-              sameChatDay(m.at, next.at),
+          picked: picked,
+          pickedAbove: pickedAbove,
+          pickedBelow: pickedBelow,
           onPick: () => _pick(m),
-          showReceipt: identical(m, myNewest),
+          showReceipt: showReceipt,
           onHold: _hold,
           onReply: () {
             _reply(m);
@@ -3580,7 +3662,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           onReact: (emoji) => _react(m, emoji).catchError((Object e) {
             if (mounted) showError(context, e);
           }),
-          onEdit: _editable(m) ? () => _startEdit(m) : null,
+          onEdit: editable ? () => _startEdit(m) : null,
           onForward: () => _forward(m).catchError((Object e) {
             if (mounted) showError(context, e);
           }),
@@ -3759,11 +3841,11 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     final compact = math.min(maximum, _keyboardHeight.clamp(220, math.max(220, screen * .55)).toDouble());
     final height = _panelSearching
         ? math.min(230.0, maximum)
-        : (_panelDragHeight ?? (_panelExpanded ? maximum : compact)).clamp(compact, maximum).toDouble();
+        : (_panelExpanded ? maximum : compact);
 
     void snap(bool expanded) => setState(() {
       _panelExpanded = expanded;
-      _panelDragHeight = null;
+      _panelDrag.value = null;
     });
 
     Widget tab(String value, String label, IconData icon) => Padding(
@@ -3787,8 +3869,12 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         canRequestFocus: false,
         skipTraversal: true,
         onFocusChange: (searching) => setState(() => _panelSearching = searching),
-        child: SizedBox(
-          height: height,
+        child: ValueListenableBuilder<double?>(
+          valueListenable: _panelDrag,
+          builder: (context, drag, child) => SizedBox(
+            height: _panelSearching ? height : drag?.clamp(compact, maximum) ?? height,
+            child: child,
+          ),
           child: Column(
             children: [
               const Divider(height: 1, color: _theirBorder),
@@ -3799,16 +3885,14 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                   child: GestureDetector(
                     behavior: HitTestBehavior.opaque,
                     onTap: () => snap(!_panelExpanded),
-                    onVerticalDragUpdate: (details) => setState(() {
-                      _panelDragHeight = ((_panelDragHeight ?? height) - details.delta.dy)
-                          .clamp(compact, maximum).toDouble();
-                    }),
+                    onVerticalDragUpdate: (details) => _panelDrag.value =
+                        ((_panelDrag.value ?? height) - details.delta.dy).clamp(compact, maximum).toDouble(),
                     onVerticalDragCancel: () => snap(_panelExpanded),
                     onVerticalDragEnd: (details) {
                       final velocity = details.primaryVelocity ?? 0;
                       snap(velocity.abs() > 350
                           ? velocity < 0
-                          : (_panelDragHeight ?? height) > (compact + maximum) / 2);
+                          : (_panelDrag.value ?? height) > (compact + maximum) / 2);
                     },
                     child: SizedBox(
                       width: double.infinity,
@@ -4158,11 +4242,22 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     ),
   );
 
-  Widget _composer(BoxConstraints space) {
-    // Narrow chat panes and phones put their emoji and GIF buttons in the + menu.
-    final compact = _compact(context) || space.maxWidth < 430;
+  /// The only things the message box takes from the chat's size, so it's made again just when one of them changes.
+  /// Anything else it needs from the size has to be added here.
+  _ComposerRoom _composerRoom(BoxConstraints space) {
     final lineHeight = MediaQuery.textScalerOf(context).scale(23);
-    final lines = ((space.maxHeight * .55 - 24) / lineHeight).floor().clamp(1, 6);
+    return (
+      // Narrow chat panes and phones put their emoji and GIF buttons in the + menu.
+      compact: _compact(context) || space.maxWidth < 430,
+      lines: ((space.maxHeight * .55 - 24) / lineHeight).floor().clamp(1, 6),
+      // The composer scrolls in landscape. Use its bounded viewport, not
+      // the scroll view's unbounded child constraints.
+      panel: _panel == null ? null : math.max(0.0, space.maxHeight - lineHeight - 48),
+    );
+  }
+
+  Widget _composer(_ComposerRoom room) {
+    final (:compact, :lines, :panel) = room;
     // On a cold start the saved draft may be ready before the messages have arrived.
     final waiting = _waitingForReply;
     if (waiting != null && chat.loaded && !_lookingUpReply && _replyProblem == null) {
@@ -4497,14 +4592,11 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                 ),
               ),
             ),
-            // The composer scrolls in landscape. Use its bounded viewport, not
-            // the scroll view's unbounded child constraints.
-            MotionSize(
-              alignment: Alignment.bottomCenter,
-              enabled: _panelDragHeight == null,
-              child: _panel != null && !recording
-                  ? _keyboardPanel(math.max(0.0, space.maxHeight - lineHeight - 48))
-                  : null,
+            ValueListenableBuilder<double?>(
+              valueListenable: _panelDrag,
+              builder: (context, drag, child) =>
+                  MotionSize(alignment: Alignment.bottomCenter, enabled: drag == null, child: child),
+              child: _panel != null && panel != null && !recording ? _keyboardPanel(panel) : null,
             ),
           ],
         ),
@@ -5286,8 +5378,8 @@ class _ChannelStart extends StatelessWidget {
 class _MessageRow extends StatefulWidget {
   const _MessageRow({
     super.key,
+    required this.madeOf,
     required this.message,
-    required this.chatWidth,
     required this.chat,
     required this.state,
     required this.arriving,
@@ -5310,10 +5402,10 @@ class _MessageRow extends StatefulWidget {
     required this.onDelete,
     required this.onReport,
   });
+
+  /// Everything it shows that doesn't refresh by itself, to tell whether it has to be built again (null: always).
+  final Object? madeOf;
   final ChatMessage message;
-  // The list fills the conversation and has no horizontal padding. Measure it
-  // once there instead of running a LayoutBuilder in every message row.
-  final double chatWidth;
   final ChannelChat chat;
   final AppState state;
   final bool arriving;
@@ -5401,12 +5493,28 @@ class _DeliveryLabelState extends State<_DeliveryLabel> {
   );
 }
 
+/// The width of the conversation, for the rows with a picture or video. The list fills the conversation and has no
+/// horizontal padding, so it's measured once there instead of with a LayoutBuilder in every message row; the rows
+/// that don't ask for it stay as they are when it changes.
+class _ChatWidth extends InheritedWidget {
+  const _ChatWidth({required this.width, required super.child});
+  final double width;
+
+  static double of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_ChatWidth>()?.width ?? double.infinity;
+
+  @override
+  bool updateShouldNotify(_ChatWidth old) => old.width != width;
+}
+
 enum _BubblePress { idle, squeezing, lifted }
 
 class _MessageRowState extends State<_MessageRow> {
 
   final bubbleKey = GlobalKey();
-  bool hovering = false;
+
+  /// The pointer is over the message: only the time beside it and its GIFs follow, not the whole row.
+  final hovering = ValueNotifier(false);
   late final press = ValueNotifier(widget.hidden ? _BubblePress.lifted : _BubblePress.idle);
   Timer? squeeze;
 
@@ -5433,7 +5541,7 @@ class _MessageRowState extends State<_MessageRow> {
     if (hidden == (press.value == _BubblePress.lifted)) return;
     press.value = hidden ? _BubblePress.lifted : _BubblePress.idle;
     // Only a mouse hover also changes the timestamp and floating tools.
-    if (hovering) setState(() {});
+    if (hovering.value) setState(() {});
   }
 
   // Double tap to reply was turned on or off in Settings: the row takes double taps again, or stops.
@@ -5464,6 +5572,7 @@ class _MessageRowState extends State<_MessageRow> {
     DoubleTapReply.on.removeListener(_doubleTapChanged);
     squeeze?.cancel();
     press.dispose();
+    hovering.dispose();
     leaving?.cancel();
     if (_shown == this) _shown = null;
     if (identical(widget.rows[widget.message.id], context)) widget.rows.remove(widget.message.id);
@@ -5478,7 +5587,7 @@ class _MessageRowState extends State<_MessageRow> {
         _shown?._unhover();
         _shown = this;
       }
-      if (!hovering) setState(() => hovering = true);
+      hovering.value = true; // before the tools: they check it
       if (!toolsShown.isShowing) toolsShown.show();
       return;
     }
@@ -5490,7 +5599,7 @@ class _MessageRowState extends State<_MessageRow> {
     leaving?.cancel();
     if (_shown == this) _shown = null;
     if (!mounted) return;
-    if (hovering) setState(() => hovering = false);
+    hovering.value = false;
     if (toolsShown.isShowing) toolsShown.hide();
   }
 
@@ -5509,19 +5618,20 @@ class _MessageRowState extends State<_MessageRow> {
 
   @override
   Widget build(BuildContext context) {
-    final row = _build(context, widget.chatWidth);
+    final row = _build(context);
     return _animateEntry ? MotionIn(rise: widget.message.mine ? 0 : 8, child: row) : row;
   }
 
   // Keep the wrapper stable through rebuilds so playing media stays mounted.
   late final bool _animateEntry = widget.arriving;
 
-  Widget _build(BuildContext context, double chatWidth) {
+  Widget _build(BuildContext context) {
     final m = widget.message;
     final mine = m.mine;
     final width = MediaQuery.sizeOf(context).width;
     // Pictures and videos may take up to 70% of the chat's width (they keep to their own preview size within it).
     final media = (m.hasPicture || m.hasVideo || m.filePicture != null) && !m.deleted;
+    final chatWidth = media ? _ChatWidth.of(context) : double.infinity;
     final maxBubble = media && chatWidth.isFinite
         ? chatWidth * .7
         : math.min(width * (width < 600 ? .76 : .6), 560.0);
@@ -5610,8 +5720,9 @@ class _MessageRowState extends State<_MessageRow> {
       ),
     );
     // When it was sent, beside the message while the pointer is over it.
-    final time = Opacity(
-      opacity: hovering && !widget.hidden ? 1 : 0,
+    final time = ValueListenableBuilder(
+      valueListenable: hovering,
+      builder: (context, over, child) => Opacity(opacity: over && !widget.hidden ? 1 : 0, child: child),
       child: Padding(
         padding: const EdgeInsets.only(bottom: 10),
         child: Text(_clock(m.at), style: const TextStyle(fontSize: 11.5, color: mutedText)),
@@ -5621,7 +5732,7 @@ class _MessageRowState extends State<_MessageRow> {
     return OverlayPortal(
       controller: toolsShown,
       overlayChildBuilder: (overlay) {
-        if (!hovering || !canHold || widget.hidden || widget.picking) return const SizedBox.shrink();
+        if (!hovering.value || !canHold || widget.hidden || widget.picking) return const SizedBox.shrink();
         // The bar stays inside the chat's list: it never covers the call panel or anything else above or below
         // the chat. A message right at the top of the list shows its bar below its top edge instead of above it.
         final area = _listArea(overlay);
@@ -5751,8 +5862,9 @@ class _MessageRowState extends State<_MessageRow> {
     return MouseRegion(
       onEnter: (_) => _hover(true),
       onExit: (_) => _hover(false),
-      child: GifsPlay(
-        playing: hovering,
+      child: ValueListenableBuilder(
+        valueListenable: hovering,
+        builder: (context, over, child) => GifsPlay(playing: over, child: child!),
         child: Padding(
           padding: EdgeInsets.fromLTRB(10, widget.startsRun ? 8 : 2, 10, widget.endsRun ? 2 : 0),
           child: Column(
@@ -6702,7 +6814,7 @@ class _LinkTextState extends State<_LinkText> {
       if (run.code) {
         style = style
             .merge(_mono)
-            .copyWith(fontSize: 13.5, background: Paint()..color = Colors.black.withValues(alpha: .35));
+            .copyWith(fontSize: 13.5, backgroundColor: Colors.black.withValues(alpha: .35));
       }
       final spoiler = run.spoiler == null ? null : '$line:${run.spoiler}';
       if (spoiler != null && !_revealed.contains(spoiler)) {
@@ -6713,12 +6825,12 @@ class _LinkTextState extends State<_LinkText> {
           TextSpan(
             text: run.text,
             recognizer: tap,
-            style: style.copyWith(color: bar, background: Paint()..color = bar),
+            style: style.copyWith(color: bar, backgroundColor: bar),
           ),
         );
         continue;
       }
-      if (spoiler != null) style = style.copyWith(background: Paint()..color = Colors.white.withValues(alpha: .08));
+      if (spoiler != null) style = style.copyWith(backgroundColor: Colors.white.withValues(alpha: .08));
       spans.add(run.code ? TextSpan(text: run.text, style: style) : TextSpan(style: style, children: _plain(run.text)));
     }
     return spans;
@@ -6746,7 +6858,7 @@ class _LinkTextState extends State<_LinkText> {
               style: TextStyle(
                 color: accent,
                 fontWeight: FontWeight.w700,
-                background: Paint()..color = accent.withValues(alpha: .14),
+                backgroundColor: accent.withValues(alpha: .14),
               ),
             ),
           );
@@ -6781,7 +6893,7 @@ class _LinkTextState extends State<_LinkText> {
             style: TextStyle(
               color: accent,
               fontWeight: FontWeight.w700,
-              background: Paint()..color = accent.withValues(alpha: .14),
+              backgroundColor: accent.withValues(alpha: .14),
             ),
           ),
         );

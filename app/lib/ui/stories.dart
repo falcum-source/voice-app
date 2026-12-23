@@ -1053,19 +1053,22 @@ class _ViewerState extends State<_Viewer> with TickerProviderStateMixin {
         onPanCancel: _resumeDrag,
         child: Column(
           children: [
-            AnimatedBuilder(
-              animation: progress,
-              builder: (context, _) => Row(
+            // Only the bar of the story on screen moves: the others, and the story itself, aren't drawn again for it.
+            RepaintBoundary(
+              child: Row(
                 children: [
                   for (int i = 0; i < stories.length; i++)
                     Expanded(
                       child: Padding(
                         padding: const EdgeInsets.all(2),
-                        child: LinearProgressIndicator(
-                          value: i == index ? progress.value : (i < index ? 1.0 : 0.0),
-                          color: Colors.white,
-                          backgroundColor: Colors.white30,
-                          minHeight: 3,
+                        child: AnimatedBuilder(
+                          animation: i == index ? progress : const AlwaysStoppedAnimation<double>(0),
+                          builder: (context, _) => LinearProgressIndicator(
+                            value: i == index ? progress.value : (i < index ? 1.0 : 0.0),
+                            color: Colors.white,
+                            backgroundColor: Colors.white30,
+                            minHeight: 3,
+                          ),
                         ),
                       ),
                     ),
