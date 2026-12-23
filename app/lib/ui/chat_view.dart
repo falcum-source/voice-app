@@ -3914,8 +3914,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     child: row,
   );
 
-  /// Scrolls up a screen at a time until the focused message has been built (the list only builds what's near the
-  /// view; a step of 1.2 screens stays within what it builds around the view), then brings it to the middle.
+  /// Scrolls up a screen at a time until the focused message has been built (the list only builds what's in or near the
+  /// view, and just what's in it while the chat's page slides in: more than a screen could step over the message), then
+  /// brings it to the middle.
   /// A row already built (a reply to a message close by) was found in the frame that lit it up: it's scrolled to
   /// straight away, as it isn't built again while scrolling and the search below would run on to the top.
   Future<void> _scrollToFocus(ChannelChat target) async {
@@ -3943,7 +3944,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       }
       final position = scroll.position;
       if (position.pixels >= position.maxScrollExtent) return;
-      scroll.jumpTo(math.min(position.pixels + position.viewportDimension * 1.2, position.maxScrollExtent));
+      scroll.jumpTo(math.min(position.pixels + position.viewportDimension, position.maxScrollExtent));
     }
   }
 

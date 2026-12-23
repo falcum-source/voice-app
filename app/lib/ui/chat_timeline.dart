@@ -6,6 +6,7 @@ import 'package:flutter/widgets.dart';
 import '../api.dart';
 import '../message_history.dart';
 import 'motion.dart';
+import 'swipe_back.dart' show RowsAhead;
 
 const chatTimeGap = Duration(minutes: 30);
 
@@ -399,9 +400,10 @@ class ChatTimelineState extends State<ChatTimeline> {
     final divider = widget.divider;
     final dividerIndex = indexData.dividerIndex(messages, widget.firstUnread);
     final oldest = rows.length + (dividerIndex == null ? 1 : 2);
-    return ListView.builder(
+    return RowsAhead(builder: (context, ahead) => ListView.builder(
       controller: widget.controller,
       reverse: true,
+      scrollCacheExtent: ahead,
       padding: const EdgeInsets.only(top: 8, bottom: 4),
       itemCount: oldest + 1,
       itemBuilder: (context, index) {
@@ -426,7 +428,7 @@ class ChatTimelineState extends State<ChatTimeline> {
         if (value.startsWith('time:')) return indexData.indexOf(value.substring(5), dividerIndex, time: true);
         return null;
       },
-    );
+    ));
   }
 }
 

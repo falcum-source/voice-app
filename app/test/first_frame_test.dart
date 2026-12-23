@@ -1,6 +1,11 @@
 // The wait between a tap and the first moving picture on a phone: what the first frame of a page is made of.
+import 'dart:math' as math;
+
+import 'package:destinova/state.dart' show AppState;
+import 'package:destinova/ui/chat_timeline.dart' show ChatTimeline;
 import 'package:destinova/ui/chat_view.dart' show ChatScreen;
 import 'package:destinova/ui/home_screen.dart';
+import 'package:destinova/ui/swipe_back.dart' show phonePages;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -16,8 +21,18 @@ void main() {
   /// A refresh of a 120 Hz screen.
   Future<void> refresh(WidgetTester tester) => tester.pump(const Duration(microseconds: 8334));
 
-  HomeServer server() => HomeServer(channels: 8)
+  HomeServer server() => HomeServer(channels: 8, messages: 60)
     ..also['/api/channels/c0/read'] = () => <String, Object>{};
+
+  /// Opens the first channel, which the app has the messages of already.
+  Future<void> openAgain(WidgetTester tester, AppState state) async {
+    await frames(tester, 40);
+    openChannel(home(tester), state, state.group!.channels.first);
+    await frames(tester, 40);
+    Navigator.of(home(tester)).pop();
+    await frames(tester, 40);
+    openChannel(home(tester), state, state.group!.channels.first);
+  }
 
   testWidgets('a page is on its way from its very first frame', (tester) async {
     await withHome(tester, server(), size: _phone, whole: true, (state) async {
@@ -40,6 +55,101 @@ void main() {
       await frames(tester, 20);
       expect(find.byType(ChatScreen), findsNothing);
       expect(find.byType(HomeScreen), findsOneWidget);
+    });
+  }, variant: phones);
+
+  /// The messages the list has made, and the list: from the top of the screen down.
+  Finder list() => find.byType(ChatTimeline, skipOffstage: false);
+  Iterable<Rect> messages(WidgetTester tester) => find
+      .descendant(
+        of: list(),
+        matching: find.byWidgetPredicate((w) => '${w.runtimeType}' == '_MessageRow', skipOffstage: false),
+        skipOffstage: false,
+      )
+      .evaluate()
+      .map((row) => tester.getRect(find.byElementPredicate((e) => e == row, skipOffstage: false)));
+
+  testWidgets('an opened chat makes the messages on screen, and the ones above them once it stands still', (tester) async {
+    await withHome(tester, server(), size: _phone, whole: true, (state) async {
+      await openAgain(tester, state);
+      await refresh(tester);
+      final area = tester.getRect(list());
+      final shown = messages(tester).toList();
+      expect(shown, isNotEmpty);
+      expect(shown.map((r) => r.top).reduce(math.min), lessThanOrEqualTo(area.top), reason: 'all of the screen is filled');
+      expect(shown.where((r) => r.bottom < area.top), isEmpty, reason: 'none beyond it');
+
+      // Nor in the frames of the slide, in which nothing changes place either.
+      final made = await built({'_MessageRow'}, () async {
+        while (phonePages.moving) {
+          await refresh(tester);
+          final now = messages(tester).toList();
+          expect([for (final r in now) r.top], [for (final r in shown) r.top]);
+        }
+      });
+      expect(made, isEmpty);
+      await tester.pump();
+      final all = messages(tester).toList();
+      expect(all.length, greaterThan(shown.length));
+      expect(all.where((r) => r.bottom < area.top), isNotEmpty);
+      expect([for (final r in all) r.top].toSet(), containsAll([for (final r in shown) r.top]), reason: 'nothing moved');
+    });
+  }, variant: phones);
+
+  testWidgets('a finger that scrolls while the chat slides in finds messages', (tester) async {
+    await withHome(tester, server(), size: _phone, whole: true, (state) async {
+      await openAgain(tester, state);
+      for (var i = 0; i < 5; i++) {
+        await refresh(tester);
+      }
+      expect(phonePages.moving, isTrue);
+      final area = tester.getRect(list());
+      final finger = await tester.startGesture(Offset(area.left + 60, 300));
+      for (var i = 0; i < 40; i++) {
+        await finger.moveBy(const Offset(0, 24));
+        await refresh(tester);
+        expect(messages(tester).map((r) => r.top).reduce(math.min), lessThanOrEqualTo(area.top), reason: 'step $i');
+      }
+      expect(phonePages.moving, isFalse);
+      await finger.up();
+      await frames(tester);
+    });
+  }, variant: phones);
+
+  testWidgets('a search result in a chat that slides in is looked for among all its messages', (tester) async {
+    await withHome(tester, server(), size: _phone, whole: true, (state) async {
+      await openAgain(tester, state);
+      final asked = state.chat!.focusOn('m0', 0);
+      final seen = <String>{};
+      final oldest = find.text('message 0 with a few more words in it');
+      for (var i = 0; i < 200 && (seen.isEmpty || oldest.evaluate().isEmpty); i++) {
+        await refresh(tester);
+        if (state.chat!.focusId == null) continue;
+        for (final e in find.textContaining(' with a few more words in it').evaluate()) {
+          final words = e.widget as Text;
+          seen.add((words.data ?? words.textSpan!.toPlainText()).split(' ')[1]);
+        }
+      }
+      expect(await asked, isTrue);
+      expect(oldest, findsOneWidget);
+      // (the newest says something else)
+      expect([for (var i = 0; i < 59; i++) if (!seen.contains('$i')) i], isEmpty, reason: 'none was stepped over');
+      await frames(tester, 20);
+      expect(tester.getRect(oldest).overlaps(tester.getRect(list())), isTrue);
+      // Back at the end, or the chat opens here again in the next test.
+      tester.widget<ChatTimeline>(list()).controller.jumpTo(0);
+      await frames(tester);
+    });
+  }, variant: phones);
+
+  testWidgets('with a screen reader on, the messages above the screen are there at once', (tester) async {
+    tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(accessibleNavigation: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    await withHome(tester, server(), size: _phone, whole: true, (state) async {
+      await openAgain(tester, state);
+      await refresh(tester);
+      final area = tester.getRect(list());
+      expect(messages(tester).where((r) => r.bottom < area.top), isNotEmpty);
     });
   }, variant: phones);
 }

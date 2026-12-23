@@ -4,6 +4,7 @@ import 'dart:async';
 import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:material_ui/material_ui.dart';
 
 import 'theme.dart';
@@ -279,6 +280,47 @@ class PhonePages extends ChangeNotifier {
       })
       ..ensureVisualUpdate();
   }
+}
+
+/// Around a list in one of the phone layout's pages. The rows past the edge of the screen, which a list makes ahead,
+/// wait here until the page has slid in: what you wait for after a tap is only what there is to see. A finger that
+/// scrolls before that finds every row all the same, as a list always makes one before it comes into sight.
+class RowsAhead extends StatefulWidget {
+  const RowsAhead({super.key, required this.builder});
+
+  /// `ahead`: for the list's `scrollCacheExtent`.
+  final Widget Function(BuildContext context, ScrollCacheExtent? ahead) builder;
+
+  @override
+  State<RowsAhead> createState() => _RowsAheadState();
+}
+
+class _RowsAheadState extends State<RowsAhead> {
+  // (Not with a screen reader, which can go on past the edge at once.)
+  late bool _wait = phonePages.moving && !(_media?.accessibleNavigation ?? false);
+
+  MediaQueryData? get _media => context.getInheritedWidgetOfExactType<MediaQuery>()?.data;
+
+  @override
+  void initState() {
+    super.initState();
+    if (_wait) phonePages.addListener(_stands);
+  }
+
+  void _stands() {
+    if (phonePages.moving) return;
+    phonePages.removeListener(_stands);
+    setState(() => _wait = false);
+  }
+
+  @override
+  void dispose() {
+    phonePages.removeListener(_stands);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.builder(context, _wait ? const ScrollCacheExtent.pixels(0) : null);
 }
 
 /// The chat last closed on a phone, so a swipe to the left on the list opens it again (as swiping right closed it).
