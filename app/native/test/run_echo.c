@@ -377,7 +377,36 @@ static void playback_timing(void) {
   }
 }
 
+#ifdef __linux__
+// Counted page by page: /proc/self/statm can be a few hundred KB off on kernels before 6.16.
+static long own_kb(void) {
+  char line[256];
+  long kb = -1;
+  FILE *f = fopen("/proc/self/smaps_rollup", "r");
+  assert(f);
+  while (kb < 0 && fgets(line, sizeof line, f)) sscanf(line, "Anonymous: %ld", &kb);
+  fclose(f);
+  assert(kb >= 0);
+  return kb;
+}
+// Every start of the iPhone app makes one, though most never share a screen: its 1.4 MB of buffers must not take
+// memory before something is written in them. First of all here, while all memory is still new.
+static void check_start(void) {
+  own_kb();
+  const long before = own_kb();
+  ScreenEcho *e = screen_echo_new();
+  assert(e);
+  const long kb = own_kb() - before;
+  printf("a new echo remover takes %ld KB\n", kb);
+  assert(kb < 400);
+  screen_echo_free(e);
+}
+#else
+static void check_start(void) {}
+#endif
+
 int main(int argc, char **argv) {
+  check_start();
   if (argc == 2 && !strcmp(argv[1], "--timing")) {
     playback_timing();
     return 0;
