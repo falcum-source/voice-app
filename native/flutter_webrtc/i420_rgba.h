@@ -36,6 +36,21 @@ inline void Row(const uint8_t* y, const uint8_t* u, const uint8_t* v, uint8_t* r
   for (; x < width; ++x) Pixel(y[x], u[x / 2], v[x / 2], rgba + 4 * static_cast<size_t>(x));
 }
 
+// One row of the half-size picture from two rows of the whole one, [width] pixels wide here, from pixel [x] on. Each
+// pixel gets its colour first, then every four are averaged: as a graphics card makes its first smaller copy.
+inline void HalfRow(const uint8_t* y0, const uint8_t* y1, const uint8_t* u, const uint8_t* v, uint8_t* rgba, int x,
+                    int width) {
+  for (; x < width; ++x) {
+    uint8_t four[16];
+    Pixel(y0[2 * x], u[x], v[x], four);
+    Pixel(y0[2 * x + 1], u[x], v[x], four + 4);
+    Pixel(y1[2 * x], u[x], v[x], four + 8);
+    Pixel(y1[2 * x + 1], u[x], v[x], four + 12);
+    uint8_t* out = rgba + 4 * static_cast<size_t>(x);
+    for (int c = 0; c < 4; ++c) out[c] = static_cast<uint8_t>((four[c] + four[c + 4] + four[c + 8] + four[c + 12] + 2) >> 2);
+  }
+}
+
 #ifdef I420_RGBA_X64
 // Every x64 processor has SSE2. Both ways below return where they stopped, less than one step before the row's end, and
 // never read or write past it.
@@ -140,6 +155,61 @@ I420_RGBA_AVX2 inline int RowAvx2(const uint8_t* y, const uint8_t* u, const uint
   _mm256_zeroupper();
   return x;
 }
+
+// HalfRow, 32 pixels of the half-size picture a step.
+I420_RGBA_AVX2 inline int HalfRowAvx2(const uint8_t* y0, const uint8_t* y1, const uint8_t* u, const uint8_t* v,
+                                      uint8_t* rgba, int width) {
+  const __m256i zero = _mm256_setzero_si256();
+  const __m256i middle = _mm256_set1_epi16(128);
+  const __m256i scale = _mm256_set1_epi16(18997);
+  const __m256i black = _mm256_set1_epi16(1160);
+  const __m256i ones = _mm256_set1_epi8(1);
+  const __m256i opaque = _mm256_slli_epi16(_mm256_set1_epi16(255), 8);
+  int x = 0;
+  for (; x + 32 <= width; x += 32) {
+    const __m256i blue = _mm256_permute4x64_epi64(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(u + x)), 0xD8);
+    const __m256i red = _mm256_permute4x64_epi64(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(v + x)), 0xD8);
+    for (int half = 0; half < 2; ++half) {
+      const __m256i cb = _mm256_sub_epi16(half ? _mm256_unpackhi_epi8(blue, zero) : _mm256_unpacklo_epi8(blue, zero), middle);
+      const __m256i cr = _mm256_sub_epi16(half ? _mm256_unpackhi_epi8(red, zero) : _mm256_unpacklo_epi8(red, zero), middle);
+      const __m256i to_r = _mm256_mullo_epi16(cr, _mm256_set1_epi16(102));
+      const __m256i to_g = _mm256_add_epi16(_mm256_mullo_epi16(cb, _mm256_set1_epi16(-25)),
+                                            _mm256_mullo_epi16(cr, _mm256_set1_epi16(-52)));
+      const __m256i to_b = _mm256_slli_epi16(cb, 7);
+      __m256i r = _mm256_set1_epi16(2);
+      __m256i g = r;
+      __m256i b = r;
+      for (int second = 0; second < 2; ++second) {
+        const uint8_t* y = (second ? y1 : y0) + 2 * static_cast<size_t>(x) + 32 * static_cast<size_t>(half);
+        const __m256i bright = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(y));
+        const __m256i low = _mm256_sub_epi16(_mm256_mulhi_epu16(_mm256_unpacklo_epi8(bright, bright), scale), black);
+        const __m256i high = _mm256_sub_epi16(_mm256_mulhi_epu16(_mm256_unpackhi_epi8(bright, bright), scale), black);
+        const __m256i some_r = _mm256_packus_epi16(
+            _mm256_srai_epi16(_mm256_adds_epi16(low, _mm256_unpacklo_epi16(to_r, to_r)), 6),
+            _mm256_srai_epi16(_mm256_adds_epi16(high, _mm256_unpackhi_epi16(to_r, to_r)), 6));
+        const __m256i some_g = _mm256_packus_epi16(
+            _mm256_srai_epi16(_mm256_adds_epi16(low, _mm256_unpacklo_epi16(to_g, to_g)), 6),
+            _mm256_srai_epi16(_mm256_adds_epi16(high, _mm256_unpackhi_epi16(to_g, to_g)), 6));
+        const __m256i some_b = _mm256_packus_epi16(
+            _mm256_srai_epi16(_mm256_adds_epi16(low, _mm256_unpacklo_epi16(to_b, to_b)), 6),
+            _mm256_srai_epi16(_mm256_adds_epi16(high, _mm256_unpackhi_epi16(to_b, to_b)), 6));
+        // The sum of each two pixels next to each other.
+        r = _mm256_add_epi16(r, _mm256_maddubs_epi16(some_r, ones));
+        g = _mm256_add_epi16(g, _mm256_maddubs_epi16(some_g, ones));
+        b = _mm256_add_epi16(b, _mm256_maddubs_epi16(some_b, ones));
+      }
+      const __m256i rg = _mm256_or_si256(_mm256_srli_epi16(r, 2), _mm256_slli_epi16(_mm256_srli_epi16(g, 2), 8));
+      const __m256i ba = _mm256_or_si256(_mm256_srli_epi16(b, 2), opaque);
+      const __m256i p0 = _mm256_unpacklo_epi16(rg, ba);
+      const __m256i p1 = _mm256_unpackhi_epi16(rg, ba);
+      __m256i* out = reinterpret_cast<__m256i*>(rgba + 4 * static_cast<size_t>(x + 16 * half));
+      _mm256_storeu_si256(out, _mm256_permute2x128_si256(p0, p1, 0x20));
+      _mm256_storeu_si256(out + 1, _mm256_permute2x128_si256(p0, p1, 0x31));
+    }
+  }
+  _mm256_zeroupper();
+  return x;
+}
 #ifdef _MSC_VER
 #pragma warning(pop)
 #endif
@@ -182,6 +252,29 @@ inline void Convert(const uint8_t* y, int stride_y, const uint8_t* u, int stride
       v += stride_v;
     }
     rgba += 4 * static_cast<size_t>(width);
+  }
+}
+
+// Whether a picture shown [shown] of the screen's pixels wide looks the same made from its half-size one: at a third of
+// its size or less, Flutter's drawing only uses smaller copies of it, and the half-size picture is the first of those.
+// Only for big pictures (not a camera's) with even sides, and where it's quick.
+inline bool HalfIsEnough(int width, int height, int shown) {
+  return shown > 0 && width >= 1600 && width / 3 >= shown && width % 2 == 0 && height % 2 == 0 && HasAvx2();
+}
+
+// The picture at half its [width] and [height], which are even: a quarter of the bytes Convert writes.
+inline void ConvertHalf(const uint8_t* y, int stride_y, const uint8_t* u, int stride_u, const uint8_t* v, int stride_v,
+                        uint8_t* rgba, int width, int height, bool avx2 = HasAvx2()) {
+  for (int row = 0; row < height / 2; ++row) {
+    int x = 0;
+#ifdef I420_RGBA_X64
+    if (avx2) x = HalfRowAvx2(y, y + stride_y, u, v, rgba, width / 2);
+#endif
+    HalfRow(y, y + stride_y, u, v, rgba, x, width / 2);
+    y += 2 * static_cast<ptrdiff_t>(stride_y);
+    u += stride_u;
+    v += stride_v;
+    rgba += 4 * static_cast<size_t>(width / 2);
   }
 }
 

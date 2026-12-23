@@ -335,6 +335,20 @@ class Desktop {
     }
   }
 
+  /// A watched stream is shown small, [width] wide (0: none any more), on a screen of [ratio] pixels a unit: see
+  /// ui/small_video.dart.
+  static Future<void> smallVideo(double width, double ratio) async {
+    if (!available || !width.isFinite) return;
+    try {
+      await const MethodChannel('FlutterWebRTC.Method')
+          .invokeMethod<void>('destinovaSmallVideo', {'pixels': (width * ratio).ceil(), 'box': width.ceil()});
+    } on MissingPluginException {
+      return; // before the voice engine is there, and in tests
+    } on PlatformException {
+      return;
+    }
+  }
+
   static Future<void> screenSharpen(bool on, {required bool gentle}) =>
       _call('screenSharpen', {'on': on, 'gentle': gentle});
 

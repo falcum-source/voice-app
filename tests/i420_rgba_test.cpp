@@ -42,9 +42,27 @@ struct Picture {
     }
     return out;
   }
+  Bytes Half(bool avx2) const {
+    Bytes out(static_cast<size_t>(width / 2) * (height / 2) * 4, 7);
+    i420_rgba::ConvertHalf(y.data(), stride_y, u.data(), stride_uv, v.data(), stride_uv, out.data(), width, height, avx2);
+    return out;
+  }
   int width, height, stride_y, stride_uv;
   Bytes y, u, v;
 };
+
+// Every four pixels of a whole picture averaged, rounded.
+Bytes Averaged(const Bytes& whole, int width, int height) {
+  Bytes out;
+  const size_t row = static_cast<size_t>(width) * 4;
+  for (int y = 0; y + 1 < height; y += 2) {
+    for (int x = 0; x + 1 < width; x += 2) {
+      const uint8_t* at = whole.data() + y * row + x * 4;
+      for (int c = 0; c < 4; ++c) out.push_back(static_cast<uint8_t>((at[c] + at[c + 4] + at[c + row] + at[c + row + 4] + 2) / 4));
+    }
+  }
+  return out;
+}
 
 uint32_t Checksum(const Bytes& bytes) {
   uint32_t sum = 2166136261u;
@@ -81,5 +99,20 @@ int main() {
     assert(some.Convert(false) == wanted);
     if (avx2) assert(some.Convert(true) == wanted);
   }
+
+  // Half the size: every colour, then every even width around the step of 64 pixels.
+  assert(all.Half(false) == Averaged(expected, 4096, 4096));
+  if (avx2) assert(all.Half(true) == Averaged(expected, 4096, 4096));
+  for (int width = 2; width <= 260; width += 2) {
+    const Picture some(width, 2 + width % 8, width % 5 * 13, width % 3 * 9);
+    const Bytes wanted = Averaged(some.OneByOne(), some.width, some.height);
+    assert(some.Half(false) == wanted);
+    if (avx2) assert(some.Half(true) == wanted);
+  }
+  assert(i420_rgba::HalfIsEnough(2560, 1440, 853) == avx2);
+  assert(!i420_rgba::HalfIsEnough(2560, 1440, 854));
+  assert(!i420_rgba::HalfIsEnough(2560, 1440, 0));
+  assert(!i420_rgba::HalfIsEnough(1280, 720, 200));
+  assert(!i420_rgba::HalfIsEnough(1919, 1080, 200) && !i420_rgba::HalfIsEnough(1920, 1081, 200));
   std::puts("i420_rgba: ok");
 }

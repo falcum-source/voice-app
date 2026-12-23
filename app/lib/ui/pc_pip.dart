@@ -13,6 +13,7 @@ import '../api.dart' show shownName;
 import '../state.dart';
 import '../voice.dart' show VoiceController;
 import 'glass_window.dart';
+import 'small_video.dart';
 import 'snowfall.dart' show SnowShield;
 import 'window_frame.dart' show hasCustomTitleBar;
 
@@ -175,11 +176,13 @@ class _PipViewState extends State<_PipView> {
                 const Center(child: CircularProgressIndicator(semanticsLabel: 'Waiting for screen share'))
               else SnowShield(
                 child: IgnorePointer(
-                  child: VideoTrackRenderer(
-                    screen.track,
-                    key: ObjectKey(screen.track),
-                    fit: VideoViewFit.contain,
-                    adaptiveStreamPixelDensity: AdaptiveStreamPixelDensity.auto,
+                  child: SmallVideo(
+                    child: VideoTrackRenderer(
+                      screen.track,
+                      key: ObjectKey(screen.track),
+                      fit: VideoViewFit.contain,
+                      adaptiveStreamPixelDensity: AdaptiveStreamPixelDensity.auto,
+                    ),
                   ),
                 ),
               ),
