@@ -1814,19 +1814,23 @@ class SettingsPage extends StatelessWidget {
     return Scaffold(
       backgroundColor: _pageColor,
       appBar: AppBar(title: Text(title), backgroundColor: _pageColor, actions: actions),
-      body: LayoutBuilder(
-        builder: (context, box) => ListenableBuilder(
-          listenable: Listenable.merge([state, state.voice]),
-          // Glass pages skip the full route fade. Move only their contents.
-          builder: (context, _) => MotionIn(
-            onMount: Appearance.instance.glassy,
-            fade: false,
-            child: ListView(
-              padding: EdgeInsets.symmetric(horizontal: max(16, (box.maxWidth - 720) / 2), vertical: 16),
-              children: builder?.call() ?? children,
+      body: ListenableBuilder(
+        listenable: Listenable.merge([state, state.voice]),
+        builder: (context, _) {
+          // Made out here: the space changes on every frame the keyboard slides, and only the padding needs it.
+          final rows = builder?.call() ?? children;
+          return LayoutBuilder(
+            // Glass pages skip the full route fade. Move only their contents.
+            builder: (context, box) => MotionIn(
+              onMount: Appearance.instance.glassy,
+              fade: false,
+              child: ListView(
+                padding: EdgeInsets.symmetric(horizontal: max(16, (box.maxWidth - 720) / 2), vertical: 16),
+                children: rows,
+              ),
             ),
-          ),
-        ),
+          );
+        },
       ),
     );
   }

@@ -102,6 +102,55 @@ void main() {
     await Future.wait(nameFonts.map(loadNameFont));
   });
   const versions = TargetPlatformVariant({TargetPlatform.android, TargetPlatform.iOS, TargetPlatform.windows});
+  testWidgets('a keyboard sliding up moves a settings page without building its sections again', (tester) async {
+    final state = await _state(tester);
+    addTearDown(tester.view.reset);
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    final typed = TextEditingController();
+    addTearDown(typed.dispose);
+    var made = 0;
+    await tester.pumpWidget(
+      AppScope(
+        state: state,
+        child: MaterialApp(
+          theme: buildTheme(),
+          home: SettingsPage(
+            title: 'Page',
+            builder: () {
+              made++;
+              return [Text('Hello ${shownName(state.user!.username)}'), for (var i = 0; i < 30; i++) Text('Row $i'), TextField(controller: typed)];
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 400));
+    double room() => tester.getSize(find.byType(ListView)).height;
+    final tall = room();
+    made = 0;
+    for (var up = 30.0; up <= 300; up += 30) {
+      tester.view.viewInsets = FakeViewPadding(bottom: up);
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(room(), tall - up);
+    }
+    expect(made, 0);
+    // Turned on its side: only the space at the sides is new.
+    tester.view.viewInsets = FakeViewPadding.zero;
+    tester.view.physicalSize = const Size(1000, 390);
+    await tester.pump();
+    expect(tester.getTopLeft(find.text('Row 0')).dx, 140);
+    made = 0;
+    state.user = User('me', 'other#0001');
+    // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+    state.notifyListeners();
+    await tester.pump();
+    expect(made, 1);
+    expect(find.text('Hello other'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 3));
+  });
+
   testWidgets('profile and banner buttons line up and share the same shape', (tester) async {
     final state = await _state(tester);
     (state.api as _Api).bannerVersion = '1';
