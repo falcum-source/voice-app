@@ -1,11 +1,15 @@
 import 'dart:math';
 
+import 'package:destinova/avatars.dart';
 import 'package:destinova/ui/chat_preview.dart';
+import 'package:destinova/ui/small_picture.dart';
+import 'package:destinova/ui/theme.dart';
 import 'package:destinova/ui/window_active.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
+import 'package:material_ui/material_ui.dart' show MaterialApp;
 
 /// Twelve frames of 100 ms, frame n in red n * 20. [size]: padded to this many bytes, as a big clip is.
 Uint8List _gif(int seed, {int size = 0}) {
@@ -137,4 +141,105 @@ void main() {
     }
     expect(cache.currentSize, 3);
   }, variant: phones);
+
+  testWidgets('one GIF shown at several sizes is decoded once', (tester) async {
+    final gif = _gif(90);
+    await tester.pumpWidget(
+      Directionality(
+        textDirection: TextDirection.ltr,
+        child: MediaQuery(
+          data: const MediaQueryData(),
+          child: Builder(
+            builder: (context) => Column(
+              children: [
+                for (final size in [20.0, 32.0, 40.0, 96.0]) Image(image: smallPicture(context, gif, size), width: size),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await run(tester, 200);
+    expect(cache.liveImageCount, 1);
+    for (final shown in tester.widgetList<RawImage>(find.byType(RawImage))) {
+      expect((shown.image!.width, shown.image!.height), (64, 64));
+    }
+    await gone(tester);
+  }, variant: apps);
+
+  testWidgets('a GIF with one frame is still decoded small', (tester) async {
+    final whole = img.encodeGif(img.Image(width: 1200, height: 1200));
+    // Cut off in its second frame (at 934), or with something unknown in it: as before too.
+    final cut = Uint8List.sublistView(_gif(30), 0, 1700);
+    final broken = _gif(40);
+    broken[13] = 0x55; // where its first extension starts
+    for (final gif in [cut, broken, Uint8List.sublistView(whole, 0, 5)]) {
+      final preview = sizedPreview(gif, width: 64, height: 64, animated: true);
+      expect((preview.width, preview.height), (64, 64));
+    }
+    final small = Image(image: sizedPreview(whole, width: 64, height: 64));
+    await tester.pumpWidget(Directionality(textDirection: TextDirection.ltr, child: small));
+    await run(tester, 200);
+    expect(tester.widget<RawImage>(find.byType(RawImage)).image!.width, 64);
+    await gone(tester);
+  }, variant: apps);
+
+  Future<int> cardFrame(WidgetTester tester) async {
+    final shown = find.descendant(of: find.byKey(const Key('card')), matching: find.byType(RawImage));
+    return ((await tester.runAsync(tester.widget<RawImage>(shown).image!.clone().toByteData))!.getUint8(0) / 20).round();
+  }
+
+  testWidgets('an avatar that holds still leaves the same one playing elsewhere alone', (tester) async {
+    Avatars.instance.put('sam', _gif(120, size: 7 << 20));
+    addTearDown(Avatars.instance.clear);
+    Future<void> show(double size) => tester.pumpWidget(
+      MaterialApp(
+        home: Column(
+          children: [
+            const GifsPlay(playing: true, child: Avatar('sam', key: Key('card'), size: 96)),
+            Avatar('sam', size: size),
+          ],
+        ),
+      ),
+    );
+    await show(32);
+    await run(tester, 600);
+    final before = await cardFrame(tester);
+    expect(before, greaterThan(1));
+    for (var size = 33.0; size < 38; size++) {
+      await show(size);
+      await run(tester, 60);
+    }
+    // Another window in front for a moment: it looks its picture up again.
+    addTearDown(() => windowActive.value = true);
+    for (final active in [false, true]) {
+      windowActive.value = active;
+      await run(tester, 60);
+    }
+    expect(await cardFrame(tester), greaterThan(before));
+    expect(find.byType(RawImage), findsNWidgets(2));
+    await gone(tester);
+  }, variant: apps);
+
+  testWidgets('a GIF avatar starts from its first frame each time it plays', (tester) async {
+    Avatars.instance.put('sam', _gif(150));
+    addTearDown(Avatars.instance.clear);
+    Future<void> play(bool playing) async {
+      await tester.pumpWidget(
+        MaterialApp(home: GifsPlay(playing: playing, child: const Avatar('sam', key: Key('card'), size: 96))),
+      );
+    }
+
+    for (var i = 0; i < 3; i++) {
+      await play(true);
+      await run(tester, 100);
+      expect(await cardFrame(tester), lessThan(2));
+      await run(tester, 500);
+      expect(await cardFrame(tester), greaterThan(3));
+      await play(false);
+      await run(tester, 100);
+      expect(await cardFrame(tester), 0);
+    }
+    await gone(tester);
+  }, variant: apps);
 }

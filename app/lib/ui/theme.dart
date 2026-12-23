@@ -1482,7 +1482,7 @@ class Avatar extends StatelessWidget {
                         builder: (context) {
                           // Not a CircleAvatar: it fades from one picture to the next, so a GIF starting to move
                           // would blend in from its still frame. This swaps at once.
-                          ImageProvider sized(Uint8List bytes) => smallPicture(context, bytes, size);
+                          ResizeImage sized(Uint8List bytes) => smallPicture(context, bytes, size);
                           Widget show(ImageProvider image) => ClipOval(
                             child: Image(
                               image: image,
@@ -1507,8 +1507,8 @@ class Avatar extends StatelessWidget {
                                 );
                               }
                               // Forget the playing GIF, so next time it plays from the start rather than where it
-                              // stopped.
-                              sized(picture).evict();
+                              // stopped. Another avatar of theirs that is playing carries on.
+                              forgetPreview(sized(picture));
                               final still = stillReady(picture);
                               if (still != null) return show(sized(still));
                               return FutureBuilder(

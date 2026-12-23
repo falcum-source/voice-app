@@ -44,11 +44,19 @@ ResizeImage bannerPicture(BuildContext context, Uint8List bytes, double width) {
 /// long after the download cache has evicted it. Photos on phones and the
 /// website stay in Flutter's cache, so they show at once on scrolling back.
 ResizeImage sizedPreview(Uint8List bytes, {required int width, required int height, bool? animated}) {
-  if ((animated ?? mayAnimate(bytes)) || (Desktop.available && bytes.lengthInBytes >= 64 << 10)) {
+  final moving = animated ?? mayAnimate(bytes);
+  // The apps always decode a moving picture at its own size. Asked for at one size everywhere, it is decoded once for
+  // all the places showing it. The website's decoder does make its frames smaller.
+  if (!kIsWeb && moving && _movingGif(bytes)) width = height = 1024;
+  if (moving || (Desktop.available && bytes.lengthInBytes >= 64 << 10)) {
     return _VisiblePreview(_LargeSource(bytes), width: width, height: height);
   }
   return ResizeImage(MemoryImage(bytes), width: width, height: height, policy: ResizeImagePolicy.fit);
 }
+
+/// Has a moving [preview] start over the next time it plays. Whatever still shows it carries on.
+void forgetPreview(ResizeImage preview) =>
+    preview.obtainKey(ImageConfiguration.empty).then((key) => _PreviewStream._current[key]?._forget());
 
 /// Lets go of previews out of view past what may be kept now (see [_PreviewStream]).
 void trimHiddenPreviews() => _PreviewStream._trim();
@@ -81,6 +89,7 @@ class _PreviewStream extends MultiFrameImageStreamCompleter {
   Object? _key;
   int _cost = 0;
   int _handles = 0;
+  bool _forgotten = false;
 
   void _follow(Object key, Uint8List file) {
     final (w, h) = pictureSizeOf(file) ?? (512, 512);
@@ -133,17 +142,26 @@ class _PreviewStream extends MultiFrameImageStreamCompleter {
     }
     if (!_hidden.add(this)) return;
     _hiddenBytes += _cost;
-    _trim();
+    _forgotten ? _drop() : _trim();
+  }
+
+  void _forget() {
+    _forgotten = true;
+    if (_hidden.contains(this)) _drop();
   }
 
   void _shown() {
     if (_hidden.remove(this)) _hiddenBytes -= _cost;
   }
 
+  void _drop() {
+    _shown();
+    PaintingBinding.instance.imageCache.evict(_key!);
+  }
+
   static void _trim() {
     while (_hiddenBytes > _limit) {
-      final oldest = _hidden.first.._shown();
-      PaintingBinding.instance.imageCache.evict(oldest._key!);
+      _hidden.first._drop();
     }
   }
 }
@@ -226,4 +244,32 @@ bool mayAnimate(Uint8List bytes) {
     default:
       return true;
   }
+}
+
+// Whether this is a GIF with at least two whole frames. A picture with only one is decoded at the size asked for.
+final _twoFrames = Expando<bool>();
+bool _movingGif(Uint8List bytes) =>
+    pictureType(bytes) == 'image/gif' && (_twoFrames[bytes] ??= _hasTwoFrames(bytes));
+
+bool _hasTwoFrames(Uint8List b) {
+  int colours(int flags) => flags & 0x80 == 0 ? 0 : 3 << ((flags & 7) + 1);
+  if (b.length < 13) return false;
+  var i = 13 + colours(b[10]);
+  for (var frames = 0; i + 10 < b.length;) {
+    final block = b[i];
+    if (block == 0x2C) {
+      i += 11 + colours(b[i + 9]); // its place and size, its own colours, the code size
+    } else if (block == 0x21) {
+      i += 2;
+    } else {
+      return false;
+    }
+    // Then pieces of up to 255 bytes, until an empty one.
+    while (i < b.length && b[i] != 0) {
+      i += b[i] + 1;
+    }
+    if (++i > b.length) return false;
+    if (block == 0x2C && ++frames == 2) return true;
+  }
+  return false;
 }
