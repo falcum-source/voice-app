@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:destinova/api.dart';
 import 'package:destinova/ui/gif_picker.dart';
 import 'package:destinova/ui/window_active.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
@@ -143,4 +144,88 @@ void main() {
     await tester.pump(const Duration(seconds: 16));
     await tester.runAsync(() => server.close(force: true));
   });
+
+  // While you scroll the picker, on a phone only new GIFs are drawn (their first picture). On a computer they all go
+  // on, as one scrolled beside a chat isn't a reason to stop there.
+  testWidgets('GIFs hold still while the picker scrolls on a phone', (tester) async {
+    HttpOverrides.global = null;
+    final moving = img.Image(width: 60, height: 45)..frameDuration = 50;
+    for (var i = 1; i < 8; i++) {
+      moving.addFrame(img.fill(img.Image(width: 60, height: 45), color: img.ColorRgb8(i * 30, 50, 90))..frameDuration = 50);
+    }
+    final file = img.encodeGif(moving);
+    late HttpServer server;
+    await tester.runAsync(() async {
+      server = await HttpServer.bind('127.0.0.1', 0);
+      server.listen((request) async {
+        request.response.contentLength = file.length;
+        request.response.add(file);
+        await request.response.close();
+      });
+    });
+    PaintingBinding.instance.imageCache.clear();
+    tester.view.physicalSize = const Size(430, 400) * 3;
+    tester.view.devicePixelRatio = 3;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(MaterialApp(home: Material(child: GifPanel(api: _Giphy('http://127.0.0.1:${server.port}'), onPick: (_) {}))));
+
+    // How often a GIF that already showed changed, over [time] (its frames come from outside the test's own clock).
+    Map<Element, Object?> shown() => {
+      for (final e in find.byType(RawImage).evaluate())
+        e: ?(e.widget as RawImage).image,
+    };
+    var blank = 0;
+    Future<int> moves(Duration time) async {
+      var moved = 0, before = shown();
+      blank = 0;
+      for (var at = Duration.zero; at < time; at += const Duration(milliseconds: 10)) {
+        await tester.pump(const Duration(milliseconds: 10));
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 2)));
+        final now = shown();
+        moved += now.entries.where((e) => before[e.key] != null && !identical(before[e.key], e.value)).length;
+        blank += find.byType(RawImage).evaluate().length - now.length;
+        before = now;
+      }
+      return moved;
+    }
+
+    /// Until they have moved a while, however long decoding takes here.
+    Future<void> allMove([Future<void> Function()? meanwhile]) async {
+      final since = Stopwatch()..start();
+      for (var moved = 0; moved <= 20; moved += await moves(const Duration(milliseconds: 20))) {
+        expect(since.elapsed, lessThan(const Duration(seconds: 30)));
+        await meanwhile?.call();
+      }
+    }
+
+    await allMove();
+    final phone = defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS;
+    final finger = await tester.startGesture(tester.getCenter(find.byType(GridView)));
+    await finger.moveBy(const Offset(0, -30));
+    await tester.pump();
+    var dragged = 0;
+    for (var i = 0; i < 30; i++) {
+      await finger.moveBy(const Offset(0, -10));
+      dragged += await moves(const Duration(milliseconds: 20));
+    }
+    if (phone) expect(dragged, 0);
+    expect(chatScrolling.value, phone);
+    var up = false;
+    if (!phone) await allMove(() => finger.moveBy(Offset(0, (up = !up) ? 10 : -10)));
+    // The new ones have their first picture meanwhile.
+    for (final since = Stopwatch()..start(); blank > 0 || chatScrolling.value != phone;) {
+      expect(since.elapsed, lessThan(const Duration(seconds: 30)));
+      if (phone) noteChatScrolled();
+      await moves(const Duration(milliseconds: 10));
+    }
+    await finger.up();
+    await moves(const Duration(milliseconds: 300));
+    expect(chatScrolling.value, isFalse);
+    await allMove();
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 16));
+    await tester.runAsync(() => server.close(force: true));
+    await tester.pump(const Duration(seconds: 16));
+  }, variant: const TargetPlatformVariant({TargetPlatform.android, TargetPlatform.iOS, TargetPlatform.windows}));
 }
