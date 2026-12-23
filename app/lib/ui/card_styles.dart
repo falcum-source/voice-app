@@ -4852,6 +4852,47 @@ class _GlowMesh {
   }
 }
 
+/// [cards], each [tile] wide, side by side in rows as in a [Wrap] that is [width] wide, but with each row by itself:
+/// the children of a list, which only makes the ones on screen and a little past it. There can be hundreds of cards.
+/// [runSpacing] is under every row, the last one too: rows of one height let the list know how long it is. [centred]:
+/// the rows together are in the middle, each still starting under the one above.
+List<Widget> cardRows(
+  List<Widget> cards, {
+  required double width,
+  required double tile,
+  required double spacing,
+  required double runSpacing,
+  bool centred = false,
+}) {
+  final across = max(1, (width + spacing) ~/ (tile + spacing));
+  final used = min(across, cards.length) * (tile + spacing) - spacing;
+  return [
+    for (var at = 0; at < cards.length; at += across)
+      Padding(
+        padding: EdgeInsetsDirectional.only(start: centred ? max(0, (width - used) / 2) : 0, bottom: runSpacing),
+        child: Wrap(spacing: spacing, children: cards.sublist(at, min(at + across, cards.length))),
+      ),
+  ];
+}
+
+/// A sample that doesn't move, drawn directly every time (see [_Layers.directly]).
+class _StillFrame extends _Frame {
+  _StillFrame(
+    super.colors,
+    super.turn, {
+    required super.glow,
+    super.edge,
+    required super.radius,
+    super.decor,
+    super.tint,
+    super.time,
+    super.face,
+  }) : super(layer: _Layer.both);
+
+  @override
+  void paint(Canvas canvas, Size size) => _Layers.directly(() => super.paint(canvas, size));
+}
+
 /// A small sample of a style, to pick it by.
 class CardStyleSample extends StatelessWidget {
   const CardStyleSample({
@@ -4883,7 +4924,7 @@ class CardStyleSample extends StatelessWidget {
     };
     return RepaintBoundary(
       child: CustomPaint(
-        foregroundPainter: _Frame(
+        foregroundPainter: _StillFrame(
           style.frame,
           style.turning ? phase : 0,
           glow: style.glow,
@@ -4893,7 +4934,6 @@ class CardStyleSample extends StatelessWidget {
           tint: style.tint,
           time: phase,
           face: 5,
-          layer: _Layer.both,
         ),
         child: Container(
           clipBehavior: Clip.antiAlias,

@@ -35,6 +35,19 @@ class _Layers {
   static double get pixelRatio =>
       WidgetsBinding.instance.platformDispatcher.views.firstOrNull?.devicePixelRatio ?? 1;
 
+  static bool _direct = false;
+
+  /// Runs [paint] without any kept pictures. For a still sample in a list, which is drawn once each time its row comes
+  /// into sight: it would look a little different the second time, and its picture could stay with no card open.
+  static void directly(void Function() paint) {
+    _direct = true;
+    try {
+      paint();
+    } finally {
+      _direct = false;
+    }
+  }
+
   /// The picture for [key], [width] by [height] pixels, made by [paint] the second time it's asked for: a still
   /// preview, or a card whose size is changing, never needs one. Null while there's none; draw it directly then.
   static Image? of(Object key, int width, int height, void Function(Canvas canvas) paint) =>
@@ -42,6 +55,7 @@ class _Layers {
 
   /// [of], with what's kept along with the picture.
   static _LayerImage? layer(Object key, int width, int height, void Function(Canvas canvas) paint) {
+    if (_direct) return null;
     final made = _made.remove(key);
     if (made != null) {
       made.used = _clock.elapsed;
