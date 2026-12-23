@@ -44,6 +44,23 @@ class _RestartedApi extends Api {
   Future<Uint8List?> linkImage(String path) async => path.endsWith('new') ? bytes : null;
 }
 
+/// A connection that fails for a while: no cards, then no pictures, then both.
+class _ShakyApi extends Api {
+  _ShakyApi(this.bytes, {this.noCards = 0, this.noPictures = 0}) : super('http://test');
+  final Uint8List bytes;
+  int noCards, noPictures, asked = 0;
+
+  @override
+  Future<LinkPreview?> linkPreview(String url) async {
+    asked++;
+    if (noCards-- > 0) throw ApiException(0, 'no connection');
+    return LinkPreview(url: url, site: 'GIPHY', image: '/gif', imageOnly: true);
+  }
+
+  @override
+  Future<Uint8List?> linkImage(String path) async => noPictures-- > 0 ? throw ApiException(429, 'busy') : bytes;
+}
+
 const _url = 'https://i.giphy.com/media/JIX9t2j0ZTN9S/giphy.gif';
 
 Future<void> _show(WidgetTester tester, Uint8List? bytes) => _showFrom(tester, _Api(bytes));
@@ -111,10 +128,39 @@ void main() {
     expect(find.text(_url), findsOneWidget);
   });
 
+  for (final (what, api) in [
+    ('card', () => _ShakyApi(gif, noCards: 2)),
+    ('picture', () => _ShakyApi(gif, noPictures: 3)),
+  ]) {
+    testWidgets('a GIF whose $what didn’t come shows by itself once it does', (tester) async {
+      await _showFrom(tester, api());
+      expect(find.text(_url), findsOneWidget);
+      await tester.pump(const Duration(seconds: 2)); // still no connection: the link stays
+      await tester.pumpAndSettle();
+      expect(find.text(_url), findsOneWidget);
+      await tester.pump(const Duration(seconds: 10));
+      await tester.pumpAndSettle();
+      expect(find.text(_url), findsNothing);
+      expect(find.byType(Image), findsOneWidget);
+    });
+  }
+
+  testWidgets('a GIF that never comes is asked for a few times, then left alone', (tester) async {
+    final api = _ShakyApi(gif, noCards: 1000);
+    await _showFrom(tester, api);
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(minutes: 1));
+    }
+    expect(api.asked, 4);
+    expect(find.text(_url), findsOneWidget);
+  });
+
   testWidgets('a truncated GIF shows the link', (tester) async {
     await _show(tester, gif.sublist(0, 13));
     expect(find.text(_url), findsOneWidget);
     expect(tester.getSize(find.text(_url)).width, greaterThan(37));
+    await tester.pump(const Duration(minutes: 5)); // it won't be any better later
+    expect(find.text(_url), findsOneWidget);
   });
 
   testWidgets('the next account on the device has its own favourite GIFs', (tester) async {

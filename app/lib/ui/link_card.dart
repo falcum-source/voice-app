@@ -216,22 +216,68 @@ class _LinkCard extends StatefulWidget {
 }
 
 class _LinkCardState extends State<_LinkCard> {
-  late Future<LinkPreview?> card = LinkCards.instance.card(widget.api, widget.url);
+  late Future<LinkPreview?> card;
 
   bool _pictureFailed = false;
   bool _again = false; // a GIF that didn't load is tried once more, with a new card
 
+  // Still nothing: its link shows, and it's asked for a few more times. A moment without a connection, or a busy
+  // server, otherwise left the link there until the chat was opened again. (The last one is after the couple of minutes
+  // a server remembers a picture it couldn't get.)
+  static const _later = [Duration(seconds: 2), Duration(seconds: 10), Duration(seconds: 130)];
+  int _tries = 0;
+  Timer? _retry;
+
+  @override
+  void initState() {
+    super.initState();
+    _use(LinkCards.instance.card(widget.api, widget.url));
+  }
+
+  @override
+  void dispose() {
+    _retry?.cancel();
+    super.dispose();
+  }
+
+  void _use(Future<LinkPreview?> next) {
+    card = next;
+    if (widget.gif) unawaited(next.then((c) => c == null && identical(card, next) ? _tryLater() : null));
+  }
+
+  void _tryLater() {
+    if (!mounted || _tries == _later.length || (_retry?.isActive ?? false)) return;
+    _retry = Timer(_later[_tries++], _tryNow);
+  }
+
+  // The link stays until the whole GIF is here.
+  Future<void> _tryNow() async {
+    final links = LinkCards.instance;
+    final next = links.cardAgain(widget.api, widget.url, card);
+    final path = (await next)?.image;
+    if (!mounted) return;
+    final came = path != null && await links.picture(widget.api, path) != null;
+    if (!mounted) return;
+    if (!came) return _tryLater();
+    setState(() {
+      card = next;
+      _pictureFailed = false;
+    });
+  }
+
   // Image errors can arrive during build. Replace the whole GIF so the link
   // isn't clipped to the failed image's dimensions or wired to its viewer.
-  void _gifFailed({required bool again}) {
+  // One that came but can't be drawn ([broken]) won't be any better later.
+  void _gifFailed(Future<LinkPreview?> failed, {required bool broken}) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || _pictureFailed || again != _again) return;
+      if (!mounted || _pictureFailed || !identical(card, failed)) return;
       setState(() {
         if (_again) {
           _pictureFailed = true;
+          if (!broken) _tryLater();
         } else {
           _again = true;
-          card = LinkCards.instance.cardAgain(widget.api, widget.url, card);
+          _use(LinkCards.instance.cardAgain(widget.api, widget.url, card));
         }
       });
     });
@@ -244,12 +290,12 @@ class _LinkCardState extends State<_LinkCard> {
 
   @override
   Widget build(BuildContext context) => FutureBuilder(
-    key: ValueKey(_again), // the second try starts empty, not with the first one's card
+    key: ObjectKey(card), // another try starts empty, not with the last one's card
     future: card,
     initialData: settledValue(card),
     builder: (context, snapshot) {
       final c = snapshot.data;
-      final again = _again;
+      final shown = card;
       if (c == null || _pictureFailed) {
         final orElse = widget.orElse;
         return orElse != null && snapshot.connectionState == ConnectionState.done ? orElse : const SizedBox.shrink();
@@ -270,7 +316,7 @@ class _LinkCardState extends State<_LinkCard> {
                       path: c.image!,
                       onTapPicture: _openBig,
                       radius: 8,
-                      onFailure: () => _gifFailed(again: again),
+                      onFailure: (broken) => _gifFailed(shown, broken: broken),
                     ),
                   )
                 : _Picture(api: widget.api, path: c.image!, onTapPicture: _openBig, radius: 8),
@@ -421,7 +467,7 @@ class _Picture extends StatelessWidget {
   final Api api;
   final String path;
   final VoidCallback? onTap;
-  final VoidCallback? onFailure;
+  final void Function(bool broken)? onFailure; // it didn't come, or (broken) can't be drawn
   final void Function(Uint8List bytes)? onTapPicture; // instead of [onTap]: given the picture
   final double radius;
   final bool cover;
@@ -438,7 +484,7 @@ class _Picture extends StatelessWidget {
       builder: (context, snapshot) {
         final bytes = snapshot.data;
         if (bytes == null) {
-          if (snapshot.connectionState == ConnectionState.done) onFailure?.call();
+          if (snapshot.connectionState == ConnectionState.done) onFailure?.call(false);
           if (quiet || snapshot.connectionState == ConnectionState.done) return const SizedBox.shrink();
           // Loading again (it was seen before): the place it will take, so nothing moves when it comes.
           final known = cover ? null : LinkCards.instance.sizeOf(path);
@@ -454,7 +500,7 @@ class _Picture extends StatelessWidget {
           pixels,
           fit: cover ? BoxFit.cover : BoxFit.contain,
           errorBuilder: (_, _, _) {
-            onFailure?.call();
+            onFailure?.call(true);
             return const SizedBox.shrink();
           },
         );
