@@ -14,6 +14,7 @@ import '../desktop.dart';
 import '../device_heat.dart';
 import 'cursors.dart';
 import 'picture_pace.dart';
+import 'steady_starts.dart';
 import 'theme.dart' show Appearance;
 
 /// True while the app is in front with the keyboard (on a phone: open); false behind another window or minimized.
@@ -811,13 +812,14 @@ class PacedBinding extends WidgetsFlutterBinding with CursorStyleBinding, Pictur
 }
 
 /// The phone apps' binding: Flutter's own, with moving pictures drawing one frame for each of theirs
-/// (picture_pace.dart), and on the iPhone fewer frames for the blinking line in a message box.
+/// (picture_pace.dart), animations that start from their beginning (steady_starts.dart), and on the iPhone fewer frames
+/// for the blinking line in a message box.
 ///
 /// That line fades there, in steps of 37 ms, but its animation asks for a frame at every refresh of the screen, 60 or
 /// 120 a second, for as long as a box has the keyboard. While it's the only thing that moves, its next frame comes
 /// after [_caretGap] instead, soon enough for each step to show. Anything else that asks for a frame (a key, a touch,
 /// another animation) gets it at once, as before.
-class PhoneBinding extends WidgetsFlutterBinding with PicturePaceBinding {
+class PhoneBinding extends WidgetsFlutterBinding with PicturePaceBinding, SteadyStarts {
   // Just under two refreshes at 60 Hz and four at 120, so a timer that is a little late doesn't miss that one.
   static const _caretGap = Duration(milliseconds: 28);
 

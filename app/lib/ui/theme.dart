@@ -21,6 +21,7 @@ import 'glass_window.dart';
 import 'glow_picture.dart';
 import 'small_picture.dart';
 import 'motion.dart';
+import 'steady_starts.dart' show GlidesOn;
 import 'window_active.dart' show WhileActive;
 
 export 'motion.dart';
@@ -1319,8 +1320,8 @@ class AppScrollBehavior extends MaterialScrollBehavior {
 
   @override
   ScrollPhysics getScrollPhysics(BuildContext context) => switch (getPlatform(context)) {
-    TargetPlatform.android || TargetPlatform.iOS => const BouncingScrollPhysics(),
-    _ => super.getScrollPhysics(context),
+    TargetPlatform.android || TargetPlatform.iOS => const GlidesOn(parent: BouncingScrollPhysics()),
+    _ => GlidesOn(parent: super.getScrollPhysics(context)),
   };
 
   @override

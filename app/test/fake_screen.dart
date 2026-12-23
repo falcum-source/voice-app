@@ -20,6 +20,16 @@ class FakeScreen {
 
   /// How long after a refresh the app gets to draw its frame.
   Duration late = Duration.zero;
+
+  /// The time a frame is given when the app was busy at the refresh it's for (elapse the time with elapseBlocking for
+  /// that): the newest refresh, as on Android, or with this the one it was due at. Which of the two an iPhone does
+  /// isn't known.
+  bool stampsDue = false;
+
+  /// How long the screen's own thread takes to draw a frame the app has made. Two at most are on their way there: the
+  /// app gets to make the next at the first refresh after one is done.
+  Duration Function() drawing = () => Duration.zero;
+  final _onWay = <Duration>[]; // when each is done
   final time = FakeAsync();
   late final TestPlatformDispatcher platformDispatcher = _Engine(this);
 
@@ -62,15 +72,25 @@ class _Engine extends TestPlatformDispatcher {
   void scheduleFrame() {
     if (screen._asked) return;
     screen._asked = true;
+    _nextRefresh();
+  }
+
+  void _nextRefresh() {
     final time = screen.time;
     final refresh = 1000000 ~/ screen.hz;
     final next = time.elapsed + Duration(microseconds: refresh - time.elapsed.inMicroseconds % refresh);
     time.run((_) => Future<void>.delayed(next - time.elapsed + screen.late, () {
+      final now = time.elapsed;
+      screen._onWay.removeWhere((done) => done <= now);
+      if (screen._onWay.length > 1) return _nextRefresh();
       screen._asked = false;
-      screen.drawn.add(time.elapsed);
-      onBeginFrame?.call(next);
+      screen.drawn.add(now);
+      onBeginFrame?.call(screen.stampsDue ? next : now - Duration(microseconds: now.inMicroseconds % refresh));
       time.flushMicrotasks();
       onDrawFrame?.call();
+      final made = time.elapsed, before = screen._onWay.lastOrNull ?? Duration.zero;
+      final done = (before > made ? before : made) + screen.drawing();
+      if (done > made) screen._onWay.add(done);
     }));
   }
 }
