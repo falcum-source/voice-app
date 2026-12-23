@@ -259,4 +259,49 @@ void main() {
       }
     });
   }, variant: windows);
+
+  testWidgets('who comes and goes in the open server leaves the server list alone, until it counts there', (
+    tester,
+  ) async {
+    final server = HomeServer();
+    await withHome(tester, server, (state) async {
+      Future<bool> railAfter(void Function() edit) async {
+        final counts = await built({'GroupRail'}, () async {
+          server.change(edit);
+          await frames(tester);
+        });
+        return counts['GroupRail'] != null;
+      }
+
+      Finder inRail(String text) => find.descendant(of: find.byType(GroupRail), matching: find.text(text));
+      expect(await railAfter(() => server.member('u1')['status'] = 'dnd'), isFalse);
+      expect(await railAfter(() => server.member('u1')['nickname'] = 'Captain'), isFalse);
+      expect(await railAfter(() => server.channel('c0')['mentions'] = 5), isFalse, reason: 'the channel you’re reading');
+      expect(await railAfter(() => server.channel('c2')['mentions'] = 3), isTrue);
+      expect(inRail('3'), findsOneWidget);
+      expect(await railAfter(() => server.channel('c2')['mentions'] = 0), isTrue);
+      expect(inRail('3'), findsNothing);
+      expect(await railAfter(() => server.group['name'] = 'Crew'), isTrue);
+      expect(state.groups.first.name, 'Crew');
+      // The channel you're reading is gone: it closes.
+      expect(
+        await railAfter(() => (server.group['channels'] as List).cast<Json>().removeWhere((c) => c['id'] == 'c0')),
+        isTrue,
+      );
+      expect(state.chat, isNull);
+    });
+  }, variant: windows);
+
+  testWidgets('dragging the channels wider moves everything and builds none of the lists', (tester) async {
+    await withHome(tester, HomeServer(), (state) async {
+      final counts = await built(quiet, () async {
+        for (final width in [280.0, 300.0, 320.0]) {
+          state.setChannelsWidth(width);
+          await tester.pump();
+        }
+      });
+      expect(counts, isEmpty);
+      expect(tester.getSize(find.byType(RoomsPanel)).width, 320);
+    });
+  }, variant: windows);
 }

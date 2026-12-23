@@ -1136,14 +1136,14 @@ class AppState extends ChangeNotifier {
 
   void setChannelsWidth(double? width) {
     channelsWidth = width;
-    notifyListeners();
+    _notifyRest();
   }
 
   void setDmCallHeight(double? height, {bool resizing = false, bool? forStream}) {
     dmCallHeight = height;
     resizingDmCall = resizing;
     if (forStream != null || height == null) dmCallHeightForStream = height != null && forStream!;
-    notifyListeners();
+    _notifyRest();
   }
 
   /// Keeps the dragged sizes for next time (after a drag, or a double-click back to the default).
@@ -1448,6 +1448,10 @@ class AppState extends ChangeNotifier {
     rev++;
     super.notifyListeners();
   }
+
+  /// Says that only something changed that the server list, your DMs and your friends don't show, so they stay as
+  /// they are ([rev]).
+  void _notifyRest() => super.notifyListeners();
 
   @override
   void dispose() {
@@ -2691,6 +2695,8 @@ class AppState extends ChangeNotifier {
   }
 
   void _applyGroup(String id, Group fresh) {
+    int mentions() => groups.where((g) => g.id == id).fold(0, (n, g) => n + mentionsIn(g));
+    final list = groups, reading = chat, counted = mentions();
     _rememberGroup(fresh);
     if (group?.id == id) group = fresh;
     // A new name or icon shows in the server list too.
@@ -2718,7 +2724,12 @@ class AppState extends ChangeNotifier {
         open.channelName = channel.name;
       }
     }
-    notifyListeners();
+    // Mostly someone's status or who's in a room. The server list only shows the server's name, icon and count.
+    if (identical(groups, list) && identical(chat, reading) && mentions() == counted) {
+      _notifyRest();
+    } else {
+      notifyListeners();
+    }
   }
 
   Future<void> createGroup(String name) async {
