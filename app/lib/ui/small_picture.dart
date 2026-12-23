@@ -84,7 +84,7 @@ class _PreviewStream extends MultiFrameImageStreamCompleter {
   static final _current = <Object, _PreviewStream>{};
   static final _hidden = <_PreviewStream>{};
   static int _hiddenBytes = 0;
-  static int get _limit => Desktop.available ? 0 : (MemoryTrim.constrained ? 4 : 16) << 20;
+  static int get _limit => Desktop.available ? 0 : MemoryTrim.hiddenPreviews;
 
   Object? _key;
   int _cost = 0;
