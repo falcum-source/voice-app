@@ -32,9 +32,11 @@ extension _PictureBanners on _BannerArt {
     void Function(double from, double to) over, {
     List<(String, double)> more = const [],
   }) {
-    final picture = _Paintings.of(name);
+    // A still sample in a list is small: half the picture's size shows it as well, for a quarter of the memory.
+    final small = _Layers._direct && size.height * _Layers.pixelRatio <= 250;
+    final picture = _Paintings.of(name, small: small);
     final lights = [
-      for (final (light, on) in [('$name-light', lamps), ...more]) (_Paintings.of(light), on),
+      for (final (light, on) in [('$name-light', lamps), ...more]) (_Paintings.of(light, small: small), on),
     ];
     if (picture == null || lights.any((light) => light.$1 == null)) {
       return sky([
@@ -230,7 +232,8 @@ class _Paintings {
   static Timer? _leaving;
 
   /// The picture [name], or null until it's read.
-  static Image? of(String name) {
+  static Image? of(String picture, {bool small = false}) {
+    final name = small ? '$picture$_small' : picture;
     // The one shown last at the end.
     final image = _read.remove(name);
     if (image == null) {
@@ -240,9 +243,18 @@ class _Paintings {
     return _read[name] = image;
   }
 
+  /// After the name of one read at half its size.
+  static const _small = '@half';
+
   static Future<void> read(String name) => _reading[name] ??= () async {
     try {
-      final codec = await instantiateImageCodecFromBuffer(await rootBundle.loadBuffer('assets/com_banners/$name.webp'));
+      final file = name.replaceFirst(_small, '');
+      final codec = await instantiateImageCodecFromBuffer(
+        await rootBundle.loadBuffer('assets/com_banners/$file.webp'),
+        // The paintings are 450 high, their lights 225.
+        targetHeight: file == name ? null : file.contains('-light') ? 112 : 225,
+        allowUpscaling: false,
+      );
       final frame = await codec.getNextFrame();
       codec.dispose();
       // Not wanted any more, or read again since.
@@ -332,12 +344,13 @@ List<ComBanner> get paintedComBanners => [
     if (_pictured.containsKey(banner.id)) banner,
 ];
 
-/// Reads the pictures [banner] is painted with.
+/// Reads the pictures [banner] is painted with, or those of its small [sample].
 @visibleForTesting
-Future<void> readComPaintings(ComBanner banner) async {
+Future<void> readComPaintings(ComBanner banner, {bool sample = false}) async {
   final more = _pictured[banner.id];
   if (more == null) return;
   await Future.wait([
-    for (final name in [banner.id, '${banner.id}-light', ...more]) _Paintings.read(name),
+    for (final name in [banner.id, '${banner.id}-light', ...more])
+      _Paintings.read(sample && name.startsWith(banner.id) ? '$name${_Paintings._small}' : name),
   ]);
 }
