@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
+import { openDatabase } from '../db.mjs';
 import { createPush } from '../push.mjs';
 
 test('a late Apple rejection cannot remove a refreshed iPhone registration', async t => {
@@ -34,4 +35,60 @@ test('a late Apple rejection cannot remove a refreshed iPhone registration', asy
   respond({ status: 400, reason: 'BadDeviceToken' });
   await Promise.resolve();
   assert.equal(push.report().devices.length, 0);
+});
+
+test('a ping of many people is noted in one write, also when it breaks off halfway', () => {
+  const db = openDatabase(':memory:');
+  const people = ['ann', 'bob', 'cat', 'dan'];
+  for (const id of people) {
+    db.exec(`INSERT INTO users (id, email, username, password, created_at) VALUES ('${id}', '${id}@example.com', '${id}#0001', 'x', 1);
+      INSERT INTO sessions (token_hash, user_id, created_at, used_at) VALUES ('s-${id}', '${id}', 1, 1)`);
+  }
+  // Counts the writes to push_shown (each one waits for the disk).
+  let writes = 0;
+  const prepare = db.prepare.bind(db);
+  db.prepare = sql => {
+    const statement = prepare(sql);
+    if (/INTO push_shown/.test(sql)) {
+      const run = statement.run.bind(statement);
+      statement.run = (...args) => { writes++; return run(...args); };
+    }
+    return statement;
+  };
+  let breaksAt = null;
+  const push = createPush({ db, now: Date.now, sessionCutoff: () => 0, fcm: async () => 'sent',
+    sender: { send: token => { if (token === breaksAt) throw new Error('broken'); return Promise.resolve({ status: 200 }); } } });
+  // Ann, Bob and Cat have an Android phone, Bob and Cat an iPhone too, Dan neither.
+  for (const id of ['ann', 'bob', 'cat']) prepare('INSERT INTO android_push VALUES (?, ?, ?, 1)').run(`android-${id}`, `s-${id}`, 'b');
+  for (const id of ['bob', 'cat']) prepare('INSERT INTO push_devices VALUES (?, ?, ?, 0, 1)').run(`iphone-${id}`, id, `s-${id}`);
+  const ping = (target, kind = 'mention') => push.tell(people.map(userId => ({ userId, kind, title: 'a', body: 'b', target })));
+  const shown = target => people.filter(id => push.shown(id, target));
+
+  ping('group:one');
+  assert.deepEqual(shown('group:one'), ['ann', 'bob', 'cat']);
+  assert.equal(writes, 1);
+  // A found match has nothing to read, so nothing is noted.
+  ping('group:one:match', 'match');
+  assert.deepEqual(shown('group:one:match'), []);
+  // Those who were sent one before it broke off can still have it taken away again.
+  breaksAt = 'iphone-bob';
+  assert.throws(() => ping('group:two'), /broken/);
+  assert.deepEqual(shown('group:two'), ['ann', 'bob']);
+  db.close();
+});
+
+test('finding who to push to never reads every sign-in', () => {
+  const db = openDatabase(':memory:');
+  const plans = [];
+  const prepare = db.prepare.bind(db);
+  db.prepare = sql => {
+    if (/JOIN sessions s/.test(sql)) plans.push(prepare('EXPLAIN QUERY PLAN ' + sql).all().map(row => row.detail).join(' | '));
+    return prepare(sql);
+  };
+  createPush({ db, now: Date.now, sessionCutoff: () => 0, sender: null, fcm: null });
+  assert.equal(plans.length, 2);
+  for (const plan of plans) assert.doesNotMatch(plan, /SCAN/, plan);
+  // iPhones: from the person's own ones to the sign-in each came with.
+  assert.match(plans[1], /SEARCH d .*SEARCH s USING INDEX sqlite_autoindex_sessions_1/);
+  db.close();
 });
