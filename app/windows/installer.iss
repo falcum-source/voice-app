@@ -58,9 +58,15 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription:
 Type: filesandordirs; Name: "{app}\webrtc-trial"
 Type: filesandordirs; Name: "{app}\webrtc-trial-*"
 Type: files; Name: "{app}\webrtc-usual-test.txt"
+; Leftovers of the build that older installers brought along.
+Type: files; Name: "{app}\rnnoise.lib"
+Type: files; Name: "{app}\glass_pane.lib"
+Type: files; Name: "{app}\destinova.lib"
+Type: files; Name: "{app}\destinova.exp"
 
 [Files]
-Source: "..\build\windows\x64\runner\Release\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+; Without the linker's own files (.lib, .exp): they're already in destinova.exe, and nothing reads them on a PC.
+Source: "..\build\windows\x64\runner\Release\*"; Excludes: "*.lib,*.exp"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 ; The logo on its own, for the shortcuts: a file Windows hasn't seen yet, so it reads the current logo.
 Source: "runner\resources\app_icon.ico"; DestDir: "{app}"; DestName: "destinova.ico"; Flags: ignoreversion
 

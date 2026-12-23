@@ -39,6 +39,17 @@ test('only TEST trades installer size for faster compression', () => {
   assert.match(installer, /#ifdef TestApp\s+Compression=lzma2\/fast\s+#else\s+Compression=lzma2\s+#endif/);
 });
 
+test('the Windows packages leave out what only the linker needs, and updates remove it', () => {
+  const installer = readFileSync('app/windows/installer.iss', 'utf8');
+  const files = installer.split('[Files]')[1].split('[Registry]')[0];
+  assert.match(files, /^Source: "[^"]*\\Release\\\*"; Excludes: "\*\.lib,\*\.exp"; DestDir: "\{app\}"/m);
+  const removed = installer.split('[InstallDelete]')[1].split('[Files]')[0];
+  for (const file of ['rnnoise.lib', 'glass_pane.lib', 'destinova.lib', 'destinova.exp']) {
+    assert.ok(removed.includes('Type: files; Name: "{app}\\' + file + '"'));
+  }
+  assert.match(job('store'), /Remove-Item [^\n]*Release\\\*\.lib, [^\n]*Release\\\*\.exp\s+flutter pub add --dev msix/);
+});
+
 test('iOS reuses only matching audio outputs and keeps the Swift check on cache hits', () => {
   const ios = job('ios');
   assert.ok(ios.includes('rust-cache-key.sh app/native/dfn app/native/core app/native/broadcast'));

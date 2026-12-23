@@ -1120,6 +1120,8 @@ jobs:
       - name: Make the Store package
         shell: pwsh
         run: |
+          # Files only the linker needs, as installer.iss leaves them out too.
+          Remove-Item build\windows\x64\runner\Release\*.lib, build\windows\x64\runner\Release\*.exp
           flutter pub add --dev msix
           dart run msix:create --store true --build-windows false `
             --display-name "Destinova" --publisher-display-name "Destinova" `
