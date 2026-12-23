@@ -2399,7 +2399,11 @@ class _ChannelTreeState extends State<_ChannelTree> {
     if (!_managing) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [for (final entry in shown) _row(entry, (child) => child)],
+        // (each painted by itself: the mouse moving down the list lights up one after the other)
+        children: [
+          for (final entry in shown)
+            RepaintBoundary(key: ValueKey(entry.key), child: _row(entry, (child) => child)),
+        ],
       );
     }
     return Listener(
