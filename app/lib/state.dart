@@ -45,7 +45,7 @@ import 'voice_messages.dart';
 import 'ui/card_styles.dart' show cardRegistry;
 import 'ui/link_card.dart' show LinkCards;
 import 'ui/custom_emoji.dart' show iconPictures;
-import 'ui/window_active.dart' show windowActive;
+import 'ui/window_active.dart' show windowActive, windowShown;
 
 /// The server the phone and PC apps talk to. A different one can be set when building:
 /// flutter build apk --dart-define=API_URL=https://test.example.com
@@ -64,9 +64,11 @@ void _soon(String key, void Function() save) {
 
 class AppState extends ChangeNotifier {
   AppState(this._prefs, this.api, {this._connectivity}) {
-    // Phones in the background: polls slow down (see [_phoneAway]); coming back, everything catches up at once.
-    LiveWatch.away = () => _phoneAway;
+    // Phones in the background: polls slow down (see [_phoneAway]); coming back, everything catches up at once. On a
+    // computer some do while the window is out of sight (see [_unseen]).
+    LiveWatch.away = () => _unseen;
     windowActive.addListener(_backInFront);
+    windowShown.addListener(_shownOrHidden);
     // Both phone platforms report the current connection first. Later changes can happen with the app
     // still open. Keep the normal retries too, since having Wi-Fi doesn't guarantee internet access.
     _networks = _connectivity?.onConnectivityChanged.listen((routes) {
@@ -401,7 +403,12 @@ class AppState extends ChangeNotifier {
     state.roomSounds.soundboard.volume = prefs.getDouble('soundboardVolume') ?? Soundboard.defaultVolume;
     state.roomSounds.soundboard.onVolumeChanged = (volume) => prefs.setDouble('soundboardVolume', volume);
     final window = WidgetsBinding.instance.platformDispatcher.views.firstOrNull;
-    if (window != null) state.wideLayout = window.physicalSize.width / window.devicePixelRatio >= 820;
+    if (window != null) {
+      final width = window.physicalSize.width / window.devicePixelRatio;
+      state._wideLayout = width >= 820;
+      // The Windows app is still in its small first window (main.dart), and a phone may not have told its size yet.
+      state._layoutKnown = width > 0 && !Desktop.available;
+    }
     if (state.api.token != null) {
       // Opened before: the app shows straight away with who you are and your servers as they were last time, while
       // it checks with the server and loads the rest (a loading animation where things are still coming).
@@ -485,20 +492,19 @@ class AppState extends ChangeNotifier {
     notifyListeners();
     try {
       // At the same time, so the app opens sooner: who you are, and this device's encryption key (kept from signing
-      // in), unlocked before the DMs are opened.
-      final unlocking = api.e2ee.start().catchError((Object _) {});
-      final (me, isAdmin) = await api.meAndAdmin();
+      // in). Only the DMs wait for the key.
+      _openKeys(api.e2ee.start());
+      // And your servers, with the one you had open: nothing of them is used until the answer about you says this
+      // sign-in still stands.
+      final early = _askEarly();
+      final (me, isAdmin, look) = await api.meAndAdmin();
       if (api.token != session) return;
       user = me;
       admin = isAdmin;
       voice.setScreenAdmin(admin);
-      unawaited(settingsSync.start());
+      unawaited(settingsSync.start(look));
       unawaited(loadShop());
       if (starting) notifyListeners();
-      await unlocking;
-      if (session != api.token) return;
-      // If protected storage is unavailable, the DM unlock prompt can
-      // recover the key with the password without ending the session.
       // On the website each page load is a new device (see _deviceId), so it has no call to clear: the app doesn't
       // wait for this (it asks the voice server about every room you're in, which can take a few seconds).
       // The apps don't wait for it either now: joining voice does (VoiceController.startCleared), and the server only
@@ -517,7 +523,7 @@ class AppState extends ChangeNotifier {
       unawaited(dmsLoaded.then((_) {
         if (session == api.token) push.ready();
       }));
-      await _restoreView(dmsLoaded).catchError((Object error) => _retryGroups(session, error));
+      await _restoreView(dmsLoaded, early).catchError((Object error) => _retryGroups(session, error));
     } catch (error) {
       if (session != api.token) return;
       if (error is ApiException && error.status == 401) {
@@ -536,6 +542,48 @@ class AppState extends ChangeNotifier {
         _deliverNotification();
       }
     }
+  }
+
+  /// Asks for your servers, and for the one that opens first, before the app knows that its saved sign-in still
+  /// stands: they then come together instead of one after the other. Null when nothing of them was saved last time.
+  _EarlyAnswers? _askEarly() {
+    if (user == null) return null;
+    final view = _prefs.getString('lastView');
+    final last = _prefs.getString('lastGroup');
+    final opens = (view == null || view == 'server') && groups.any((g) => g.id == last) ? last : null;
+    return _EarlyAnswers(
+      asked: ++_groupsAsked,
+      groups: api.groups()..ignore(),
+      openId: opens,
+      open: opens == null ? null : (_fetchGroup(opens)..ignore()),
+    );
+  }
+
+  /// The answer to an early request, or to [ask] when there's none or it failed.
+  Future<T> _orAsk<T>(Future<T>? early, Future<T> Function() ask) async {
+    final session = api.token;
+    if (early != null) {
+      try {
+        return await early;
+      } catch (_) {
+        if (session != api.token) rethrow; // signed out meanwhile: nothing more to ask
+      }
+    }
+    return ask();
+  }
+
+  /// Your encryption keys being opened, until that ends one way or the other. Only the DMs wait for it (see [loadDms]
+  /// and [_startDm]), servers and channels don't need it. If protected storage is unavailable, the DM unlock prompt can
+  /// recover the key with the password without ending the session.
+  Future<void>? _unlocking;
+  Future<void>? _dmsAfterUnlock;
+
+  void _openKeys(Future<void> opening) {
+    final unlocking = _unlocking = opening.catchError((Object _) {});
+    _dmsAfterUnlock = null;
+    unawaited(unlocking.whenComplete(() {
+      if (identical(_unlocking, unlocking)) _unlocking = null;
+    }));
   }
 
   /// A random id for this install, kept between launches. On the website each page load gets its own, so two tabs
@@ -1115,7 +1163,17 @@ class AppState extends ChangeNotifier {
   }
 
   /// Set by the home screen: true when the PC/tablet layout (chat beside the lists) is showing.
-  bool wideLayout = false;
+  bool get wideLayout => _wideLayout;
+  bool _wideLayout = false;
+  bool _layoutKnown = false;
+
+  set wideLayout(bool wide) {
+    _wideLayout = wide;
+    if (_layoutKnown) return;
+    _layoutKnown = true;
+    // Your server or the DMs can be there before the home screen is, which then opens your last chat.
+    if (wide) scheduleMicrotask(_openLastChat); // (not while it's being built)
+  }
 
   /// The member list on the right of a server (PC/tablet), opened and closed with the members button.
   bool showMembers = true;
@@ -1266,11 +1324,15 @@ class AppState extends ChangeNotifier {
     if (token != api.token) return;
     await DeviceSecrets.save('token', token);
     if (token != api.token) return;
-    unawaited(settingsSync.start());
-    await api.e2ee.start(password: password).catchError((Object _) {});
-    if (token != api.token) return;
-    final confirmed = await api.isAdmin().catchError((Object _) => false);
+    // Working out your key from the password takes about a second: your servers don't wait for it, only your DMs do.
+    _openKeys(api.e2ee.start(password: password));
+    var confirmed = false;
+    (ProfileLook, Map<String, dynamic>)? look;
+    try {
+      (_, confirmed, look) = await api.meAndAdmin();
+    } catch (_) {}
     if (api.token != token) return;
+    unawaited(settingsSync.start(look));
     admin = confirmed;
     voice.setScreenAdmin(admin);
     starting = true;
@@ -1279,6 +1341,7 @@ class AppState extends ChangeNotifier {
     final clearing = clearLeftoverVoice();
     if (!kIsWeb) voice.startCleared = clearing;
     unawaited(clearing);
+    final dmsLoaded = loadDms().catchError((Object _) {});
     // Each list loads on its own: one that fails (a slow or dropped connection right after signing in) mustn't
     // leave the others empty, and the servers are tried again until they come.
     await Future.wait([
@@ -1287,15 +1350,17 @@ class AppState extends ChangeNotifier {
       loadFriends().catchError((Object _) {}),
       _loadOnce(loadRecentEmojis),
       _loadOnce(loadMyEmojis),
-      loadDms().catchError((Object _) {}),
     ]);
     if (token != api.token) return;
     starting = false;
     notifyListeners();
     _watchCalls();
-    _deliverNotification();
-    // Push notifications (iPhone): gives the server this phone's token.
+    // Push notifications (iPhone): gives the server this phone's token. One tapped opens its chat once the chats are
+    // here.
     unawaited(_syncPhoneNotifications(token, first: true));
+    await dmsLoaded;
+    if (token != api.token) return;
+    _deliverNotification();
     unawaited(push.ready());
   }
 
@@ -1363,6 +1428,12 @@ class AppState extends ChangeNotifier {
   /// arrives at once (the server wakes the calls watch for each), so notifications are as quick as before. Polls every
   /// few seconds kept the phone's radio from ever resting.
   static bool get _phoneAway => !kIsWeb && onPhone && !windowActive.value;
+
+  /// Nobody can see the app: a phone's is in the background, or a computer's (or the website's tab) is minimised, in
+  /// the tray or fully covered by other windows, like behind a game. The DM list is then checked every minute too, and
+  /// a quiet wait only fetches the calls again (see [LiveWatch.away]). New messages, pings and calls still come at once.
+  static bool get _unseen => _phoneAway || (!onPhone && !windowShown.value);
+
   // Group and friend lists share one clock. On current servers the live
   // subscription supplies changes while the phone is away.
   bool get _needFriends => _pollFriends && (api.lastFriends == null || (!_phoneAway && _friendsOnScreen > 0));
@@ -1382,7 +1453,9 @@ class AppState extends ChangeNotifier {
 
   void _scheduleDms() {
     _dmPoll?.cancel();
-    _dmPoll = Timer(_phoneAway ? const Duration(minutes: 1) : const Duration(seconds: 8), () {
+    // (A computer keeps to 8 s with a server too old to announce every change.)
+    final slow = _phoneAway || (_unseen && api.lastFriends != null && api.lastPings != null);
+    _dmPoll = Timer(slow ? const Duration(minutes: 1) : const Duration(seconds: 8), () {
       _dmPoll = null;
       if (signedIn) unawaited(loadDms(poll: true).catchError((Object _) {}));
     });
@@ -1426,6 +1499,29 @@ class AppState extends ChangeNotifier {
     }
     unawaited(_syncPhoneNotifications(api.token!));
     _refreshAfterResume();
+  }
+
+  // Runs for as long as a quiet wait can last after a computer's window went out of sight.
+  Timer? _justHidden;
+
+  /// A computer's window (or the website's tab) went out of sight, or can be seen again. That happens at every switch
+  /// between full-size windows, so coming back only checks the DMs; the open server and chat are fetched again only if
+  /// their regular check may have been skipped meanwhile.
+  void _shownOrHidden() {
+    if (onPhone) return; // see [_backInFront]
+    final checking = _dmPoll != null;
+    if (checking) _scheduleDms(); // at its new pace
+    final briefly = _justHidden?.isActive ?? false;
+    _justHidden?.cancel();
+    _justHidden = null;
+    if (!windowShown.value) {
+      if (checking) _justHidden = Timer(const Duration(seconds: 25), () {});
+      return;
+    }
+    // (Starting, or trying to: everything is on its way already.)
+    if (!signedIn || starting || _sessionRetry != null) return;
+    if (!briefly) live.reconnect();
+    unawaited(loadDms(poll: true).catchError((Object _) {}));
   }
 
   void _refreshAfterResume() {
@@ -1478,6 +1574,8 @@ class AppState extends ChangeNotifier {
     _pollGroups = _pollFriends = false;
     _dmPoll?.cancel();
     _dmPoll = null;
+    _justHidden?.cancel();
+    _justHidden = null;
   }
 
   bool _disposed = false;
@@ -1505,6 +1603,7 @@ class AppState extends ChangeNotifier {
     _screenAdminRequest++;
     _stopPolls();
     windowActive.removeListener(_backInFront);
+    windowShown.removeListener(_shownOrHidden);
     unawaited(_networks?.cancel());
     Features.keys.removeListener(_thankBetaTester);
     MemoryTrim.trimRequests.removeListener(_trimInactive);
@@ -1712,6 +1811,7 @@ class AppState extends ChangeNotifier {
     closeChannel(notify: false);
     voice.forgetSession();
     api.token = null;
+    _unlocking = _dmsAfterUnlock = null; // the next account doesn't wait for this one's keys
     user = null;
     groups = [];
     group = null;
@@ -2013,12 +2113,17 @@ class AppState extends ChangeNotifier {
   // The last answers to the regular checks, with the sign-in they were for (see refreshGroups).
   (String?, String)? _groupsAnswer, _dmsAnswer, _friendsAnswer;
 
-  Future<void> refreshGroups({bool openFirst = false, bool poll = false}) async {
+  Future<void> refreshGroups({bool openFirst = false, bool poll = false}) =>
+      _refreshGroups(openFirst: openFirst, poll: poll);
+
+  Future<void> _refreshGroups({bool openFirst = false, bool poll = false, _EarlyAnswers? early}) async {
+    // Asked again since (you made or joined a server while the app was starting): the early answer lacks that.
+    if (early != null && early.asked != _groupsAsked) early = null;
     // Two checks can overlap (the regular one and one woken by a ping): an older answer that comes back last is
     // dropped, so it can't undo a newer one's mentions and throw the ping sounds off.
     final ticket = ++_groupsAsked;
     final session = api.token;
-    final (loaded, raw) = await api.groups();
+    final (loaded, raw) = await _orAsk(early?.groups, api.groups);
     if (ticket < _groupsShown || api.token != session) return; // or it's for an account since signed out
     _groupsShown = ticket;
     if (_groupRetry != null) {
@@ -2058,7 +2163,7 @@ class AppState extends ChangeNotifier {
     }
     notifyListeners();
     if (openFirst && !showFriends && group == null && chat == null && _opening == null && groups.isNotEmpty) {
-      await openGroup(groups.firstWhere((g) => g.id == last, orElse: () => groups.first).id);
+      await _openGroup(groups.firstWhere((g) => g.id == last, orElse: () => groups.first).id, early: early);
     }
     // Start speculative work after the selected server and its channel.
     if (api.token == session) unawaited(_prefetchGroups());
@@ -2066,22 +2171,37 @@ class AppState extends ChangeNotifier {
 
   /// After a restart or page refresh: opens what you had open, a DM or group chat (on a phone, Home with your DMs),
   /// Home, or else your last server.
-  Future<void> _restoreView(Future<void> dmsLoaded) async {
+  Future<void> _restoreView(Future<void> dmsLoaded, _EarlyAnswers? early) async {
     final session = api.token;
     final last = _prefs.getString('lastView');
-    if (last == null || last == 'server') return refreshGroups(openFirst: true);
+    if (last == null || last == 'server') return _refreshGroups(openFirst: true, early: early);
     showFriends = true;
     notifyListeners();
-    await refreshGroups();
-    if (!last.startsWith('dm:') || !wideLayout) return;
+    await _refreshGroups(early: early);
+    if (!last.startsWith('dm:') || (_layoutKnown && !wideLayout)) return;
     // Startup already requested the latest DM list while loading the servers.
     await dmsLoaded;
     if (session != api.token) return;
     // Keep the retry for a failed initial request or a newly added chat.
     if (dms.every((d) => d.id != last.substring(3))) await loadDms().catchError((Object _) {});
-    if (session != api.token) return;
-    final dm = dms.where((d) => d.id == last.substring(3)).firstOrNull;
-    if (dm != null && showFriends && chat == null) openDmChat(dm); // unless you've opened something else meanwhile
+    if (session == api.token && wideLayout && showFriends) _openLastChat();
+  }
+
+  /// On a PC or tablet: the channel you had open last in the server on screen (or its first one; COM always opens on
+  /// Play), or the DM Home was left on. Unless you've opened something else meanwhile.
+  void _openLastChat() {
+    if (!signedIn || chat != null) return;
+    if (showFriends) {
+      final last = _prefs.getString('lastView');
+      final dm = dms.where((d) => 'dm:${d.id}' == last).firstOrNull;
+      if (dm != null) openDmChat(dm);
+    } else if (group case final g? when g.channels.isNotEmpty) {
+      final last = _prefs.getString('lastChannel.${g.id}');
+      openChannel(
+        g.channels.where((c) => c.kind == 'com').firstOrNull ??
+            g.channels.firstWhere((c) => c.id == last && !c.isComChat, orElse: () => g.channels.first),
+      );
+    }
   }
 
   /// Groups already loaded, so switching back to one shows it at once while a fresh copy loads.
@@ -2160,16 +2280,21 @@ class AppState extends ChangeNotifier {
   }
 
   /// Opens a group and keeps who's-in-voice fresh every few seconds while it's open.
-  Future<void> openGroup(String id) async {
+  Future<void> openGroup(String id) => _openGroup(id);
+
+  Future<void> _openGroup(String id, {_EarlyAnswers? early}) async {
     final session = api.token;
     _opening = id;
     try {
-      final cached = _seen[id];
+      // (Before the copy in [_seen], which the same answer has put there: that has no mark to wait on from, so the
+      // server would be fetched and drawn again.)
+      final asked = early?.openId == id ? early?.open : null;
+      final cached = asked == null ? _seen[id] : null;
       if (cached != null) {
         await _show(cached);
         return;
       }
-      final (fresh, mark, raw) = await _fetchGroup(id);
+      final (fresh, mark, raw) = await _orAsk(asked, () => _fetchGroup(id));
       if (_opening != id || session != api.token) return;
       await _show(fresh, mark: mark, raw: raw);
     } finally {
@@ -2185,14 +2310,8 @@ class AppState extends ChangeNotifier {
     _rememberGroup(g);
     if (left != null && left.id != g.id) _leftGroup(left);
     showFriends = false;
-    // On a PC or tablet the server opens on the channel you had open there last time (or its first one).
-    // COM always opens on Play.
     if (restoreChannel && wideLayout && chat == null && g.channels.isNotEmpty) {
-      final last = _prefs.getString('lastChannel.${g.id}');
-      openChannel(
-        g.channels.where((c) => c.kind == 'com').firstOrNull ??
-            g.channels.firstWhere((c) => c.id == last && !c.isComChat, orElse: () => g.channels.first),
-      );
+      _openLastChat();
     } else {
       notifyListeners();
     }
@@ -2374,6 +2493,16 @@ class AppState extends ChangeNotifier {
     // A real-time update resets the deadline instead of waking again a
     // moment later. Background phones have only one timer per idle minute.
     _scheduleDms();
+    if (_unlocking case final unlocking?) {
+      // Before your keys are open every message would show as unreadable. Whoever asks meanwhile (a tapped
+      // notification, a call, opening Home) gets the one load that follows.
+      final session = api.token;
+      return _dmsAfterUnlock ??= unlocking.then((_) async {
+        if (session != api.token) return;
+        _dmsAfterUnlock = null;
+        await loadDms();
+      });
+    }
     // Loads overlap (the poll, a call or message waking the app, opening Home): an older answer that comes back last
     // is dropped, so it can't put back older unread counts (and play a new message's sound a second time).
     final ticket = ++_dmsAsked;
@@ -2416,6 +2545,9 @@ class AppState extends ChangeNotifier {
     }
     notifyListeners();
   }
+
+  /// Your DMs' first list hasn't come yet: not the moment to say you have none.
+  bool get dmsComing => signedIn && _dmsAnswer?.$1 != api.token;
 
   // ---------- Calls in DMs and group chats ----------
 
@@ -2610,8 +2742,16 @@ class AppState extends ChangeNotifier {
 
   Future<DmChat> _startDm(List<String> users, {String? name, bool group = false}) async {
     final session = api.token;
+    void checkSession() {
+      if (!signedIn || session != api.token) throw ApiException(0, 'Your sign-in has changed. Please try again.');
+    }
+
+    if (_unlocking case final unlocking?) {
+      await unlocking; // to read its last message, and to send to it
+      checkSession();
+    }
     final dm = await api.startDm(users, name: name, group: group);
-    if (!signedIn || session != api.token) throw ApiException(0, 'Your sign-in has changed. Please try again.');
+    checkSession();
     _remember(dm);
     return dm;
   }
@@ -3040,4 +3180,14 @@ class AppState extends ChangeNotifier {
     await api.addToGroup(groupId, userId);
     if (group?.id == groupId) await reloadGroup(quiet: true);
   }
+}
+
+/// What [AppState.resumeSession] asks for beside who you are (see [AppState._askEarly]). Handed on from there rather
+/// than kept, so it can only serve that one start, with that sign-in.
+class _EarlyAnswers {
+  _EarlyAnswers({required this.asked, required this.groups, required this.openId, required this.open});
+  final int asked; // its turn among the requests for your servers
+  final Future<(List<GroupSummary>, String)> groups;
+  final String? openId;
+  final Future<(Group, String, String)>? open; // the server [openId]
 }

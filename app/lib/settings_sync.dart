@@ -88,8 +88,9 @@ class SettingsSync {
   bool _loaded = false; // the account's settings have been fetched
   String? _mark; // the server's mark for the settings (see [seen])
 
-  /// Load account settings and seed missing sections from this device.
-  Future<void> start() {
+  /// Load account settings and seed missing sections from this device. [first]: the profile and settings that came
+  /// with the check of who you are just now, so they aren't asked for again.
+  Future<void> start([(ProfileLook, Map<String, dynamic>)? first]) {
     final session = ++_session;
     _loaded = false;
     _settings = {};
@@ -101,7 +102,7 @@ class SettingsSync {
       _base = json['account'] as Map<String, dynamic>? ?? {};
       _earlier.addAll([...json['unsaved'] as List? ?? const []].cast<String>());
     } catch (_) {}
-    return _queue(session);
+    return _queue(session, first);
   }
 
   void _keep() => keep(
@@ -146,16 +147,17 @@ class SettingsSync {
     _save = Timer(const Duration(seconds: 1), () => unawaited(_queue(session)));
   }
 
-  Future<void> _queue(int session) => _work = _work.then((_) => _sync(session)).catchError((Object _) {});
+  Future<void> _queue(int session, [(ProfileLook, Map<String, dynamic>)? first]) =>
+      _work = _work.then((_) => _sync(session, first)).catchError((Object _) {});
 
   /// Fetches the account's settings, takes on what another device changed, and saves what was changed here.
-  Future<void> _sync(int session) async {
+  Future<void> _sync(int session, (ProfileLook, Map<String, dynamic>)? first) async {
     if (session != _session) return;
     _save?.cancel();
     _retry?.cancel();
     final Map<String, dynamic> fresh;
     try {
-      final (profile, settings) = await api.myProfileAndSettings();
+      final (profile, settings) = first ?? await api.myProfileAndSettings();
       if (session != _session) return;
       onProfile?.call(profile);
       // Older servers can return a saved appearance. Never echo it on a later save.

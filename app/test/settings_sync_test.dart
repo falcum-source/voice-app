@@ -21,9 +21,11 @@ class FakeApi extends Api {
   final Account account;
   bool offline = false;
   Map<String, dynamic>? lastSent;
+  int asked = 0;
 
   @override
   Future<(ProfileLook, Map<String, dynamic>)> myProfileAndSettings() async {
+    asked++;
     if (offline) throw ApiException(0, 'offline');
     return (ProfileLook.fromJson(const {}), jsonDecode(jsonEncode(account.settings)) as Map<String, dynamic>);
   }
@@ -272,6 +274,51 @@ void main() {
       expect(account.settings['serverFolders'], ['c', 'b', 'a']);
       phone.sync.stop();
       expect(phone.disk, isNull, reason: 'signed out: the next account has its own');
+    });
+  });
+
+  test('what came with the check of who you are is taken without asking again, that once', () {
+    fakeAsync((async) {
+      final account = Account()
+        ..settings = {
+          'pinnedDms': ['a'],
+          'appearance': {'theme': 'old'},
+        };
+      final pc = Device(account);
+      final came = (const ProfileLook(bio: 'Hi'), jsonDecode(jsonEncode(account.settings)) as Map<String, dynamic>);
+      final bios = <String>[];
+      pc.sync.onProfile = (profile) => bios.add(profile.bio);
+      // Changed here while the answer was on its way: kept, and saved.
+      pc.move(['x']);
+      pc.sync.start(came);
+      async.flushMicrotasks();
+      expect(bios, ['Hi']);
+      expect(pc.pins, ['a']);
+      expect(pc.servers, ['x']);
+      expect(pc.api.asked, 0);
+      expect(account.settings['serverFolders'], ['x']);
+      expect(pc.api.lastSent, isNot(contains('appearance')));
+      expect(came.$2, contains('appearance')); // handed over, not changed
+      // Another device saves: asked for now, not the same answer again.
+      pc.seen();
+      account.settings = {...account.settings, 'pinnedDms': ['b']};
+      account.mark++;
+      pc.seen();
+      async.flushMicrotasks();
+      expect(pc.api.asked, 1);
+      expect(pc.pins, ['b']);
+      expect(pc.servers, ['x']);
+    });
+  });
+
+  test('an answer that came with a sign-in that has ended is not taken', () {
+    fakeAsync((async) {
+      final pc = Device(Account());
+      pc.sync.start((const ProfileLook(), {'pinnedDms': ['a']}));
+      pc.sync.stop();
+      async.elapse(const Duration(minutes: 1));
+      expect(pc.pins, isEmpty);
+      expect(pc.api.asked, 0);
     });
   });
 

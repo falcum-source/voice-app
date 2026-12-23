@@ -8196,7 +8196,7 @@ class _ForwardDialogState extends State<_ForwardDialog> {
           title: Text(friend.name, overflow: TextOverflow.ellipsis),
           onTap: () async {
             try {
-              final dm = await widget.state.api.startDm([friend.id]);
+              final dm = await widget.state.dmWithUser(friend.id);
               // Tapped twice, or something else picked while it started: this window is already closing, and a
               // second pop would close the page under it.
               if (context.mounted && (ModalRoute.of(context)?.isCurrent ?? true)) {

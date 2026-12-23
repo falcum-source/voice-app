@@ -3382,13 +3382,12 @@ class Api {
   Future<void> removeAvatar() => _bytes('DELETE', '/api/me/avatar');
 
   /// Your bio and banner, and the settings that follow your account to every device.
-  Future<(ProfileLook, Map<String, dynamic>)> myProfileAndSettings() async {
-    final json = await _send('GET', '/api/me');
-    return (
-      ProfileLook.fromJson(json['profile'] as Map<String, dynamic>? ?? const {}),
-      (json['settings'] as Map<String, dynamic>?) ?? <String, dynamic>{},
-    );
-  }
+  Future<(ProfileLook, Map<String, dynamic>)> myProfileAndSettings() async => _look(await _send('GET', '/api/me'));
+
+  (ProfileLook, Map<String, dynamic>) _look(Map<String, dynamic> json) => (
+    ProfileLook.fromJson(json['profile'] as Map<String, dynamic>? ?? const {}),
+    (json['settings'] as Map<String, dynamic>?) ?? <String, dynamic>{},
+  );
 
   /// The badges you can show on your profile card ('admin', 'tester', 'supporter') and the ones you show.
   Future<({List<String> available, List<String> shown})> myBadges() async =>
@@ -3799,10 +3798,11 @@ class Api {
     );
   }
 
-  /// Who you are and whether you're an admin, in one request (it also takes in your feature switches and [owner]).
-  Future<(User, bool)> meAndAdmin() async {
+  /// Who you are, whether you're an admin, and what [myProfileAndSettings] gives, in one request (it also takes in
+  /// your feature switches and [owner]).
+  Future<(User, bool, (ProfileLook, Map<String, dynamic>))> meAndAdmin() async {
     final json = _noteMe(await _account('GET', '/api/me'));
-    return (User.fromJson(json['user'] as Map<String, dynamic>), json['admin'] == true);
+    return (User.fromJson(json['user'] as Map<String, dynamic>), json['admin'] == true, _look(json));
   }
 
   /// Whether you're one of Destinova's owners (ADMIN_EMAILS on the server): only they change feature switches.

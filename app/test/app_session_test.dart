@@ -130,11 +130,11 @@ class _Api extends Api {
   }
 
   @override
-  Future<(User, bool)> meAndAdmin() async {
+  Future<(User, bool, (ProfileLook, Map<String, dynamic>))> meAndAdmin() async {
     attempts++;
     if (failure == 511) throw ApiException.unexpectedResponse();
     if (failure != null) throw ApiException(failure!, 'Offline');
-    return (User('me', 'me#0001'), false);
+    return (User('me', 'me#0001'), false, (const ProfileLook(), <String, dynamic>{}));
   }
 
   @override
