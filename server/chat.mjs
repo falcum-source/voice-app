@@ -1505,7 +1505,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         if (!enc) {
           await checkVideo(() => media.frames(got.name), req.user, {
             where: group.kind === 'server' ? 'a server channel' : 'a direct message', groupId: group.id, channelId: channel.id,
-            server: group.kind === 'server', hash: got.hash,
+            server: group.kind === 'server', hash: group.kind === 'server' ? got.hash ?? await media.hashOf(got.name) : null,
           });
         }
         q.dropUnsent.run(now() - 24 * 3600e3);

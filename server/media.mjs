@@ -17,7 +17,7 @@
 // (signed, for one person, for a few hours) and plays that.
 import { spawn } from 'node:child_process';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { createWriteStream, mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, createReadStream, createWriteStream, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 const LINK_MS = 6 * 3600e3;
@@ -91,13 +91,16 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
   const retired = new Map();
 
   // Writes a request's body to a new file, up to `limit` bytes; { name, size, head, hash } (head: its first bytes, to
-  // tell what it is; hash: its sha256, hex, the fingerprint an appeal against the picture check goes by). Too big: the error from `tooBig` (straight away when the request says its length).
+  // tell what it is; hash: its sha256, hex, the fingerprint an appeal against the picture check goes by; not there for one
+  // that came in pieces: see hashOf). Too big: the error from `tooBig` (straight away when the request says its length).
   function receive(req, id, limit, tooBig) {
     return new Promise((resolve, reject) => {
       if (Number(req.get('content-length')) > limit) {
-        req.resume();
+        if (!req.uploaded) req.resume();
         return reject(tooBig());
       }
+      const moved = req.uploaded && moveIn(req.uploaded, id);
+      if (moved) return resolve(moved);
       const name = newName(id);
       const part = pathOf(name + '.part');
       const out = createWriteStream(part);
@@ -138,6 +141,36 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
       });
       req.pipe(out);
     });
+  }
+
+  // A body that came in pieces is in a file already (see replay in pieces.mjs): that file becomes the video, without
+  // reading and writing it all again. undefined when it's on another disk than the videos (then it's copied after all).
+  function moveIn({ path, size }, id) {
+    const name = newName(id), to = pathOf(name);
+    try {
+      renameSync(path, to);
+    } catch (error) {
+      if (error.code === 'EXDEV') return undefined;
+      throw error;
+    }
+    try {
+      // Its last piece may have come a while ago, and sweep takes old files that aren't any message's.
+      const at = new Date();
+      utimesSync(to, at, at);
+      const head = Buffer.alloc(64), fd = openSync(to, 'r');
+      try {
+        return { name, size, head: head.subarray(0, readSync(fd, head, 0, head.length, 0)) };
+      } finally { closeSync(fd); }
+    } catch (error) {
+      remove(name);
+      throw error;
+    }
+  }
+  // The sha256 (hex) of a file here, the same as receive's, for one that came in pieces.
+  async function hashOf(name) {
+    const sha = createHash('sha256');
+    for await (const chunk of createReadStream(pathOf(name), { highWaterMark: 512 * 1024 })) sha.update(chunk);
+    return sha.digest('hex');
   }
 
   // ---------- Signed links ----------
@@ -627,5 +660,5 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
     setInterval(age, 6 * 3600e3).unref();
   }
 
-  return { receive, link, signed, opened, send, frames, look, shrinkStory, pathOf, fingerprint, makePoster, hideKillFeed, hidesKillFeed: compress, postersForOld, compressLater, age, sweep, start, remove, moveOldVideos, idle: () => !busy && !queue.length, dir };
+  return { receive, hashOf, link, signed, opened, send, frames, look, shrinkStory, pathOf, fingerprint, makePoster, hideKillFeed, hidesKillFeed: compress, postersForOld, compressLater, age, sweep, start, remove, moveOldVideos, idle: () => !busy && !queue.length, dir };
 }
