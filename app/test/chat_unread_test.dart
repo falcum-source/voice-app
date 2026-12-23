@@ -15,7 +15,7 @@ import 'package:destinova/ui/chat_timeline.dart';
 import 'package:destinova/ui/chat_view.dart';
 import 'package:destinova/ui/role_name.dart';
 import 'package:destinova/ui/theme.dart';
-import 'package:destinova/ui/window_active.dart' show windowActive;
+import 'package:destinova/ui/window_active.dart' show inSystemPlayer, watchWindowActive, windowActive;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -265,6 +265,22 @@ void main() {
       expect(chat.focusId, 'm28');
       expect(chat.messages.first.seq, 1);
     });
+  });
+
+  test('what comes behind Android’s small video window stays unread until you’re back', () async {
+    api.messagePage = _page([_message(1)], read: 1);
+    await watch.refresh();
+    watchWindowActive();
+    addTearDown(() => inSystemPlayer.value = false);
+    inSystemPlayer.value = true;
+    chat.visibleChanged();
+    api.messagePage = _page([_message(1), _message(2)], read: 1);
+    await watch.refresh();
+    expect(api.marks, isEmpty);
+    expect(chat.messages.last.seq, 2);
+    inSystemPlayer.value = false;
+    chat.visibleChanged();
+    expect(api.marks, [2]);
   });
 
   test('a manual unread waits for outstanding receipts and holds through refresh', () async {

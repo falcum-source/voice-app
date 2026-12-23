@@ -1427,7 +1427,9 @@ class PerformanceRecorder extends ChangeNotifier {
       final behind = list.where((s) => s.inFront == false).length;
       b.writeln(
         '  Frames drawn: ${frames.avg.round()} a second average, ${frames.top.round()} highest'
-        '${behind == 0 ? '' : '; not the window in use in $behind of ${list.length} readings'}',
+        '${behind == 0 ? '' : '; not the window in use in $behind of ${list.length} readings'}'
+        // (A stream in the small window: before, the app covered by it counted as in front.)
+        '${behind == 0 || !_android ? '' : ' (picture in picture counts as that, not in older reports)'}',
       );
     }
     if (due()) await pause();
