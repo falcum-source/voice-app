@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../api.dart';
 import '../file_saver.dart';
 import '../pictures.dart';
+import '../video_source.dart';
 import 'theme.dart';
 
 /// What the button says: on a phone they go into its photos, elsewhere they're downloaded.
@@ -27,11 +28,19 @@ Future<void> downloadMedia(BuildContext context, Api api, List<ChatPicture> part
   try {
     final message = await saveMedia(parts.length, (i) async {
       final part = parts[i];
-      final bytes = part.video ? await api.picture(part) : await Pictures.instance.load(api, part);
-      if (bytes == null) throw ApiException(404, 'That ${part.video ? 'video' : 'picture'} is gone.');
-      final type = (part.video ? videoTypeOf(bytes) ?? 'video/mp4' : pictureType(bytes)) ?? 'image/png';
+      Future<Uint8List> fetch() async =>
+          await (part.video ? api.picture(part) : Pictures.instance.load(api, part)) ??
+          (throw ApiException(404, 'That ${part.video ? 'video' : 'picture'} is gone.'));
+      final kept = part.video ? await _keptVideo(api, part) : null;
+      final bytes = kept == null ? await fetch() : null;
+      final type = kept ?? (part.video ? videoTypeOf(bytes!) ?? 'video/mp4' : pictureType(bytes!)) ?? 'image/png';
       final name = parts.length == 1 ? 'Destinova $stamp' : 'Destinova $stamp-${i + 1}';
-      return (name: '$name.${_endings[type] ?? type.split('/').last}', type: type, bytes: bytes);
+      return (
+        name: '$name.${_endings[type] ?? type.split('/').last}',
+        type: type,
+        kept: kept == null ? null : part.id,
+        bytes: () async => bytes ?? await fetch(),
+      );
     });
     if (message != null && context.mounted) showMessage(context, message);
   } catch (e) {
@@ -41,13 +50,30 @@ Future<void> downloadMedia(BuildContext context, Api api, List<ChatPicture> part
   }
 }
 
+/// The type of [video] once it's in a file on this device, to be copied from there: it was played or sent here, or it can
+/// be downloaded to one. Null where it has to be held in memory (an encrypted one, the website, or a network that cuts
+/// connections).
+Future<String?> _keptVideo(Api api, ChatPicture video) async {
+  String? found;
+  Future<bool> look() => withKeptVideo(video.id, (_, type) async => found = type).catchError((Object _) => false);
+  if (await look() || kIsWeb || video.enc != null) return found;
+  final link = await api.videoLink(video.id);
+  if (link != null && await fetchVideo(video.id, link)) await look();
+  return found;
+}
+
 /// Saves a picture already shown (its [bytes]), saying how it went.
 Future<void> downloadPicture(BuildContext context, Uint8List bytes) async {
   final type = pictureType(bytes) ?? 'image/png';
   try {
     final message = await saveMedia(
       1,
-      (_) async => (name: 'Destinova ${_stamp(DateTime.now())}.${_endings[type]}', type: type, bytes: bytes),
+      (_) async => (
+        name: 'Destinova ${_stamp(DateTime.now())}.${_endings[type]}',
+        type: type,
+        kept: null,
+        bytes: () async => bytes,
+      ),
     );
     if (message != null && context.mounted) showMessage(context, message);
   } catch (e) {

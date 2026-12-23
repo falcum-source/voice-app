@@ -37,6 +37,7 @@ import '../main.dart';
 import '../picture_clipboard.dart';
 import '../pictures.dart';
 import '../state.dart';
+import '../video_source.dart' show keptVideo;
 import '../voice_messages.dart';
 import 'app_links.dart';
 import 'attachments_view.dart';
@@ -3122,7 +3123,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     // Its pictures and videos (all of an album) are downloaded and sent up again there.
     Future<ChatPicture> resend(ChatPicture sent) async {
       check();
-      final bytes = sent.video ? await api.picture(sent) : await Pictures.instance.load(api, sent);
+      final bytes = sent.video
+          ? await keptVideo(sent.id) ?? await api.picture(sent)
+          : await Pictures.instance.load(api, sent);
       check();
       if (bytes == null) throw ApiException(404, 'That ${sent.video ? 'video' : 'picture'} couldn’t be loaded.');
       // A video keeps the first frame it already has, rather than one made again (which can fail).

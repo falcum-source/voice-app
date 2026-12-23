@@ -42,6 +42,11 @@ String _blobUrl(String id, Uint8List bytes) {
 /// Whether video [id] is already in the page (one you sent, or played before it could stream).
 Future<bool> hasKeptVideo(String id) async => _urls.containsKey(id);
 
+/// A browser has no files of the app's own to save or send again from.
+Future<bool> withKeptVideo(String id, Future<void> Function(String path, String type) use) async => false;
+Future<Uint8List?> keptVideo(String id) async => null;
+Future<bool> fetchVideo(String id, String link) async => false;
+
 /// Browsers stream videos well: they aren't downloaded first.
 Future<VideoPlayerController?> downloadedVideo(String id, String link, {void Function(double?)? progress}) async =>
     null;

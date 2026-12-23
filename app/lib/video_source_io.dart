@@ -20,7 +20,7 @@ Future<void> clearPlaybackVideos() {
   return _cache.clear();
 }
 
-const _extensions = ['mp4', 'mov', 'webm'];
+const _types = {'mp4': 'video/mp4', 'mov': 'video/quicktime', 'webm': 'video/webm'};
 
 // Videos played or downloaded ahead are kept here; past this, the oldest are let go (once a run, before any is written).
 const _keepBytes = 1500 << 20;
@@ -77,7 +77,7 @@ final _pending = <String, Future<File?>>{};
 
 Future<File?> _cached(String id) async {
   final folder = await _folder();
-  for (final extension in _extensions) {
+  for (final extension in _types.keys) {
     final kept = File('${folder.path}${Platform.pathSeparator}${_name(id)}.$extension');
     final stat = await kept.stat();
     if (stat.type == FileSystemEntityType.file && stat.size > 0) return kept;
@@ -105,6 +105,43 @@ Future<bool> hasKeptVideo(String id) async {
   }
 }
 
+/// Hands the file of video [id] to [use] when it's on this device already (played, downloaded ahead or sent from here):
+/// its path and its type. Signing out waits for [use] before it takes the file away. False when there's no such file, or
+/// it went meanwhile.
+Future<bool> withKeptVideo(String id, Future<void> Function(String path, String type) use) async {
+  final session = _cache.session;
+  try {
+    await _pending[id];
+  } catch (_) {
+    // It couldn't be fetched there either: whoever asked for it is told.
+  }
+  return await _cache.access(session, () async {
+        final file = await _cached(id);
+        if (file == null) return false;
+        try {
+          await use(file.path, _types[file.path.split('.').last]!);
+          return true;
+        } catch (_) {
+          if (await file.exists()) rethrow;
+          return false; // the phone made room meanwhile
+        }
+      }) ??
+      false;
+}
+
+/// The whole of video [id], when it's on this device already.
+Future<Uint8List?> keptVideo(String id) async {
+  Uint8List? bytes;
+  try {
+    await withKeptVideo(id, (path, _) async => bytes = await File(path).readAsBytes());
+  } catch (_) {}
+  return bytes;
+}
+
+/// Downloads video [id] from its [link] to where the played ones are kept, unless it's there already. False when it
+/// couldn't be.
+Future<bool> fetchVideo(String id, String link) async => await _downloaded(id, link, null) != null;
+
 /// Players share file preparation, never a playback controller.
 Future<VideoPlayerController?> videoController(String id, Future<Uint8List?> Function() load) async {
   final file = await _obtain(id, load);
@@ -115,16 +152,20 @@ Future<VideoPlayerController?> videoController(String id, Future<Uint8List?> Fun
 /// and played from the file: written as it comes in, not held in memory; [progress] hears how far it is (0 to 1, null
 /// when the size isn't known). Kept like the others, so playing it again starts at once. Null when it couldn't be.
 Future<VideoPlayerController?> downloadedVideo(String id, String link, {void Function(double?)? progress}) async {
+  final file = await _downloaded(id, link, progress);
+  return file == null ? null : VideoPlayerController.file(file);
+}
+
+Future<File?> _downloaded(String id, String link, void Function(double?)? progress) {
   final session = _cache.session;
-  final file = await (_pending[id] ??= () async {
+  return _pending[id] ??= () async {
     try {
       final cached = await _cache.access(session, () => _cached(id));
       return cached ?? await _cache.access(session, () => _download(id, link, progress));
     } finally {
       if (session == _cache.session) _pending.remove(id);
     }
-  }());
-  return file == null ? null : VideoPlayerController.file(file);
+  }();
 }
 
 /// Whether videos are downloaded before they play here (Windows).
