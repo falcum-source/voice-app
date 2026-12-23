@@ -1,5 +1,11 @@
-<!-- id: 1.0.4-web-com-leavers -->
+<!-- id: 1.0.4-web-com-banners -->
 ## Added
+- COM: a banner across the top of your profile
+  Each player card you own comes with its own banner. Pick one on your COM profile
+- COM: five Christmas banners to collect
+  You get one a day when you open COM, the next few days only. They’re yours to keep
+- COM: staff can void a game, and everyone gets their Elo back
+- COM: your Critical Ops account has to be at least a month old to play
 - Stories can be videos, up to 30 seconds with sound
   Add text, links and stickers on top, like on a picture
 - Delete your own story, or give a link in it your own text
@@ -17,6 +23,10 @@
 - COM: report teammates too, and say what they did
   Staff have preset timeouts that get longer each time
 ## Fixed
+- The website starts sooner and uses less memory and data
+- Smoother chats and lists, also in big servers
+- A message that’s too long stays in the box instead of getting lost
+- Two people calling each other at the same moment end up in one call
 - Streams you don't watch no longer use your internet and PC
 - COM: a match only counts once everyone has been in the room together
 - COM: you keep searching when someone else declines the match
@@ -24,9 +34,10 @@
 - GIFs and link pictures keep loading after an update
 - Role gradients cover the whole letters in every name font
 - The mouse wheel scrolls the story row
+- Many small fixes in chats, stories, tickets and server settings
 ## To test
+- Opening COM: do you get the Christmas banner of the day?
+- Picking a banner on your COM profile
 - Posting a video story and watching a friend’s
-- Switching language
+- Do new messages, unread marks and who’s online keep up?
 - A 5v5 COM match where someone leaves: is the Elo right?
-- A COM match with a party, using its voice room
-- Finishing a daily mission and claiming the XP
