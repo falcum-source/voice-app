@@ -76,7 +76,9 @@ Uint8List _crop((Uint8List, List<double>, int, int) job) {
     });
     return _encodeShared(sized);
   }
-  final source = img.decodeImage(bytes);
+  // Only GIFs and moving WebPs come here. img.decodeImage knows ten more formats, which would all stay in the app.
+  final gif = img.GifDecoder();
+  final source = (gif.isValidFile(bytes) ? gif : img.WebPDecoder()).decode(bytes);
   if (source == null) throw 'That moving picture couldn’t be read.';
   final (w, h) = (source.width, source.height);
   final (x, y, cw, ch) = _area(a, w, h);

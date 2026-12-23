@@ -66,7 +66,8 @@ bool readyVideoPoster(Uint8List jpeg) {
 }
 
 Uint8List? _fromPicture(Uint8List bytes) {
-  final image = img.decodeImage(bytes);
+  // Phones give a JPEG. Not img.decodeImage, which keeps the decoders of a dozen formats in the app.
+  final image = img.decodeJpg(bytes);
   return image == null ? null : _jpeg(image);
 }
 
