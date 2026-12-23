@@ -833,6 +833,11 @@ jobs:
       - name: Whole game shares
         shell: pwsh
         run: ../.github/whole-game-share.ps1
+      # A pasted screenshot's memory is given back once it's been read (see the script).
+      - name: Free pasted pictures
+        if: hashFiles('.github/free-pasted-pictures.ps1') != ''
+        shell: pwsh
+        run: ../.github/free-pasted-pictures.ps1
       # Keeps the C++ build (Flutter's plugins, LiveKit's WebRTC download) between runs: only what changed is redone.
       - uses: actions/cache@v4
         with:
@@ -1122,6 +1127,11 @@ jobs:
       - name: Whole game shares
         shell: pwsh
         run: ../.github/whole-game-share.ps1
+      # A pasted screenshot's memory is given back once it's been read (see the script).
+      - name: Free pasted pictures
+        if: hashFiles('.github/free-pasted-pictures.ps1') != ''
+        shell: pwsh
+        run: ../.github/free-pasted-pictures.ps1
       # The Windows job's kept C++ build (never saved from here). It comes with the app folder of the build it was kept
       # from, a test one too: the AirPlay receiver, trial libraries and older FFmpeg files in there would end up in the
       # package, so that folder goes and the build below fills it again.
