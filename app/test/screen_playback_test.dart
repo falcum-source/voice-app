@@ -2,7 +2,7 @@
 // ignore_for_file: implementation_imports, invalid_use_of_internal_member
 
 import 'package:destinova/screen_playback.dart';
-import 'package:destinova/screen_sound_room.dart' show keepUnseenOff, syncPhoneTrackStats;
+import 'package:destinova/screen_sound_room.dart' show keepUnseenOff, syncTrackStats;
 import 'package:destinova/ui/screen_share.dart';
 import 'package:destinova/voice.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
@@ -203,7 +203,7 @@ void main() {
       playback.apply(publication, watching: true, preference: null, heat: 0);
     });
     // The SDK starts the track after announcing the subscription.
-    syncPhoneTrackStats(track);
+    syncTrackStats(track);
     await track.start();
     playback.select(track);
     final preview = playback.show(track, ScreenSurface.preview);
@@ -212,7 +212,7 @@ void main() {
     expect(track.reads, 0);
     final tile = playback.show(track, ScreenSurface.tile);
     await tester.pump();
-    syncPhoneTrackStats(track); // An unmute must keep the active monitor.
+    syncTrackStats(track); // An unmute must keep the active monitor.
     await tester.pump(const Duration(seconds: 4));
     expect(track.reads, 2);
     await active(true);

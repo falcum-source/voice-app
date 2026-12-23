@@ -4,7 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:livekit_client/livekit_client.dart';
 
-import 'screen_sound_room.dart' show syncPhoneTrackStats;
+import 'screen_sound_room.dart' show syncTrackStats;
 
 /// Camera tiles retain adaptive sizing underneath this upper bound.
 VideoQuality phoneCameraQuality(int heat) => switch (heat) {
@@ -164,12 +164,12 @@ class PhoneScreenPlayback {
     final views = _views.entries.where((e) => identical(e.value.track, track));
     final visible = _inPlayer ? identical(_selected, track) : _shown.value && views.isNotEmpty;
     if (!watching || !visible) {
-      syncPhoneTrackStats(track, watchScreen: false);
+      syncTrackStats(track, watchScreen: false);
       unawaited(publication.disable());
       return;
     }
     final preview = _inPlayer || views.every((e) => e.value.surface == ScreenSurface.preview);
-    syncPhoneTrackStats(track, watchScreen: !preview);
+    syncTrackStats(track, watchScreen: !preview);
     final fullScreen = views.any((e) => e.value.surface == ScreenSurface.fullScreen);
     final struggling = views.any((e) => e.key.limited);
     final multiple = _views.values.any((v) => v.surface != ScreenSurface.preview && !identical(v.track, track));

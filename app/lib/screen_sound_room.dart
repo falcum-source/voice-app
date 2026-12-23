@@ -9,17 +9,17 @@ import 'package:livekit_client/src/core/engine.dart' show Engine;
 import 'package:livekit_client/src/proto/livekit_models.pb.dart' as lk_models;
 import 'package:livekit_client/src/proto/livekit_rtc.pb.dart' as lk_rtc;
 
-import 'audio_mode.dart' show onPhone;
-
-// A visible shared screen uses VideoReceiverStatsEvent to detect decoder
-// pressure. Remember this across unmute and subscription callbacks.
+// On a phone a visible shared screen uses VideoReceiverStatsEvent to detect
+// decoder pressure. Remember this across unmute and subscription callbacks.
 final _screenStats = Expando<bool>();
 
-/// LiveKit 2.15 starts an optional bitrate monitor on every track. Keep
-/// only the ones with a consumer. The microphone watchdog, sender checks
-/// and performance recorder read stats independently.
-void syncPhoneTrackStats(Track? track, {bool? watchScreen}) {
-  if (!onPhone || track == null) return;
+/// LiveKit 2.15 starts an optional bitrate monitor on every track, a stats
+/// read every two seconds for each. Keep only the ones with a consumer: a
+/// visible shared screen on a phone, none on Windows and the website. The
+/// microphone watchdog, sender checks and performance recorder read stats
+/// independently.
+void syncTrackStats(Track? track, {bool? watchScreen}) {
+  if (track == null) return;
   if (watchScreen != null) _screenStats[track] = watchScreen ? true : null;
   void sync() {
     if (_screenStats[track] == true && track.isActive) {
