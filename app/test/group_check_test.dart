@@ -1,4 +1,4 @@
-// What changes in a big open server comes on its own and is shown at once. For what nobody is told about, all of the
+// What changes in a big open server comes on its own and is shown at once, also what only changed for you. For what nobody is told about, all of the
 // server is checked now and then beside that: mostly a few bytes, as the app says which answer it would expect.
 import 'dart:async';
 import 'dart:convert';
@@ -17,8 +17,10 @@ typedef _Json = Map<String, dynamic>;
 
 /// A server with 120 people, as Destinova's answers for it: with only who changed since a mark, and with Express's tag.
 class _Server {
-  final members = <_Json>[
-    for (var i = 0; i < 120; i++) {'id': 'u$i', 'username': 'person$i#0001', 'status': 'offline', 'nickname': 'Zoë "$i" 🎮'},
+  _Server([this.people = 120]);
+  final int people;
+  late final members = <_Json>[
+    for (var i = 0; i < people; i++) {'id': 'u$i', 'username': 'person$i#0001', 'status': 'offline', 'nickname': 'Zoë "$i" 🎮'},
   ];
   final channels = <_Json>[for (var i = 0; i < 3; i++) {'id': 'c$i', 'name': 'channel$i', 'unread': 0, 'mentions': 0}];
   var inVoice = <int>[];
@@ -279,6 +281,52 @@ void main() {
       expect(state.group, same(shown));
     });
   });
+
+  for (final (kind, people, old, answer) in [
+    ('a big one only what changed', 120, false, 'some'), ('a small one', 20, false, 'all'), ('an older one', 120, true, 'all'),
+  ]) {
+    testWidgets('a mention elsewhere in the open server is shown at once, and brings of $kind', (tester) async {
+      final server = _Server(people)..old = old;
+      await open(tester, server, (state) async {
+        Future<void> mentions(int count) async {
+          server.channels[2] = {...server.channels[2], 'unread': 1, 'mentions': count};
+          server.groups = [{...server.groups[0], 'mentions': count}, server.groups[1]];
+          await state.refreshGroups(poll: true);
+          await tester.pump(const Duration(seconds: 1));
+          expect((state.group!.channels[2].mentions, state.group!.channels[2].unread), (count, 1));
+        }
+
+        await mentions(1);
+        expect(server.answers, [answer]);
+        // Something nobody was told about isn't seen that way: only by all of it, which is asked for when that's been a while.
+        server.members[7] = {...server.members[7], 'nickname': 'Seven'};
+        await mentions(2);
+        expect(person(state, 7).nickname, answer == 'some' ? isNot('Seven') : 'Seven');
+        Api.wholeEvery = Duration.zero;
+        await mentions(3);
+        expect(person(state, 7).nickname, 'Seven');
+        Api.wholeEvery = const Duration(seconds: 20);
+
+        // Without quiet (you asked for it, or changed something): always all of it.
+        server.answers.clear();
+        server.members[7] = {...server.members[7], 'nickname': 'Eight'};
+        await state.reloadGroup();
+        expect([person(state, 7).nickname, server.answers], ['Eight', ['all']]);
+
+        // Someone added to it.
+        server.members.add({'id': 'new', 'username': 'new#0001', 'status': 'online'});
+        server.everything();
+        await state.reloadGroup(quiet: true);
+        expect(state.group!.members.last.id, 'new');
+
+        server
+          ..gone = true
+          ..groups = [];
+        await state.reloadGroup(quiet: true);
+        expect(state.group, isNull);
+      });
+    });
+  }
 
   // What the app shows of the server, and what the server says now.
   List<Object?> shown(AppState state) => [

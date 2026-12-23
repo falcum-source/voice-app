@@ -2889,15 +2889,18 @@ class AppState extends ChangeNotifier {
     if (notify) notifyListeners();
   }
 
+  /// [quiet]: something about the open server changed that isn't its members (or that everyone in it is told about), like
+  /// what's for you in one of its channels. Of a big server only what changed comes then, not everyone in it.
   Future<void> reloadGroup({bool quiet = false}) async {
     final id = group?.id;
     if (id == null) return;
     final session = api.token;
     try {
-      final (fresh, _, raw) = await api.groupWhenChanged(id, '');
+      final (fresh, _, raw) = await (quiet ? api.groupUpdate(id) : api.groupWhenChanged(id, ''));
+      if (session != api.token || group?.id != id) return;
       // What changed (you joined a room, say) usually came through _watchGroup already: then nothing is redrawn.
-      if (session != api.token || group?.id != id || group!.isStill(raw)) return;
-      _applyGroup(id, fresh..cameAs(raw));
+      if (!group!.isStill(raw)) _applyGroup(id, fresh..cameAs(raw));
+      unawaited(_checkGroup(id));
     } on ApiException catch (e) {
       if (session != api.token) return;
       if (e.status == 404) {

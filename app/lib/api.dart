@@ -4174,8 +4174,8 @@ class Api {
     return (Group.fromJson(group), json['mark'] as String? ?? '', jsonEncode(group));
   }
 
-  /// What [groupWhenChanged] gives without a mark, for the open server when the app was just told that it changed. In a
-  /// big one only the members something changed for are fetched, and put into the server as it last came. For what
+  /// What [groupWhenChanged] gives without a mark, for the open server when something about it is known to have changed.
+  /// In a big one only the members something changed for are fetched, and put into the server as it last came. For what
   /// nobody is told about all of it still has to be asked for now and then: see [wholeDue].
   Future<(Group, String, String)> groupUpdate(String id) async {
     final last = _bigServerOf(id);
