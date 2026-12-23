@@ -522,8 +522,9 @@ class FrameAsks {
 /// scrolling are paced on fast displays. Clicks, drags and keys use full speed. Otherwise frames
 /// the app asks for by itself (a loading spinner, a GIF, a toast sliding in, someone typing) come at most
 /// [calmFps] times a second, which looks just as smooth for those and uses a fraction of the processor. Behind a game
-/// that covers the whole window they come about twice a second.
-class PacedBinding extends WidgetsFlutterBinding with CursorStyleBinding, PicturePaceBinding {
+/// that covers the whole window they come about twice a second. What a click opens starts from its beginning
+/// (steady_starts.dart).
+class PacedBinding extends WidgetsFlutterBinding with CursorStyleBinding, PicturePaceBinding, SteadyStarts {
   /// Frames a second when nothing is being touched.
   static const calmFps = 60;
 

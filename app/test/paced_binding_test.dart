@@ -1,8 +1,10 @@
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:destinova/desktop.dart';
 import 'package:destinova/ui/picture_pace.dart';
 import 'package:destinova/ui/window_active.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -23,6 +25,7 @@ class _Binding extends PacedBinding {
 
 final _moving = ValueNotifier(false);
 final _count = ValueNotifier(0);
+final _panel = ValueNotifier<Widget>(const SizedBox());
 
 class _Page extends StatefulWidget {
   const _Page();
@@ -54,8 +57,36 @@ class _PageState extends State<_Page> with SingleTickerProviderStateMixin {
       children: [
         RotationTransition(turns: _turn, child: const SizedBox(width: 20, height: 20)),
         ValueListenableBuilder(valueListenable: _count, builder: (_, count, _) => Text('$count')),
+        ValueListenableBuilder(valueListenable: _panel, builder: (_, panel, _) => panel),
       ],
     ),
+  );
+}
+
+/// Something that opens in a fifth of a second, evenly, and takes [ms] to build the first time.
+class _Opening extends StatefulWidget {
+  const _Opening(this.ms, this.shown);
+  final int ms;
+  final ValueChanged<double> shown;
+  @override
+  State<_Opening> createState() => _OpeningState();
+}
+
+class _OpeningState extends State<_Opening> {
+  @override
+  void initState() {
+    super.initState();
+    _screen.time.elapseBlocking(Duration(milliseconds: widget.ms));
+  }
+
+  @override
+  Widget build(BuildContext context) => TweenAnimationBuilder(
+    tween: Tween(begin: 0.0, end: 1.0),
+    duration: const Duration(milliseconds: 200),
+    builder: (_, value, _) {
+      widget.shown(value);
+      return const SizedBox();
+    },
   );
 }
 
@@ -153,6 +184,64 @@ void main() {
     _screen.windows = 1;
     _screen.pass(_refresh);
     expect(_screen.pass(const Duration(seconds: 10)), inInclusiveRange(18, 21));
+  });
+
+  // What the pictures of something that opens show, in percent.
+  List<int> open({required int build, required bool clicked}) {
+    final shown = <int>[];
+    _screen.run(() {
+      if (clicked) {
+        binding.handlePointerEvent(const PointerDownEvent());
+        binding.handlePointerEvent(const PointerUpEvent());
+      }
+      _panel.value = _Opening(build, (value) => shown.add((value * 100).round()));
+    });
+    _screen.pass(_second);
+    expect(shown.last, 100);
+    _screen.run(() => _panel.value = const SizedBox());
+    _screen.pass(const Duration(seconds: 5));
+    return shown;
+  }
+
+  test('what a click opens starts from its beginning, however long it took to build', () {
+    state(AppLifecycleState.resumed);
+    final usual = open(build: 0, clicked: true);
+    expect(usual.take(5), [0, 3, 7, 10, 14], reason: 'a step at every refresh of the screen');
+    for (final ms in [10, 45, 90]) {
+      expect(open(build: ms, clicked: true).take(20), usual.take(20), reason: '$ms ms');
+    }
+    // What comes by itself has its longer, even steps.
+    expect(open(build: 0, clicked: false).take(5), [0, 10, 21, 31, 42]);
+  });
+
+  test('a turn of the wheel glides on by the time that passed, also when frames take long', () {
+    state(AppLifecycleState.resumed);
+    for (final slow in [0, 12, 40]) {
+      final glide = <(int, double)>[];
+      var gone = 0.0;
+      void wheel(PointerEvent event) {
+        if (event is! PointerScrollEvent) return;
+        // The refresh this frame is for.
+        final at = _screen.drawn.last.inMicroseconds;
+        glide.add((at - at % (Duration.microsecondsPerSecond ~/ _screen.hz), gone += event.scrollDelta.dy));
+        _screen.time.elapseBlocking(Duration(milliseconds: slow));
+      }
+
+      _screen.run(() {
+        binding.pointerRouter.addGlobalRoute(wheel);
+        binding.handlePointerEvent(const PointerScrollEvent(scrollDelta: Offset(0, 100)));
+      });
+      _screen.pass(_second);
+      binding.pointerRouter.removeGlobalRoute(wheel);
+      expect(gone, closeTo(100, .001));
+      final (from, first) = glide.first;
+      for (final (at, now) in glide.skip(1).take(glide.length - 2)) {
+        final seconds = (at - from) / Duration.microsecondsPerSecond;
+        final left = (100 - first) * math.exp(-seconds / .055);
+        expect(now, closeTo(100 - left, .1), reason: '$slow ms a frame, $seconds s');
+      }
+      _screen.pass(const Duration(seconds: 5));
+    }
   });
 
   test('a GIF draws one frame of the window for each of its own, at the same speed or closer to its own', () {
