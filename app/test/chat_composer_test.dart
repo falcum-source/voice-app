@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:destinova/api.dart';
 import 'package:destinova/chat.dart';
+import 'package:destinova/graphics_cache.dart';
 import 'package:destinova/main.dart';
 import 'package:destinova/state.dart';
 import 'package:destinova/ui/chat_view.dart';
@@ -913,6 +914,19 @@ void main() {
     await tester.tap(find.text('Edit'));
     await tester.pumpAndSettle();
     expect(view.input, 'Original');
+  });
+
+  check('Skia may keep more while the chat behind a held message is blurred', (tester, view) async {
+    GraphicsCache.start();
+    final normal = GraphicsCache.limit!;
+    await tester.longPress(find.text('Original', findRichText: true));
+    await tester.pumpAndSettle();
+    expect(find.byType(BackdropFilter), findsWidgets);
+    expect(GraphicsCache.limit, greaterThan(normal));
+    await tester.tapAt(const Offset(5, 300));
+    await tester.pumpAndSettle();
+    expect(find.byType(BackdropFilter), findsNothing);
+    expect(GraphicsCache.limit, normal);
   });
 
   check('holding your own poll doesn’t offer Edit, which the server refuses', phone: true, (tester, view) async {

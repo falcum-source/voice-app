@@ -44,6 +44,7 @@ import 'device_menu.dart';
 import 'settings_screen.dart';
 import 'screen_share.dart' show LiveBadge;
 import 'snowfall.dart';
+import 'still_panel.dart';
 import 'resize_edge.dart';
 import 'theme.dart';
 import 'tutorial.dart';
@@ -315,8 +316,10 @@ class _HeldState extends State<_Held> {
 }
 
 // What each of those shows, but for what it listens to itself. (namesTurn: a name or its font changed.)
-Widget _heldRail(AppState state) =>
-    _Held([state.rev, namesTurn, state.voice.groupId], () => GroupRail(state)); // the speaker on the call's server
+Widget _heldRail(AppState state) => _Held(
+  [state.rev, namesTurn, state.voice.groupId], // (the speaker on the call's server)
+  () => StillPanel.around(GroupRail(state)),
+);
 Widget _heldHome(AppState state) => _Held([state.rev, namesTurn], () => HomeSidebar(state), key: const ValueKey('home'));
 Widget _heldFriends(AppState state) =>
     _Held([state.rev, namesTurn], () => FriendsView(state), key: const ValueKey('friends'));
@@ -391,7 +394,7 @@ class _WideLayout extends StatelessWidget {
                       child: Column(
                         children: [
                           Expanded(
-                            child: _sidebar(context, state, phone: false),
+                            child: StillPanel.around(_sidebar(context, state, phone: false)),
                           ),
                         ],
                       ),
@@ -530,7 +533,7 @@ class _MembersPaneState extends State<_MembersPane> {
     final from = [widget.state.rev, namesTurn, widget.group];
     if (widget.open && (_kept == null || !listEquals(from, _from))) {
       _from = from;
-      _kept = _belowStatusBar(MembersView(widget.state, widget.group, showHeader: false, compact: true));
+      _kept = _belowStatusBar(StillPanel.around(MembersView(widget.state, widget.group, showHeader: false, compact: true)));
     }
     // (always here, so opening and closing it keeps the list itself)
     return TickerMode(enabled: widget.open, child: _kept ?? const SizedBox.shrink());

@@ -33,6 +33,7 @@ import 'package:flutter/services.dart' show rootBundle;
 import 'package:material_ui/material_ui.dart' hide Image;
 
 import '../card_access.dart';
+import '../graphics_cache.dart' show LargeBlur;
 import 'gpt1_ink.dart';
 import 'profile_banner.dart' show ProfileBanner;
 import 'theme.dart';
@@ -1607,7 +1608,7 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
           ? box
           : defaultTargetPlatform == TargetPlatform.android
           ? ColoredBox(color: panelColor.withValues(alpha: 1), child: box)
-          : BackdropFilter(filter: ImageFilter.blur(sigmaX: 30, sigmaY: 30), child: box),
+          : LargeBlur(child: BackdropFilter(filter: ImageFilter.blur(sigmaX: 30, sigmaY: 30), child: box)),
     );
     final frame = style.frame;
     if (frame == null && (decor == CardDecor.none || (behind && !decor.front))) return body;

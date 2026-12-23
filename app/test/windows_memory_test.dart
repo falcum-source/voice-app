@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:destinova/api.dart';
 import 'package:destinova/avatars.dart';
@@ -8,15 +9,18 @@ import 'package:destinova/graphics_cache.dart';
 import 'package:destinova/memory_trim.dart';
 import 'package:destinova/pictures.dart';
 import 'package:destinova/ui/chat_preview.dart';
+import 'package:destinova/ui/card_styles.dart' show CardStyle, StyledCard;
 import 'package:destinova/ui/custom_emoji.dart';
+import 'package:destinova/ui/emoji_picker.dart' show Glass;
 import 'package:destinova/ui/link_card.dart';
 import 'package:destinova/ui/screen_share.dart' show watchedVideo;
 import 'package:destinova/ui/small_picture.dart';
+import 'package:destinova/ui/theme.dart';
 import 'package:destinova/ui/window_active.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
+import 'package:material_ui/material_ui.dart';
 
 class _MediaApi extends Api {
   _MediaApi() : super('https://media.example.test');
@@ -62,6 +66,44 @@ void main() {
     expect(api.avatars, hasLength(2));
   });
 
+  // What is sent to Skia, and a page to open dialogs over.
+  Future<(List<int>, Future<void> Function())> glassPage(WidgetTester tester, Size window) async {
+    final sent = <int>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.skia, (call) async {
+      sent.add(call.arguments as int);
+      return null;
+    });
+    final look = Appearance.instance;
+    addTearDown(look.reset);
+    addTearDown(tester.view.reset);
+    look.setFrosted(true);
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = window;
+    await tester.pumpWidget(const MaterialApp(home: Text('page')));
+    Future<void> open() async {
+      unawaited(showAppDialog<void>(
+        context: tester.element(find.text('page', skipOffstage: false)),
+        builder: (_) => const AlertDialog(content: Text('words')),
+      ));
+      await tester.pumpAndSettle();
+      expect(find.byType(BackdropFilter), findsWidgets);
+    }
+
+    return (sent, open);
+  }
+
+  void close(WidgetTester tester) => tester.state<NavigatorState>(find.byType(Navigator)).pop();
+
+  testWidgets('a blurred dialog asks Skia for nothing where its limit was never set', (tester) async {
+    expect(GraphicsCache.limit, isNull);
+    final (sent, open) = await glassPage(tester, const Size(1920, 1080));
+    await open();
+    close(tester);
+    await tester.pumpAndSettle();
+    expect(sent, isEmpty);
+    expect(GraphicsCache.limit, isNull);
+  }, variant: windows);
+
   testWidgets('Skia budget tracks resize, hide and restore without growing past 64 MiB', (tester) async {
     final sent = <int>[];
     final messenger = tester.binding.defaultBinaryMessenger;
@@ -83,6 +125,83 @@ void main() {
     lifecycle(AppLifecycleState.resumed);
     await tester.pump();
     expect(sent, [24 << 20, 64 << 20, 0, 1920 * 1080 * 16]);
+  }, variant: windows);
+
+  testWidgets('Skia may keep more while a dialog blurs the whole window behind it', (tester) async {
+    const normal = 1920 * 1080 * 16, blurred = 1920 * 1080 * 32;
+    final (sent, open) = await glassPage(tester, const Size(1920, 1080));
+    GraphicsCache.start();
+    if (GraphicsCache.limit != normal) tester.view.physicalSize = const Size(1920, 1080);
+    expect(GraphicsCache.limit, normal);
+    sent.clear();
+
+    await open();
+    expect(sent, [blurred]);
+    close(tester);
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(sent, [blurred]); // (still blurring as it closes)
+    await tester.pumpAndSettle();
+    expect(sent, [blurred, normal]);
+
+    // One dialog on top of another.
+    sent.clear();
+    await open();
+    await open();
+    expect(sent, [blurred]);
+    close(tester);
+    await tester.pumpAndSettle();
+    expect(sent, [blurred]);
+
+    // Minimised with the dialog open.
+    final lifecycle = tester.binding.handleAppLifecycleStateChanged;
+    sent.clear();
+    [AppLifecycleState.inactive, AppLifecycleState.hidden].forEach(lifecycle);
+    expect(sent, [0]);
+    [AppLifecycleState.inactive, AppLifecycleState.resumed].forEach(lifecycle);
+    await tester.pump();
+    expect(sent, [0, blurred]);
+
+    // Minimised, and closed meanwhile (the call it asked about ended): nothing until the window is back.
+    sent.clear();
+    [AppLifecycleState.inactive, AppLifecycleState.hidden].forEach(lifecycle);
+    await tester.pumpWidget(const SizedBox());
+    expect(sent, [0]);
+    [AppLifecycleState.inactive, AppLifecycleState.resumed].forEach(lifecycle);
+    await tester.pump();
+    expect(sent, [0, normal]);
+  }, variant: windows);
+
+  testWidgets('and while the emoji picker or a see-through card blurs what is behind it', (tester) async {
+    await glassPage(tester, const Size(1920, 1080));
+    GraphicsCache.start();
+    if (GraphicsCache.limit != 1920 * 1080 * 16) tester.view.physicalSize = const Size(1920, 1080);
+    const words = SizedBox(width: 300, height: 300);
+    for (final (panel, blurs) in [
+      (const Glass(child: words), true),
+      (const Glass(blur: false, child: words), false),
+      (const StyledCard(style: CardStyle('plain', 'Plain'), banner: Colors.black, child: words), true),
+      (const StyledCard(style: CardStyle('solid', 'Solid', colors: [Colors.black, Colors.black]), banner: Colors.black, child: words), false),
+    ]) {
+      await tester.pumpWidget(MaterialApp(home: Center(child: panel)));
+      expect(find.byType(BackdropFilter), blurs ? findsOneWidget : findsNothing, reason: '$panel');
+      expect(GraphicsCache.limit, 1920 * 1080 * (blurs ? 32 : 16), reason: '$panel');
+      await tester.pumpWidget(const MaterialApp(home: Text('page')));
+      expect(GraphicsCache.limit, 1920 * 1080 * 16, reason: '$panel');
+    }
+  }, variant: windows);
+
+  testWidgets('the room for a blur has its own least and most', (tester) async {
+    final (sent, open) = await glassPage(tester, const Size(1024, 720));
+    GraphicsCache.start();
+    await open();
+    expect(GraphicsCache.limit, 48 << 20);
+    tester.view.physicalSize = const Size(7680, 4320);
+    await tester.pump();
+    expect(GraphicsCache.limit, 192 << 20);
+    close(tester);
+    await tester.pumpAndSettle();
+    expect(GraphicsCache.limit, 64 << 20);
+    expect(sent.reduce(math.max), 192 << 20);
   }, variant: windows);
 
   testWidgets('large previews share a decode until their last listener leaves', (tester) async {

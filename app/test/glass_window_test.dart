@@ -8,7 +8,7 @@ import 'package:destinova/ui/glass_window_io.dart';
 import 'package:destinova/ui/settings_screen.dart';
 import 'package:destinova/ui/theme.dart';
 import 'package:destinova/ui/window_frame.dart';
-import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
+import 'package:flutter/rendering.dart' show OffsetLayer, RenderRepaintBoundary;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -230,5 +230,60 @@ void main() {
     state.settingsSync.stop();
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(seconds: 5));
+  }, variant: windows);
+
+  testWidgets('behind the see-through window only the tint is drawn, and the glows with frosted glass', (tester) async {
+    final look = Appearance.instance;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (_) async => null);
+    addTearDown(look.reset);
+    look
+      ..seeThrough = true
+      ..setGlassDarkness(.65);
+    await tester.pumpWidget(ListenableBuilder(
+      listenable: look,
+      // ignore: prefer_const_constructors, a new one each time, or it isn't built again
+      builder: (_, _) => Directionality(textDirection: TextDirection.ltr, child: AppBackground(child: SizedBox())),
+    ));
+    final tint = find.byWidgetPredicate((w) => w is ColoredBox && w.color == Colors.black.withValues(alpha: look.seeThroughShade));
+    final solid = find.byWidgetPredicate((w) => w is ColoredBox && w.color == const Color(0xFF07080A));
+    final glows = find.byWidgetPredicate((w) =>
+        w is DecoratedBox && w.decoration is BoxDecoration && (w.decoration as BoxDecoration).gradient is RadialGradient);
+    Future<Set<int>> colours() async {
+      final layer = tester.binding.renderViews.first.debugLayer! as OffsetLayer;
+      final data = await tester.runAsync(() async {
+        final image = await layer.toImage(Offset.zero & tester.view.physicalSize);
+        final data = await image.toByteData();
+        image.dispose();
+        return data!;
+      });
+      return data!.buffer.asUint32List().toSet();
+    }
+
+    // No glows: they would be fully transparent, over the whole window, every frame.
+    expect(tint, findsOneWidget);
+    expect(glows, findsNothing);
+    final alpha = (look.seeThroughShade * 255).round();
+    expect(await colours(), {alpha << 24}); // (black: only its alpha isn't 0)
+
+    // Turned on and off again in Settings.
+    look.setFrosted(true);
+    await tester.pump();
+    expect(tint, findsOneWidget);
+    expect(glows, findsNWidgets(3));
+    expect((await colours()).length, greaterThan(10));
+    look.setFrosted(false);
+    await tester.pump();
+    expect(tint, findsOneWidget);
+    expect(glows, findsNothing);
+    expect(await colours(), {alpha << 24});
+
+    // Frosted glass in a window that isn't see-through.
+    look
+      ..seeThrough = false
+      ..setFrosted(true);
+    await tester.pump();
+    expect(tint, findsNothing);
+    expect(solid, findsOneWidget);
+    expect(glows, findsNWidgets(3));
   }, variant: windows);
 }
