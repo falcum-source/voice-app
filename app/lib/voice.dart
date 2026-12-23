@@ -4333,6 +4333,8 @@ class VoiceController extends ChangeNotifier {
   );
 
   static final _connectOptions = ConnectOptions(
+    // Not v2, whose data streams need the native library the app leaves out (packages/livekit_ffi).
+    clientProtocolVersion: ClientProtocolVersion.v1,
     rtcConfiguration: const RTCConfiguration(isDscpEnabled: true),
     timeouts: _timeouts(),
   );

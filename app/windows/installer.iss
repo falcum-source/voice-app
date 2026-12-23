@@ -63,6 +63,8 @@ Type: files; Name: "{app}\rnnoise.lib"
 Type: files; Name: "{app}\glass_pane.lib"
 Type: files; Name: "{app}\destinova.lib"
 Type: files; Name: "{app}\destinova.exp"
+; LiveKit's data-stream library, which the app no longer has (packages/livekit_ffi).
+Type: files; Name: "{app}\livekit_ffi.dll"
 
 [Files]
 ; Without the linker's own files (.lib, .exp): they're already in destinova.exe, and nothing reads them on a PC.

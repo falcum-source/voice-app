@@ -678,7 +678,8 @@ jobs:
           native/dfn/build-apps.sh android
           echo "DESTINOVA_REQUIRE_DFN=1" >> "$GITHUB_ENV"
       # Phones only (ARM). The deploy branch keeps a copy of the APK even when there's also a GitHub release.
-      - name: Use Dart data streams on 32-bit Android
+      # An older release brings its own patch of LiveKit for 32-bit phones; since then app/packages/livekit_ffi does it.
+      - name: Packages
         run: |
           flutter pub get
           if [ -f android/livekit_arm.py ]; then python3 android/livekit_arm.py; fi
@@ -1233,7 +1234,8 @@ jobs:
         run: |
           native/dfn/build-apps.sh android
           echo "DESTINOVA_REQUIRE_DFN=1" >> "$GITHUB_ENV"
-      - name: Use Dart data streams on 32-bit Android
+      # An older release brings its own patch of LiveKit for 32-bit phones; since then app/packages/livekit_ffi does it.
+      - name: Packages
         run: |
           flutter pub get
           if [ -f android/livekit_arm.py ]; then python3 android/livekit_arm.py; fi

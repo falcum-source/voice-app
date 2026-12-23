@@ -70,6 +70,12 @@ dependencies:
   in_app_purchase_storekit: ^0.4.17
   in_app_purchase_platform_interface: ^1.4.1
 
+# LiveKit's native library for data streams and RPC, which the app doesn't use, is left out: a stand-in without it takes
+# its place (see its lib/livekit_ffi.dart). Compare it with the real one when livekit_client is updated.
+dependency_overrides:
+  livekit_ffi:
+    path: packages/livekit_ffi
+
 dev_dependencies:
   flutter_test:
     sdk: flutter

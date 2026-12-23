@@ -117,3 +117,34 @@ test('only transient LiveKit downloads retry and repeated errors still fail', ()
   check('Checksum mismatch for ' + url, 'no', 7, 1);
   check('Expected one matching widget', 'no', 7, 1);
 });
+
+test('phone packages come without LiveKit\'s native data-stream library, and a build with it is refused', t => {
+  assert.match(readFileSync('app/pubspec.yaml', 'utf8'), /dependency_overrides:\s+livekit_ffi:\s+path: packages\/livekit_ffi\s/);
+  // An older release's build still brings its own patch script.
+  for (const name of ['android', 'play']) {
+    assert.match(job(name), /flutter pub get\s+if \[ -f android\/livekit_arm.py \]; then python3 android\/livekit_arm.py; fi/);
+    assert.match(job(name), /if: hashFiles\('app\/android\/verify_livekit_arm.py'\) != ''/);
+  }
+  const dir = mkdtempSync(join(tmpdir(), 'phone-package-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const check = (name, files) => {
+    const path = join(dir, name);
+    const made = spawnSync('python3', ['-c', 'import json, sys, zipfile\n'
+      + 'with zipfile.ZipFile(sys.argv[1], "w") as z:\n  for name, text in json.loads(sys.argv[2]).items(): z.writestr(name, text)',
+      path, JSON.stringify(files)], { encoding: 'utf8' });
+    assert.equal(made.status, 0, made.stderr);
+    return spawnSync('python3', ['app/android/verify_livekit_arm.py', path], { encoding: 'utf8' });
+  };
+  for (const [name, prefix] of [['app.apk', ''], ['app.aab', 'base/']]) {
+    const code = { [prefix + 'lib/armeabi-v7a/libapp.so']: 'dart', [prefix + 'lib/arm64-v8a/libapp.so']: 'dart' };
+    const good = check(name, code);
+    assert.equal(good.status, 0, good.stderr);
+    const library = check(name, { ...code, [prefix + 'lib/arm64-v8a/liblivekit_ffi.so']: 'elf' });
+    assert.notEqual(library.status, 0);
+    assert.match(library.stderr, /Unexpected LiveKit library: .*arm64-v8a\/liblivekit_ffi.so/);
+    const bindings = check(name, { ...code, [prefix + 'lib/arm64-v8a/libapp.so']: 'x uniffi_livekit_ffi_fn y' });
+    assert.notEqual(bindings.status, 0);
+    assert.match(bindings.stderr, /bindings in arm64-v8a/);
+    assert.notEqual(check(name, {}).status, 0);
+  }
+});

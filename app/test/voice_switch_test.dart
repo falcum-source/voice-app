@@ -23,6 +23,7 @@ class _Room extends Room {
   final List<String> log;
   final closed = Completer<void>();
   LocalParticipant? _me;
+  ClientProtocolVersion? protocol;
 
   @override
   LocalParticipant? get localParticipant => _me;
@@ -36,6 +37,7 @@ class _Room extends Room {
     @Deprecated('') FastConnectOptions? fastConnectOptions,
   }) async {
     log.add('connect');
+    protocol = connectOptions?.clientProtocolVersion;
     _me = await LocalParticipant.createFromInfo(room: this, info: lk.ParticipantInfo(sid: 'sid', identity: 'me'));
   }
 
@@ -138,6 +140,12 @@ void main() {
     await second.join;
     expect(log, ['connect']);
     expect(voice.connected, isFalse);
+    await hangUp();
+  });
+
+  test('others in the call hear that the app takes no LiveKit data streams (packages/livekit_ffi)', () async {
+    await switching(TargetPlatform.windows);
+    expect(rooms.map((room) => room.protocol), everyElement(ClientProtocolVersion.v1));
     await hangUp();
   });
 

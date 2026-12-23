@@ -6,7 +6,7 @@ name: iPhone compile check
 on:
   push:
     branches: ['claude/**']
-    paths: ['app/ios/**', 'app/native/**', 'app/lib/**', 'app/pubspec.*', '.github/workflows/ios-check.yml']
+    paths: ['app/ios/**', 'app/native/**', 'app/lib/**', 'app/packages/**', 'app/pubspec.*', '.github/workflows/ios-check.yml']
   workflow_dispatch:
 
 # One check at a time, for all branches together: a newer push cancels the check that's waiting or running, so
