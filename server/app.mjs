@@ -1521,6 +1521,8 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
       })),
     }));
     const isOwner = group.owner_id === viewerId;
+    const iconAt = eq.iconAt.get(group.id)?.updated_at;
+    const bannerAt = eq.bannerAt.get(group.id)?.updated_at;
     return { id: group.id, name: group.name, ownerId: group.owner_id, isOwner, inviteCode: group.custom_code ?? group.invite_code, rooms,
       permissions: [...mine.perms],
       // Whether you can use @everyone and @here, and mention roles that don't let just anyone.
@@ -1537,8 +1539,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
       ...onboardingOf(group, viewerId, mine.perms),
       emojis: eq.list.all(group.id).map(e => ({ id: e.id, name: e.name })),
       ...soundboardOf(group.id),
-      ...(eq.iconAt.get(group.id) && { icon: eq.iconAt.get(group.id).updated_at.toString(36) }),
-      ...(eq.bannerAt.get(group.id) && { banner: eq.bannerAt.get(group.id).updated_at.toString(36) }) };
+      ...(iconAt && { icon: iconAt.toString(36) }), ...(bannerAt && { banner: bannerAt.toString(36) }) };
   }
 
   // ---------- Roles and join/leave messages ----------

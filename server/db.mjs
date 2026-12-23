@@ -461,6 +461,8 @@ export function openDatabase(dataDir) {
     created_by TEXT,
     created_at INTEGER NOT NULL
   )`);
+  // All a server's list of sounds shows, so every look at a server doesn't read through the audio of every sound.
+  db.exec('CREATE INDEX IF NOT EXISTS sounds_by_group ON group_sounds(group_id, created_at, id, name, emoji, key, duration)');
   // Join and leave notices are messages too, shown differently: kind 'join' or 'leave' (normal messages: NULL).
   if (!db.prepare('PRAGMA table_info(messages)').all().some(column => column.name === 'kind')) {
     db.exec('ALTER TABLE messages ADD COLUMN kind TEXT');

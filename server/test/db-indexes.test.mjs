@@ -7,7 +7,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Worker } from 'node:worker_threads';
+import { createApp } from '../app.mjs';
 import { openDatabase } from '../db.mjs';
+import { liveKit } from '../livekit.mjs';
 
 const plan = (db, sql) => db.prepare('EXPLAIN QUERY PLAN ' + sql).all().map(row => row.detail);
 
@@ -18,6 +20,16 @@ test('deleting a message, picture or channel never reads every message or pictur
     assert.deepEqual(steps.filter(step => /^SCAN (messages|hidden_messages|pictures)\b/.test(step)), [], `${table}: ${steps.join(' | ')}`);
   }
   db.close();
+});
+
+test('a server\'s list of sounds is read without their audio', async () => {
+  const db = openDatabase(':memory:');
+  const lists = [];
+  const prepare = db.prepare.bind(db);
+  db.prepare = sql => { if (/^SELECT id, name, emoji, key.* FROM group_sounds WHERE group_id/.test(sql)) lists.push(sql); return prepare(sql); };
+  createApp({ db, liveKit: liveKit({}) });
+  assert.equal(lists.length, 1);
+  assert.deepEqual(plan({ prepare }, lists[0]), ['SEARCH group_sounds USING COVERING INDEX sounds_by_group (group_id=?)']);
 });
 
 test('a reply and a message keep standing when what they point to is deleted', () => {
