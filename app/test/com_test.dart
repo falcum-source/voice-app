@@ -463,10 +463,11 @@ class _Api extends Api {
     };
   }
 
-  int? queued;
+  int? queued, secondsLeft = 300, range = 100;
   int waiting = 0;
   int? fill;
   int partyUnread = 0;
+  bool failing = false;
   bool invite = false, guest = false;
   Map<String, dynamic>? match, result, roomNotice, offer;
   bool hosted = false, fullParty = false;
@@ -647,6 +648,7 @@ class _Api extends Api {
   @override
   Future<ComState> matchmaking(String groupId, [Map<String, dynamic>? action]) async {
     calls.add(action);
+    if (failing) throw ApiException.unreachable();
     if (answerFailure != null && '${action?['action']}'.endsWith('Match')) throw answerFailure!;
     switch (action?['action']) {
       case 'setMatchmaking':
@@ -722,9 +724,9 @@ class _Api extends Api {
             'losses': rated && size == 2 ? 1 : 0,
           },
       ],
-      'range': 100,
+      'range': range,
       'fill': fill,
-      'secondsLeft': 300,
+      'secondsLeft': secondsLeft,
       'queued': queued,
       'match': match,
       'offer': offer,
@@ -799,6 +801,34 @@ const _cheaterBanned = {
   'scores': <int>[],
 };
 
+/// The COM server. [others]: Echo's status.
+Group _server({
+  bool play = false,
+  String kind = 'com',
+  bool owner = true,
+  String? others,
+  Map<String, ({int unread, int mentions})> chats = const {},
+}) => Group(
+  id: 'com',
+  name: 'COM',
+  isOwner: owner,
+  inviteCode: 'test',
+  rooms: [],
+  channels: [
+    if (play) TextChannel('play-id', 'play', kind: 'com'),
+    if (play && kind != 'com') TextChannel('page-id', 'page', kind: kind),
+    for (final key in ['global', 'eu', 'na', 'sa', 'tr', 'asia'])
+      TextChannel(
+        key,
+        key,
+        kind: 'com-chat-$key',
+        unread: chats[key]?.unread ?? 0,
+        mentions: chats[key]?.mentions ?? 0,
+      ),
+  ],
+  members: [User('me', 'Scout#4567'), User('other', 'Echo#1234', status: others)],
+);
+
 Future<void> _open(
   WidgetTester tester,
   _Api api,
@@ -825,26 +855,7 @@ Future<void> _open(
   }
   final state = AppState(await SharedPreferences.getInstance(), api)
     ..user = User('me', 'Scout#4567')
-    ..group = Group(
-      id: 'com',
-      name: 'COM',
-      isOwner: owner,
-      inviteCode: 'test',
-      rooms: [],
-      channels: [
-        if (phoneRoute != null) TextChannel('play-id', 'play', kind: 'com'),
-        if (phoneRoute != null && kind != 'com') TextChannel('page-id', 'page', kind: kind),
-        for (final key in ['global', 'eu', 'na', 'sa', 'tr', 'asia'])
-          TextChannel(
-            key,
-            key,
-            kind: 'com-chat-$key',
-            unread: chats[key]?.unread ?? 0,
-            mentions: chats[key]?.mentions ?? 0,
-          ),
-      ],
-      members: [User('me', 'Scout#4567'), User('other', 'Echo#1234')],
-    );
+    ..group = _server(play: phoneRoute != null, kind: kind, owner: owner, chats: chats);
   addTearDown(state.dispose);
   if (phoneRoute != null) state.openChannel(state.group!.channels.firstWhere((c) => c.kind == kind));
   await tester.pumpWidget(
@@ -3100,6 +3111,158 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     });
   }
+
+  group('a check with nothing new but the time left', () {
+    // How often the page was drawn while three checks came in. (The clock on the wall stands still meanwhile, so the
+    // seconds that are left stay the same too.)
+    Future<int> drawn(WidgetTester tester) async {
+      var times = 0;
+      debugOnRebuildDirtyWidget = (element, _) {
+        if ('${element.widget.runtimeType}' == '_ComFrame') times++;
+      };
+      for (var i = 0; i < 3; i++) {
+        await tester.pump(const Duration(seconds: 4));
+        await tester.pump();
+      }
+      debugOnRebuildDirtyWidget = null;
+      return times;
+    }
+
+    Future<void> check(WidgetTester tester) async {
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+    }
+
+    Map<String, dynamic> game({int join = 230, int walkout = 100, String gone = 'B', List<int> scores = const [2, 1]}) => {
+      ..._match,
+      'autoHost': true,
+      'lobby': 'JOIN',
+      'joinSeconds': join,
+      'walkout': {'team': gone, 'seconds': walkout},
+      'scores': scores,
+    };
+    void searching(_Api api) => api
+      ..queued = 5
+      ..waiting = 1;
+    void inParty(_Api api) => api.guest = true;
+    void playing(_Api api) => api.match = game();
+
+    for (final (where, start, tick) in [
+      ('a search', searching, (_Api api) => api.secondsLeft = 299),
+      ('a party', inParty, (_Api api) {}),
+      ('a game', playing, (_Api api) => api.match = game(join: 229, walkout: 99)),
+    ]) {
+      testWidgets('leaves the page alone during $where', (tester) async {
+        final api = _Api();
+        start(api);
+        await _open(tester, api, const Size(1350, 900));
+        expect(await drawn(tester), 0);
+        tick(api);
+        api.calls.clear();
+        expect(await drawn(tester), 0);
+        expect(api.calls.length, 3);
+        await tester.pumpWidget(const SizedBox.shrink());
+      });
+    }
+
+    Finder badge(String tip, String count) =>
+        find.descendant(of: find.byTooltip(tip), matching: find.widgetWithText(Badge, count));
+    for (final (what, start, change, shows) in <(String, void Function(_Api), void Function(_Api), Finder Function())>[
+      ('who else is searching', searching, (api) => api.waiting = 3, () => find.text('3 in queue')),
+      ('the match you could be in', searching, (api) => api.fill = 4, () => find.text('4 of 10 players found')),
+      ('a wider range', searching, (api) => api.range = 150, () => find.textContaining('±150 Elo')),
+      ('a time the server moved', searching, (api) => api.secondsLeft = 200, () => find.text('3:20')),
+      ('the end of the search', searching, (api) => api.queued = null, () => find.text('Find a match')),
+      ('a match found', searching, (api) => api.offer = _offer, () => find.text('Match found')),
+      ('an invitation', searching, (api) => api.invite = true, () => badge('Notifications', '1')),
+      (
+        'a notice',
+        searching,
+        (api) => api.roomNotice = {'id': 'legacy', 'size': 1, 'seen': 0},
+        () => badge('Notifications', '1'),
+      ),
+      ('a whole party', inParty, (api) => api.fullParty = true, () => find.text('Party  ·  5/5')),
+      ('a message in the party', inParty, (api) => api.partyUnread = 1, () => badge('Chat', '1')),
+      ('a timeout', inParty, (api) => api.cooldown = 300, () => find.text('You can’t search for a match')),
+      ('the score', playing, (api) => api.match = game(scores: [3, 1]), () => find.text('3 – 1')),
+      ('less time to join', playing, (api) => api.match = game(join: 90), () => find.text('1:30')),
+      ('less time to come back', playing, (api) => api.match = game(walkout: 40), () => find.text('0:40')),
+      (
+        'the other team being gone',
+        playing,
+        (api) => api.match = game(gone: 'A'),
+        () => find.textContaining('Your team'),
+      ),
+      ('the game’s end', playing, (api) => api.match = null, () => find.text('Find a match')),
+    ]) {
+      testWidgets('one with $what is shown', (tester) async {
+        final api = _Api();
+        start(api);
+        await _open(tester, api, const Size(1350, 900));
+        await check(tester);
+        expect(shows(), findsNothing);
+        change(api);
+        await check(tester);
+        expect(shows(), findsOneWidget);
+        await check(tester);
+        expect(shows(), findsOneWidget);
+        await tester.pumpWidget(const SizedBox.shrink());
+      });
+    }
+
+    testWidgets('a message in the party after you read its chat is counted', (tester) async {
+      final api = _Api()..guest = true;
+      await _open(tester, api, const Size(1350, 900));
+      await tester.tap(find.byTooltip('Chat'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Global'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(PopupMenuItem<String>, 'Party chat'));
+      await tester.pumpAndSettle();
+      await check(tester);
+      await tester.tap(find.byTooltip('Close'));
+      await tester.pumpAndSettle();
+      await check(tester);
+      api.partyUnread = 1;
+      await check(tester);
+      expect(badge('Chat', '1'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('an error goes with the next answer, also when that says the same as before', (tester) async {
+      final api = _Api();
+      searching(api);
+      await _open(tester, api, const Size(1350, 900));
+      await check(tester);
+      api.failing = true;
+      await check(tester);
+      expect(find.text('Retry'), findsOneWidget);
+      api.failing = false;
+      await check(tester);
+      expect(find.text('Retry'), findsNothing);
+      expect(await drawn(tester), 0);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    // A phone's page isn't drawn again by itself for what changed in the server: these come with a check.
+    for (final phone in [true, false]) {
+      testWidgets('what’s new in the server itself still comes on a ${phone ? 'phone' : 'PC'}', (tester) async {
+        final api = _Api()..guest = true;
+        searching(api);
+        await _open(tester, api, phone ? const Size(390, 844) : const Size(1350, 900), phoneRoute: phone);
+        final state = tester.widget<ComView>(find.byType(ComView)).state;
+        final busy = find.byWidgetPredicate((w) => w is Avatar && w.name == 'Echo#1234' && w.status == 'dnd');
+        await check(tester);
+        expect(busy, findsNothing);
+        state.setGroup(_server(play: true, others: 'dnd', chats: {'eu': (unread: 3, mentions: 2)}));
+        await check(tester);
+        expect(badge('Chat', '2'), findsOneWidget);
+        if (!phone) expect(busy, findsWidgets); // (a phone's party shows no statuses)
+        expect(await drawn(tester), 0);
+        await tester.pumpWidget(const SizedBox.shrink());
+      });
+    }
+  });
 
   testWidgets('a covered Windows queue still detects a match and stops polling after cancellation', (tester) async {
     final api = _Api()..queued = 5;
