@@ -11,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../api.dart' show shownName;
 import '../avatars.dart';
+import '../desktop.dart';
 import '../font_file.dart';
 import '../sounds.dart';
 import 'font_choices.dart';
@@ -1519,6 +1520,7 @@ class Avatar extends StatelessWidget {
 
 /// How much someone's speaking ring shows, from 0 to 1. Phone tiles hold
 /// the ring briefly between words rather than redrawing on each refresh.
+/// Behind a game that covers the whole window it changes in one frame.
 class SpeakingFade extends StatelessWidget {
   const SpeakingFade({super.key, required this.speaking, required this.builder, this.child});
   final bool speaking;
@@ -1531,7 +1533,7 @@ class SpeakingFade extends StatelessWidget {
     if (mobilePictures || MediaQuery.disableAnimationsOf(context)) return builder(context, target, child);
     return TweenAnimationBuilder<double>(
       tween: Tween<double>(end: target),
-      duration: Motion.time(context, speaking ? 220 : 450),
+      duration: Desktop.covered.value ? Duration.zero : Motion.time(context, speaking ? 220 : 450),
       curve: speaking ? Curves.easeOutCubic : Curves.easeInOutCubic,
       builder: builder,
       child: child,

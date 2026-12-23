@@ -1607,7 +1607,7 @@ class VoiceController extends ChangeNotifier {
     final guarded = mic != null && await _micStartup.settle();
     if (_room != room) return;
     if (mic != null) {
-      syncPhoneTrackStats(mic);
+      syncTrackStats(mic);
       if (appMicrophone && !mic.muted) await MicStartup.updateLive(mic, _captureOptions(room!));
       if (_room != room) return;
       if (!guarded && _filters[room!]?.guardsStart != true) {
@@ -2753,7 +2753,7 @@ class VoiceController extends ChangeNotifier {
     if (track is! LocalVideoTrack || !cameraOn) return;
     try {
       await track.restartTrack(_cameraOptions());
-      syncPhoneTrackStats(track);
+      syncTrackStats(track);
       _limitCamera();
     } catch (e) {
       debugPrint('Switching camera: $e');
@@ -2828,7 +2828,7 @@ class VoiceController extends ChangeNotifier {
     if (track is! LocalVideoTrack) return;
     try {
       await track.setCameraPosition(frontCamera ? CameraPosition.front : CameraPosition.back);
-      syncPhoneTrackStats(track);
+      syncTrackStats(track);
       _limitCamera();
     } catch (e) {
       debugPrint('Switching camera: $e');
@@ -4655,7 +4655,7 @@ class VoiceController extends ChangeNotifier {
         // ~20 s when an H.265 share's H.264 copy for the browser came in a moment later than usual).
         ..on<TrackSubscribedEvent>((e) {
           if (attempt != _joins) return;
-          syncPhoneTrackStats(e.track);
+          syncTrackStats(e.track);
           if (e.track is RemoteVideoTrack) _checkUnseen(room);
           if (e.publication.source == TrackSource.microphone) timing.remoteMicrophone();
           final audio = e.publication;
@@ -4750,7 +4750,7 @@ class VoiceController extends ChangeNotifier {
         // Someone muted, unmuted, deafened or undeafened (see _announce).
         ..on<DataReceivedEvent>(heard)
         ..on<LocalTrackPublishedEvent>((e) {
-          syncPhoneTrackStats(e.publication.track);
+          syncTrackStats(e.publication.track);
           if (_room != room) return;
           if (e.publication.source == TrackSource.camera) _limitCamera();
           if (!isAndroid && e.publication.source == TrackSource.screenShareVideo) _ownStreamStopped = false;
@@ -4780,7 +4780,7 @@ class VoiceController extends ChangeNotifier {
           unawaited(_applyScreenLimit());
         })
         ..on<TrackUnmutedEvent>((e) {
-          syncPhoneTrackStats(e.publication.track);
+          syncTrackStats(e.publication.track);
           if (_room == room && e.participant == room.localParticipant && e.publication.track is LocalVideoTrack) {
             _syncScreenSound();
           }
@@ -5482,7 +5482,7 @@ class VoiceController extends ChangeNotifier {
           },
         );
         if (deferred && current()) _restartOnUnmute = true;
-        if (current()) syncPhoneTrackStats(track);
+        if (current()) syncTrackStats(track);
       } catch (e) {
         debugPrint('Mic settings: $e');
       } finally {

@@ -155,20 +155,19 @@ void main() {
         unawaited(track.start());
         clock.elapse(const Duration(seconds: 2));
         expect(track.reports, 1);
-        syncPhoneTrackStats(track);
+        syncTrackStats(track);
         clock.elapse(const Duration(seconds: 6));
-        final desktop = platform == TargetPlatform.windows;
-        expect(track.reports, desktop ? 4 : 1);
+        expect(track.reports, 1);
         expect(track.isActive, isTrue);
         expect(audio.stops, 0);
 
         unawaited(track.stop());
         clock.flushMicrotasks();
         // A remote subscription can be announced before the track starts.
-        syncPhoneTrackStats(track);
+        syncTrackStats(track);
         unawaited(track.start());
         clock.elapse(const Duration(seconds: 6));
-        expect(track.reports, desktop ? 7 : 1);
+        expect(track.reports, 1);
         expect(track.isActive, isTrue);
         expect(audio.stops, 1);
         unawaited(track.dispose());

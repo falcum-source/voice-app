@@ -436,6 +436,8 @@ class _MemberTile extends StatelessWidget {
     return SpeakingFade(
       speaking: speaking,
       builder: (context, t, child) => Material(
+        // The fade is [SpeakingFade]'s: Material's own of each new border ran on for 200 ms after it.
+        animationDuration: Duration.zero,
         color: cardColor,
         // The camera picture is cut to the tile's rounded corners.
         clipBehavior: Clip.antiAlias,

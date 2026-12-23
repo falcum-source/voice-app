@@ -13,6 +13,7 @@ import 'package:material_ui/material_ui.dart';
 import '../desktop.dart';
 import '../device_heat.dart';
 import 'cursors.dart';
+import 'picture_pace.dart';
 import 'theme.dart' show Appearance;
 
 /// True while the app is in front with the keyboard (on a phone: open); false behind another window or minimized.
@@ -264,7 +265,8 @@ class EffectBudget {
 /// something shows it and the app is the window you're using, so all of them move together for little CPU.
 ///
 /// An [effect] (sliding role names, moving profile cards) only stops behind other windows while "Only move while
-/// you're in the app" is on (Settings → Appearance → Effects); turned off, it keeps moving until the app is hidden.
+/// you're in the app" is on (Settings → Appearance → Effects); turned off, it keeps moving until the app is hidden or
+/// fully covered.
 class SlowClock extends ChangeNotifier {
   SlowClock(this.period, {this.fps = 30, this.effect = false, this.displaySync = false});
   final Duration period;
@@ -301,6 +303,7 @@ class SlowClock extends ChangeNotifier {
         chatScrolling.addListener(_sync);
         _lifecycle ??= AppLifecycleListener(onStateChange: (_) => _sync());
         Appearance.instance.addListener(_sync);
+        Desktop.covered.addListener(_sync);
       }
       _sync();
     }
@@ -319,6 +322,7 @@ class SlowClock extends ChangeNotifier {
         _lifecycle?.dispose();
         _lifecycle = null;
         Appearance.instance.removeListener(_sync);
+        Desktop.covered.removeListener(_sync);
       }
       _sync();
     }
@@ -326,10 +330,12 @@ class SlowClock extends ChangeNotifier {
 
   AppLifecycleListener? _lifecycle;
 
-  /// On screen, even if another window has focus (an effect with "Only move while you're in the app" off).
+  /// On screen, even if another window has focus (an effect with "Only move while you're in the app" off), but not
+  /// with other windows over all of it.
   static bool get _shown {
     final state = WidgetsBinding.instance.lifecycleState;
-    return state == null || state == AppLifecycleState.resumed || state == AppLifecycleState.inactive;
+    return (state == null || state == AppLifecycleState.resumed || state == AppLifecycleState.inactive) &&
+        !Desktop.covered.value;
   }
 
   // Keep display sync at 60 Hz. On faster Android screens use a timer at
@@ -497,8 +503,9 @@ class FrameAsks {
 /// 144 or 240 times a second on gaming monitors, and each frame redraws the whole window. Hover and
 /// scrolling are paced on fast displays. Clicks, drags and keys use full speed. Otherwise frames
 /// the app asks for by itself (a loading spinner, a GIF, a toast sliding in, someone typing) come at most
-/// [calmFps] times a second, which looks just as smooth for those and uses a fraction of the processor.
-class PacedBinding extends WidgetsFlutterBinding with CursorStyleBinding {
+/// [calmFps] times a second, which looks just as smooth for those and uses a fraction of the processor. Behind a game
+/// that covers the whole window they come about twice a second.
+class PacedBinding extends WidgetsFlutterBinding with CursorStyleBinding, PicturePaceBinding {
   /// Frames a second when nothing is being touched.
   static const calmFps = 60;
 
@@ -517,42 +524,85 @@ class PacedBinding extends WidgetsFlutterBinding with CursorStyleBinding {
   // refresh after a frame, so frames come every other refresh rather than every third when the timer runs late.
   static const _scrollGap = Duration(microseconds: 1000000 ~/ scrollFps - 1500);
 
+  /// While other windows hide all of this one ([Desktop.covered]) nobody sees the frames, and a game needs the
+  /// machine. A few still come, for a program that captures the window (OBS) and for Windows' own small previews of it.
+  static const _coveredGap = Duration(milliseconds: 500);
+
   /// Uses it instead of Flutter's own binding (on Windows only; the website gets Flutter's own with the cursor sets,
-  /// see cursors.dart). Called first thing in main.
+  /// see cursors.dart, and phones [PhoneBinding]). Called first thing in main.
   static void ensureInitialized() {
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows) {
       PacedBinding._();
     } else if (kIsWeb) {
       CursorBinding();
+    } else {
+      PhoneBinding();
     }
     WidgetsFlutterBinding.ensureInitialized();
   }
 
-  PacedBinding._();
+  PacedBinding._() : _clock = Stopwatch()..start();
 
-  final _clock = Stopwatch()..start();
+  @visibleForTesting
+  PacedBinding.timedBy(this._clock);
+
+  final Stopwatch _clock;
   Duration _lastFrame = Duration.zero;
   Duration _fullUntil = Duration.zero;
   Duration _hoverUntil = Duration.zero;
   Duration _scrollUntil = Duration.zero;
   Timer? _held;
 
-  /// Whether the screen the window is on refreshes faster than [scrollFps] (read each time: the window can move to
-  /// another screen).
-  bool get _fastScreen {
+  /// How often the screen the window is on refreshes each second (read each time: the window can move to another
+  /// screen).
+  double get _refreshRate {
     final views = platformDispatcher.views;
-    if (views.isEmpty) return false;
+    if (views.isEmpty) return 60;
     try {
-      return views.first.display.refreshRate > scrollFps + 5;
+      final rate = views.first.display.refreshRate;
+      return rate > 0 ? rate : 60;
     } catch (_) {
-      return false;
+      return 60;
     }
+  }
+
+  /// Whether that is faster than [scrollFps].
+  bool get _fastScreen => _refreshRate > scrollFps + 5;
+
+  // Asked for straight after a picture's frame, the next frame of the window comes at the first refresh after
+  // [_calmGap] and the timer's own millisecond: 33 ms on a 60 Hz screen, 21 on a 144 Hz one. A picture that's due by
+  // then (30 a second on the first, 50 on the second) is shown in it.
+  @override
+  Duration get shortestHeld {
+    final refresh = Duration.microsecondsPerSecond / _refreshRate;
+    final next = ((_calmGap.inMicroseconds + 1000) ~/ refresh + 1) * refresh;
+    return Duration(microseconds: next.floor() + 1);
   }
 
   @override
   void initInstances() {
     super.initInstances();
     HardwareKeyboard.instance.addHandler(_onKey);
+    Desktop.covered.addListener(_releaseHeld);
+  }
+
+  /// Nothing of the app can be seen. Not while the in-game chat is open over the game: its window is a second view
+  /// of this same binding (game_overlay.dart) and needs its frames as usual.
+  bool get _covered =>
+      Desktop.covered.value && lifecycleState != AppLifecycleState.resumed && platformDispatcher.views.length <= 1;
+
+  // What decides on [_covered] can change while a frame is held back for it: that frame is looked at again, so the
+  // first one back in front, or of the in-game chat, comes at once. This also hears a view being added or removed.
+  @override
+  void handleMetricsChanged() {
+    super.handleMetricsChanged();
+    _releaseHeld();
+  }
+
+  @override
+  void handleAppLifecycleStateChanged(AppLifecycleState state) {
+    super.handleAppLifecycleStateChanged(state);
+    _releaseHeld();
   }
 
   bool _onKey(KeyEvent _) {
@@ -692,8 +742,9 @@ class PacedBinding extends WidgetsFlutterBinding with CursorStyleBinding {
   }
 
   /// How long after the last frame the next may start: none while you use the app, a 120th of a second while a list
-  /// scrolls on a fast screen, a 60th when nothing is touched.
+  /// scrolls on a fast screen, a 60th when nothing is touched, half a second while the window is fully covered.
   Duration _gap(Duration now) {
+    if (_covered) return _coveredGap;
     if (now < _scrollUntil && _fastScreen) return _scrollGap;
     if (now < _fullUntil) return Duration.zero;
     if (now < _hoverUntil) return _fastScreen ? _scrollGap : Duration.zero;
@@ -739,6 +790,57 @@ class PacedBinding extends WidgetsFlutterBinding with CursorStyleBinding {
     if (hasScheduledFrame || !framesEnabled || _held != null) return;
     if (!_animationAsking) FrameAsks._asked();
     _ask();
+  }
+}
+
+/// The phone apps' binding: Flutter's own, with moving pictures drawing one frame for each of theirs
+/// (picture_pace.dart), and on the iPhone fewer frames for the blinking line in a message box.
+///
+/// That line fades there, in steps of 37 ms, but its animation asks for a frame at every refresh of the screen, 60 or
+/// 120 a second, for as long as a box has the keyboard. While it's the only thing that moves, its next frame comes
+/// after [_caretGap] instead, soon enough for each step to show. Anything else that asks for a frame (a key, a touch,
+/// another animation) gets it at once, as before.
+class PhoneBinding extends WidgetsFlutterBinding with PicturePaceBinding {
+  // Just under two refreshes at 60 Hz and four at 120, so a timer that is a little late doesn't miss that one.
+  static const _caretGap = Duration(milliseconds: 28);
+
+  Timer? _caretWait;
+
+  @override
+  void scheduleFrame() {
+    if (hasScheduledFrame || !framesEnabled) return;
+    if (_onlyCaretAsks) {
+      _caretWait ??= Timer(_caretGap, () {
+        _caretWait = null;
+        super.scheduleFrame();
+      });
+      return;
+    }
+    _caretWait?.cancel();
+    _caretWait = null;
+    super.scheduleFrame();
+  }
+
+  // An animation asks for its next frame while the current one runs the animations, and is only noted in
+  // [transientCallbackCount] after that. So the first to ask may be the only one; when a second asks, the count says so
+  // and the frame isn't held back.
+  bool get _onlyCaretAsks =>
+      defaultTargetPlatform == TargetPlatform.iOS &&
+      schedulerPhase == SchedulerPhase.transientCallbacks &&
+      transientCallbackCount == 0 &&
+      _caretFades;
+
+  // Whether the line in the box with the keyboard is fading now: EditableText's own rule for it
+  // (_showBlinkingCursor). If it stands still, the one that asks is another animation, which needs every frame.
+  static bool get _caretFades {
+    final box = FocusManager.instance.primaryFocus?.context?.findAncestorStateOfType<EditableTextState>();
+    return box != null &&
+        box.widget.cursorOpacityAnimates &&
+        box.widget.showCursor &&
+        box.widget.focusNode.hasFocus &&
+        box.textEditingValue.selection.isCollapsed &&
+        TickerMode.getValuesNotifier(box.context).value.enabled &&
+        !box.renderEditable.floatingCursorOn;
   }
 }
 
