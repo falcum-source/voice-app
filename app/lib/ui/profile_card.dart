@@ -846,12 +846,12 @@ class _ProfileCardState extends State<_ProfileCard> {
             ),
           ),
           const SizedBox(height: 4),
-          for (final (value, hint) in const [
+          for (final (value, hint) in [
             ('online', 'Shows as idle by itself when you’re away for a while'),
             ('idle', 'People see you’re away'),
-            ('dnd', 'People see you’re busy'),
+            ('dnd', context.l10n.dndHint),
             ('offline', 'You look offline to everyone else'),
-          ])
+          ]) ...[
             Tooltip(
               message: hint,
               waitDuration: const Duration(milliseconds: 600),
@@ -878,6 +878,13 @@ class _ProfileCardState extends State<_ProfileCard> {
                 trailing: value == status ? Icon(Icons.check_rounded, size: 16, color: _accent) : null,
               ),
             ),
+            // In sight, not only in the tooltip: it's for the whole account, so set on a PC it silences your phone as well.
+            if (value == 'dnd' && status == 'dnd')
+              Padding(
+                padding: const EdgeInsets.fromLTRB(36, 0, 10, 6),
+                child: Text(context.l10n.dndHint, style: TextStyle(fontSize: 12, color: _muted)),
+              ),
+          ],
         ],
       ),
     );

@@ -51,6 +51,9 @@ class _Api extends Api {
   final historyChanges = <bool>[];
 
   @override
+  Future<void> setStatus(String status) async {}
+
+  @override
   Future<void> setGameHistory(bool enabled) async => historyChanges.add(enabled);
 
   @override
@@ -406,6 +409,38 @@ void main() {
     expect(tester.takeException(), isNull);
     Navigator.pop(tester.element(find.text('Hello')));
     await tester.pumpAndSettle();
+  });
+
+  testWidgets('choosing Do not disturb on a phone says it stops your notifications', (tester) async {
+    mockDevices(tester);
+    tester.view
+      ..physicalSize = const Size(360, 800)
+      ..devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final api = _Api();
+    final me = User('me', 'me#0001', status: 'online');
+    final state = AppState(await SharedPreferences.getInstance(), api)..user = me;
+    addTearDown(state.dispose);
+    await tester.pumpWidget(AppScope(
+      state: state,
+      child: MaterialApp(theme: buildTheme(), home: const Scaffold(body: Text('open'))),
+    ));
+    unawaited(showProfile(tester.element(find.text('open')), state, me));
+    await tester.pump();
+    await tester.pumpAndSettle();
+    const hint = 'No sounds or notifications until you change your status back.';
+    expect(find.text(hint), findsNothing);
+    await tester.ensureVisible(find.text('Do not disturb'));
+    await tester.tap(find.text('Do not disturb'));
+    await tester.pumpAndSettle();
+    expect(state.user!.status, 'dnd');
+    expect(find.text(hint), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.ensureVisible(find.text('Online'));
+    await tester.tap(find.text('Online'));
+    await tester.pumpAndSettle();
+    expect(find.text(hint), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('game history updates while visible, preserves the selected period and clears every cached card', (tester) async {
