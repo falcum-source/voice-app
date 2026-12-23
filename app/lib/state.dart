@@ -18,6 +18,7 @@ import 'api.dart';
 import 'call_activity.dart';
 import 'live.dart';
 import 'memory_trim.dart';
+import 'sending_video.dart';
 import 'server_folders.dart';
 import 'settings_sync.dart';
 import 'avatars.dart';
@@ -1793,6 +1794,7 @@ class AppState extends ChangeNotifier {
     LinkCards.instance.clear();
     unawaited(clearChatPictures());
     unawaited(clearPlaybackVideos());
+    unawaited(clearSendingVideos());
     unawaited(clearPlaybackVoice());
     _pendingNotification = null;
     _callsMark = '';

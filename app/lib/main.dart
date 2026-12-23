@@ -20,6 +20,7 @@ import 'incoming_links.dart';
 import 'idle.dart';
 import 'l10n/flutter_texts.dart';
 import 'l10n/language.dart';
+import 'picked_files.dart';
 import 'quiet_update.dart';
 import 'sounds.dart';
 import 'start_time.dart';
@@ -196,6 +197,8 @@ Future<void> launch(AppState state) async {
   });
   // A test Windows app started with its trial WebRTC library: it got this far, so the next start may use it again.
   Timer(const Duration(seconds: 10), WebRtcLibrary.confirmStarted);
+  // Copies of chosen videos and other leftovers of earlier runs go once the app isn't busy opening any more.
+  if (!kIsWeb) Timer(const Duration(minutes: 1), sweepTemporaryFiles);
   // Windows: if it's set to open when Windows starts, the entry points at this copy of the app.
   refreshStartWithWindows();
   // Windows: "Check for updates" in the tray icon's menu.

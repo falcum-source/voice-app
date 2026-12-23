@@ -4,3 +4,4 @@ import 'dart:typed_data';
 const posterSide = 640;
 
 Future<Uint8List?> videoPoster(Uint8List video, String type) async => null;
+Future<Uint8List?> videoPosterOf(String path) async => null;

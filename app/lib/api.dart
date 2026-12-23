@@ -3,12 +3,14 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
+import 'dart:typed_data' show BytesBuilder;
 
 import 'package:cryptography/cryptography.dart' show SecretKey;
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'browser_bytes.dart';
 import 'com.dart';
 import 'e2ee.dart';
 import 'features.dart';
@@ -17,6 +19,7 @@ import 'message_outbox.dart';
 import 'perf_context.dart';
 import 'picture_cache.dart';
 import 'pictures.dart';
+import 'sending_video.dart';
 import 'system_client_stub.dart' if (dart.library.io) 'system_client_io.dart';
 import 'upload_session.dart';
 import 'video_poster.dart';
@@ -2380,8 +2383,19 @@ class ChatPicture {
 
 /// A picture you're about to send, made ready by preparePicture.
 class OutgoingPicture {
-  OutgoingPicture(this.bytes, this.type, this.width, this.height, {this.poster});
-  final Uint8List bytes;
+  OutgoingPicture(Uint8List this._bytes, this.type, this.width, this.height, {this.poster}) : file = null;
+
+  /// A video in a file of the app's own, never whole in memory (sending_video.dart).
+  OutgoingPicture.file(SendingVideo this.file, this.width, this.height, {this.poster})
+    : _bytes = null,
+      type = file.type;
+
+  final Uint8List? _bytes;
+  final SendingVideo? file;
+
+  /// A picture's bytes, or a video's that isn't in a [file].
+  Uint8List get bytes => _bytes ?? (throw StateError('This video is in a file'));
+  int get length => file?.length ?? bytes.length;
   final String type;
   final int width;
   final int height;
@@ -2391,6 +2405,9 @@ class OutgoingPicture {
 
   /// A video (video/mp4, video/quicktime or video/webm), not a picture.
   bool get video => type.startsWith('video/');
+
+  /// It isn't going to be sent (any more): its file goes.
+  void discard() => file?.discard();
 }
 
 /// The most a video sent in a chat can be.
@@ -2398,6 +2415,14 @@ const maxVideoBytes = 250 * 1024 * 1024;
 
 /// How long a story's video can be.
 const storyVideoLength = Duration(seconds: 30);
+
+/// An encrypted video on its way to a file, by way of one with it still scrambled: [download] gives each part of it to
+/// `write` until `stop` (false: it's gone), [open] opens the file `from` into `to` (false: it can't be, or `stop` came
+/// before it had the key). Null from either: it has to go through memory.
+typedef SealedVideo = ({
+  Future<bool?> Function(Future<void> Function(Uint8List part) write, Future<void> stop) download,
+  Future<bool?> Function(String from, String to, Future<void> stop) open,
+});
 
 /// What kind of video some bytes are (MP4, MOV or WebM), from their first bytes; null for anything else.
 String? videoTypeOf(Uint8List bytes) {
@@ -3169,8 +3194,10 @@ class Api {
     Uri uri,
     Map<String, String> headers,
     Uint8List? body,
-    Duration timeout,
-  ) async {
+    Duration timeout, {
+    SendingVideo? file,
+    bool video = false,
+  }) async {
     final took = Stopwatch()..start();
     final session = token;
     final base = _base;
@@ -3183,7 +3210,7 @@ class Api {
     // and stop before sending anything else if the account or server changes.
     final cut = await _inPieces;
     check();
-    final response = await _fetchAnyway(method, uri, headers, body, timeout, cut, check);
+    final response = await _fetchAnyway(method, uri, headers, body, file, timeout, cut, check, video: video);
     check();
     PerfContextCollector.instance.request(uri.path, took.elapsedMilliseconds, response.bodyBytes.length);
     return response;
@@ -3194,24 +3221,61 @@ class Api {
     Uri uri,
     Map<String, String> headers,
     Uint8List? body,
+    SendingVideo? file,
     Duration timeout,
     bool cut,
-    void Function() check,
-  ) async {
+    void Function() check, {
+    required bool video,
+  }) async {
     final attachment = method == 'POST' && RegExp(r'/api/(channels/[^/]+/(pictures|videos|files|voice)|(destinova/)?stories/videos)$').hasMatch(uri.path);
-    if (body != null && headers.containsKey('authorization') &&
-        ((cut && body.length > _piece) || (attachment && body.length >= 2 << 20))) {
-      return _upInPieces(method, uri, headers, body, timeout, cut);
+    final size = file?.length ?? body?.length;
+    if (size != null && headers.containsKey('authorization') &&
+        ((cut && size > _piece) || (attachment && size >= 2 << 20))) {
+      return _upInPieces(method, uri, headers, body, file, timeout, cut);
     }
+    body ??= await file?.read();
     if (cut) {
       if (method == 'GET') return _downInPieces(uri, headers, check);
       return _fresh(method, uri, headers, body, timeout: timeout, tries: 1);
     }
+    if (kIsWeb && video && method == 'GET') return fetchBytes(method, uri, headers, null, timeout);
     final request = http.Request(method, uri)
       ..followRedirects = kIsWeb
       ..headers.addAll(headers);
     if (body != null) request.bodyBytes = body;
-    return _pictureClient.send(request).then(http.Response.fromStream).timeout(timeout);
+    return _pictureClient.send(request).then(_whole).timeout(timeout);
+  }
+
+  /// [response] with its bytes, put straight in their place when it says how many there are: http.Response.fromStream
+  /// grows and copies them on the way, which takes a big file four times over.
+  static Future<http.Response> _whole(http.StreamedResponse response) async {
+    final length = response.contentLength;
+    if (kIsWeb || length == null || length < 64 << 10 || length > 300 << 20) return http.Response.fromStream(response);
+    var bytes = Uint8List(length), got = 0;
+    BytesBuilder? longer; // than it said
+    await for (final part in response.stream) {
+      if (longer == null && got + part.length > length) longer = BytesBuilder()..add(Uint8List.sublistView(bytes, 0, got));
+      if (longer == null) {
+        bytes.setAll(got, part);
+      } else {
+        longer.add(part);
+      }
+      got += part.length;
+    }
+    if (longer != null) {
+      bytes = longer.takeBytes();
+    } else if (got < length) {
+      bytes = bytes.sublist(0, got);
+    }
+    return http.Response.bytes(
+      bytes,
+      response.statusCode,
+      request: response.request,
+      headers: response.headers,
+      isRedirect: response.isRedirect,
+      persistentConnection: response.persistentConnection,
+      reasonPhrase: response.reasonPhrase,
+    );
   }
 
   /// One client kept for pictures and uploads, so they reuse their connections to the server: a new connection for
@@ -3265,7 +3329,8 @@ class Api {
     String method,
     Uri uri,
     Map<String, String> headers,
-    Uint8List body,
+    Uint8List? body,
+    SendingVideo? file,
     Duration timeout,
     bool cut,
   ) {
@@ -3274,6 +3339,8 @@ class Api {
     if (!uri.toString().startsWith('$base/')) throw StateError('Server changed during upload');
     return _uploads.send(
       body: body,
+      length: file?.length,
+      read: file?.read,
       base: base,
       path: uri.path,
       authorization: auth,
@@ -3281,13 +3348,15 @@ class Api {
       current: () => _base == base && auth == 'Bearer $token',
       request: (verb, target, metadata, data) {
         if (cut) return _fresh(verb, target, metadata, data, tries: 1);
+        if (kIsWeb) return fetchBytes(verb, target, metadata, data, const Duration(seconds: 60));
         final request = http.Request(verb, target)
           ..followRedirects = kIsWeb
           ..headers.addAll(metadata)
           ..bodyBytes = data;
         return _pictureClient.send(request).then(http.Response.fromStream).timeout(const Duration(seconds: 60));
       },
-      finish: (id) => _fresh(method, uri, {...headers, 'x-upload': ?id}, id == null ? body : null,
+      finish: (id) async => _fresh(method, uri, {...headers, 'x-upload': ?id},
+          id == null ? body ?? await file!.read() : null,
           timeout: timeout, tries: 1),
     );
   }
@@ -3299,44 +3368,113 @@ class Api {
     String? storyLayers,
     void Function(String?)? readLayers,
     Uint8List? body,
+    SendingVideo? file,
     String? type,
     (String, String?)? session,
     Duration timeout = const Duration(seconds: 30),
+    bool video = false,
   }) async {
     if (session != null && session != (baseUrl, token)) {
       throw ApiException(0, 'Your sign-in changed. Try again.');
     }
     final uri = Uri.parse(baseUrl.replaceAll(RegExp(r'/$'), '') + path);
-    final headers = {
-      if (token != null) 'authorization': 'Bearer $token',
-      'content-type': ?type,
-      'x-e2ee': '1',
-      'x-app-build': '${const int.fromEnvironment('APP_BUILD')}',
-      'x-story-layers': ?storyLayers,
-    };
+    final headers = {..._byteHeaders, 'content-type': ?type, 'x-story-layers': ?storyLayers};
     late http.Response response;
     try {
-      response = await _fetch(method, uri, headers, body, timeout);
+      response = await _fetch(method, uri, headers, body, timeout, file: file, video: video);
     } on ApiException {
       rethrow;
     } catch (_) {
       throw ApiException(0, 'Can’t reach the server. Check your connection.');
     }
     if (response.statusCode == 404 && method == 'GET') return null;
-    if (response.statusCode >= 400) {
-      var message = 'Something went wrong (${response.statusCode}).';
-      String? appeal;
-      var players = const <String>[];
-      try {
-        final json = jsonDecode(response.body) as Map<String, dynamic>;
-        message = json['error'] as String? ?? message;
-        appeal = json['appeal'] as String?;
-        players = (json['players'] as List?)?.cast<String>().toList() ?? players;
-      } catch (_) {}
-      throw ApiException(response.statusCode, message, appeal: appeal, players: players);
-    }
+    if (response.statusCode >= 400) throw _refusal(response);
     readLayers?.call(response.headers['x-story-layers']);
     return response.bodyBytes;
+  }
+
+  Map<String, String> get _byteHeaders => {
+    if (token != null) 'authorization': 'Bearer $token',
+    'x-e2ee': '1',
+    'x-app-build': '${const int.fromEnvironment('APP_BUILD')}',
+  };
+
+  static ApiException _refusal(http.Response response) {
+    var message = 'Something went wrong (${response.statusCode}).';
+    String? appeal;
+    var players = const <String>[];
+    try {
+      final json = jsonDecode(response.body) as Map<String, dynamic>;
+      message = json['error'] as String? ?? message;
+      appeal = json['appeal'] as String?;
+      players = (json['players'] as List?)?.cast<String>().toList() ?? players;
+    } catch (_) {}
+    return ApiException(response.statusCode, message, appeal: appeal, players: players);
+  }
+
+  /// Downloads encrypted video [id] as the server has it, giving each part to [write] as it comes in, so it's never whole
+  /// in memory. False when it's gone; null on a network that cuts connections, where [picture] puts it together from
+  /// pieces. [stop] ends it at once (signing out).
+  Future<bool?> scrambledVideo(String id, Future<void> Function(Uint8List part) write, Future<void> stop) async {
+    final took = Stopwatch()..start();
+    final session = token, base = _base;
+    void check() {
+      _checkSession(session);
+      if (base != _base) throw ApiException(0, 'The server has changed. Please try again.');
+    }
+
+    final cut = await _inPieces;
+    check();
+    if (cut) return null;
+    const unreachable = 'Can’t reach the server. Check your connection.';
+    final path = '/api/pictures/$id';
+    StreamIterator<List<int>>? parts;
+    var stopped = false, got = 0;
+    unawaited(stop.then((_) {
+      stopped = true;
+      unawaited(parts?.cancel());
+    }));
+    try {
+      return await () async {
+        final request = http.Request('GET', Uri.parse('$base$path'))
+          ..followRedirects = false
+          ..headers.addAll(_byteHeaders);
+        final response = await Future.any([
+          _pictureClient.send(request).then((response) {
+            if (stopped) unawaited(response.stream.listen(null).cancel());
+            return response;
+          }),
+          stop.then<http.StreamedResponse>((_) => throw ApiException(0, unreachable)),
+        ]);
+        final stream = parts = StreamIterator(response.stream);
+        if (response.statusCode == 404) return false;
+        if (response.statusCode >= 400) {
+          final body = BytesBuilder(copy: false);
+          while (body.length < 64 << 10 && await stream.moveNext()) {
+            body.add(stream.current);
+          }
+          throw _refusal(http.Response.bytes(body.takeBytes(), response.statusCode, headers: response.headers));
+        }
+        while (!stopped && await stream.moveNext()) {
+          check();
+          final part = stream.current;
+          await write(part is Uint8List ? part : Uint8List.fromList(part));
+          got += part.length;
+        }
+        check();
+        final all = response.headers.containsKey('content-encoding') ? null : response.contentLength;
+        if (stopped || (all != null && all != got)) throw ApiException(0, unreachable);
+        return true;
+      }().timeout(const Duration(minutes: 10));
+    } on ApiException {
+      rethrow;
+    } catch (_) {
+      throw ApiException(0, unreachable);
+    } finally {
+      stopped = true;
+      unawaited(parts?.cancel());
+      PerfContextCollector.instance.request(path, took.elapsedMilliseconds, got);
+    }
   }
 
   /// Someone's profile picture: (bytes or null if they have none, its version). Given the [version] you already
@@ -3388,7 +3526,7 @@ class Api {
 
   Future<void> postStory(OutgoingPicture picture, {String? layers, bool official = false}) =>
       _bytes('POST', '/api/${official ? 'destinova/' : ''}stories${picture.video ? '/videos' : ''}',
-          body: picture.bytes, type: picture.type, storyLayers: layers,
+          body: picture.file == null ? picture.bytes : null, file: picture.file, type: picture.type, storyLayers: layers,
           timeout: picture.video ? const Duration(minutes: 30) : const Duration(seconds: 30));
   Future<Uint8List?> storyImage(String id, {void Function(String?)? readLayers}) =>
       _bytes('GET', '/api/stories/$id', readLayers: readLayers);
@@ -3397,7 +3535,7 @@ class Api {
 
   /// A story's whole video, where it can't be streamed.
   Future<Uint8List?> storyVideo(String id) =>
-      _bytes('GET', '/api/stories/$id/video', timeout: const Duration(minutes: 10));
+      _bytes('GET', '/api/stories/$id/video', timeout: const Duration(minutes: 10), video: true);
   Future<List<String>> storyViewers(String id) async =>
       ((await _send('GET', '/api/stories/$id/viewers'))['viewers'] as List).cast<String>();
   Future<void> viewStory(String id) => _send('POST', '/api/stories/$id/view');
@@ -5069,19 +5207,37 @@ class Api {
     final session = (baseUrl, token);
     final lock = await _lockFor(channelId);
     final what = picture.video ? 'video' : 'picture';
+    final video = picture.file;
     // In an encrypted chat the server can't read a video, so its first frame (shown before it's played) is made here,
     // while it uploads.
     final poster = lock != null && picture.video
-        ? (picture.poster != null ? Future.value(picture.poster) : videoPoster(picture.bytes, picture.type).catchError((Object _) => null))
+        ? (picture.poster != null
+              ? Future.value(picture.poster)
+              : (video == null ? videoPoster(picture.bytes, picture.type) : videoPosterOf(video.path)).catchError((Object _) => null))
         : null;
-    final body = await _bytes(
-      'POST',
-      '/api/channels/$channelId/${what}s?width=${picture.width}&height=${picture.height}${lock == null ? '' : '&enc=${lock.$2.$2}'}',
-      session: session,
-      body: lock == null ? picture.bytes : await e2ee.encryptBytes(lock.$1, lock.$2, picture.bytes),
-      type: lock == null ? picture.type : 'application/octet-stream',
-      timeout: Duration(minutes: picture.video ? 30 : 2),
-    );
+    // A video in a file is scrambled into another one; where that can't be, in memory like the rest.
+    final sealed = lock == null
+        ? null
+        : await video?.sealed((from, to) => e2ee.encryptFile(lock.$1, lock.$2, from, to));
+    final file = lock == null ? video : sealed;
+    late final Uint8List? body;
+    try {
+      body = await _bytes(
+        'POST',
+        '/api/channels/$channelId/${what}s?width=${picture.width}&height=${picture.height}${lock == null ? '' : '&enc=${lock.$2.$2}'}',
+        session: session,
+        body: file != null
+            ? null
+            : lock == null
+            ? picture.bytes
+            : await e2ee.encryptBytes(lock.$1, lock.$2, await video?.read() ?? picture.bytes),
+        file: file,
+        type: lock == null ? picture.type : 'application/octet-stream',
+        timeout: Duration(minutes: picture.video ? 30 : 2),
+      );
+    } finally {
+      sealed?.discard();
+    }
     final json = (jsonDecode(utf8.decode(body!)) as Map<String, dynamic>)[what] as Map<String, dynamic>;
     if (lock != null) json['chat'] = lock.$1;
     if (lock != null && poster != null && json['poster'] != true) {
@@ -5233,6 +5389,17 @@ class Api {
   /// (video_source.dart).
   static const _keptPictureBytes = 8 << 20;
 
+  /// Encrypted [video] by way of files, so it's never whole in memory; null for one that isn't encrypted, and on the
+  /// website: [picture] has its bytes.
+  SealedVideo? sealedVideo(ChatPicture video) {
+    final (chatId, enc) = (video.chatId, video.enc);
+    if (kIsWeb || !video.video || chatId == null || enc == null) return null;
+    return (
+      download: (write, stop) => scrambledVideo(video.id, write, stop),
+      open: (from, to, stop) => e2ee.openFile(chatId, enc, from, to, stop),
+    );
+  }
+
   Future<Uint8List?> picture(ChatPicture picture) async {
     final server = baseUrl, key = 'chat:${picture.id}';
     var bytes = picture.video ? null : (await cachedPicture(server, key, chat: true))?.$1;
@@ -5241,6 +5408,7 @@ class Api {
         'GET',
         '/api/pictures/${picture.id}',
         timeout: Duration(minutes: picture.video ? 10 : 1),
+        video: picture.video,
       );
       if (bytes != null && !picture.video && bytes.length <= _keptPictureBytes && token != null) {
         unawaited(cachePicture(server, key, bytes, chat: true));

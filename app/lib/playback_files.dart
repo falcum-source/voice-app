@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
+import 'dart:typed_data';
 
 /// Keep the next session out of a playback directory until the old files are
 /// gone. Wait only for active file operations, never an app download callback.
@@ -48,3 +50,40 @@ class PlaybackFiles {
     }
   }
 }
+
+/// Writes [bytes] a part at a time: in one go a big video is first copied whole in memory, while the screen waits.
+Future<File> writeInParts(File file, Uint8List bytes, {bool flush = false}) async {
+  if (bytes.length <= _part) return file.writeAsBytes(bytes, flush: flush);
+  final out = await file.open(mode: FileMode.write);
+  try {
+    for (var at = 0; at < bytes.length; at += _part) {
+      // A view of each part: given a range of [bytes], dart:io would still copy all of it, every time.
+      await out.writeFrom(Uint8List.sublistView(bytes, at, math.min(at + _part, bytes.length)));
+    }
+    if (flush) await out.flush();
+  } finally {
+    await out.close();
+  }
+  return file;
+}
+
+/// Copies [from] into [to] a part at a time. Not File.copy: on Windows a copy of a read-only file is read-only too, so it
+/// could never be deleted, and it has another name until it's whole, by which nothing finds it if the app is closed then.
+Future<void> copyInParts(File from, File to) async {
+  final input = await from.open();
+  try {
+    final out = await to.open(mode: FileMode.write);
+    try {
+      final part = Uint8List(_part);
+      for (var got = await input.readInto(part); got > 0; got = await input.readInto(part)) {
+        await out.writeFrom(Uint8List.sublistView(part, 0, got));
+      }
+    } finally {
+      await out.close();
+    }
+  } finally {
+    await input.close();
+  }
+}
+
+const _part = 1 << 20;

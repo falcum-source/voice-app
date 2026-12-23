@@ -4,7 +4,8 @@ import 'dart:typed_data';
 import 'package:video_player/video_player.dart';
 import 'package:web/web.dart' as web;
 
-import 'api.dart' show videoTypeOf;
+import 'api.dart' show SealedVideo, videoTypeOf;
+import 'sending_video.dart';
 
 // The page's blobs of the videos played lately, by id.
 final _urls = <String, String>{};
@@ -42,13 +43,24 @@ String _blobUrl(String id, Uint8List bytes) {
 /// Whether video [id] is already in the page (one you sent, or played before it could stream).
 Future<bool> hasKeptVideo(String id) async => _urls.containsKey(id);
 
+/// A browser has no files of the app's own to save or send again from.
+Future<bool> withKeptVideo(String id, Future<void> Function(String path, String type) use) async => false;
+Future<SendingVideo?> keptToSend(String id) async => null;
+Future<void> keepSent(String id, SendingVideo video) async {}
+Future<bool> fetchVideo(String id, String link) async => false;
+Future<void> fetchSealed(String id, Future<Uint8List?> Function() load, SealedVideo sealed) async {}
+
 /// Browsers stream videos well: they aren't downloaded first.
 Future<VideoPlayerController?> downloadedVideo(String id, String link, {void Function(double?)? progress}) async =>
     null;
 bool get downloadsBeforePlaying => false;
 
 /// A player for video [id]: from a blob made before, else [load]ed (null when it couldn't be).
-Future<VideoPlayerController?> videoController(String id, Future<Uint8List?> Function() load) async {
+Future<VideoPlayerController?> videoController(
+  String id,
+  Future<Uint8List?> Function() load, {
+  SealedVideo? sealed,
+}) async {
   final session = _session;
   final url =
       _cached(id) ??
@@ -74,4 +86,9 @@ Future<void> keepVideo(String id, Uint8List bytes) async {
 }
 
 /// The website doesn't download videos ahead (each would be held in the page's memory).
-void prefetchVideo(String id, Future<Uint8List?> Function() load, {required bool Function() stillWanted}) {}
+void prefetchVideo(
+  String id,
+  Future<Uint8List?> Function() load, {
+  SealedVideo? sealed,
+  required bool Function() stillWanted,
+}) {}
