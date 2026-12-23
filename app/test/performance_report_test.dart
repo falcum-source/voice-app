@@ -1,10 +1,12 @@
 import 'dart:ui' show FrameTiming;
 
 import 'package:destinova/app_usage.dart';
+import 'package:destinova/device_heat.dart';
 import 'package:destinova/frame_pace.dart';
 import 'package:destinova/perf_context.dart';
 import 'package:destinova/performance.dart';
 import 'package:destinova/voice.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -203,5 +205,59 @@ void main() {
     expect(text, contains(', worst 48, 1 slow\n'));
     expect(text, contains('(looking through them for this report: 2.0 ms a reading)'));
     await tester.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('an iPhone\'s report says how busy its main thread was, and what holds the screen back', (tester) async {
+    final voice = _voice(tester);
+    final recorder = PerformanceRecorder.instance;
+    addTearDown(recorder.clear);
+    final start = DateTime(2026, 1, 1);
+    PerfSample sample(MainThread? main) =>
+        PerfSample(time: start, usage: AppUsage(cores: 6, cpu: 5, memoryMb: 300, heat: 1, main: main));
+    recorder.samples.addAll([
+      sample(const MainThread(times: 3, longestMs: 58.2, maxHz: 120)),
+      sample(const MainThread(times: 0, longestMs: 0, maxHz: 120, lowPower: true)),
+    ]);
+    final text = await tester.runAsync(() => recorder.report(voice));
+    expect(
+      text,
+      contains(
+        '  Device heat: hottest warm; 0% of readings hot or hotter (the app does less then)\n'
+        '  Screen: can show up to 120 Hz; Low Power Mode on in 1 of 2 readings (which holds it at 60)\n'
+        '  Main thread (frames, touches, keyboard and what iOS does for the app) busy for more than 8 ms at a stretch:'
+        ' 3 times, longest 58 ms\n',
+      ),
+    );
+    expect(text, contains(' | 300 MB | main thread busy 3x, longest 58 ms\n'));
+    expect(text, contains(' | 300 MB\n'));
+
+    recorder.samples
+      ..clear()
+      ..add(sample(null));
+    expect(await tester.runAsync(() => recorder.report(voice)), isNot(contains('Main thread')));
+    await tester.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('the iPhone is only asked to watch its main thread while a report records', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    final asked = <Object?>[];
+    Map<String, Object?> answer = {'cpuSeconds': 1.5, 'thermal': 0, 'memoryMb': 300.0};
+    const channel = MethodChannel('destinova/device');
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
+      asked.add(call.arguments);
+      return answer;
+    });
+    expect((await DeviceHeat.usage())!.main, isNull);
+    expect((await DeviceHeat.usage(recording: true))!.main, isNull, reason: 'an answer without it');
+    answer = {...answer, 'busyTimes': 2, 'busyLongestMs': 21.5, 'maxHz': 120, 'lowPower': true};
+    final got = (await DeviceHeat.usage(recording: true))!;
+    expect((got.cpuSeconds, got.memoryMb, got.thermal), (1.5, 300.0, 0));
+    expect((got.main!.times, got.main!.longestMs, got.main!.maxHz, got.main!.lowPower), (2, 21.5, 120, true));
+    expect(asked, [
+      null,
+      {'recording': true},
+      {'recording': true},
+    ]);
+    debugDefaultTargetPlatformOverride = null;
   });
 }

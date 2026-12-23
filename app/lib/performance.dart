@@ -614,7 +614,7 @@ class PerformanceRecorder extends ChangeNotifier {
     if (voice == null || _sampling) return;
     _sampling = true;
     try {
-      final usage = await readAppUsage();
+      final usage = await readAppUsage(recording: recording);
       final detail = recording ? await readUsageDetail(fresh: _lastDetail == null) : null;
       final mic = recording ? await readMicTiming() : null;
       final reports = await voice.callStats();
@@ -1504,6 +1504,18 @@ class PerformanceRecorder extends ChangeNotifier {
         ' or hotter (the app does less then)',
       );
     }
+    final mains = [for (final s in list) ?s.usage?.main];
+    if (mains.isNotEmpty) {
+      final low = mains.where((m) => m.lowPower).length, longest = mains.map((m) => m.longestMs).reduce(max);
+      b.writeln(
+        '  Screen: can show up to ${mains.last.maxHz ?? '?'} Hz; Low Power Mode on in $low of ${mains.length} readings'
+        ' (which holds it at 60)',
+      );
+      b.writeln(
+        '  Main thread (frames, touches, keyboard and what iOS does for the app) busy for more than 8 ms at a stretch:'
+        ' ${mains.fold(0, (a, m) => a + m.times)} times, longest ${longest.round()} ms',
+      );
+    }
     // The same while sharing, while watching, and while doing neither.
     if (due()) await pause();
     void part(String label, List<PerfSample> some) {
@@ -1624,6 +1636,9 @@ class PerformanceRecorder extends ChangeNotifier {
         }
         if (u.privateRamMb != null) b.write(' | RAM ${u.privateRamMb!.round()} MB');
         if (u.memoryMb != null) b.write(' | ${u.privateRamMb == null ? '' : 'commit '}${u.memoryMb!.round()} MB');
+        if (u.main case final main? when main.times > 0) {
+          b.write(' | main thread busy ${main.times}x, longest ${main.longestMs.round()} ms');
+        }
       }
       if (s.frames != null) b.write(' | ${s.frames!.round()} frames/s');
       if (s.inFront == false) b.write(' | behind');
