@@ -61,6 +61,10 @@ on:
         description: 'With "ios_live": more app files or folders to take from main as well, space-separated (e.g. app/lib/voice.dart), when they need nothing else that is new'
         type: string
         default: ''
+      ios_release:
+        description: 'Filled in by a release that found no Mac for its iPhone app: its version and commit. With "ios" and "ios_live", only that release''s iPhone app is built'
+        type: string
+        default: ''
       store:
         description: Also build the Microsoft Store package (.msix, live server; without release, the newest release's app code). Upload it in Partner Center. A release with the Windows app builds it anyway
         type: boolean
@@ -143,7 +147,9 @@ jobs:
         with: { persist-credentials: false }
       - run: node --test tests/phone-build.test.mjs
       - name: Reject conflicting verification and publication inputs
-        if: inputs.phone_check && (inputs.release || inputs.apps || inputs.ios_live || inputs.play || inputs.store || inputs.play_key || inputs.app_tag)
+        if: >-
+          inputs.phone_check && (inputs.release || inputs.apps || inputs.ios_live || inputs.play || inputs.store || inputs.play_key || inputs.app_tag) ||
+          inputs.ios_release != '' && (!inputs.ios || !inputs.ios_live || inputs.release || inputs.apps || inputs.phone_check)
         run: exit 1
 
   # Whether a push to main changed the Windows app's code: then this run builds and publishes the Windows test app too
@@ -170,7 +176,7 @@ jobs:
   # The site waits for every check, but compiling it can start immediately.
   server-tests:
     needs: phone-policy
-    if: inputs.phone_check != true
+    if: inputs.phone_check != true && !inputs.ios_release
     runs-on: ubuntu-latest
     permissions: { contents: read }
     defaults: { run: { working-directory: app } }
@@ -215,7 +221,7 @@ jobs:
   # can't be split (.github/app-test-parts.mjs). The site waits for all of them.
   app-tests:
     needs: phone-policy
-    if: inputs.phone_check != true
+    if: inputs.phone_check != true && !inputs.ios_release
     strategy:
       fail-fast: false
       matrix: { part: ['1/4', '2/4', '3/4', '4/4'] }
@@ -251,7 +257,7 @@ jobs:
 
   web:
     needs: phone-policy
-    if: inputs.phone_check != true
+    if: inputs.phone_check != true && !inputs.ios_release
     runs-on: ubuntu-latest
     permissions: { contents: read }
     defaults: { run: { working-directory: app } }
@@ -286,7 +292,7 @@ jobs:
         env: { WEB_BUILD: build/web }
       # Here and not in deploy-site, so it's done while the tests are still running. Only for a run that deploys the site.
       - name: Squeeze the browser version
-        if: inputs.phone_check != true && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && !(github.event_name == 'workflow_dispatch' && inputs.apps && inputs.app_tag)
+        if: inputs.phone_check != true && !inputs.ios_release && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && !(github.event_name == 'workflow_dispatch' && inputs.apps && inputs.app_tag)
         run: UV_THREADPOOL_SIZE=$(nproc) node ../.github/squeeze-web.mjs build/web
       - uses: actions/upload-artifact@v4
         with: { name: destinova-web, path: app/build/web, if-no-files-found: error }
@@ -295,7 +301,7 @@ jobs:
   # cache. The model files come from the deployment checkout, never the cache.
   picture-check:
     needs: phone-policy
-    if: inputs.phone_check != true && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && !(github.event_name == 'workflow_dispatch' && inputs.apps && inputs.app_tag)
+    if: inputs.phone_check != true && !inputs.ios_release && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && !(github.event_name == 'workflow_dispatch' && inputs.apps && inputs.app_tag)
     runs-on: ubuntu-latest
     permissions: { contents: read }
     steps:
@@ -349,7 +355,7 @@ jobs:
   # .github/update-build.mjs): the website in deploy-site, Windows and Android in deploy-apps, the iPhone once it's
   # uploaded to App Store Connect (ios job). The server reads that file every minute and posts what's new.
   deploy-site:
-    if: inputs.phone_check != true && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && !(github.event_name == 'workflow_dispatch' && inputs.apps && inputs.app_tag)
+    if: inputs.phone_check != true && !inputs.ios_release && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && !(github.event_name == 'workflow_dispatch' && inputs.apps && inputs.app_tag)
     needs: [server-tests, app-tests, web, picture-check]
     runs-on: ubuntu-latest
     permissions: { contents: write }
@@ -1484,9 +1490,20 @@ jobs:
       - name: Live release's app code
         if: ${{ steps.claim.outputs.won == 'true' && (inputs.ios_live && !inputs.release) }}
         working-directory: .
-        env: { FROM_MAIN: '${{ inputs.ios_live_from_main }}' }
+        env: { FROM_MAIN: '${{ inputs.ios_live_from_main }}', OF_RELEASE: '${{ inputs.ios_release }}' }
         run: |
           set -euo pipefail
+          # Handed on by a release (ios-own-run): its own commit and version, whatever came to main or was released since.
+          if [ -n "$OF_RELEASE" ]; then
+            version=${OF_RELEASE% *}
+            commit=${OF_RELEASE#* }
+            [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::ios_release must be a version and a commit, not '$OF_RELEASE'."; exit 1; }
+            git fetch --quiet --depth=1 origin "$commit"
+            git checkout --quiet --detach "$commit"
+            echo "Building release $version ($commit)"
+            echo "LIVE_TAG=v$version" >> "$GITHUB_ENV"
+            exit 0
+          fi
           git fetch --quiet --depth=1 origin 'refs/tags/v*:refs/tags/v*'
           tag=$(git tag -l 'v[0-9]*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1)
           echo "Building the app code of $tag"
@@ -1882,7 +1899,7 @@ jobs:
   # Only a round nobody took leads to the next: a Mac that built the app, or tried and failed, left the claim tag.
   # Not cancelled() (instead of always()): cancelling the run stops the search.
   # Not for a release: releases wait for each other (see "concurrency"), so the next one, maybe only for the website or
-  # Windows, would wait for this search.
+  # Windows, would wait for this search. A release looks on in a run of its own instead (ios-own-run, at the end).
   # Not with a paid Mac either: ios-fallback uses that one after the first round.
   ios-retry-2:
     name: ios (no free Mac? look again)
@@ -1959,3 +1976,49 @@ jobs:
     defaults: { run: { working-directory: app } }
     env: *ios-env
     steps: *ios-steps
+
+  # A release whose iPhone app got no Mac: the search goes on in a run of its own, which doesn't keep the next release
+  # waiting. That run (this same workflow, with "ios_release") builds this commit's iPhone app under this release's
+  # version and nothing else, and looks for about another hour. Only for a release that is out. (GitHub lets a run
+  # start one by workflow_dispatch with its own token.)
+  ios-own-run:
+    name: ios (no free Mac? look on in a run of its own)
+    needs: [ios, deploy-site, deploy-apps, tag-release]
+    if: >-
+      !cancelled() && github.event_name == 'workflow_dispatch' && inputs.release && inputs.ios && github.ref == 'refs/heads/main' &&
+      vars.IOS_PAID_MAC == '' && needs.ios.result != 'success' && needs.ios.result != 'skipped' &&
+      needs.deploy-site.result == 'success' && (needs.deploy-apps.result == 'success' || (needs.deploy-apps.result == 'skipped' && !inputs.apps)) &&
+      (needs.tag-release.result == 'success' || inputs.same_version)
+    runs-on: ubuntu-latest
+    permissions: { contents: read, actions: write }
+    steps:
+      - name: Start a run for the iPhone app only
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INTEL_MAC: ${{ inputs.intel_mac }}
+          SWIFT_PACKAGES: ${{ inputs.swift_packages }}
+          APPLE_VERSION: ${{ inputs.ios_apple_version }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY"
+          # (Asked as a list, so "no claim" isn't mistaken for a question GitHub didn't answer.)
+          claim="ios-claim/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          claims=$(gh api "$api/git/matching-refs/tags/$claim" --jq '.[].ref')
+          if grep -Fxq "refs/tags/$claim" <<<"$claims"; then
+            echo "A Mac took the iPhone build: no need to look on."
+            exit 0
+          fi
+          # This release's version: the newest release tag, which is on this commit unless the release kept the last version.
+          newest=$(gh api --paginate "$api/git/matching-refs/tags/v" --jq '.[] | "\(.ref) \(.object.sha)"' |
+            sed -nE 's#^refs/tags/v([0-9]+\.[0-9]+\.[0-9]+) ([0-9a-f]{40})$#\1 \2#p' | sort -V | tail -n 1)
+          version=${newest% *}
+          if [ -z "$version" ] || { [ "$SAME_VERSION" != true ] && [ "${newest#* }" != "$GITHUB_SHA" ]; }; then
+            echo "::error::This release has no tag, so its iPhone app can't be looked on for. Newest: ${newest:-none}."
+            exit 1
+          fi
+          gh api -X POST "$api/actions/workflows/build.yml/dispatches" -f ref=main -f 'inputs[ios]=true' -f 'inputs[ios_live]=true' \
+            -f "inputs[ios_release]=$version $GITHUB_SHA" -f "inputs[ios_apple_version]=$APPLE_VERSION" \
+            -f "inputs[intel_mac]=$INTEL_MAC" -f "inputs[swift_packages]=$SWIFT_PACKAGES"
+          runs="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/workflows/build.yml?query=event%3Aworkflow_dispatch"
+          echo "No free Mac came for the iPhone app of $version. A [run of its own]($runs) now looks on for about an hour and builds only that. Don't run this one again for it: the next release would wait." >> "$GITHUB_STEP_SUMMARY"

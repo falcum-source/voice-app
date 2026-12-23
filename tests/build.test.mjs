@@ -324,9 +324,20 @@ test('an iPhone build looks for a free Mac again until one took it, but never ke
     const paid = looking(inputs, 5, null, { vars: { IOS_PAID_MAC: 'macos-latest-xlarge' } });
     assert.deepEqual(paid, inputs.ios ? ['ios', 'ios-fallback'] : ['ios']);
   }
-  // Releases wait for each other, whatever they're for: one that looks for a Mac ends when it always did.
+  // Releases wait for each other, whatever they're for: one that looks for a Mac ends when it always did, and a run of
+  // its own, which nothing waits for, looks on.
   assert.match(workflow, /^  group: \$\{\{ github\.event_name == 'workflow_dispatch' && \(inputs\.release && 'release' \|\| format\('dispatch-\{0\}', github\.run_id\)\)/m);
-  for (const more of [{}, { apps: true }, { same_version: true }]) assert.deepEqual(looking({ release: true, ios: true, ...more }, 5), ['ios']);
+  for (const more of [{}, { apps: true }, { same_version: true }, { apps: true, windows: false, same_version: true }]) {
+    const release = { release: true, ios: true, ...more };
+    assert.deepEqual(looking(release, 5), ['ios', 'ios-own-run']);
+    assert.deepEqual(looking(release, 1, 'success'), ['ios']);
+    assert.deepEqual(looking(release, 5, null, { vars: { IOS_PAID_MAC: 'macos-latest-xlarge' } }), ['ios', 'ios-fallback']);
+    // Not for a release that didn't go out.
+    for (const job of ['app-tests', 'deploy-site', ...more.apps ? ['android', 'deploy-apps'] : [], ...more.same_version ? [] : ['tag-release']]) {
+      assert.deepEqual(looking(release, 5, null, { ends: { [job]: 'failure' } }), ['ios'], job);
+    }
+  }
+  assert.deepEqual(ran(runOf('workflow_dispatch', { ios: true, ios_live: true, ios_release: '1.0.5 ' + 'a'.repeat(40) })), ['phone-policy', 'ios']);
   // Nothing of it in runs without the iPhone.
   for (const [event, inputs] of [['push'], ['pull_request'], ['workflow_dispatch', { release: true, apps: true }], ['workflow_dispatch', { store: true, play: true }]]) {
     assert.deepEqual(search(runOf(event, inputs)), []);
@@ -345,6 +356,94 @@ test('an iPhone build looks for a free Mac again until one took it, but never ke
   }
   for (const name of checks) assert.match(jobs[name], /^    permissions: \{ contents: read \}$/m);
   for (const name of checks.slice(1)) assert.match(jobs[name], /^    steps: \*ios-retry-steps$/m);
+});
+
+test('a release hands its iPhone app on with its own version and commit, and that run builds exactly those', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'ios-own-run-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const script = (name, step) => jobs[name].split('      - name: ' + step + '\n')[1].split('        run: |\n')[1].split(/\n(?! {10}|$)/)[0].replace(/^ {10}/gm, '');
+  // GitHub with four commits on main: release 1.0.5, a release that kept that version, release 1.0.10 and a later one.
+  const git = (...args) => {
+    const run = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { encoding: 'utf8' });
+    assert.equal(run.status, 0, run.stderr);
+    return run.stdout.trim();
+  };
+  const origin = join(dir, 'origin'), clone = join(dir, 'clone');
+  git('init', '-q', '-b', 'main', origin);
+  git('-C', origin, 'config', 'uploadpack.allowReachableSHA1InWant', 'true');
+  mkdirSync(join(origin, 'app'));
+  const commits = ['1.0.5', 'kept', '1.0.10', 'later'].map(name => {
+    for (const file of ['app/main.dart', 'notes.md']) writeFileSync(join(origin, file), name);
+    if (name === 'kept') writeFileSync(join(origin, 'app/only-kept.dart'), ''); else rmSync(join(origin, 'app/only-kept.dart'), { force: true });
+    git('-C', origin, 'add', '-A');
+    git('-C', origin, 'commit', '-q', '-m', name);
+    if (/^1/.test(name)) git('-C', origin, 'tag', 'v' + name);
+    return git('-C', origin, 'rev-parse', 'HEAD');
+  });
+  // gh as far as the script uses it: the claim tag, the release tags so far and starting a run, which is written down.
+  writeFileSync(join(dir, 'gh'), `#!/bin/bash
+case "$*" in
+  *matching-refs/tags/ios-claim/77-1*) printf '%s\\n' $CLAIMS; exit "$ASKED" ;;
+  *matching-refs*) printf 'refs/tags/v0.1.41 ${'b'.repeat(40)}\\nrefs/tags/v1.0.9-old ${'b'.repeat(40)}\\n'; git -C '${origin}' for-each-ref --format='%(refname) %(objectname)' refs/tags | head -n "$TAGS" ;;
+  *dispatches*) printf '%s\\n' "$@" > "$CALLS"; exit "$REFUSED" ;;
+esac
+`, { mode: 0o755 });
+  const handOn = (sha, more = {}) => {
+    const calls = join(dir, 'calls'), summary = join(dir, 'summary');
+    for (const file of [calls, summary]) writeFileSync(file, '');
+    const run = spawnSync('bash', ['-c', script('ios-own-run', 'Start a run for the iPhone app only')], { encoding: 'utf8', env: { ...process.env,
+      PATH: dir + ':' + process.env.PATH, CALLS: calls, CLAIMS: 'refs/tags/ios-claim/77-11', ASKED: '0', REFUSED: '0', TAGS: '9', SAME_VERSION: 'false', GITHUB_SHA: sha, GITHUB_REPOSITORY: 'me/app',
+      GITHUB_RUN_ID: '77', GITHUB_RUN_ATTEMPT: '1', GITHUB_SERVER_URL: 'https://github.com', GITHUB_STEP_SUMMARY: summary, INTEL_MAC: 'false', SWIFT_PACKAGES: 'false',
+      APPLE_VERSION: '', ...more } });
+    return { status: run.status, inputs: Object.fromEntries([...readFileSync(calls, 'utf8').matchAll(/^inputs\[(\w+)\]=(.*)$/gm)].map(([, name, value]) => [name, value])),
+      started: readFileSync(calls, 'utf8').includes('repos/me/app/actions/workflows/build.yml/dispatches'), summary: readFileSync(summary, 'utf8') };
+  };
+  assert.deepEqual(handOn(commits[2]).inputs, { ios: 'true', ios_live: 'true', ios_release: '1.0.10 ' + commits[2], ios_apple_version: '', intel_mac: 'false', swift_packages: 'false' });
+  assert.equal(handOn(commits[3], { SAME_VERSION: 'true' }).inputs.ios_release, '1.0.10 ' + commits[3]);
+  assert.match(handOn(commits[2], { APPLE_VERSION: '1.0.2' }).summary, /iPhone app of 1\.0\.10\. /);
+  // Every input it fills in is one there is, and the run it starts takes them.
+  for (const name of Object.keys(handOn(commits[2]).inputs)) assert.ok(name in defaults, name);
+  assert.deepEqual(handOn(commits[2], { CLAIMS: 'refs/tags/ios-claim/77-1' }), { status: 0, inputs: {}, started: false, summary: '' });
+  for (const wrong of [handOn(commits[3]), handOn(commits[2], { TAGS: '0' }), handOn(commits[2], { ASKED: '1' })]) assert.ok(wrong.status !== 0 && !wrong.started);
+  const refused = handOn(commits[2], { REFUSED: '1' });
+  assert.ok(refused.status !== 0 && refused.summary === '');
+  // The run it starts, on main as it is by then.
+  const take = release => {
+    rmSync(clone, { recursive: true, force: true });
+    git('clone', '-q', '--depth', '1', 'file://' + origin, clone);
+    const env = join(dir, 'env');
+    writeFileSync(env, '');
+    const run = spawnSync('bash', ['-c', script('ios', "Live release's app code")], { cwd: clone, encoding: 'utf8', env: { ...process.env, OF_RELEASE: release, FROM_MAIN: '', GITHUB_ENV: env } });
+    return { status: run.status, env: readFileSync(env, 'utf8') };
+  };
+  assert.deepEqual(take('1.0.5 ' + commits[1]), { status: 0, env: 'LIVE_TAG=v1.0.5\n' });
+  assert.equal(git('-C', clone, 'rev-parse', 'HEAD'), commits[1]);
+  assert.equal(git('-C', clone, 'status', '--porcelain'), '');
+  assert.equal(readFileSync(join(clone, 'app/main.dart'), 'utf8') + existsSync(join(clone, 'app/only-kept.dart')), 'kepttrue');
+  for (const wrong of ['1.0.5', '1.0.5 main', 'x ' + commits[1], '1.0.5 ' + 'c'.repeat(40)]) assert.notEqual(take(wrong).status, 0, wrong);
+});
+
+test('a build that comes out after a newer one takes nothing away from its update post', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'update-build-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const [out, notes] = ['update-builds.json', 'notes.md'].map(name => join(dir, name));
+  const record = (platform, version, build) => {
+    writeFileSync(notes, `<!-- id: ${version} -->\n## Added\n- ${version}\n`);
+    const run = spawnSync('node', ['.github/update-build.mjs', out, platform, version, notes], { encoding: 'utf8', env: { ...process.env, UPDATE_BUILD: '', GITHUB_RUN_NUMBER: String(build), HOLD_UPDATE: '1' } });
+    assert.equal(run.status, 0, run.stderr);
+    return readFileSync(out, 'utf8');
+  };
+  const versions = () => Object.values(JSON.parse(readFileSync(out, 'utf8'))).map(entry => entry.version);
+  record('web', '1.0.6', 2402);
+  const newest = record('ios', '1.0.6', 2402);
+  // Unchanged to the letter: the iPhone build then has nothing to put on the deploy branch.
+  assert.equal(record('ios', '1.0.5', 2401), newest);
+  assert.deepEqual(versions(), ['1.0.6', '1.0.6']);
+  // The next build, another platform's older one, and the website, which has no build number.
+  record('ios', '1.0.7', 2403);
+  record('windows', '1.0.5', 2401);
+  record('web', '1.0.5', 2401);
+  assert.deepEqual(versions(), ['1.0.5', '1.0.7', '1.0.5']);
 });
 
 test('publishing the apps skips git compression in its own clone only, and still checks the split installer', () => {
