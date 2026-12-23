@@ -4,7 +4,6 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 
 class AndroidVoiceSession {
   AndroidVoiceSession({required this.onEnd, this.foreground = _foreground}) {
@@ -131,40 +130,14 @@ class AndroidVoiceSession {
     });
   }
 
-  static Future<void> _foreground({required bool on, required String? name, required bool microphone}) async {
+  static Future<void> _foreground({required bool on, required String? name, required bool microphone}) {
     // Alerts requests notification access once. Android can run a foreground service
     // when that permission was declined, so joining a call should never ask again.
-    if (!on) {
-      final result = await FlutterForegroundTask.stopService();
-      if (result is ServiceRequestFailure && result.error is! ServiceNotStartedException) throw result.error;
-      return;
-    }
-    FlutterForegroundTask.init(
-      androidNotificationOptions: AndroidNotificationOptions(
-        channelId: 'voice',
-        channelName: 'Voice chat',
-        channelDescription: 'Shown while you are in a voice room.',
-        onlyAlertOnce: true,
-      ),
-      iosNotificationOptions: const IOSNotificationOptions(showNotification: false),
-      foregroundTaskOptions: ForegroundTaskOptions(
-        eventAction: ForegroundTaskEventAction.nothing(),
-        allowWakeLock: true,
-        allowWifiLock: true,
-      ),
-    );
-    // A previous process may have left its service running. Starting a second one
-    // would silently keep the old room's title and microphone permissions.
-    if (await FlutterForegroundTask.isRunningService) {
-      final stopped = await FlutterForegroundTask.stopService();
-      if (stopped is ServiceRequestFailure && stopped.error is! ServiceNotStartedException) throw stopped.error;
-    }
-    final result = await FlutterForegroundTask.startService(
-      serviceTypes: [if (microphone) ForegroundServiceTypes.microphone, ForegroundServiceTypes.mediaPlayback],
-      notificationTitle: 'In voice${name == null ? '' : ': $name'}',
-      notificationText: 'Tap to open',
-      notificationIcon: const NotificationIcon(metaDataName: 'destinova.notificationIcon'),
-    );
-    if (result is ServiceRequestFailure) throw result.error;
+    if (!on) return _channel.invokeMethod<void>('stopService');
+    // Answers once the service is in the foreground, or with why Android didn't allow it (see [resume]).
+    return _channel.invokeMethod<void>('startService', {
+      'title': 'In voice${name == null ? '' : ': $name'}',
+      'microphone': microphone,
+    });
   }
 }

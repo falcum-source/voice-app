@@ -219,6 +219,14 @@ class MainActivity : FlutterActivity() {
                     VoiceCall.end()
                     result.success(null)
                 }
+                // The "In voice" notification, which keeps the call going in the background (VoiceService.kt).
+                "startService" -> VoiceService.start(
+                    applicationContext, call.argument<String>("title") ?: "In voice", call.argument<Boolean>("microphone") == true, result,
+                )
+                "stopService" -> {
+                    VoiceService.stop(applicationContext)
+                    result.success(null)
+                }
                 // Whether Android limits the app in the background, so voice stops when you leave it.
                 "restricted" -> result.success(VoiceCall.restricted(applicationContext))
                 // The app's page in Android's settings (its battery use is set there).
