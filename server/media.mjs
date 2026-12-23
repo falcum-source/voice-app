@@ -430,7 +430,8 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
     return turned ? { w: Number(h), h: Number(w) } : { w: Number(w), h: Number(h) };
   }
   // The clip, made as step 1 would make it, with the kill feed taken out in those spans: filled in from what's around
-  // it (ffmpeg's delogo), softened a little so the fill doesn't show.
+  // it (ffmpeg's delogo), softened a little so the fill doesn't show. In the result's own colours from the start: some
+  // recorders write full-range ones, and the filled-in part would come out lighter than the rest.
   const withoutFeed = (input, output, spans, { x, y, w, h }) => {
     const { long, fps, crf, maxrate, preset, audio } = STEPS[1];
     const side = `trunc(min(${long},max(iw,ih))/2)*2`;
@@ -438,7 +439,7 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
     const radius = Math.max(1, Math.min(12, Math.floor(h / 8)));
     return [
       '-hide_banner', '-loglevel', 'error', '-nostdin', '-y', '-i', input, '-sn', '-dn', '-map_metadata', '-1',
-      '-filter_complex', `[0:v:0]split[a][b];[b]delogo=x=${x}:y=${y}:w=${w}:h=${h},crop=${w}:${h}:${x}:${y},` +
+      '-filter_complex', `[0:v:0]format=yuv420p,split[a][b];[b]delogo=x=${x}:y=${y}:w=${w}:h=${h},crop=${w}:${h}:${x}:${y},` +
         `boxblur=luma_radius=${radius}:luma_power=2:chroma_radius=${Math.max(1, radius >> 1)}:chroma_power=2[c];` +
         `[a][c]overlay=x=${x}:y=${y}:enable='${when}',` +
         `scale=w='if(gte(iw,ih),${side},-2)':h='if(gte(iw,ih),-2,${side})':flags=lanczos[v]`,

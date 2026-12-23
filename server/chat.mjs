@@ -1583,7 +1583,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       if (!enc) {
         // Its first frame, shown in the chat before it's played (before it's made smaller, which may take a while).
         await media.makePoster(id).catch(error => console.error(`Video ${id} got no poster:`, error.message));
-        media.compressLater(id);
+        // A clip to guess is made smaller together with taking its kill feed out, once it's posted (see hideFeed).
+        if (channel.kind !== 'guess' || !media.hidesKillFeed) media.compressLater(id);
       }
       return { video: pictureShape(id) };
     });
@@ -2629,14 +2630,19 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   };
 
   // Takes the kill feed (the players' names) out of a clip's video; others see the clip once that's done. Clips left
-  // waiting when the server stopped are done again when it starts.
+  // waiting when the server stopped are done again when it starts. That also makes the video smaller; one that is kept
+  // as it was sent (nothing to hide, or it couldn't be done) is made smaller after all.
   function hideFeed(clipId, video, channelId) {
     media.hideKillFeed(video).then(result => {
+      if (result !== 'hidden') media.compressLater(video);
       if (gq.setFeed.run(result === 'failed' ? 'failed' : null, clipId).changes === 0) return;
       bump(channelId);
       const group = q.channel.get(channelId)?.group_id;
       if (group) groupChanged(group);
-    }, error => console.error(`Clip ${clipId}'s kill feed:`, error.message));
+    }, error => {
+      console.error(`Clip ${clipId}'s kill feed:`, error.message);
+      media.compressLater(video);
+    });
   }
   // The same clip twice in a channel (also made smaller or re-encoded: see media.mjs sameClip) isn't taken.
   async function fingerprintOf(video, channelId) {

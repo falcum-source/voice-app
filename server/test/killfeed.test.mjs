@@ -3,18 +3,18 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { createApp } from '../app.mjs';
 import { openDatabase } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
 
 const hasFfmpeg = (() => { try { execFileSync('ffmpeg', ['-version'], { stdio: 'ignore' }); return true; } catch { return false; } })();
-let server, base, dir;
+let server, base, dir, db;
 before(async () => {
   dir = mkdtempSync(join(tmpdir(), 'destinova-feed-test-'));
-  server = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000, messagesPer10s: 1000,
+  server = createApp({ db: db = openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000, messagesPer10s: 1000,
     mail: { ready: false, trustTestOwners: true }, adminEmails: ['fadmin@example.com'], mediaDir: dir, compressVideos: true }).listen(0);
   await new Promise(resolve => server.once('listening', resolve));
   base = `http://127.0.0.1:${server.address().port}`;
@@ -96,6 +96,65 @@ test('a clip’s kill feed is taken out where it shows; others see the clip once
   }
 });
 
+// ffmpeg, but every start is written down first: how nice it is (0 to 19), then what it was asked.
+function loggedFfmpeg(t) {
+  const real = execFileSync('sh', ['-c', 'command -v ffmpeg']).toString().trim();
+  const bin = join(dir, 'bin'), log = join(bin, 'log');
+  mkdirSync(bin);
+  writeFileSync(log, '');
+  writeFileSync(join(bin, 'ffmpeg'), `#!/bin/sh\necho "$(nice) $*" >> '${log}'\nexec '${real}' "$@"\n`);
+  chmodSync(join(bin, 'ffmpeg'), 0o755);
+  const path = process.env.PATH;
+  process.env.PATH = bin + delimiter + path;
+  t.after(() => { process.env.PATH = path; });
+  return () => readFileSync(log, 'utf8').split('\n').filter(Boolean);
+}
+
+test('a posted clip is encoded once, from the video as it was sent', { skip: (!hasFfmpeg || process.platform === 'win32') && 'no ffmpeg' }, async t => {
+  const make = (name, size, filters, extra = []) => new Promise((resolve, reject) => {
+    const file = join(dir, name);
+    execFile('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', `color=c=0x605040:size=${size}:rate=30`, '-t', '3',
+      '-vf', filters.join(','), '-c:v', 'libx264', '-crf', '12', ...extra, file], error => (error ? reject(error) : resolve(readFileSync(file))));
+  });
+  const names = "drawbox=x=400:y=70:w=200:h=8:color=white:t=fill:enable='between(t,1,2)'";
+  const clips = {
+    hidden: await make('names.mp4', '640x360', [names, 'format=yuv420p']),
+    clean: await make('clean.mp4', '640x360', ['format=yuv420p']),
+    // Too small to say where the kill feed would be.
+    failed: await make('tiny.mp4', '48x48', ['format=yuv420p']),
+    // As some recorders write it: black is 0, not 16.
+    fullRange: await make('full.mp4', '640x360', [names, 'scale=out_range=pc', 'format=yuvj420p'], ['-color_range', 'pc']),
+  };
+  const admin = (await api('POST', '/api/login', { body: { login: 'fadmin@example.com', password: 'password123' } })).body;
+  const group = (await api('POST', '/api/groups', { token: admin.token, body: { name: 'Once' } })).body.group;
+  const channel = (await api('POST', `/api/groups/${group.id}/channels`, { token: admin.token, body: { name: 'once', kind: 'guess' } })).body.channel.id;
+  await api('PUT', `/api/channels/${channel}/guess-settings`, { token: admin.token, body: { checkCops: false } });
+  const started = loggedFfmpeg(t);
+  const row = id => db.prepare('SELECT p.file, p.step, g.feed FROM pictures p JOIN guess_clips g ON g.video = p.id WHERE p.id = ?').get(id);
+  const outcome = {};
+  for (const [kind, bytes] of Object.entries(clips)) {
+    const uploaded = await fetch(`${base}/api/channels/${channel}/videos?width=640&height=360`, {
+      method: 'POST', headers: { authorization: 'Bearer ' + admin.token, 'content-type': 'video/mp4' }, body: bytes,
+    });
+    const id = (await uploaded.json()).video.id;
+    assert.equal((await api('POST', `/api/channels/${channel}/guess`, { token: admin.token, body: { videoId: id, rank: 2 } })).status, 200);
+    for (let i = 0; i < 6000 && (row(id).feed === 'pending' || row(id).step !== 1); i++) await new Promise(resolve => setTimeout(resolve, 100));
+    outcome[kind] = { ...row(id), encodes: started().filter(line => line.includes('libx264') && line.includes(id)).length };
+  }
+  for (const kind of Object.keys(clips)) {
+    const { step, encodes, feed } = outcome[kind];
+    assert.deepEqual({ kind, step, encodes, feed }, { kind, step: 1, encodes: 1, feed: kind === 'failed' ? 'failed' : null });
+  }
+  // The filled-in corner has the colour of what's around it.
+  const mean = spot => {
+    const raw = execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-ss', '1.5', '-i', join(dir, outcome.fullRange.file),
+      '-frames:v', '1', '-vf', `crop=${spot}`, '-f', 'rawvideo', '-pix_fmt', 'gray', 'pipe:1']);
+    return raw.reduce((sum, value) => sum + value, 0) / raw.length;
+  };
+  const [filled, beside] = [mean('180:40:410:60'), mean('180:40:100:200')];
+  assert.ok(Math.abs(filled - beside) < 1.5, `${filled.toFixed(1)} filled in, ${beside.toFixed(1)} beside it`);
+});
+
 test('the same clip isn’t taken twice in a channel, also made smaller; another clip is', { skip: !hasFfmpeg && 'no ffmpeg' }, async () => {
   // Not execFileSync: the server is in this process, and a long wait would leave its connections half closed.
   const make = async (name, source, extra = []) => {
@@ -127,10 +186,11 @@ test('the same clip isn’t taken twice in a channel, also made smaller; another
   assert.match(again.body.error, /already here \(clip #1\)/);
   assert.equal((await post(ben, first)).status, 409);
   assert.equal((await post(admin, other)).status, 200);
-  // Wait for both background jobs before deleting the test media.
-  for (let i = 0; i < 300; i++) {
+  // Wait for the background jobs before deleting the test media: both clips shown, and made smaller after that.
+  const large = db.prepare('SELECT count(*) AS n FROM pictures p JOIN guess_clips g ON g.video = p.id WHERE g.channel_id = ? AND p.step IS NOT 1');
+  for (let i = 0; i < 3000; i++) {
     const { clips } = (await api('GET', `/api/channels/${channel}/guess`, { token: owner.token })).body;
-    if (clips.length === 2) return;
+    if (clips.length === 2 && large.get(channel).n === 0) return;
     await new Promise(resolve => setTimeout(resolve, 100));
   }
   assert.fail('Timed out waiting for both clips');
