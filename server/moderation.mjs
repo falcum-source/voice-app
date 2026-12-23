@@ -46,7 +46,8 @@ export const REPORT_CATEGORIES = {
   other: 'Something else',
 };
 
-// What the admins see of a report (the queue, and a person's log).
+// What the admins see of a report (the queue, and a person's log). Whether its picture is still up is only compared when
+// both have the same size: with CASE, as SQLite reads both pictures (up to 10 MB) for an AND too.
 const REPORT_FIELDS = `SELECT r.id, r.source, r.category, r.reason, r.created_at, r.target_id, r.target_name, r.group_id, r.message_id,
     r.content, r.evidence IS NOT NULL AS has_picture, r.refused_for, r.resolved_at, r.action, r.note,
     r.resolved_by, handler.username AS handler, r.decision_history, r.allowed_hash, u.username AS reporter, g.name AS group_name,
@@ -54,8 +55,10 @@ const REPORT_FIELDS = `SELECT r.id, r.source, r.category, r.reason, r.created_at
     (SELECT deleted = 0 FROM messages m WHERE m.id = r.message_id) AS message_there,
     (SELECT COUNT(*) FROM report_pictures p WHERE p.report_id = r.id) AS screenshots,
     (SELECT COUNT(*) FROM report_media x WHERE x.report_id = r.id) AS media, r.held, r.target_email, r.appeal, r.appealed_at,
-    (SELECT a.image = r.evidence FROM avatars a WHERE a.user_id = r.target_id) AS is_avatar,
-    (SELECT b.image = r.evidence FROM banners b WHERE b.user_id = r.target_id) AS is_banner,
+    (SELECT CASE WHEN length(a.image) = length(r.evidence) THEN a.image = r.evidence ELSE 0 END
+      FROM avatars a WHERE a.user_id = r.target_id) AS is_avatar,
+    (SELECT CASE WHEN length(b.image) = length(r.evidence) THEN b.image = r.evidence ELSE 0 END
+      FROM banners b WHERE b.user_id = r.target_id) AS is_banner,
     EXISTS (SELECT 1 FROM blocked_pictures b WHERE b.report_id = r.id) AS blocked_here
   FROM reports r LEFT JOIN users u ON u.id = r.reporter_id LEFT JOIN groups g ON g.id = r.group_id LEFT JOIN users t ON t.id = r.target_id
     LEFT JOIN users handler ON handler.id = r.resolved_by`;
