@@ -318,7 +318,7 @@ extension _CardBanners on _BannerArt {
           i.isEven ? 0xff061632 : 0xff0a1d3d,
         );
       }
-    }, top: 20);
+    }, top: -8);
   }
 
   void _goldenEclipse() {
@@ -525,7 +525,7 @@ extension _CardBanners on _BannerArt {
     for (int i = 0; i * 74 < end + 60; i++) {
       final low = i.isOdd;
       _cloud(
-        220 + i % 3,
+        220 + i % 6,
         i * 74.0 + 6 * sin(phase + i),
         low ? 34 : 14,
         const [1.7, 1.25, 1.5][i % 3],
@@ -787,7 +787,7 @@ extension _CardBanners on _BannerArt {
       text,
       end * .03 + room / 2,
       end < 560 ? 44 : 60,
-      min(112, room / (text.length * .8)),
+      min(end < 560 ? 54 : 112, room / (text.length * .8)),
       color,
       to: to,
       spacing: 2,
@@ -846,7 +846,6 @@ extension _CardBanners on _BannerArt {
       glow(mid, 100, 230, 0xddffc27a);
     });
     _rays(mid, 104, end * .62, 32, 0x66fff0cf, phase / 32, .46);
-    _title('VANGUARD', 0x99ffffff, 0x44ffe0b5);
     (double, double) spear(int row, int i) {
       final x = 6 + i * 25.6 + row * 12;
       return (x, 26 + row * 14 + 10 * any(i, row));
@@ -880,6 +879,7 @@ extension _CardBanners on _BannerArt {
         );
       }
     }
+    _title('VANGUARD', 0xc4ffffff, 0x70ffe0b5);
     still(203, () {
       for (int i = -(end / 40).ceil(); i * 40 < end; i++) {
         final x = mid + i * 40.0;

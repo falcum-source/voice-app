@@ -218,9 +218,9 @@ class _ComArt {
   /// Draws [art], which must not depend on [phase], from a kept picture of it (see [_Layers]). [part] tells the
   /// scene's pieces apart. [at] is where it draws; without it, everything in view from [top] down. Pieces that move
   /// as a whole are drawn round their own origin on a moved canvas.
-  void still(int part, void Function() art, {Rect? at, double top = double.negativeInfinity}) {
+  void still(int part, void Function() art, {Rect? at, double top = double.negativeInfinity, double slide = 0}) {
     final seen = view.inflate(1);
-    final box = at ?? Rect.fromLTRB(seen.left, max(seen.top, top), seen.right, seen.bottom);
+    final box = at ?? Rect.fromLTRB(seen.left - slide, max(seen.top, top), seen.right + slide, seen.bottom);
     if (box.isEmpty) return;
     final width = (box.width * _across).ceil(), height = (box.height * _down).ceil();
     final image = _Layers.of((scene, part, box, width, height), width, height, (canvas) {

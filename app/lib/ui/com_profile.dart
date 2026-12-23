@@ -758,7 +758,7 @@ class _ComCardChoiceState extends State<_ComCardChoice> {
             label: Text(s.comCardStylePick),
           ),
           if (own && look != null) ...[
-            if (decor.isCom)
+            if (decor.coversBanner)
               ComBannerChoice(look, (cover) => _save(style: look.cardStyle, cover: cover))
             else if (decor.scene)
               SwitchListTile(

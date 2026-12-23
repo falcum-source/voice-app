@@ -32,7 +32,8 @@ function rank(row, place) {
 }
 
 export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, text, q, chat, dashboard, inviteCode,
-  groupChanged, closeRoom, leaveRooms, nameOf, maxRooms, mutedUntil, canBan, protectedMember, onComBan, profileShape, cardChoice, shownCardStyle, hidesFrom, withStatus,
+  groupChanged, closeRoom, leaveRooms, nameOf, maxRooms, mutedUntil, canBan, protectedMember, onComBan, profileShape, cardChoice, shownCardStyle,
+  knownCardStyle, hidesFrom, withStatus,
   wake = () => {}, canPush = () => false, pushMatch = () => {} }) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS com_setup (
@@ -1159,16 +1160,16 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       else setLook.run(req.user.id, ...cardChoice(req));
       return { comCard: comCard(req.user.id) };
     }));
-    // The banner over your COM profile: one that's for everyone, or the one of a COM card you have. Null leaves it to
-    // the app, which goes by the card you wear.
+    // The banner over your COM profile: one that's for everyone, or the one of a card style you may use. Null leaves it
+    // to the app, which goes by the card you wear.
     app.put('/api/groups/:groupId/com/banner', auth, limiter(120, 3600e3, req => req.user.id), route(req => {
       check(req);
       const banner = req.body?.banner;
       if (banner === null) clearBanner.run(req.user.id);
       else {
         if (!comBanners.includes(banner)) {
-          if (typeof banner !== 'string' || !isComCard(banner)) fail(400, 'Unknown banner.');
-          if (!shownCardStyle(req.user.id, banner)) fail(403, 'Earn its COM card first.');
+          if (typeof banner !== 'string' || !(isComCard(banner) || knownCardStyle(banner))) fail(400, 'Unknown banner.');
+          if (!shownCardStyle(req.user.id, banner)) fail(403, isComCard(banner) ? 'Earn its COM card first.' : 'Get its card first.');
         }
         setBanner.run(req.user.id, banner);
       }

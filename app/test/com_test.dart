@@ -1771,6 +1771,8 @@ void main() {
       Future<void> pick(String name) async {
         await tester.tap(phone ? find.byTooltip('Change banner') : find.text('Change banner'));
         await tester.pumpAndSettle();
+        await tester.enterText(find.byType(TextField).last, name.toLowerCase());
+        await tester.pumpAndSettle();
         final tile = find.ancestor(
           of: find.byWidgetPredicate((w) => w is ComBannerView && w.still && w.banner.name == name).last,
           matching: find.byType(InkWell),
@@ -1792,6 +1794,38 @@ void main() {
       await pick(cardStyleOf('com-legend').name);
       expect(api.calls.last, {'comBanner': 'com-neon'});
       expect(find.text('Choose your COM banner'), findsOneWidget);
+      await tester.enterText(find.byType(TextField).last, 'no such banner');
+      await tester.pumpAndSettle();
+      expect(find.text('No banner by that name.'), findsOneWidget);
+      await tester.enterText(find.byType(TextField).last, '');
+      await tester.pumpAndSettle();
+      // By kind, and only what's in sight is built. Cards that aren't out yet don't show, nor do their banners.
+      final ink = find.widgetWithText(ChoiceChip, 'Ink');
+      await tester.ensureVisible(ink);
+      await tester.pumpAndSettle();
+      await tester.tap(ink);
+      await tester.pumpAndSettle();
+      expect(find.text('Night Sigil'), findsOneWidget);
+      expect(find.text('Automatic'), findsNothing);
+      final cards = find.widgetWithText(ChoiceChip, 'From player cards');
+      await tester.ensureVisible(cards);
+      await tester.pumpAndSettle();
+      await tester.tap(cards);
+      await tester.pumpAndSettle();
+      expect(tester.widgetList(find.byWidgetPredicate((w) => w is ComBannerView && w.still)).length, lessThan(30));
+      await tester.enterText(find.byType(TextField).last, cardStyleOf('ocean').name);
+      await tester.pumpAndSettle();
+      expect(find.byWidgetPredicate((w) => w is ComBannerView && w.banner.id == 'ocean'), findsOneWidget);
+      await tester.enterText(find.byType(TextField).last, upcomingGpt1CardStyles.first.name);
+      await tester.pumpAndSettle();
+      expect(find.text('No banner by that name.'), findsOneWidget);
+      await tester.enterText(find.byType(TextField).last, '');
+      await tester.pumpAndSettle();
+      final all = find.widgetWithText(ChoiceChip, 'All');
+      await tester.ensureVisible(all);
+      await tester.pumpAndSettle();
+      await tester.tap(all);
+      await tester.pumpAndSettle();
       // The first one is the automatic one.
       final auto = find.ancestor(
         of: find.byWidgetPredicate((w) => w is ComBannerView && w.still).first,

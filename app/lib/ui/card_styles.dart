@@ -12,7 +12,7 @@
 import 'dart:async';
 import 'dart:math';
 import 'dart:typed_data' show Float32List;
-import 'dart:ui' show ClipOp, Image, ImageFilter, Picture, PictureRecorder, PointMode, RSTransform;
+import 'dart:ui' show ClipOp, Image, ImageFilter, PathMetric, Picture, PictureRecorder, PointMode, RSTransform;
 
 import 'package:flutter/foundation.dart' show defaultTargetPlatform, visibleForTesting;
 import 'package:flutter/rendering.dart' show BoxConstraints, PaintingContext, PipelineOwner, RenderBox;
@@ -31,10 +31,25 @@ part 'card_upcoming_com_ranks.dart';
 part 'com_banners.dart';
 part 'com_banners_cards.dart';
 part 'com_banners_new.dart';
+part 'com_banners_comic.dart';
+part 'com_banners_dream.dart';
+part 'com_banners_dusk.dart';
+part 'com_banners_first.dart';
+part 'com_banners_ink.dart';
+part 'com_banners_legend.dart';
+part 'com_banners_more.dart';
+part 'com_banners_pixel.dart';
+part 'com_banners_plans.dart';
+part 'com_banners_print.dart';
+part 'com_banners_props.dart';
+part 'com_banners_scenery.dart';
+part 'com_banners_styles.dart';
+part 'com_banners_wild.dart';
 part 'card_anime.dart';
 part 'card_upcoming_gpt1.dart';
 part 'card_upcoming_gpt2.dart';
 part 'card_upcoming_claude1.dart';
+part 'card_upcoming_claude2.dart';
 part 'card_upcoming_claude1_dark.dart';
 part 'card_upcoming_claude1_anime.dart';
 part 'card_upcoming_claude1_cute.dart';
@@ -295,7 +310,125 @@ enum CardDecor {
   comVanguard.private('Shield Wall'),
   comAce.private('Winged Ace'),
   comElite.private('Amethyst Crown'),
-  comLegend.private('Golden Oath');
+  comLegend.private('Golden Oath'),
+
+  // Batch claude-2: the COM banners' scenes (card_upcoming_claude2.dart). Listed last.
+  sceneClutch.private('Clutch or kick'),
+  sceneSigil.private('Night sigil'),
+  sceneStarfall.private('Starfall'),
+  scenePanels.private('Last page'),
+  sceneGreatWave.private('Great wave'),
+  sceneJadeDragon.private('Jade dragon'),
+  sceneInsertCoin.private('Arcade night'),
+  sceneLastTrain.private('Last train'),
+  sceneSitePlan.private('Site plan'),
+  sceneJellyDrift.private('Jelly drift'),
+  sceneOneTap.private('One tap'),
+  sceneNoMercy.private('No mercy'),
+  sceneAceUp.private('Ace up the sleeve'),
+  sceneLastRound.private('Last round'),
+  sceneBoom.private('Boom'),
+  sceneHardCarry.private('Hard carry'),
+  sceneGlitch.private('Glitch'),
+  sceneZeroFear.private('Zero fear'),
+  sceneFastHands.private('Fast hands'),
+  sceneMvp.private('Mvp'),
+  sceneStreetKing.private('Street king'),
+  sceneStickerBomb.private('Sticker bomb'),
+  sceneRival.private('Rivals'),
+  sceneRooftop.private('Lunch on the roof'),
+  sceneAfterSchool.private('After school'),
+  sceneFinalBoss.private('Final boss'),
+  sceneRamenBreak.private('Ramen break'),
+  sceneSpeedRun.private('Speedrun'),
+  sceneCatPaws.private('Cat paws'),
+  sceneColdStare.private('Cold stare'),
+  sceneInkCrane.private('Crane dance'),
+  sceneInkBamboo.private('Quiet bamboo'),
+  sceneInkCarp.private('Two carp'),
+  sceneInkRaven.private('Raven moon'),
+  sceneCloudPeaks.private('Cloud peaks'),
+  sceneWhiteSerpent.private('White serpent'),
+  sceneLoneWolf.private('Lone wolf'),
+  sceneBoneGarden.private('Bone garden'),
+  sceneWanderer.private('Wanderer'),
+  sceneInkOctopus.private('Ink octopus'),
+  sceneRedFan.private('Red fan'),
+  sceneThousandCranes.private('Thousand cranes'),
+  sceneSnowBridge.private('Snow bridge'),
+  sceneKoiLeap.private('Dragon gate'),
+  sceneFoxWedding.private('Fox wedding'),
+  sceneThunderDrum.private('Thunder drums'),
+  sceneMapleBoat.private('Maple river'),
+  sceneIrisMarsh.private('Iris marsh'),
+  sceneOwlMoon.private('Owl moon'),
+  sceneTigerGrass.private('Tiger grass'),
+  sceneMoonSwing.private('Moon swing'),
+  sceneGlassHeart.private('Glass heart'),
+  scenePearlTide.private('Pearl tide'),
+  sceneCloudCastle.private('Cloud castle'),
+  sceneSkyTram.private('Sky tram'),
+  sceneWishJar.private('Jar of wishes'),
+  sceneAuroraFox.private('Aurora fox'),
+  sceneAngelWing.private('Angel wings'),
+  sceneSoapBubbles.private('Soap bubbles'),
+  sceneSnowGlobe.private('Snow globe'),
+  sceneMoonRabbit.private('Moon rabbit'),
+  scenePaperSea.private('Paper sea'),
+  scenePixelDungeon.private('Dungeon run'),
+  scenePixelRacer.private('Night racer'),
+  scenePixelOcean.private('Deep dive'),
+  scenePixelCafe.private('Late café'),
+  scenePixelSpace.private('Space patrol'),
+  scenePixelFarm.private('Harvest day'),
+  scenePixelDragon.private('Dragon keep'),
+  scenePixelSnow.private('Snowed in'),
+  scenePixelCity.private('City rain'),
+  scenePixelCastle.private('Old castle'),
+  sceneGasStation.private('Last gas'),
+  sceneFerrisWheel.private('Fairground'),
+  sceneDriveIn.private('Drive-in'),
+  sceneHarborLights.private('Harbour lights'),
+  sceneDesertRoad.private('Desert rider'),
+  scenePhoneBooth.private('Last call'),
+  sceneRooftopCats.private('Rooftop cats'),
+  sceneNightMarket.private('Night market'),
+  sceneNightDiner.private('Night diner'),
+  sceneWindmillField.private('Windmills'),
+  sceneCampVan.private('Weekend van'),
+  sceneCanalLanterns.private('Canal lanterns'),
+  sceneFieldStrip.private('Field strip'),
+  sceneSubPlan.private('Submarine plans'),
+  sceneStarMap.private('Star map'),
+  sceneRadarSweep.private('Radar'),
+  sceneThermal.private('Thermal'),
+  sceneDroneView.private('Drone view'),
+  sceneCircuitHeart.private('Circuit heart'),
+  sceneSafeCracker.private('Safecracker'),
+  sceneSkyWhale.private('Sky whale'),
+  sceneMantaNight.private('Manta night'),
+  sceneCoralCity.private('Coral city'),
+  sceneKraken.private('Kraken'),
+  sceneTurtleIsle.private('Turtle island'),
+  sceneMushroomGrove.private('Mushroom grove'),
+  sceneFireflyRiver.private('Firefly river'),
+  sceneHiddenFalls.private('Hidden falls'),
+  sceneBonsai.private('Bonsai'),
+  sceneHummingbird.private('Hummingbird'),
+  sceneSleepingGiant.private('Sleeping giant'),
+  sceneFloatingIsles.private('Floating isles'),
+  sceneGryphon.private('Gryphon'),
+  scenePotionShelf.private('Potion shelf'),
+  sceneSwordStone.private('Sword in the stone'),
+  sceneCheckmate.private('Checkmate'),
+  sceneIceThrone.private('Ice throne'),
+  sceneSunGate.private('Sun gate'),
+  sceneGrandFinal.private('Grand final'),
+  sceneTrophyRoom.private('Trophy room'),
+  sceneBreach.private('Breach'),
+  sceneTenSeconds.private('Ten seconds'),
+  sceneNightVision.private('Night vision'),
+  scenePaperPlanes.private('Paper planes');
 
   const CardDecor() : _privateLabel = null;
   const CardDecor.private(this._privateLabel);
@@ -307,9 +440,16 @@ enum CardDecor {
 
   /// A full scene that fills the top of the card (the private batches, gpt1- and claude1-): over a banner it plays
   /// once when the card opens and then fades away, so it doesn't hide the person's banner.
-  bool get scene => name.startsWith('gpt1') || name.startsWith('claude1') || isCom;
-  /// The COM cards, listed last (not Comet, which only starts with the same letters).
-  bool get isCom => index >= comTide.index;
+  bool get scene => name.startsWith('gpt1') || name.startsWith('claude1') || coversBanner;
+
+  /// The COM cards (not Comet, which only starts with the same letters).
+  bool get isCom => index >= comTide.index && !isScene;
+
+  /// Batch claude-2's, each a scene of the COM banners.
+  bool get isScene => index >= sceneClutch.index;
+
+  /// Its scene takes the banner's place for good, or stays below a picture the person wants to keep in view.
+  bool get coversBanner => isCom || isScene;
   static final selectable = values.where((d) => !d.isPrivate).toList(growable: false);
 
   /// Also draws a layer over the card (its words, the picture): a few things passing in front, for depth. The rest of
@@ -837,6 +977,7 @@ const Map<String, List<CardStyle>> upcomingCardBatches = {
   'gpt-1': upcomingGpt1CardStyles,
   'gpt-2': upcomingGpt2CardStyles,
   'claude-1': upcomingClaude1CardStyles,
+  'claude-2': upcomingClaude2CardStyles,
   'COM': upcomingComCardStyles,
 };
 
@@ -1521,7 +1662,7 @@ class _EffectArea {
   /// Notify the background painter after layout, once the new banner position is known.
   final bannerChanges = ValueNotifier(0);
 
-  /// The person keeps their banner in view: a COM scene is drawn below it instead of over it.
+  /// The person keeps their banner in view: a scene that would cover it ([CardDecor.coversBanner]) is drawn below it instead of over it.
   bool bannerClear = false;
 
   void setBanner(Rect at, CardDecor decor, bool clear) {
@@ -1540,7 +1681,7 @@ class _EffectArea {
   /// the banner is left out, or every scene would be drawn twice.
   void drawBehind(Canvas canvas, Size size, _Effect decor, double radius, double time) {
     final b = banner;
-    final covered = decor.$1.isCom && !bannerClear && _overlays > 0 && b != null && b.top <= 0 && b.left <= 0 && b.right >= size.width;
+    final covered = decor.$1.coversBanner && !bannerClear && _overlays > 0 && b != null && b.top <= 0 && b.left <= 0 && b.right >= size.width;
     canvas.save();
     if (covered) canvas.clipRect(Rect.fromLTRB(0, b.bottom.floorToDouble() - 1, size.width, size.height), doAntiAlias: false);
     draw(canvas, size, decor, radius, time);
@@ -1671,12 +1812,12 @@ class _CardEffectOverState extends State<CardEffectOver> with SingleTickerProvid
     final scope = context.dependOnInheritedWidgetOfExactType<_CardEffectScope>();
     final scroll = Scrollable.maybeOf(context)?.position;
     final decor = scope?.decor.$1;
-    // A COM card either covers the banner for good or leaves it alone.
+    // A COM card, or one of claude-2's, either covers the banner for good or leaves it alone.
     // Only temporary scenes need a timer. Switching to a permanent scene also cancels a pending fade.
     // Keep an earned scene moving over a plain swatch. Reveal personal pictures as usual.
     final photo = widget.child is ProfileBanner ? widget.child as ProfileBanner : null;
-    final reveal = decor?.isCom != true || photo?.look?.banner != null || photo?.picture != null;
-    final clear = decor?.isCom == true && reveal && !widget.keepScene;
+    final reveal = decor?.coversBanner != true || photo?.look?.banner != null || photo?.picture != null;
+    final clear = decor?.coversBanner == true && reveal && !widget.keepScene;
     _play(reveal && !clear && !widget.keepScene && decor != null && decor.scene ? decor : null,
         MediaQuery.disableAnimationsOf(context));
     Widget? over;
@@ -1912,6 +2053,8 @@ class _Frame extends CustomPainter {
     switch (decor) {
       case _ when decor.isCom:
         _paintCom(canvas, size, decor, time, banner, bannerClear);
+      case _ when decor.isScene:
+        _paintScene(canvas, size, decor, time, banner, bannerClear);
       case CardDecor.snow:
         _snow(canvas, size);
       case CardDecor.lights:
