@@ -33,6 +33,9 @@ class _Voice extends Fake implements VoiceController {
   String? talking;
   @override
   bool speakingNow(String id) => talking == id;
+  bool muted = false;
+  @override
+  bool silent(String id) => muted;
 }
 
 void main() {
@@ -70,6 +73,18 @@ void main() {
     await tester.pump(const Duration(milliseconds: 150));
     expect(find.byKey(const ValueKey(0.0)), findsOneWidget);
     expect(builds, 3);
+    // Muted or the talk key let go: nothing to bridge, the ring ends at once, also in the middle of a pause.
+    for (final paused in [false, true]) {
+      speak(true);
+      await tester.pump();
+      expect(find.byKey(const ValueKey(1.0)), findsOneWidget);
+      if (paused) speak(false);
+      voice.muted = true;
+      speak(false);
+      await tester.pump();
+      expect(find.byKey(const ValueKey(0.0)), findsOneWidget);
+      voice.muted = false;
+    }
     speak(true);
     await tester.pump();
     speak(false);

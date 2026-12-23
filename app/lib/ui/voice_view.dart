@@ -95,10 +95,8 @@ class _SpeakerBuilderState extends State<SpeakerBuilder> {
 
   void _changed() {
     final speaking = widget.voice.speakingNow(widget.id);
-    if (speaking) {
-      _release?.cancel();
-      _release = null;
-    } else if (onPhone && _speaking) {
+    // (not for a microphone switched off or a talk key let go: nothing follows that)
+    if (!speaking && onPhone && _speaking && !widget.voice.silent(widget.id)) {
       // Bridge short pauses without a repeating timer or a full-rate fade.
       // Repeated reports about other speakers mustn't extend this hold.
       _release ??= Timer(const Duration(milliseconds: 450), () {
@@ -107,6 +105,8 @@ class _SpeakerBuilderState extends State<SpeakerBuilder> {
       });
       return;
     }
+    _release?.cancel();
+    _release = null;
     if (_speaking != speaking) setState(() => _speaking = speaking);
   }
 

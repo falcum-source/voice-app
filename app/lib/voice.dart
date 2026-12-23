@@ -2368,21 +2368,36 @@ class VoiceController extends ChangeNotifier {
     ];
   }
 
-  void _heard(DataReceivedEvent e) {
+  /// Someone's track went silent or came back. Push to talk does that to the microphone at every press, for everyone
+  /// in the room. Someone whose app says itself whether they're muted, and you (your own switch has already said it),
+  /// only have a ring that can change by it, so the whole window isn't built again for each press.
+  @visibleForTesting
+  void trackMuteChanged(Participant person, TrackPublication track) {
+    if (track.source == TrackSource.microphone &&
+        (person is LocalParticipant || _peerStates.containsKey(person.identity))) {
+      _refreshSpeakers();
+    } else {
+      notifyListeners();
+    }
+  }
+
+  @visibleForTesting
+  void heard(DataReceivedEvent e) {
     final id = e.participant?.identity;
     if (e.topic != _stateTopic || id == null) return;
     try {
       final json = jsonDecode(utf8.decode(e.data)) as Map<String, dynamic>;
       final me = _room?.localParticipant?.identity;
-      final wasWatching = me != null && (_peerStates[id]?.watching.contains(me) ?? false);
-      _peerStates[id] = (
+      final before = _peerStates[id];
+      final wasWatching = me != null && (before?.watching.contains(me) ?? false);
+      final now = _peerStates[id] = (
         micOff: json['micOff'] == true,
         deafened: json['deafened'] == true,
         watching: {...?(json['watching'] as List?)?.whereType<String>()},
         plays: json['plays'] is List ? {...(json['plays'] as List).whereType<String>()} : null,
       );
       // Someone started or stopped watching your stream: a light tick (not for people you blocked).
-      final watchingNow = me != null && _peerStates[id]!.watching.contains(me);
+      final watchingNow = me != null && now.watching.contains(me);
       if (sharingScreen && watchingNow != wasWatching && !_blocked.contains(id)) {
         if (watchingNow) {
           Sounds.instance.viewerJoined();
@@ -2391,7 +2406,13 @@ class VoiceController extends ChangeNotifier {
         }
       }
       _checkScreenCodec();
-      notifyListeners();
+      // Everyone says theirs again whenever someone joins (see [_announce]): mostly what we knew.
+      final same = before != null &&
+          before.micOff == now.micOff &&
+          before.deafened == now.deafened &&
+          setEquals(before.watching, now.watching) &&
+          setEquals(before.plays, now.plays);
+      if (!same) notifyListeners();
     } catch (_) {}
   }
 
@@ -2564,6 +2585,15 @@ class VoiceController extends ChangeNotifier {
     if (room.localParticipant?.identity == id) return youSpeaking;
     final p = room.remoteParticipants[id];
     return p != null && !p.isMuted && (p.isSpeaking || _talking.contains(id));
+  }
+
+  /// Whether nothing can come from someone right now: their microphone is off, or (push to talk) let go. That ends
+  /// their ring at once, unlike a pause between words.
+  bool silent(String id) {
+    final room = _room;
+    if (room == null) return true;
+    if (room.localParticipant?.identity == id) return !sending;
+    return room.remoteParticipants[id]?.isMuted ?? true;
   }
 
   List<VoiceMember> get members => _members(includeVideo: true);
@@ -4629,7 +4659,7 @@ class VoiceController extends ChangeNotifier {
           if (_room == room && e.participant == room.localParticipant && e.publication.track is LocalVideoTrack) {
             _syncScreenSound();
           }
-          notifyListeners();
+          trackMuteChanged(e.participant, e.publication);
         })
         ..on<TrackStreamStateUpdatedEvent>((e) {
           if (e.streamState == StreamState.paused) {
@@ -4660,7 +4690,7 @@ class VoiceController extends ChangeNotifier {
           unawaited(_applyScreenLimit());
         })
         // Someone muted, unmuted, deafened or undeafened (see _announce).
-        ..on<DataReceivedEvent>(_heard)
+        ..on<DataReceivedEvent>(heard)
         ..on<LocalTrackPublishedEvent>((e) {
           syncPhoneTrackStats(e.publication.track);
           if (_room != room) return;
@@ -4696,7 +4726,7 @@ class VoiceController extends ChangeNotifier {
           if (_room == room && e.participant == room.localParticipant && e.publication.track is LocalVideoTrack) {
             _syncScreenSound();
           }
-          notifyListeners();
+          trackMuteChanged(e.participant, e.publication);
         })
         // Muted or unmuted by a moderator while in the room.
         ..on<ParticipantPermissionsUpdatedEvent>((e) {
