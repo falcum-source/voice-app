@@ -38,6 +38,29 @@ void main() {
     expect(ChatPlaces().read(prefs, key), isNull);
   });
 
+  testWidgets('scrolling is saved once, after it stops', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final places = ChatPlaces();
+    var writes = 0;
+    String? last;
+    for (var i = 0; i < 600; i++) {
+      places.record(prefs, key, (
+        pixels: 100.0 + i,
+        oldest: 13,
+        anchor: null,
+        top: 0.0,
+      ), places.generation);
+      await tester.pump(const Duration(milliseconds: 16));
+      final now = prefs.getString(ChatPlaces.storageKey);
+      if (now != last) writes++;
+      last = now;
+    }
+    expect(writes, 0);
+    await tester.pump(const Duration(seconds: 2));
+    expect(ChatPlaces().read(prefs, key)!.pixels, 699);
+  });
+
   testWidgets('malformed cache, retention and old widgets after logout', (
     tester,
   ) async {

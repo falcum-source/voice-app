@@ -23,6 +23,7 @@ import 'settings_sync.dart';
 import 'avatars.dart';
 import 'banners.dart';
 import 'chat.dart';
+import 'chat_places.dart';
 import 'com_watch.dart';
 import 'desktop.dart';
 import 'beta_claims.dart';
@@ -553,6 +554,7 @@ class AppState extends ChangeNotifier {
   /// The window and the app can both ask to quit. Both should wait for the last game interval and call.
   Future<void> prepareForExit() {
     saveWaiting();
+    ChatPlaces.instance.flush(_prefs);
     return _finishing ??= Future.wait<void>([activityWatch.finish(), _leaveVoiceBeforeExit()]).whenComplete(() {
       _finishing = null;
     });
@@ -872,10 +874,11 @@ class AppState extends ChangeNotifier {
 
   void noteEmojis(Iterable<String> used) {
     if (used.isEmpty) return;
+    final before = emojiHistory;
     emojiHistory = [
-      ...{...used.toList().reversed, ...emojiHistory},
+      ...{...used.toList().reversed, ...before},
     ].take(60).toList();
-    unawaited(_prefs.setStringList('emojiHistory', emojiHistory));
+    if (!listEquals(emojiHistory, before)) unawaited(_prefs.setStringList('emojiHistory', emojiHistory));
   }
 
   /// Your favourite emojis (standard ones, and servers' own as :name:), in the order you added them. Kept on your
@@ -2137,7 +2140,7 @@ class AppState extends ChangeNotifier {
     final sidebar = [g.id, min(g.channels.length, 12).toString(), min(g.rooms.length, 6).toString()];
     await Future.wait([
       if (_prefs.getString('lastGroup') != g.id) _prefs.setString('lastGroup', g.id),
-      if (_prefs.getString('lastView') != 'server') _prefs.setString('lastView', 'server'),
+      _keepView('server'),
       if (!listEquals(_prefs.getStringList('saved.sidebar'), sidebar)) _prefs.setStringList('saved.sidebar', sidebar),
     ]);
   }
@@ -2248,7 +2251,7 @@ class AppState extends ChangeNotifier {
   /// Opens one of the server's text channels.
   void openChannel(TextChannel channel) {
     _opening = null;
-    if (group?.channels.any((c) => c.id == channel.id) ?? false) {
+    if (lastChannelId != channel.id && (group?.channels.any((c) => c.id == channel.id) ?? false)) {
       unawaited(_prefs.setString('lastChannel.${group!.id}', channel.id));
     }
     if (chat?.channelId == channel.id) return;
@@ -2477,12 +2480,17 @@ class AppState extends ChangeNotifier {
   /// a phone's swipe into the chat on Home's list opens it again (as a server's last channel is for its list).
   String? get lastOpenedDmId => _prefs.getString('lastDm');
 
+  /// What to open the app on next time.
+  Future<void> _keepView(String view) async {
+    if (_prefs.getString('lastView') != view) await _prefs.setString('lastView', view);
+  }
+
   /// Opens a DM or group chat (in Home, next to Friends).
   void openDmChat(DmChat dm) {
     _opening = null;
     showFriends = true;
     _lastDmId = dm.id;
-    unawaited(_prefs.setString('lastView', 'dm:${dm.id}'));
+    unawaited(_keepView('dm:${dm.id}'));
     if (lastOpenedDmId != dm.id) unawaited(_prefs.setString('lastDm', dm.id));
     _dmOpened(dm);
     if (chat?.channelId != dm.channelId) {
@@ -2890,7 +2898,7 @@ class AppState extends ChangeNotifier {
     // left as the last check said until the next one.
     final left = showFriends ? null : group;
     showFriends = true;
-    unawaited(_prefs.setString('lastView', 'home'));
+    unawaited(_keepView('home'));
     closeChannel(notify: false);
     if (left != null) _leftGroup(left);
     unawaited(loadDms().catchError((Object _) {}));
