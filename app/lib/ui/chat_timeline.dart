@@ -1,3 +1,6 @@
+import 'dart:math' as math;
+
+import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
 import '../api.dart';
@@ -13,6 +16,174 @@ extension type _Entry._(int _value) {
   _Entry(_Row kind, int index) : this._(index * _Row.values.length + kind.index);
   int get index => _value ~/ _Row.values.length;
   _Row get kind => _Row.values[_value % _Row.values.length];
+}
+
+/// Keeps the messages where they are while you read higher up in a chat. The list is measured from its bottom, so a
+/// message that comes in there, the typing row or a picture that loads below what you see would push all of it up.
+class ReadingScrollController extends ScrollController {
+  ReadingScrollController() : super(keepScrollOffset: false);
+
+  /// This close to the bottom you follow the newest messages.
+  static const atBottom = 50.0;
+
+  @override
+  ScrollPosition createScrollPosition(ScrollPhysics physics, ScrollContext context, ScrollPosition? oldPosition) =>
+      _ReadingPosition(physics: physics, context: context, oldPosition: oldPosition);
+}
+
+class _ReadingPosition extends ScrollPositionWithSingleContext {
+  _ReadingPosition({required super.physics, required super.context, super.oldPosition})
+    : super(keepScrollOffset: false);
+
+  /// The rows on screen after the last layout, from the bottom up: how far from the end of the list each was, and
+  /// which row of the list it is. The first one still there stays where it is; the others are for when that one is gone
+  /// (deleted, or the "New messages" line). And where the view was then.
+  var _seen = const <({RenderBox row, double at, int index})>[];
+  double _seenFrom = 0;
+  RenderSliverMultiBoxAdaptor? _list;
+  bool _reading = false;
+  bool _toEnd = false;
+  double _start = 0;
+  int _rounds = 0;
+
+  @override
+  void jumpTo(double value) {
+    _toEnd = value == 0;
+    super.jumpTo(value);
+  }
+
+  // The first thing every layout of the list asks. What changed in the chat is built already: the rows know their new
+  // number, not yet their place.
+  @override
+  bool applyViewportDimension(double viewportDimension) {
+    // While it slides somewhere (to the newest message, to one you looked for) the way there is already decided.
+    _reading = hasPixels && pixels > ReadingScrollController.atBottom && activity is! DrivenScrollActivity;
+    if (_reading) {
+      _start = pixels;
+      _rounds = 0;
+      _seen = [
+        // Scrolled far from them since: they aren't what you're reading any more.
+        if ((pixels - _seenFrom).abs() < viewportDimension)
+          for (final s in _seen)
+            if (_dataOf(s.row) case final data?) (row: s.row, at: s.at, index: data.index!),
+      ];
+    } else if (_toEnd) {
+      // Down to the newest message from further up. The list would build every row on the way, and stop short of the
+      // end when the messages that came in meanwhile are taller than it thought: without a place for the rows it has,
+      // it starts again from the end.
+      _findList();
+      final list = _list;
+      if (list?.firstChild case final first? when list!.indexOf(first) > 0) {
+        for (RenderBox? row = first; row != null; row = list.childAfter(row)) {
+          (row.parentData! as SliverMultiBoxAdaptorParentData).layoutOffset = null;
+        }
+      }
+    }
+    _toEnd = false;
+    return super.applyViewportDimension(viewportDimension);
+  }
+
+  // The list found out that its rows are further from the end than it thought, and moves them and the view alike.
+  @override
+  void correctBy(double correction) {
+    _seen = [for (final s in _seen) (row: s.row, at: s.at + correction, index: s.index)];
+    _seenFrom += correction;
+    _start += correction;
+    _rounds++;
+    super.correctBy(correction);
+  }
+
+  // The last thing: the rows have their places, and nothing has been painted yet. False lays out the list once more,
+  // from where the view is then; a glide goes on from there too.
+  @override
+  bool applyContentDimensions(double minScrollExtent, double maxScrollExtent) {
+    if (_reading && !_follow()) return false;
+    if (!super.applyContentDimensions(minScrollExtent, maxScrollExtent)) {
+      // The list became shorter than where the view is: it has to go to the end of it, whatever was there before.
+      _reading = false;
+      return false;
+    }
+    _remember();
+    return true;
+  }
+
+  SliverMultiBoxAdaptorParentData? _dataOf(RenderBox row) {
+    final data = row.parentData;
+    return identical(row.parent, _list) && data is SliverMultiBoxAdaptorParentData && !data.keptAlive ? data : null;
+  }
+
+  /// Takes the view along with the row it was on. False until it's there.
+  bool _follow() {
+    final list = _list;
+    if (_seen.isEmpty || list == null) return true;
+    double? now, before;
+    for (final s in _seen) {
+      now = _dataOf(s.row)?.layoutOffset;
+      before = s.at;
+      if (now != null) break;
+    }
+    final first = list.firstChild, last = list.lastChild;
+    if (now == null && first != null && last != null) {
+      // So much came in below it that the list let go of the row: look for it where it must be now.
+      final (:row, :at, :index) = _seen.first;
+      before = at;
+      final (from, to) = (list.indexOf(first), list.indexOf(last));
+      if (index < from || index > to) {
+        if (++_rounds > 4) return _goTo(_start);
+        final low = list.childScrollOffset(first)!, high = list.childScrollOffset(last)!;
+        final each = to == from ? 60.0 : (high - low) / (to - from);
+        return _goTo(index > to ? high + (index - to) * each : low - (from - index) * each);
+      }
+      for (RenderBox? child = first; child != null; child = list.childAfter(child)) {
+        if (list.indexOf(child) == index) now = list.childScrollOffset(child);
+      }
+    }
+    if (now == null || ++_rounds > 6) return true;
+    return _goTo(_start + now - before!);
+  }
+
+  /// True when the view was there already.
+  bool _goTo(double to) {
+    final by = math.max(0.0, to) - pixels;
+    if (by.abs() < .01) return true;
+    super.correctBy(by);
+    return false;
+  }
+
+  void _findList() {
+    if (_list?.attached == true) return;
+    RenderObject? at = context.notificationContext?.findRenderObject();
+    while (at != null && at is! RenderSliverMultiBoxAdaptor) {
+      RenderObject? inside;
+      at.visitChildren((child) => inside ??= child);
+      at = inside;
+    }
+    _list = at as RenderSliverMultiBoxAdaptor?;
+  }
+
+  void _remember() {
+    _seen = const [];
+    if (pixels <= ReadingScrollController.atBottom) return;
+    _findList();
+    final list = _list;
+    if (list == null) return;
+    _seenFrom = pixels;
+    final seen = <({RenderBox row, double at, int index})>[];
+    // One message can be taller than the screen: then its bottom end counts.
+    ({RenderBox row, double at, int index})? below;
+    for (var row = list.firstChild; row != null && seen.length < 3; row = list.childAfter(row)) {
+      final at = list.childScrollOffset(row);
+      if (at == null) continue;
+      if (at >= pixels + viewportDimension) break;
+      final one = (row: row, at: at, index: list.indexOf(row));
+      if (at >= pixels) {
+        seen.add(one);
+      } else {
+        below = one;
+      }
+    }
+    _seen = seen.isEmpty && below != null ? [below] : seen;
+  }
 }
 
 /// Index the reversed history once, then construct bubbles only near the viewport.

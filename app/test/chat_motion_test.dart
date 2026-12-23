@@ -13,6 +13,8 @@ import 'package:destinova/ui/chat_view.dart';
 import 'package:destinova/ui/emoji_picker.dart';
 import 'package:destinova/ui/keyboard_panel.dart';
 import 'package:destinova/ui/theme.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart' show debugPrintLayouts;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -82,6 +84,9 @@ class _Room {
   /// The messages the server has, and who is typing.
   final rows = <int, Map<String, dynamic>>{};
   List<String> typing = [];
+
+  /// The last message you read before you opened the chat.
+  int read = 1 << 30;
   int _mark = 0;
 
   /// The server's answer, with its newest 50 messages (from before [before]).
@@ -94,7 +99,7 @@ class _Room {
       'messages': all.length > 50 ? all.sublist(all.length - 50) : all,
       'more': all.length > 50,
       'mark': '${_mark++}',
-      'readSeq': 1 << 30,
+      'readSeq': read,
       'reads': <Object>[],
       'typing': typing,
       'members': 6,
@@ -107,6 +112,47 @@ class _Room {
       ..older = page;
     await live.refresh();
   }
+
+  /// The server has another message from someone else, and tells the app.
+  Future<void> arrive(String text, {String who = 'u1', Map<String, dynamic> more = const {}}) async {
+    final i = rows.keys.reduce(math.max) + 1;
+    rows[i] = _json(i, {'userId': who, 'username': 'user${who.substring(1)}#0002', 'mine': false, 'text': text, ...more});
+    await refresh();
+  }
+
+  Future<void> change(int i, Map<String, dynamic> to) async {
+    rows[i] = {...rows[i]!, ...to};
+    await refresh();
+  }
+
+  Future<void> type(List<String> names) async {
+    typing = names;
+    await refresh();
+  }
+
+  ScrollPosition get scroll => tester.widget<ListView>(find.byType(ListView)).controller!.position;
+
+  /// Scrolls to [pixels] above the newest message, by hand first: until then the chat goes back to where it was left.
+  Future<void> scrollTo(double pixels) async {
+    await tester.drag(find.byType(ListView), const Offset(0, 40), kind: PointerDeviceKind.touch);
+    scroll.jumpTo(pixels);
+    await tester.pump();
+    await tester.pump(_second);
+  }
+
+  /// A message in the middle of the chat now.
+  int get shown => rows.keys.firstWhere((i) {
+    final row = _row(i);
+    return row.evaluate().isNotEmpty && tester.getTopLeft(row).dy > 250;
+  });
+
+  double top(int i) => tester.getTopLeft(_row(i)).dy;
+
+  /// The next [frames] frames, 120 in a second, with what [measure] says after each.
+  Future<List<double>> frames(int frames, double Function() measure) async => [
+    for (var i = 0; i < frames; i++)
+      await tester.pump(const Duration(microseconds: 8333)).then((_) => measure()),
+  ];
 
   /// How often widgets of [type] are built again while [change] runs.
   Future<int> built(Type type, Future<void> Function() change) async {
@@ -132,6 +178,7 @@ void _roomTest(
   Map<int, Map<String, dynamic>> more = const {},
   Widget Function(Widget chat)? around,
   bool still = false,
+  int? read,
 }) {
   testWidgets(name, (tester) async {
     for (final name in ['FlutterWebRTC.Method', 'FlutterWebRTC.Event', 'destinova/audioRoutes', 'destinova/desktop']) {
@@ -170,6 +217,7 @@ void _roomTest(
     );
     addTearDown(chat.dispose);
     final room = _Room(tester, api, live, chat);
+    if (read != null) room.read = read;
     for (var i = 1; i <= messages; i++) {
       room.rows[i] = _json(i, more[i] ?? const {});
     }
@@ -527,6 +575,322 @@ void main() {
       expect(await tester.binding.handlePopRoute(), isTrue);
       await keyboard.next();
       expect(top(tester), closeTo(start, .2));
+    });
+  });
+
+  group('reading higher up, the messages stay where they are', () {
+    /// [i] doesn't move in any frame while [change] happens, and [after] it.
+    Future<void> stays(_Room room, int i, Future<void> Function() change, {int after = 60}) async {
+      final at = room.top(i);
+      await change();
+      for (final top in await room.frames(after, () => room.top(i))) {
+        expect(top, closeTo(at, .5));
+      }
+    }
+
+    for (final platform in [TargetPlatform.iOS, TargetPlatform.android, TargetPlatform.windows]) {
+      for (final up in [60.0, 100.0, 300.0, 900.0]) {
+        _roomTest('${up.round()} up, ${platform.name}', platform: platform, messages: 60, (tester, room) async {
+          await room.scrollTo(up);
+          final i = room.shown;
+          await stays(room, i, () => room.arrive('hello'));
+          await stays(room, i, () => room.arrive('a line\nanother\nand another\nand one\nthe last', who: 'u2'));
+          await stays(room, i, () => room.type(['user1#0002']));
+          await stays(room, i, () {
+            room.typing = [];
+            return room.arrive('what was typed');
+          });
+          await stays(room, i, () => room.type(['user2#0002', 'user1#0002']));
+          await stays(room, i, () => room.type([]));
+          // What's below is changed, taken away.
+          await stays(room, i, () => room.change(62, {'text': 'short', 'editedAt': 1767225600000 + 3000000}));
+          await stays(room, i, () => room.change(61, {'text': 'now\nthis\nis\nlonger', 'editedAt': 1767225600000 + 3000000}));
+          await stays(room, i, () => room.change(63, {'text': '', 'deleted': true}));
+          await stays(room, i, () => room.change(60, {'reactions': [{'emoji': '👍', 'users': ['user1#0002']}]}));
+        });
+      }
+
+      _roomTest('at the bottom it follows the newest, ${platform.name}', platform: platform, (tester, room) async {
+        for (final up in [0.0, 50.0]) {
+          await room.scrollTo(up);
+          await room.arrive('hello');
+          await tester.pump(_second);
+          expect(room.scroll.pixels, up);
+        }
+        await room.type(['user1#0002']);
+        await tester.pump(_second);
+        expect(room.scroll.pixels, 50);
+      });
+
+      _roomTest('under a finger, ${platform.name}', platform: platform, messages: 60, (tester, room) async {
+        await room.scrollTo(300);
+        final i = room.shown;
+        final finger = await tester.startGesture(tester.getCenter(find.byType(ListView)));
+        await finger.moveBy(const Offset(0, 40));
+        await tester.pump();
+        final at = room.top(i);
+        await stays(room, i, () => room.arrive('hello'), after: 10);
+        await finger.moveBy(const Offset(0, 30));
+        await tester.pump();
+        expect(room.top(i), closeTo(at + 30, .5));
+        await room.arrive('and\nmore', who: 'u2');
+        await finger.moveBy(const Offset(0, -12));
+        await tester.pump();
+        expect(room.top(i), closeTo(at + 18, .5));
+        await finger.up();
+        await tester.pump(_second);
+      });
+
+      _roomTest('a glide goes on, ${platform.name}', platform: platform, messages: 60, (tester, room) async {
+        /// The glide's way in every frame, seen on the messages themselves.
+        Future<List<double>> glide({required double by, required bool arriving}) async {
+          await room.scrollTo(1200);
+          await tester.fling(find.byType(ListView), Offset(0, by), 1500);
+          final steps = <double>[];
+          for (var f = 0; f < 60; f++) {
+            if (arriving && f % 15 == 5) await room.arrive(f.isEven ? 'one' : 'one\nand two', who: f.isEven ? 'u1' : 'u2');
+            final before = {
+              for (final i in room.rows.keys)
+                if (_row(i).evaluate().isNotEmpty) i: room.top(i),
+            };
+            await tester.pump(const Duration(microseconds: 8333));
+            final i = before.keys.firstWhere((i) => before[i]! > 100 && before[i]! < 600 && _row(i).evaluate().isNotEmpty);
+            steps.add(room.top(i) - before[i]!);
+          }
+          await tester.pumpAndSettle();
+          return steps;
+        }
+
+        for (final by in [100.0, -100.0]) {
+          final alone = await glide(by: by, arriving: false);
+          final steps = await glide(by: by, arriving: true);
+          expect(alone.first.abs(), greaterThan(3));
+          for (final (f, step) in steps.indexed) {
+            expect(step, closeTo(alone[f], 1), reason: 'frame $f of $steps, alone $alone');
+          }
+        }
+      });
+    }
+
+    _roomTest('older messages coming in at the top', platform: TargetPlatform.android, messages: 120, (
+      tester,
+      room,
+    ) async {
+      final max = room.scroll.maxScrollExtent;
+      await room.scrollTo(max - 300);
+      expect(room.chat.messages.length, greaterThan(50));
+      final i = room.shown;
+      await stays(room, i, () => room.arrive('hello'));
+      await stays(room, i, () => room.chat.loadOlder());
+      expect(room.chat.messages.length, greaterThan(100));
+    });
+
+    _roomTest('the button to the newest message', platform: TargetPlatform.android, messages: 60, (tester, room) async {
+      final button = find.byTooltip('Newest messages');
+      await room.scrollTo(390);
+      expect(button, findsNothing);
+      // Further from the newest one now, without having scrolled.
+      await room.arrive('hello');
+      await room.frames(60, () => 0);
+      expect(button, findsOneWidget);
+      await tester.tap(button);
+      await room.frames(8, () => 0);
+      expect(room.scroll.pixels, inExclusiveRange(10, 400));
+      await room.arrive('one more on the way');
+      await room.frames(60, () => 0);
+      expect(room.scroll.pixels, 0);
+      expect(room.top(62), greaterThan(300));
+      await tester.pump(_second);
+      expect(button, findsNothing);
+    });
+
+    _roomTest('the button to the newest message, from far up', platform: TargetPlatform.android, messages: 160, (
+      tester,
+      room,
+    ) async {
+      await room.scrollTo(0);
+      await room.chat.loadOlder();
+      await room.chat.loadOlder();
+      await tester.pump();
+      await room.scrollTo(5000);
+      for (final who in ['u1', 'u2', 'u1']) {
+        await room.arrive('a line\nanother\nand another\nand one\nthe last', who: who);
+        await tester.pump();
+      }
+      await room.frames(60, () => 0);
+      var built = 0;
+      debugOnRebuildDirtyWidget = (e, _) {
+        if (e.widget.key case ValueKey(:final String value) when value.startsWith('row:')) built++;
+      };
+      try {
+        await tester.tap(find.byTooltip('Newest messages'));
+        await room.frames(2, () => 0);
+      } finally {
+        debugOnRebuildDirtyWidget = null;
+      }
+      // Right down to the end, building what's on screen there and not everything on the way.
+      expect(room.scroll.pixels, 0);
+      expect(tester.getBottomLeft(find.byType(ListView)).dy - tester.getBottomLeft(_row(163)).dy, inInclusiveRange(0, 10));
+      expect(built, lessThan(40));
+      expect(tester.takeException(), isNull);
+      // And up again.
+      await room.scrollTo(300);
+      final i = room.shown;
+      await stays(room, i, () => room.arrive('hello'));
+    });
+
+    _roomTest('the line above the new messages goes', platform: TargetPlatform.windows, messages: 60, read: 57, (
+      tester,
+      room,
+    ) async {
+      expect(find.text('New messages'), findsOneWidget);
+      // The line is under what's on screen.
+      await room.scrollTo(260);
+      final i = room.shown;
+      await stays(room, i, () => tester.enterText(find.byType(TextField), 'a'));
+      expect(find.text('New messages', skipOffstage: false), findsNothing);
+    });
+
+    _roomTest('the line above the new messages goes, on screen', platform: TargetPlatform.windows, messages: 60, read: 50, (
+      tester,
+      room,
+    ) async {
+      await room.scrollTo(200);
+      expect(find.text('New messages'), findsOneWidget);
+      await tester.enterText(find.byType(TextField), 'a');
+      await tester.pump(_second);
+      expect(find.text('New messages'), findsNothing);
+      final i = room.shown;
+      await stays(room, i, () => room.arrive('hello'));
+    });
+
+    _roomTest('one message taller than the screen', platform: TargetPlatform.android, messages: 60, more: {
+      58: {'text': List.filled(140, 'line').join('\n')},
+    }, (tester, room) async {
+      await room.scrollTo(700);
+      // Its last lines, the middle of it, and close to its start, where the message above it is built already.
+      for (final above in [1700.0, 1000.0, 100.0]) {
+        room.scroll.jumpTo(room.scroll.pixels - room.top(58) - above);
+        await tester.pump(_second);
+        expect(room.top(58), closeTo(-above, .5));
+        expect(tester.getBottomLeft(_row(58)).dy, greaterThan(tester.getBottomLeft(find.byType(ListView)).dy));
+        await stays(room, 58, () => room.arrive('hello'));
+        await stays(room, 58, () => room.arrive('hello\nagain', who: 'u2'));
+      }
+    });
+
+    _roomTest('the oldest message gets shorter while it is on screen', platform: TargetPlatform.android, messages: 30, more: {
+      1: {'text': 'a\nb\nc\nd\ne\nf\ng\nh\ni\nj'},
+    }, (tester, room) async {
+      final scroll = room.scroll;
+      while (scroll.pixels < scroll.maxScrollExtent) {
+        await room.scrollTo(scroll.maxScrollExtent);
+      }
+      final end = scroll.pixels;
+      final layouts = <String>[];
+      final print = debugPrint;
+      debugPrintLayouts = true;
+      debugPrint = (line, {wrapWidth}) {
+        if (line!.contains('RenderSliverPadding')) layouts.add(line);
+      };
+      try {
+        await room.change(1, {'text': 'a', 'editedAt': 1767225600000 + 3000000});
+        await tester.pump();
+      } finally {
+        debugPrintLayouts = false;
+        debugPrint = print;
+      }
+      // The list ends there: that counts, not where the messages were. (Ten layouts in a row are an error.)
+      expect(scroll.pixels, lessThan(end - 100));
+      expect(scroll.pixels, scroll.maxScrollExtent);
+      expect(layouts.length, lessThan(4));
+    });
+
+    for (final (count, up) in [(3, 400.0), (40, 400.0), (40, 100.0), (45, 1200.0)]) {
+      final open = ValueNotifier(true);
+      _roomTest('opened again, the chat is where it was left: $count came in, $up up', platform: TargetPlatform.android,
+          messages: 80, around: (chat) => ValueListenableBuilder(
+        valueListenable: open,
+        builder: (context, on, _) => on ? chat : const SizedBox.shrink(),
+      ), (tester, room) async {
+        await room.scrollTo(up);
+        final i = room.shown;
+        final at = room.top(i);
+        for (var k = 0; k < count; k++) {
+          await room.arrive(k % 5 == 0 ? 'a line\nanother\nand one\nthe last' : 'hello', who: k % 6 < 3 ? 'u1' : 'u2');
+          await tester.pump();
+        }
+        await tester.pump(_second);
+        expect(room.top(i), closeTo(at, .5));
+        open.value = false;
+        await tester.pump(_second);
+        open.value = true;
+        await room.frames(20, () => 0);
+        expect(room.top(i), closeTo(at, 1));
+      });
+    }
+
+    _roomTest('more messages at once than there are on screen', platform: TargetPlatform.android, messages: 60, (
+      tester,
+      room,
+    ) async {
+      await room.scrollTo(300);
+      final i = room.shown;
+      final at = room.top(i);
+      var next = 61;
+      for (final (count, text) in [(8, 'hello'), (18, 'a line\nanother\nand another\nand one\nthe last')]) {
+        for (var n = 0; n < count; n++, next++) {
+          room.rows[next] = _json(next, {'mine': false, 'userId': 'u1', 'username': 'user1#0002', 'text': text});
+        }
+        await room.refresh();
+        expect((await room.frames(30, () => room.top(i))).every((top) => (top - at).abs() < .5), isTrue);
+        expect(tester.takeException(), isNull);
+      }
+      await room.scrollTo(0);
+      expect(_row(next - 1), findsOneWidget);
+    });
+
+    _roomTest('messages picked with the mouse', platform: TargetPlatform.windows, size: const Size(1000, 800), messages: 60, (
+      tester,
+      room,
+    ) async {
+      await room.scrollTo(300);
+      final i = room.shown;
+      Offset on(int i) => Offset(500, tester.getCenter(_row(i)).dy);
+      final mouse = await tester.startGesture(on(i), kind: PointerDeviceKind.mouse);
+      await mouse.moveTo(on(i + 1));
+      await tester.pump();
+      await mouse.moveTo(on(i + 2));
+      await tester.pump();
+      expect(find.textContaining('3 '), findsOneWidget);
+      final at = on(i + 2);
+      await room.arrive('hello\nagain');
+      await tester.pump(_second);
+      expect(on(i + 2).dy, closeTo(at.dy, .5));
+      await mouse.moveBy(const Offset(1, 1));
+      await tester.pump();
+      expect(find.textContaining('3 '), findsOneWidget);
+      await mouse.up();
+      await tester.pump(_second);
+    });
+
+    _roomTest('a message looked for is brought to the middle, whatever comes in', platform: TargetPlatform.android, messages: 60, (
+      tester,
+      room,
+    ) async {
+      await room.scrollTo(100);
+      unawaited(room.chat.focusOn('m14', 14));
+      // It's looked for a screen at a time, then slid to.
+      for (var f = 0; f < 3; f++) {
+        await room.arrive('hello $f');
+        await tester.pump(const Duration(microseconds: 8333));
+        expect(_row(14), findsNothing);
+      }
+      await room.frames(90, () => 0);
+      final middle = tester.getCenter(find.byType(ListView)).dy;
+      expect(tester.getCenter(_row(14)).dy, closeTo(middle, 2));
+      await stays(room, 14, () => room.arrive('hello again'));
+      expect(tester.takeException(), isNull);
     });
   });
 }

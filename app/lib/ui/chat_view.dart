@@ -661,7 +661,7 @@ typedef _ComposerRoom = ({bool compact, int lines, double? panel});
 typedef _MessageDraft = ({String text, String? replyId, int? seq, ChatMessage? replyTo, bool? ping});
 
 class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
-  final scroll = ScrollController(keepScrollOffset: false);
+  final scroll = ReadingScrollController();
   final input = TextEditingController();
   final focus = FocusNode();
   ChatMessage? replyTo;
@@ -1003,7 +1003,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     final oldest = chat.messages.where((m) => m.seq > 0).firstOrNull?.seq;
     final pixels = scroll.position.pixels;
     ChatPlace? place;
-    if (pixels > 50 && pixels.isFinite && oldest != null) {
+    if (pixels > ReadingScrollController.atBottom && pixels.isFinite && oldest != null) {
       String? id;
       if (anchor) {
         final list = _listBox.currentContext?.findRenderObject();
@@ -1036,12 +1036,18 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         if (!active() || chat.messages.length == before) break;
       }
       // The list is reversed. More pixels move a row down the screen.
+      var near = false;
       for (var i = 0; i < 10 && active(); i++) {
         await WidgetsBinding.instance.endOfFrame;
         if (!active() || !scroll.hasClients) continue;
         final position = scroll.position;
         final top = place.anchor == null ? null : _rowTop(place.anchor);
-        final target = top == null ? place.pixels : position.pixels + place.top - top;
+        final target = top != null
+            ? position.pixels + place.top - top
+            : near
+            ? position.pixels + _wayTo(place.anchor)
+            : place.pixels;
+        near = true;
         final offset = target.clamp(0.0, position.maxScrollExtent);
         if ((position.pixels - offset).abs() < 1) break;
         scroll.jumpTo(offset);
@@ -1049,6 +1055,17 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     } finally {
       if (turn == _restoreTurn) _restoring = false;
     }
+  }
+
+  /// About how far message [id] is from the top of the chat, when it isn't built. How far the messages are from the end
+  /// is only an estimate once many came in below them.
+  double _wayTo(String? id) {
+    final list = _listBox.currentContext?.findRenderObject();
+    if (id == null || list is! RenderBox || !list.attached || !list.hasSize) return 0;
+    final shown = _rowAt(list.localToGlobal(Offset.zero).dy + 16);
+    final from = chat.messages.indexWhere((m) => m.id == shown), to = chat.messages.indexWhere((m) => m.id == id);
+    if (from < 0 || to < 0) return 0;
+    return (from - to) * scroll.position.maxScrollExtent / chat.messages.length;
   }
 
   int _scrollTurn = 0;
@@ -1279,6 +1296,19 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     _showJump.value = scroll.position.pixels > 400;
     _checkNewLine();
   }
+
+  /// The list was laid out, and is [pixels] from its end now. When nobody scrolled, that is because of what came in
+  /// under the messages you're reading: the chat opens at them the next time too.
+  void _wentAlong(double pixels) {
+    _showJump.value = pixels > 400;
+    final moved = pixels != _laidAt;
+    _laidAt = pixels;
+    if (moved && pixels > ReadingScrollController.atBottom && !scroll.position.isScrollingNotifier.value) {
+      _savePlace(anchor: true);
+    }
+  }
+
+  double _laidAt = 0;
 
   /// Once the "New messages" line has been on screen, the bar about it goes.
   void _checkNewLine() {
@@ -3607,7 +3637,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     final latest = messages.lastOrNull;
     _lastPending = latest != null && latest.pending ? latest.id : null;
     _newestSeq = math.max(previous ?? 0, messages.reversed.where((m) => m.seq > 0).firstOrNull?.seq ?? 0);
-    final atBottom = !_restoring && scroll.hasClients && scroll.position.pixels <= 50;
+    final atBottom =
+        !_restoring && scroll.hasClients && scroll.position.pixels <= ReadingScrollController.atBottom;
     // Your newest real message: a notice in your name ("you pinned a message", a call) has no receipt of its own.
     final myNewest = messages.reversed.where((m) => m.mine && !m.deleted && m.kind == null).firstOrNull;
     // Scrolled away and back, a row is made again from this same list: it eases in only the first time.
@@ -3782,19 +3813,26 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           }
           return false;
         },
-        child: ChatTimeline(
-          key: _timeline,
-          controller: scroll,
-          messages: messages,
-          firstUnread: firstUnread,
-          divider: _NewMessagesLine(key: _newLine),
-          typing: ValueListenableBuilder<List<String>>(
-            valueListenable: chat.typingChanges,
-            builder: (_, names, _) => _TypingRow(names, nameOf: _nameOf),
+        // The view goes along with the messages when others come in below them, which isn't a scroll.
+        child: NotificationListener<ScrollMetricsNotification>(
+          onNotification: (n) {
+            if (n.depth == 0) _wentAlong(n.metrics.pixels);
+            return false;
+          },
+          child: ChatTimeline(
+            key: _timeline,
+            controller: scroll,
+            messages: messages,
+            firstUnread: firstUnread,
+            divider: _NewMessagesLine(key: _newLine),
+            typing: ValueListenableBuilder<List<String>>(
+              valueListenable: chat.typingChanges,
+              builder: (_, names, _) => _TypingRow(names, nameOf: _nameOf),
+            ),
+            oldest: chat.more || chat.loadingOlder ? _OlderMessages(chat) : _ChannelStart(chat),
+            messageBuilder: buildMessage,
+            timeBuilder: (at, key) => _TimeLine(at, key: key),
           ),
-          oldest: chat.more || chat.loadingOlder ? _OlderMessages(chat) : _ChannelStart(chat),
-          messageBuilder: buildMessage,
-          timeBuilder: (at, key) => _TimeLine(at, key: key),
         ),
       ),
     );
