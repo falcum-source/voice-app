@@ -33,9 +33,18 @@ class _Api extends Api {
   late ChannelPage Function(int before) older;
   @override
   Future<(Uint8List?, String?, bool)?> avatarStill(String username, {String? version}) async => (null, null, false);
+
+  /// How often older messages were asked for, and how long their answer takes.
+  int asked = 0;
+  Duration wait = Duration.zero;
   @override
-  Future<ChannelPage> messages(String channelId, {int? before, String? mark}) async =>
-      before == null ? next : older(before);
+  Future<ChannelPage> messages(String channelId, {int? before, String? mark}) async {
+    if (before == null) return next;
+    asked++;
+    if (wait > Duration.zero) await Future<void>.delayed(wait);
+    return older(before);
+  }
+
   @override
   Future<void> markRead(String channelId, int seq) async {}
   @override
@@ -1309,5 +1318,78 @@ void main() {
       expect(reply, findsNothing);
       expect(tester.takeException(), isNull);
     });
+  });
+
+  group('older messages are there in time', () {
+    const frame = Duration(microseconds: 8333);
+    // A flick towards older messages with a finger that goes [speed] points a second, and what follows, seen by [look].
+    Future<void> flick(WidgetTester tester, double speed, void Function() look, {int after = 60}) async {
+      var clock = Duration.zero;
+      final finger = await tester.createGesture();
+      await finger.down(const Offset(200, 300), timeStamp: clock);
+      for (var i = 0; i < 12; i++) {
+        clock += frame;
+        await finger.moveBy(Offset(0, speed * frame.inMicroseconds / 1e6), timeStamp: clock);
+        await tester.pump(frame);
+        look();
+      }
+      await finger.up(timeStamp: clock);
+      for (var i = 0; i < after; i++) {
+        await tester.pump(frame);
+        look();
+      }
+    }
+
+    for (final (platform, size) in [
+      (TargetPlatform.iOS, const Size(430, 932)),
+      (TargetPlatform.android, const Size(412, 915)),
+    ]) {
+      _roomTest('hard flicks never reach the end of what is loaded, ${platform.name}', platform: platform, size: size,
+          messages: 900, (tester, room) async {
+        room.api.wait = const Duration(milliseconds: 250);
+        final scroll = room.scroll;
+        for (var i = 0; i < 6; i++) {
+          final from = scroll.pixels;
+          await flick(tester, 5000, () => expect(scroll.pixels, lessThan(scroll.maxScrollExtent - 1)));
+          expect(scroll.pixels, greaterThan(from + 1000));
+        }
+        expect(room.chat.more, isTrue);
+        await tester.pump(_second);
+        await tester.pump(_second);
+      });
+
+      _roomTest('only on your way there, ${platform.name}', platform: platform, size: size, messages: 900, (
+        tester,
+        room,
+      ) async {
+        final scroll = room.scroll;
+        final page = scroll.viewportDimension;
+        await tester.pump(_second);
+        expect(room.api.asked, 0, reason: 'opened');
+        // Put somewhere, it asks from close to the end only.
+        expect(scroll.maxScrollExtent, lessThan(3 * page));
+        scroll.jumpTo(scroll.maxScrollExtent - 700);
+        await tester.pump(_second);
+        expect(room.api.asked, 0);
+        // A finger towards the newest ones doesn't ask for older ones.
+        await tester.drag(find.byType(ListView), const Offset(0, -60));
+        await tester.pump(_second);
+        expect(room.api.asked, 0);
+        await tester.drag(find.byType(ListView), const Offset(0, 60));
+        await tester.pump(_second);
+        expect(room.api.asked, 1);
+        expect(scroll.maxScrollExtent - scroll.pixels, greaterThan(600));
+        // Standing still after a flick, no more than the page that was on its way comes in.
+        room.api.wait = const Duration(milliseconds: 250);
+        await flick(tester, 3000, () {}, after: 0);
+        await tester.pumpAndSettle(frame);
+        final asked = room.api.asked;
+        for (var i = 0; i < 20; i++) {
+          await tester.pump(_second);
+        }
+        expect(room.api.asked, asked);
+        expect(scroll.maxScrollExtent - scroll.pixels, greaterThan(2 * page));
+      });
+    }
   });
 }

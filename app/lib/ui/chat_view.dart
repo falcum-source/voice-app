@@ -13,7 +13,7 @@ import 'dart:ui' show ImageFilter;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart'
-    show RenderAbstractViewport, RenderMetaData, SliverMultiBoxAdaptorParentData;
+    show RenderAbstractViewport, RenderMetaData, ScrollDirection, SliverMultiBoxAdaptorParentData;
 import 'package:flutter/scheduler.dart' show SchedulerBinding, Ticker;
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:file_selector/file_selector.dart' show openFiles;
@@ -1292,8 +1292,13 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   void _scrolled() {
     // Scrolled (the wheel) while dragging over messages: the drag reaches other messages now.
     if (_dragging) WidgetsBinding.instance.addPostFrameCallback((_) => _dragPick());
-    // The list runs from the bottom: the top (older messages) is the far end.
-    if (scroll.position.pixels > scroll.position.maxScrollExtent - 600) unawaited(chat.loadOlder(auto: true));
+    // The list runs from the bottom: the top (older messages) is the far end. On your way there, the next ones are
+    // asked for three screens ahead: a hard flick is through one screen before the answer is here.
+    final position = scroll.position;
+    final ahead = position.userScrollDirection == ScrollDirection.reverse
+        ? math.max(600, position.viewportDimension * 3)
+        : 600;
+    if (position.maxScrollExtent - position.pixels < ahead) unawaited(chat.loadOlder(auto: true));
     _savePlace();
     _showJump.value = scroll.position.pixels > 400;
     _checkNewLine();
