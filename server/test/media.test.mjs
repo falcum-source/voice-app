@@ -279,6 +279,46 @@ test('a video that was waiting to be made smaller when the server stopped still 
   assert.equal(again.idle(), true);
 });
 
+test('making a video smaller stops once it’s clear that it won’t be, and it stays as it was sent', { skip: (!hasFfmpeg || process.platform === 'win32') && 'no ffmpeg' }, async t => {
+  const { folder, file, add, row, started } = stoppedServer(t);
+  const real = execFileSync('sh', ['-c', 'command -v ffmpeg']).toString().trim();
+  const ffmpeg = join(folder, 'ffmpeg.sh'), log = join(folder, 'log');
+  writeFileSync(log, '');
+  // How big each encoded file got.
+  writeFileSync(ffmpeg, `#!/bin/sh\n'${real}' "$@"; code=$?\nfor last; do :; done\ncase "$*" in *libx264*) wc -c < "$last" >> '${log}';; esac\nexit $code\n`);
+  chmodSync(ffmpeg, 0o755);
+  const made = () => readFileSync(log, 'utf8').split('\n').filter(Boolean).map(Number);
+  const seconds = name => Number(execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', join(folder, name)]).toString());
+  // Every picture in it, as numbers.
+  const pictures = name => execFileSync('ffmpeg', ['-v', 'error', '-i', join(folder, name), '-an', '-f', 'framemd5', '-']).toString();
+  // One another app already squeezed hard, and one that's wasteful.
+  execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=30',
+    '-vf', 'noise=alls=30:allf=t', '-t', '4', '-c:v', 'libx264', '-crf', '40', file]);
+  const squeezed = add('squeezed');
+  execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=30',
+    '-t', '4', '-c:v', 'libx264', '-crf', '4', file]);
+  const wasteful = add('wasteful');
+  const media = started({ ffmpeg });
+  media.compressLater('squeezed');
+  await settled(media);
+  const before = statSync(join(folder, squeezed)).size;
+  assert.equal(row('squeezed').step, 1);
+  assert.equal(pictures(row('squeezed').file), pictures(squeezed));
+  assert.equal(made().length, 1);
+  assert.ok(made()[0] > before * 0.9 && made()[0] < before * 1.6, `stopped at ${made()[0]} bytes, for ${before}`);
+  media.compressLater('wasteful');
+  await settled(media);
+  assert.equal(row('wasteful').step, 1);
+  assert.ok(row('wasteful').size < statSync(join(folder, wasteful)).size * 0.9);
+  assert.equal(seconds(row('wasteful').file), 4);
+  // Later steps too: at 720p it's already smaller than that step would make it.
+  media.compressLater('squeezed', 2);
+  await settled(media);
+  assert.equal(row('squeezed').step, 2);
+  assert.equal(pictures(row('squeezed').file), pictures(squeezed));
+  assert.ok(made()[2] > before * 0.9 && made()[2] < before * 1.6, `stopped at ${made()[2]} bytes, for ${before}`);
+});
+
 test('a video another copy of the server is still making smaller isn’t made twice', { skip: !hasFfmpeg && 'no ffmpeg' }, async t => {
   const { folder, add, row, started } = stoppedServer(t);
   const sent = add('both');

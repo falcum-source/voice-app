@@ -333,7 +333,10 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
     const out = pathOf(name + '.part');
     const minutes = Math.max(10, Math.ceil(before / (10 * 1024 * 1024)) * 2);
     if (step === 1) q.tried.run(id, row.file);
-    let made = await run(smaller(input, out, STEPS[step]), minutes * 60e3);
+    const args = smaller(input, out, STEPS[step]);
+    // Over this size it's thrown away (see below), so ffmpeg may as well stop there.
+    args.splice(-3, 0, '-fs', String(Math.floor(before * 0.9) + 1));
+    let made = await run(args, minutes * 60e3);
     // Cut off, there's nothing wrong with the video: it isn't done with its first step then (see pickUp).
     const done = step === 1 && made.cut ? (row.step ?? 0) - 1 : step;
     let type = 'video/mp4';
