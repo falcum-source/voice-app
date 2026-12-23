@@ -8,6 +8,7 @@ import 'package:destinova/ui/stories.dart';
 import 'package:destinova/ui/story_editor.dart';
 import 'package:destinova/ui/theme.dart';
 import 'package:destinova/ui/video_view.dart' show videoLengthOf;
+import 'package:flutter/rendering.dart' show RenderParagraph, debugOnProfilePaint;
 import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -260,6 +261,44 @@ void main() {
     expect(second.value.isPlaying, isFalse);
     await tester.pumpAndSettle();
     expect(second.disposed, isTrue);
+    await close(tester, state);
+  });
+
+  testWidgets('only the bar of the story on screen moves; the ones before are full, the ones after empty', (tester) async {
+    final (state, _) = await row(tester, [for (var i = 0; i < 3; i++) story(friend, 's$i')]);
+    final clips = [_Clip(), _Clip(), _Clip()];
+    await watch(tester, clips);
+    List<double> bars() => [for (var i = 0; i < 3; i++) bar(tester, i)];
+    clips[0].at(100);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 5));
+    expect(bars(), [closeTo(.25, .02), 0, 0]);
+    // A frame of it moves that bar alone: nothing else is built or drawn again.
+    final built = <Widget>[], drawn = <RenderObject>[];
+    debugOnRebuildDirtyWidget = (e, _) => built.add(e.widget);
+    debugOnProfilePaint = drawn.add;
+    try {
+      await tester.pump(const Duration(milliseconds: 100));
+    } finally {
+      debugOnRebuildDirtyWidget = null;
+      debugOnProfilePaint = null;
+    }
+    expect(built.whereType<LinearProgressIndicator>(), hasLength(1));
+    expect(drawn, isNotEmpty);
+    expect(drawn.whereType<RenderParagraph>(), isEmpty, reason: 'the names and words on it stay as they are');
+    final size = tester.getSize(find.byType(VideoPlayer));
+    await tester.tapAt(Offset(size.width * .9, 400));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(bars(), [1, 0, 0]);
+    clips[1].at(100);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 10));
+    expect(bars(), [1, closeTo(.5, .02), 0]);
+    await tester.tapAt(Offset(size.width * .1, 400));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(bars(), [0, 0, 0]);
     await close(tester, state);
   });
 
