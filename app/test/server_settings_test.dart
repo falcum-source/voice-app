@@ -252,4 +252,20 @@ void main() {
       }
     });
   }
+
+  testWidgets('the colour picker fits a phone with the keyboard up', (tester) async {
+    tester.view
+      ..devicePixelRatio = 1
+      ..physicalSize = const Size(360, 640)
+      ..viewInsets = const FakeViewPadding(bottom: 280);
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(MaterialApp(theme: buildTheme(), home: const Scaffold(body: Text('home'))));
+    final picked = pickColor(tester.element(find.text('home')), 0x3FB950);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    await tester.enterText(find.byType(TextField), 'FF0000');
+    await tester.tap(find.text('Use colour'));
+    await tester.pumpAndSettle();
+    expect(await picked, 0xFF0000);
+  });
 }

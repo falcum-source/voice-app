@@ -2536,41 +2536,44 @@ Future<int?> pickColor(BuildContext context, int start) {
           title: const Text('Custom colour'),
           content: SizedBox(
             width: 360,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  children: [
-                    Container(
-                      width: 56,
-                      height: 56,
-                      decoration: BoxDecoration(color: hsv.toColor(), shape: BoxShape.circle),
-                    ),
-                    const SizedBox(width: 16),
-                    Expanded(
-                      child: TextField(
-                        controller: hex,
-                        maxLength: 7,
-                        decoration: const InputDecoration(labelText: 'Hex code', prefixText: '#', counterText: ''),
-                        onChanged: (text) {
-                          final clean = text.replaceAll('#', '').trim();
-                          final n = clean.length == 6 ? int.tryParse(clean, radix: 16) : null;
-                          if (n != null) setState(() => hsv = HSVColor.fromColor(roleColor(n)));
-                        },
+            // Scrolls: with the keyboard up for the hex code, a phone has no room for all of it.
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Container(
+                        width: 56,
+                        height: 56,
+                        decoration: BoxDecoration(color: hsv.toColor(), shape: BoxShape.circle),
                       ),
-                    ),
-                  ],
-                ),
-                slider('Hue', hsv.hue, 360, [
-                  for (var h = 0; h <= 360; h += 60) HSVColor.fromAHSV(1, h.toDouble(), 1, 1).toColor(),
-                ], (v) => set(hsv.withHue(v))),
-                slider('Saturation', hsv.saturation, 1, [
-                  hsv.withSaturation(0).toColor(),
-                  hsv.withSaturation(1).toColor(),
-                ], (v) => set(hsv.withSaturation(v))),
-                slider('Brightness', hsv.value, 1, [Colors.black, hsv.withValue(1).toColor()], (v) => set(hsv.withValue(v))),
-              ],
+                      const SizedBox(width: 16),
+                      Expanded(
+                        child: TextField(
+                          controller: hex,
+                          maxLength: 7,
+                          decoration: const InputDecoration(labelText: 'Hex code', prefixText: '#', counterText: ''),
+                          onChanged: (text) {
+                            final clean = text.replaceAll('#', '').trim();
+                            final n = clean.length == 6 ? int.tryParse(clean, radix: 16) : null;
+                            if (n != null) setState(() => hsv = HSVColor.fromColor(roleColor(n)));
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                  slider('Hue', hsv.hue, 360, [
+                    for (var h = 0; h <= 360; h += 60) HSVColor.fromAHSV(1, h.toDouble(), 1, 1).toColor(),
+                  ], (v) => set(hsv.withHue(v))),
+                  slider('Saturation', hsv.saturation, 1, [
+                    hsv.withSaturation(0).toColor(),
+                    hsv.withSaturation(1).toColor(),
+                  ], (v) => set(hsv.withSaturation(v))),
+                  slider('Brightness', hsv.value, 1, [Colors.black, hsv.withValue(1).toColor()], (v) => set(hsv.withValue(v))),
+                ],
+              ),
             ),
           ),
           actions: [
