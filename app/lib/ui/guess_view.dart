@@ -138,7 +138,7 @@ class _GuessViewState extends State<GuessView> {
 
   void _replace(GuessClip clip) {
     final list = this.list;
-    if (list == null) return;
+    if (list == null || !mounted) return;
     setState(() {
       this.list = GuessList(
         [for (final c in list.clips) c.id == clip.id ? clip : c],

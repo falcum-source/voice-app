@@ -866,9 +866,13 @@ class _ProfileCardState extends State<_ProfileCard> {
                     Text(person.name, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15)),
                   if (person.username != title)
                     GestureDetector(
-                      onTap: () {
-                        Clipboard.setData(ClipboardData(text: person.username));
-                        showMessage(context, 'Copied ${person.username}');
+                      onTap: () async {
+                        try {
+                          await Clipboard.setData(ClipboardData(text: person.username));
+                          if (context.mounted) showMessage(context, 'Copied ${person.username}');
+                        } catch (_) {
+                          if (context.mounted) showMessage(context, context.l10n.copyFailed);
+                        }
                       },
                       child: Text(person.username, style: TextStyle(color: _muted, fontSize: 13)),
                     ),
