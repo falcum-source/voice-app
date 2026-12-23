@@ -668,32 +668,44 @@ class _RoleSettings extends StatelessWidget {
   );
 
   Future<void> _createRole(BuildContext context, AppState state, Group group) async {
-    final made = await editRole(context, group: group);
-    if (made == null) return;
-    try {
-      final before = {for (final r in group.roles) r.id};
-      var after = await state.api.createRole(
-        group.id,
-        made.name,
-        made.color,
-        auto: made.auto,
-        permissions: made.permissions,
-        color2: made.color2,
-        animated: made.animated,
-        hidden: made.hidden,
-        plain: made.plain,
-        mentionable: made.mentionable,
-        noLinks: made.noLinks,
-        noEmbeds: made.noEmbeds,
-      );
-      state.setGroup(after);
-      final newRole = after.roles.where((r) => !before.contains(r.id)).firstOrNull;
-      if (newRole != null && made.icon != null) {
-        after = await _saveIcon(state, after, newRole.id, made.icon);
+    RoleChoice? made;
+    while (true) {
+      if (!context.mounted) return;
+      made = await editRole(context, group: group, draft: made);
+      if (made == null) return;
+      try {
+        final before = {for (final r in state.group?.id == group.id ? state.group!.roles : group.roles) r.id};
+        var after = await state.api.createRole(
+          group.id,
+          made.name,
+          made.color,
+          auto: made.auto,
+          permissions: made.permissions,
+          color2: made.color2,
+          animated: made.animated,
+          hidden: made.hidden,
+          plain: made.plain,
+          mentionable: made.mentionable,
+          noLinks: made.noLinks,
+          noEmbeds: made.noEmbeds,
+        );
         state.setGroup(after);
+        if (made.icon == null) return;
+        // Someone else can have made one at the same moment.
+        final name = made.name;
+        final newRole = after.roles.where((r) => !before.contains(r.id) && r.name == name).lastOrNull;
+        if (newRole == null) return;
+        try {
+          after = await _saveIcon(state, after, newRole.id, made.icon);
+          state.setGroup(after);
+        } catch (e) {
+          if (context.mounted) showError(context, e); // the role itself is there
+        }
+        return;
+      } catch (e) {
+        // It didn't work: the page opens again as it was left.
+        if (context.mounted) showError(context, e);
       }
-    } catch (e) {
-      if (context.mounted) showError(context, e);
     }
   }
 }
@@ -1759,27 +1771,33 @@ class _RoleRow extends StatelessWidget {
   }
 
   Future<void> _edit(BuildContext context) async {
-    final changed = await editRole(context, group: group, role: role);
-    if (changed == null) return;
-    try {
-      final after = await state.api.updateRole(
-        role.id,
-        name: changed.name,
-        color: changed.color,
-        auto: changed.auto,
-        permissions: changed.permissions,
-        color2: changed.color2,
-        animated: changed.animated,
-        hidden: changed.hidden,
-        plain: changed.plain,
-        mentionable: changed.mentionable,
-        noLinks: changed.noLinks,
-        noEmbeds: changed.noEmbeds,
-      );
-      state.setGroup(after);
-      if (changed.icon != null) state.setGroup(await _saveIcon(state, after, role.id, changed.icon));
-    } catch (e) {
-      if (context.mounted) showError(context, e);
+    RoleChoice? changed;
+    while (true) {
+      if (!context.mounted) return;
+      changed = await editRole(context, group: group, role: role, draft: changed);
+      if (changed == null) return;
+      try {
+        final after = await state.api.updateRole(
+          role.id,
+          name: changed.name,
+          color: changed.color,
+          auto: changed.auto,
+          permissions: changed.permissions,
+          color2: changed.color2,
+          animated: changed.animated,
+          hidden: changed.hidden,
+          plain: changed.plain,
+          mentionable: changed.mentionable,
+          noLinks: changed.noLinks,
+          noEmbeds: changed.noEmbeds,
+        );
+        state.setGroup(after);
+        if (changed.icon != null) state.setGroup(await _saveIcon(state, after, role.id, changed.icon));
+        return;
+      } catch (e) {
+        // It didn't work: the page opens again as it was left.
+        if (context.mounted) showError(context, e);
+      }
     }
   }
 
@@ -1953,34 +1971,42 @@ Future<Group> _saveIcon(AppState state, Group group, String roleId, RoleIconChoi
 }
 
 /// Opens a page for a role's name, colour, whether everyone who joins gets it, and what it lets people do. Null when
-/// left without saving. Permissions you don't have yourself can't be switched (the owner has them all).
-Future<RoleChoice?> editRole(BuildContext context, {required Group group, Role? role}) => Navigator.push<RoleChoice>(
+/// left without saving. Permissions you don't have yourself can't be switched (the owner has them all). [draft]: what was
+/// chosen before, when that couldn't be saved.
+Future<RoleChoice?> editRole(
+  BuildContext context, {
+  required Group group,
+  Role? role,
+  RoleChoice? draft,
+}) => Navigator.push<RoleChoice>(
   context,
   MaterialPageRoute(
-    builder: (_) => _RolePage(group: group, role: role),
+    builder: (_) => _RolePage(group: group, role: role, draft: draft),
   ),
 );
 
 class _RolePage extends StatefulWidget {
-  const _RolePage({required this.group, this.role});
+  const _RolePage({required this.group, this.role, this.draft});
   final Group group;
   final Role? role;
+  final RoleChoice? draft;
 
   @override
   State<_RolePage> createState() => _RolePageState();
 }
 
 class _RolePageState extends State<_RolePage> {
-  late final name = TextEditingController(text: widget.role?.name ?? '');
-  late var color = widget.role?.color ?? roleColors[3];
-  late int? color2 = widget.role?.color2;
-  late var animated = widget.role?.animated ?? false;
+  late final _draft = widget.draft;
+  late final name = TextEditingController(text: _draft?.name ?? widget.role?.name ?? '');
+  late var color = _draft?.color ?? widget.role?.color ?? roleColors[3];
+  late int? color2 = _draft == null ? widget.role?.color2 : _draft.color2;
+  late var animated = _draft?.animated ?? widget.role?.animated ?? false;
 
   /// Picking the gradient's two colours yourself (shown when the role's gradient isn't one of the presets).
   late var customGradient = color2 != null && !rolePresets.any((p) => p.$2 == color && p.$3 == color2);
 
   /// The icon as changed here; null while it's as it was.
-  RoleIconChoice? icon;
+  late RoleIconChoice? icon = _draft?.icon;
 
   /// The role as it will look, for the previews: with the icon as changed here.
   Role get _shown => Role(
@@ -2020,13 +2046,13 @@ class _RolePageState extends State<_RolePage> {
       if (mounted) showError(context, e is String ? e : 'That file isn’t a picture the app can read. Try a PNG, JPEG or GIF.');
     }
   }
-  late var auto = widget.role?.auto ?? false;
-  late var hidden = widget.role?.hidden ?? false;
-  late var plain = widget.role?.plain ?? false;
-  late var mentionable = widget.role?.mentionable ?? true;
-  late var noLinks = widget.role?.noLinks ?? false;
-  late var noEmbeds = widget.role?.noEmbeds ?? false;
-  late final perms = {...?widget.role?.permissions};
+  late var auto = _draft?.auto ?? widget.role?.auto ?? false;
+  late var hidden = _draft?.hidden ?? widget.role?.hidden ?? false;
+  late var plain = _draft?.plain ?? widget.role?.plain ?? false;
+  late var mentionable = _draft?.mentionable ?? widget.role?.mentionable ?? true;
+  late var noLinks = _draft?.noLinks ?? widget.role?.noLinks ?? false;
+  late var noEmbeds = _draft?.noEmbeds ?? widget.role?.noEmbeds ?? false;
+  late final perms = {...?(_draft?.permissions ?? widget.role?.permissions)};
 
   bool get _new => widget.role == null;
 

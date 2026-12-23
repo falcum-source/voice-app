@@ -55,6 +55,50 @@ class _Api extends Api {
     return server;
   }
 
+  /// The next role to make or change isn't saved.
+  bool refusing = false;
+
+  Future<Group> _role(void Function() save) async {
+    if (refusing) {
+      refusing = false;
+      throw ApiException.unreachable();
+    }
+    save();
+    return server;
+  }
+
+  @override
+  Future<Group> createRole(
+    String groupId,
+    String name,
+    int color, {
+    bool auto = false,
+    List<String> permissions = const [],
+    int? color2,
+    bool animated = false,
+    bool hidden = false,
+    bool plain = false,
+    bool mentionable = true,
+    bool noLinks = false,
+    bool noEmbeds = false,
+  }) => _role(() => roles = [...roles, Role('new', name, color, hidden: hidden)]);
+
+  @override
+  Future<Group> updateRole(
+    String roleId, {
+    String? name,
+    int? color,
+    bool? auto,
+    List<String>? permissions,
+    required int? color2,
+    bool animated = false,
+    bool? hidden,
+    bool? plain,
+    bool? mentionable,
+    bool? noLinks,
+    bool? noEmbeds,
+  }) => _role(() => roles = [for (final r in roles) r.id == roleId ? Role(r.id, name!, color!) : r]);
+
   @override
   Future<Group> saveOnboarding(String groupId, Onboarding changed) async {
     await _answer();
@@ -267,5 +311,41 @@ void main() {
     await tester.tap(find.text('Use colour'));
     await tester.pumpAndSettle();
     expect(await picked, 0xFF0000);
+  });
+
+  testWidgets('a role that couldn’t be saved is there to try again, as it was entered', (tester) async {
+    final api = await _open(tester, 'Roles');
+    final name = find.widgetWithText(TextField, 'Role name');
+    // A new one.
+    await tester.ensureVisible(find.text('Create a role'));
+    await tester.tap(find.text('Create a role'));
+    await tester.pumpAndSettle();
+    await tester.enterText(name, 'Helpers');
+    await tester.pump();
+    api.refusing = true;
+    await tester.tap(find.text('Create'));
+    await tester.pumpAndSettle();
+    expect(find.text(ApiException.unreachable().toString()), findsOneWidget);
+    expect(tester.widget<TextField>(name).controller!.text, 'Helpers');
+    expect(api.roles, hasLength(4));
+    await tester.tap(find.text('Create'));
+    await tester.pumpAndSettle();
+    expect(name, findsNothing);
+    expect(api.roles.last.name, 'Helpers');
+
+    // One that's there.
+    await tester.tap(find.text('Role B'));
+    await tester.pumpAndSettle();
+    await tester.enterText(name, 'Role B2');
+    await tester.pump();
+    api.refusing = true;
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(name).controller!.text, 'Role B2');
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(name, findsNothing);
+    expect(api.roles[1].name, 'Role B2');
+    await tester.pump(const Duration(seconds: 8));
   });
 }
