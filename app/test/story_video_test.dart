@@ -339,10 +339,13 @@ void main() {
   });
 
   testWidgets('a picture’s time stands still while the app is in the background', (tester) async {
-    final (state, _) = await row(tester, [story(friend, 'one', video: false), story(friend, 'two', video: false)]);
+    final (state, api) = await row(tester, [story(friend, 'one', video: false), story(friend, 'two', video: false)]);
     addTearDown(() => windowShown.value = true);
-    await tester.runAsync(() => precacheImage(MemoryImage(_picture), tester.element(find.byType(StoryRow))));
     await watch(tester, []);
+    for (var i = 0; i < 100 && api.views.isEmpty; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump();
+    }
     await tester.pump();
     await tester.pump(const Duration(seconds: 2));
     final before = bar(tester);
