@@ -3594,6 +3594,69 @@ test('A COM report tells its reporter and staff who it is about and how that gam
   assert.equal(playing.game.size,1);
 });
 
+test('COM admins void a reported game for everyone in it, or set its result, from the report', async t => {
+  const {people,owner,mod,api,path,play,apply,com} = await moderation(t);
+  const [, ,a,b,c] = people, endpoint = path+'/com/staff/result', players = [owner,a,b,c];
+  await apply(owner,mod,{action:'staff'});
+  const rank = async u => (({ rating, wins, losses }) => [rating, wins, losses])((await com(u)).queues[1]);
+  const ranks = () => Promise.all(players.map(rank));
+  const game = await play(players), after = await ranks();
+  const side = u => game.players.find(p=>p.id===u.user.id).team;
+  const { chatId } = await api(a,path+'/com/reports',{target:b.user.id,game:game.id,proof:'clip',reason:'cheating'});
+  const about = who => api(who,path+'/com/reports/'+chatId);
+  assert.deepEqual([(await about(owner)).canCorrect,(await about(owner)).reason],[true,'cheating']);
+  // Not the reporter, COM staff, or an admin who played in it: only the server's owner may still.
+  assert.equal((await about(a)).canCorrect,false);
+  assert.equal((await about(mod)).canCorrect,false);
+  const body = { matchId:game.id, void:true, reason:'cheating', note:' Aimbot ' };
+  await api(mod,endpoint,body,403);
+  await apply(owner,c,{action:'grant'});
+  assert.equal((await about(c)).canCorrect,false);
+  await api(c,endpoint,body,403);
+  await apply(owner,mod,{action:'grant'});
+  assert.equal((await about(mod)).canCorrect,true);
+
+  for (const wrong of [{reason:'junk'},{reason:undefined},{note:5},{note:'x'.repeat(201)}]) await api(mod,endpoint,{...body,...wrong},400);
+  await api(mod,endpoint,{...body,matchId:'legacy'},409);
+  assert.deepEqual((({rated,voided})=>[rated,voided])(await api(mod,endpoint,{matchId:game.id})),[true,false]);
+  const preview = await api(mod,endpoint,body);
+  assert.deepEqual(await ranks(),after); // Only looking changes nothing.
+  assert.deepEqual(preview.changes.map(p=>[p.id,p.after]).sort(),players.map(p=>[p.user.id,1000]).sort());
+  await api(mod,endpoint,{...body,reason:'other',confirm:preview.version},409);
+  await api(mod,endpoint,{...body,confirm:preview.version});
+  for (const p of players) {
+    assert.deepEqual(await rank(p),[1000,0,0]);
+    assert.deepEqual((await api(p,path+'/com/history')).history.map(g=>g.outcome),['reverted']);
+  }
+  await api(mod,endpoint,body,409); // Once.
+  // The report shows it, and so does the log, on the game itself too.
+  assert.equal((await about(a)).result.outcome,'reverted');
+  const log = async () => (await api(owner,path+'/com/staff/log?match='+game.id)).events;
+  const [entry] = await log(), ended = (await log()).find(e=>e.kind==='ended');
+  assert.deepEqual([entry.kind,entry.target,entry.actor.id,entry.reason,entry.note,entry.size,entry.changes.length],
+    ['revert',null,mod.user.id,'cheating','Aimbot',2,4]);
+  assert.equal(ended.voided,true);
+
+  // Its result can still be set, and then it counts again.
+  const now = await api(mod,endpoint,{matchId:game.id});
+  assert.deepEqual([now.rated,now.voided,now.winner],[false,true,'A']);
+  const result = { matchId:game.id, winner:'B', left:false, scores:[], players:[] };
+  await api(mod,endpoint,{...result,confirm:(await api(mod,endpoint,result)).version});
+  for (const p of players) assert.deepEqual((await rank(p)).slice(1),side(p)==='B' ? [1,0] : [0,1]);
+  assert.equal((await log()).find(e=>e.kind==='ended').voided,undefined);
+  // Someone who left the server since gets theirs back too.
+  await api(b,path+'/leave',{});
+  await api(owner,endpoint,{...body,confirm:(await api(owner,endpoint,body)).version});
+  for (const p of [owner,a,c]) assert.deepEqual(await rank(p),[1000,0,0]);
+
+  // Not while it's still being played.
+  for (const p of [a,c]) await com(p,{action:'join',size:1});
+  const live = await acceptAndVote(com,[a,c]);
+  const second = await api(a,path+'/com/reports',{target:c.user.id,game:live.id,proof:'clip'});
+  assert.equal((await api(owner,path+'/com/reports/'+second.chatId)).canCorrect,false);
+  await api(owner,endpoint,{...body,matchId:live.id},409);
+});
+
 test('COM gives reports from before channels their own one, and drops it with the reported account', async t => {
   const {people,owner,api,path,play,db,start} = await moderation(t);
   const [,a,b] = people;

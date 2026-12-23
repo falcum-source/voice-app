@@ -242,6 +242,9 @@ class _Api extends Api {
   }
 
   bool canCorrect = true, corrected = false, cancelled = false;
+
+  /// Whether the game has a result to void.
+  bool voidable = false;
   int? resultError;
   final resultCalls = <Map<String, dynamic>>[];
 
@@ -261,8 +264,20 @@ class _Api extends Api {
         },
       {'id': null, 'username': null, 'team': 'B', 'kills': null, 'deaths': null, 'assists': null, 'damage': null},
     ];
+    if (body['void'] == true) {
+      return {
+        'version': 'v2',
+        'changes': [
+          for (final (i, p) in players.take(9).indexed)
+            {'id': p['id'], 'username': p['username'], 'size': 5, 'before': i < 5 ? 1016 : 984, 'after': 1000},
+        ],
+      };
+    }
     if (body['winner'] == null) {
-      return {'id': body['matchId'], 'size': 5, 'map': 'Bureau', 'winner': null, 'left': false, 'scores': [], 'players': players};
+      return {
+        'id': body['matchId'], 'size': 5, 'map': 'Bureau', 'winner': null, 'left': false, 'scores': [], 'players': players,
+        'rated': voidable, 'voided': false,
+      };
     }
     return {
       'version': 'v1',
@@ -3676,6 +3691,61 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  for (final size in [const Size(1400, 980), const Size(1000, 800), const Size(360, 740)]) {
+    testWidgets('COM admins void the reported game from its report, or change its result (${size.width})', (tester) async {
+      final api = _Api()
+        ..admin = true
+        ..voidable = true;
+      final over = api.about!;
+      api.about = {...over, 'canCorrect': true, 'reason': 'cheating'};
+      await _open(tester, api, size, kind: 'com-report', phoneRoute: size.width < 700);
+      Future<void> tap(Finder f) async {
+        await tester.ensureVisible(f);
+        await tester.tap(f);
+        await tester.pumpAndSettle();
+      }
+
+      final editor = find.byType(Dialog);
+      Finder inside(Finder what) => find.descendant(of: editor, matching: what);
+      await tap(find.text('Change result'));
+      expect(api.resultCalls.single, {'matchId': 'game'});
+      expect(inside(find.text('Score')), findsOneWidget);
+      await tap(inside(find.byTooltip('Close')));
+      expect(api.aboutReads, 1);
+
+      await tap(find.text('Void game'));
+      expect(inside(find.text('Score')), findsNothing);
+      // What the player was reported for, and it can be something else.
+      expect(tester.widget<ChoiceChip>(inside(find.widgetWithText(ChoiceChip, 'Cheating'))).selected, true);
+      await tap(inside(find.widgetWithText(ChoiceChip, 'Griefing')));
+      await tap(inside(find.widgetWithText(FilledButton, 'Review changes')));
+      final request = {'matchId': 'game', 'void': true, 'reason': 'griefing', 'note': ''};
+      expect(api.resultCalls.last, request);
+      expect(inside(find.text('Void game · Griefing')), findsOneWidget);
+      expect(inside(find.text('1016 → 1000 Elo')), findsNWidgets(5));
+      expect(inside(find.text('984 → 1000 Elo')), findsNWidgets(4));
+      api.about = {...api.about!, 'result': {'size': 5, 'outcome': 'reverted', 'map': 'Castello', 'mode': 'Tournament', 'ended': 1750000000000}};
+      await tap(inside(find.widgetWithText(FilledButton, 'Confirm changes')));
+      expect(api.resultCalls.last, {...request, 'confirm': 'v2'});
+      expect(editor, findsNothing);
+      // The report says so at once. It can still get a result, but not be voided again.
+      expect(find.text('Match voided'), findsOneWidget);
+      expect(find.text('This game no longer counts for anyone.'), findsOneWidget);
+      expect(find.text('Void game'), findsNothing);
+      expect(find.text('Change result'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets('Whoever can’t change results has no buttons for it over a report', (tester) async {
+    await _open(tester, _Api(), const Size(1400, 980), kind: 'com-report', phoneRoute: false);
+    expect(find.text('Reported player'), findsOneWidget);
+    expect(find.text('Change result'), findsNothing);
+    expect(find.text('Void game'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('A report from a server that doesn’t say what it is about is just its conversation', (tester) async {
     await _open(tester, _Api()..about = null, const Size(1400, 980), kind: 'com-report', phoneRoute: false);
     expect(find.text('Reported player'), findsNothing);
@@ -3848,7 +3918,7 @@ void main() {
     await tap(find.byTooltip('COM Staff'));
     await tap(find.widgetWithText(ListTile, 'Echo#1234'));
     expect(find.text('Queue timeout'), findsOneWidget);
-    for (final label in ['Ban from COM', 'Set Elo', 'Revert a game', 'Make COM Staff', 'Grant COM Admin']) {
+    for (final label in ['Ban from COM', 'Set Elo', 'Void a game', 'Make COM Staff', 'Grant COM Admin']) {
       expect(find.text(label), findsNothing);
     }
     expect(find.text('30 min · Offence 1'), findsOneWidget);
@@ -4071,6 +4141,34 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     });
   }
+
+  testWidgets('the owner voids a finished game from the log, or picks it as who won', (tester) async {
+    final api = _Api()
+      ..admin = true
+      ..voidable = true;
+    await _open(tester, api, const Size(1350, 900), kind: 'com-log');
+    Future<void> tap(Finder f) async {
+      await tester.ensureVisible(f);
+      await tester.tap(f);
+      await tester.pumpAndSettle();
+    }
+
+    await tap(find.text('Log'));
+    await tap(find.text('Coalition won'));
+    await tap(find.text('Void game'));
+    final nobody = find.widgetWithText(ChoiceChip, 'Nobody, void the game');
+    expect(tester.widget<ChoiceChip>(nobody).selected, true);
+    await tap(find.byTooltip('Close').last);
+    await tap(find.text('Change result'));
+    expect(tester.widget<ChoiceChip>(nobody).selected, false);
+    await tap(nobody);
+    await tap(find.widgetWithText(FilledButton, 'Review changes'));
+    await tap(find.widgetWithText(FilledButton, 'Confirm changes'));
+    expect(api.resultCalls.last,
+        {'matchId': 'bbbb2222-long', 'void': true, 'reason': 'other', 'note': '', 'confirm': 'v2'});
+    expect(find.byType(Dialog), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets('changing a result is only for admins who didn’t play in the game, and the owner', (tester) async {
     Future<void> open(_Api api, {bool owner = false}) async {

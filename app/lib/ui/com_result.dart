@@ -1,11 +1,36 @@
 part of 'com_view.dart';
 
-/// For COM admins: sets the result of a finished game, or corrects it. Who won, the score and everyone's stats;
-/// then what that does to everyone's Elo, before anything is saved. Pops true once it is.
+/// Changes a finished game's result, or voids it. Gives whether anything was saved.
+Future<bool> _changeResult(
+  BuildContext context,
+  AppState state,
+  String groupId,
+  String matchId, {
+  bool voiding = false,
+  String? reason,
+}) async {
+  final saved = await showAppDialog<bool>(
+    context: context,
+    builder: (_) => Dialog(
+      backgroundColor: pageDialogColor,
+      insetPadding: const EdgeInsets.all(12),
+      child: _ComResultEditor(state, groupId, matchId, voiding: voiding, reason: reason),
+    ),
+  );
+  if (saved == true) state.profileCards.invalidate();
+  return saved == true;
+}
+
+/// For COM admins: sets the result of a finished game, corrects it, or voids the game. Who won, the score and
+/// everyone's stats; then what that does to everyone's Elo, before anything is saved. Pops true once it is.
 class _ComResultEditor extends StatefulWidget {
-  const _ComResultEditor(this.state, this.groupId, this.matchId);
+  const _ComResultEditor(this.state, this.groupId, this.matchId, {this.voiding = false, this.reason});
   final AppState state;
   final String groupId, matchId;
+
+  /// Opens on voiding the game, for [reason].
+  final bool voiding;
+  final String? reason;
   @override
   State<_ComResultEditor> createState() => _ComResultEditorState();
 }
@@ -15,6 +40,10 @@ class _ComResultEditorState extends State<_ComResultEditor> {
   _Json? game, preview;
   Object? error;
   bool busy = false, left = false;
+
+  /// Nobody won: the game no longer counts for anyone.
+  bool voiding = false;
+  late String reason = widget.reason ?? 'other';
   String? winner;
   final note = TextEditingController();
   final score = [TextEditingController(), TextEditingController()];
@@ -43,6 +72,7 @@ class _ComResultEditorState extends State<_ComResultEditor> {
         game = next;
         winner = next['winner'] as String?;
         left = next['left'] == true;
+        voiding = widget.voiding && next['rated'] == true;
         for (final (i, n) in (next['scores'] as List).indexed) {
           score[i].text = '$n';
         }
@@ -67,6 +97,7 @@ class _ComResultEditorState extends State<_ComResultEditor> {
   }
 
   _Json get _request {
+    if (voiding) return {'matchId': widget.matchId, 'void': true, 'reason': reason, 'note': note.text.trim()};
     final scores = [for (final c in score) int.tryParse(c.text)];
     return {
       'matchId': widget.matchId,
@@ -124,7 +155,14 @@ class _ComResultEditorState extends State<_ComResultEditor> {
                     icon: const Icon(Icons.arrow_back_rounded),
                   ),
                 Expanded(
-                  child: Text(review == null ? s.comResultChange : s.comReview, style: _ComViewState._heading),
+                  child: Text(
+                    review != null
+                        ? s.comReview
+                        : voiding
+                        ? s.comVoidGame
+                        : s.comResultChange,
+                    style: _ComViewState._heading,
+                  ),
                 ),
                 IconButton(
                   tooltip: s.close,
@@ -152,7 +190,7 @@ class _ComResultEditorState extends State<_ComResultEditor> {
             if (game != null) ...[
               const SizedBox(height: 12),
               FilledButton.icon(
-                onPressed: busy || winner == null ? null : _submit,
+                onPressed: busy || winner == null && !voiding ? null : _submit,
                 icon: Icon(review == null ? Icons.arrow_forward_rounded : Icons.check_rounded),
                 label: Text(review == null ? s.comReview : s.comConfirm),
               ),
@@ -187,7 +225,14 @@ class _ComResultEditorState extends State<_ComResultEditor> {
     children: [
       Text(['${game['size']}v${game['size']}', ?game['map'], widget.matchId.split('-').first].join(' · '), style: _ComViewState._hint),
       const SizedBox(height: 6),
-      Text(s.comResultHint, style: _ComViewState._hint),
+      Text(
+        voiding
+            ? s.comVoidHint
+            : game['voided'] == true
+            ? s.comVoidedHint
+            : s.comResultHint,
+        style: _ComViewState._hint,
+      ),
       _heading(s.comResultWinner),
       Wrap(
         spacing: 8,
@@ -196,30 +241,55 @@ class _ComResultEditorState extends State<_ComResultEditor> {
           for (final team in ['A', 'B'])
             ChoiceChip(
               label: Text(_sideName(s, team)),
-              selected: winner == team,
-              onSelected: (_) => setState(() => winner = team),
+              selected: !voiding && winner == team,
+              onSelected: (_) => setState(() {
+                winner = team;
+                voiding = false;
+              }),
+            ),
+          if (game['rated'] == true)
+            ChoiceChip(
+              label: Text(s.comVoidNobody),
+              selected: voiding,
+              onSelected: (_) => setState(() => voiding = true),
             ),
         ],
       ),
-      SwitchListTile(
-        contentPadding: EdgeInsets.zero,
-        title: Text(s.comResultLeft),
-        subtitle: Text(s.comResultLeftHint, style: _ComViewState._hint),
-        value: left,
-        onChanged: (value) => setState(() => left = value),
-      ),
-      _heading(s.comResultScore),
-      Row(
-        children: [
-          Expanded(child: _number(score[0], s.comSideCoalition, 2)),
-          const Padding(padding: EdgeInsets.symmetric(horizontal: 12), child: Text('–')),
-          Expanded(child: _number(score[1], s.comSideBreach, 2)),
+      if (voiding) ...[
+        _heading(s.comReason),
+        Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          children: [
+            for (final r in _reasons)
+              ChoiceChip(
+                label: Text(_reason(s, r)),
+                selected: reason == r,
+                onSelected: (_) => setState(() => reason = r),
+              ),
+          ],
+        ),
+      ] else ...[
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: Text(s.comResultLeft),
+          subtitle: Text(s.comResultLeftHint, style: _ComViewState._hint),
+          value: left,
+          onChanged: (value) => setState(() => left = value),
+        ),
+        _heading(s.comResultScore),
+        Row(
+          children: [
+            Expanded(child: _number(score[0], s.comSideCoalition, 2)),
+            const Padding(padding: EdgeInsets.symmetric(horizontal: 12), child: Text('–')),
+            Expanded(child: _number(score[1], s.comSideBreach, 2)),
+          ],
+        ),
+        for (final team in ['A', 'B']) ...[
+          _heading(_sideName(s, team)),
+          for (final p in _rows(game['players']))
+            if (p['team'] == team) _player(s, p),
         ],
-      ),
-      for (final team in ['A', 'B']) ...[
-        _heading(_sideName(s, team)),
-        for (final p in _rows(game['players']))
-          if (p['team'] == team) _player(s, p),
       ],
       const SizedBox(height: 14),
       TextField(
@@ -270,22 +340,26 @@ class _ComResultEditorState extends State<_ComResultEditor> {
   }
 
   Widget _review(AppLocalizations s, _Json game, _Json review) {
-    final scores = _request['scores'] as List;
+    final scores = _request['scores'] as List? ?? const [];
+    // By the game's own teams: someone whose account is gone gets nothing, so they aren't in the changes.
+    final teams = {for (final p in _rows(game['players'])) p['id']: p['team']};
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Text(
-          [
-            s.comLogWon(_sideName(s, winner!)),
-            if (scores.isNotEmpty) scores.join(' – '),
-            if (left) s.comResultLeft,
-          ].join(' · '),
+          voiding
+              ? [s.comVoidGame, _reason(s, reason)].join(' · ')
+              : [
+                  s.comLogWon(_sideName(s, winner!)),
+                  if (scores.isNotEmpty) scores.join(' – '),
+                  if (left) s.comResultLeft,
+                ].join(' · '),
           style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 17),
         ),
         for (final team in ['A', 'B']) ...[
           _heading(_sideName(s, team)),
           for (final c in _rows(review['changes']))
-            if (c['team'] == team)
+            if (teams[c['id']] == team)
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 7),
                 child: Row(

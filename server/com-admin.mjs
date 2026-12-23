@@ -16,7 +16,7 @@ export const offences = {
   abuse: { name: 'Abuse', steps: [60, 360, 1440, 4320, 10080] },
 };
 
-export function createComAdmin({ db, now, q, fail, transaction, ranks, protectedMember, interrupt, forgive, onAction = () => {} }) {
+export function createComAdmin({ db, now, q, fail, transaction, ranks, protectedMember, interrupt, forgive, onAction = () => {}, onVoid = () => {} }) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS com_admins (
       group_id TEXT NOT NULL, user_id TEXT PRIMARY KEY,
@@ -56,6 +56,9 @@ export function createComAdmin({ db, now, q, fail, transaction, ranks, protected
     JOIN users u ON u.id=h.user_id WHERE h.match_id IN (SELECT match_id ${rated} ${filter})
     ORDER BY h.match_id,h.user_id`);
   const allGames = entries(''), oneGame = entries('AND match_id=?');
+  const wholeGame = db.prepare(`SELECT h.match_id,h.user_id,h.summary,u.username FROM com_history h
+    JOIN users u ON u.id=h.user_id WHERE h.match_id=? AND h.match_id!='legacy'
+    AND json_extract(h.summary,'$.outcome') IN ('win','loss') AND json_type(h.summary,'$.delta')='integer' ORDER BY h.user_id`);
   const revision = db.prepare('SELECT max(rowid) n FROM com_actions WHERE target=?');
   const latest = db.prepare(`SELECT match_id FROM com_history WHERE user_id=? AND match_id!='legacy'
     AND json_extract(summary,'$.outcome') NOT IN ('adjusted','refund') ORDER BY ended DESC,rowid DESC LIMIT 1`);
@@ -100,6 +103,61 @@ export function createComAdmin({ db, now, q, fail, transaction, ranks, protected
   const stale = () => fail(409, 'Review the updated COM action.');
   const invalid = () => fail(400, 'Choose a valid COM action.');
   const forbidden = () => fail(403, 'You can’t manage this player.');
+  // What taking back these results changes. Undo exactly the signed delta each participant actually received,
+  // including floor-clamped losses. Independent games, adjustments and no-shows stay intact.
+  function tally(rows) {
+    const affected = new Map(), games = new Set(), walkouts = [];
+    function player(id, username, mode) {
+      const key = JSON.stringify([id,mode]);
+      if (!affected.has(key)) {
+        const before = ranks(id).find(q => q.size === mode).rating;
+        affected.set(key, { id, username, size:mode, before, after:before, wins:0, losses:0 });
+      }
+      return affected.get(key);
+    }
+    for (const row of rows) {
+      const r = JSON.parse(row.summary);
+      if (!['win','loss'].includes(r.outcome) || !Number.isInteger(r.delta)) stale();
+      games.add(row.match_id);
+      const p = player(row.user_id, row.username, r.size);
+      p.after -= r.delta;
+      if (r.outcome === 'win') p.wins++;
+      else p.losses++;
+      if (r.leaver || (r.left && r.outcome === 'loss')) walkouts.push(row);
+    }
+    const changes = () => [...affected.values()].map(p => ({ ...p, after:Math.max(0, p.after) }));
+    return { player, changes, games, walkouts };
+  }
+  function takeBack(rows, changes, walkouts) {
+    const lastGame = new Map();
+    for (const r of rows) {
+      if (!lastGame.has(r.user_id)) lastGame.set(r.user_id, latest.get(r.user_id)?.match_id);
+      if (lastGame.get(r.user_id) === r.match_id) clear.run(r.user_id);
+      mark.run(r.match_id, r.user_id);
+    }
+    for (const p of changes) {
+      change.run(p.id,p.size,p.after,p.wins,p.losses);
+      erase(p.id, p.size);
+    }
+    for (const r of walkouts) forgive(r.user_id, r.match_id);
+  }
+  // A whole game, whoever played in it: nobody won or lost it any more. Without `confirm`: what that would change.
+  // Setting its result again (com-result.mjs) makes it count again.
+  function voidGame(group, actor, { matchId, reason, note, confirm }) {
+    if (typeof matchId !== 'string' || !reasons.includes(reason) ||
+        (note != null && (typeof note !== 'string' || note.length > 200))) invalid();
+    const rows = wholeGame.all(matchId);
+    if (!rows.length) stale();
+    const { changes: changed, walkouts } = tally(rows), changes = changed();
+    const version = createHash('sha256').update(JSON.stringify([group.id,actor,'void',matchId,reason,note,changes])).digest('hex');
+    if (confirm == null) return { version, changes };
+    if (confirm !== version) stale();
+    takeBack(rows, changes, walkouts);
+    const { size, map, mode } = JSON.parse(rows[0].summary);
+    onVoid({ match:matchId, size, map, mode, actor, reason, note:note?.trim() || undefined, people:changes.map(c => c.id),
+      changes:changes.map(({ id, size, before, after }) => ({ id, size, before, after })) });
+    return { applied:true };
+  }
   function act(group, actor, body, closed) {
     const actorRole = role(group, actor);
     if (!actorRole) forbidden();
@@ -162,31 +220,10 @@ export function createComAdmin({ db, now, q, fail, transaction, ranks, protected
       default: invalid();
     }
 
-    // Undo exactly the signed delta each participant actually received, including
-    // floor-clamped losses. Independent games, adjustments and no-shows stay intact.
-    const affected = new Map(), games = new Set(), walkouts = [];
-    function player(id, username, mode) {
-      const key = JSON.stringify([id,mode]);
-      if (!affected.has(key)) {
-        const before = ranks(id).find(q => q.size === mode).rating;
-        affected.set(key, { id, username, size:mode, before, after:before, wins:0, losses:0 });
-      }
-      return affected.get(key);
-    }
-    for (const row of rows) {
-      const r = JSON.parse(row.summary);
-      if (!['win','loss'].includes(r.outcome) || !Number.isInteger(r.delta)) stale();
-      games.add(row.match_id);
-      const p = player(row.user_id, row.username, r.size);
-      p.after -= r.delta;
-      if (r.outcome === 'win') p.wins++;
-      else p.losses++;
-      if (r.leaver || (r.left && r.outcome === 'loss')) walkouts.push(row);
-    }
+    const { player, changes: changed, games, walkouts } = tally(rows);
     const user = q.userById.get(target);
     if (action === 'elo') player(target, user.username, size).after = rating;
-    const changes = [...affected.values()];
-    for (const p of changes) p.after = Math.max(0, p.after);
+    const changes = changed();
     const details = { ...params, games:[...games], changes };
     // Rebuild the preview under the same transaction as the write. A new game,
     // a different reason or another admin's edit invalidates the confirmation.
@@ -195,20 +232,14 @@ export function createComAdmin({ db, now, q, fail, transaction, ranks, protected
     if (confirm == null) return { version, games:games.size, changes, minutes:params.minutes, offence:params.offence };
     if (confirm !== version) stale();
     const at = now(), id = randomUUID();
-    const lastGame = new Map();
-    for (const r of rows) {
-      if (!lastGame.has(r.user_id)) lastGame.set(r.user_id, latest.get(r.user_id)?.match_id);
-      if (lastGame.get(r.user_id) === r.match_id) clear.run(r.user_id);
-      mark.run(r.match_id, r.user_id);
-    }
-    for (const p of changes) {
-      change.run(p.id,p.size,p.after,p.wins,p.losses);
-      if (action === 'elo') correction.run(p.id, id + '-' + p.size, at, JSON.stringify({
-        outcome:'adjusted', size:p.size, rating:p.after, delta:p.after-p.before,
-      }));
-      else erase(p.id, p.size);
-    }
-    for (const r of walkouts) forgive(r.user_id, r.match_id);
+    if (action === 'elo') {
+      for (const p of changes) {
+        change.run(p.id,p.size,p.after,0,0);
+        correction.run(p.id, id + '-' + p.size, at, JSON.stringify({
+          outcome:'adjusted', size:p.size, rating:p.after, delta:p.after-p.before,
+        }));
+      }
+    } else takeBack(rows, changes, walkouts);
     if (assigning) {
       // One role at a time: giving the other one replaces it.
       db.prepare('DELETE FROM com_admins WHERE user_id=?').run(target);
@@ -228,5 +259,5 @@ export function createComAdmin({ db, now, q, fail, transaction, ranks, protected
     onAction(action,actor,target,assigning ? null : reason,details);
     return { applied:true };
   }
-  return { role, active, act, reasons, hold, notAccepted };
+  return { role, active, act, voidGame, reasons, hold, notAccepted };
 }

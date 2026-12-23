@@ -234,17 +234,10 @@ class _ComStaffState extends State<_ComStaff> {
     );
   }
 
-  Future<void> _correct(String matchId) async {
-    final saved = await showAppDialog<bool>(
-      context: context,
-      builder: (_) => Dialog(
-        backgroundColor: pageDialogColor,
-        insetPadding: const EdgeInsets.all(12),
-        child: _ComResultEditor(widget.state, widget.groupId, matchId),
-      ),
-    );
+  Future<void> _correct(String matchId, {bool voiding = false}) async {
+    final saved = await _changeResult(context, widget.state, widget.groupId, matchId, voiding: voiding);
     // The change is the newest entry: back to the top.
-    if (saved == true && mounted) _filter();
+    if (saved && mounted) _filter();
   }
 
   Future<void> _voice(_Json game, _Json room) async {
@@ -736,6 +729,8 @@ class _ComStaffState extends State<_ComStaff> {
         },
       ),
       'result' => (Icons.edit_outlined, accent, s.comLogResult(_sideName(s, e['winner'] as String))),
+      // Without someone it was done to: the whole game, not from a player's own page.
+      'revert' when e['target'] == null => (Icons.block_rounded, danger, s.comLogVoided),
       'watch' => (Icons.login_rounded, mutedText, s.comLogWatch),
       'unwatch' => (Icons.logout_rounded, mutedText, s.comLogUnwatch),
       'close' => (Icons.cancel_outlined, danger, s.comLogClose),
@@ -764,6 +759,7 @@ class _ComStaffState extends State<_ComStaff> {
       if (size != null) '${size}v$size',
       ?e['map'],
       if (scores.isNotEmpty) scores.join(' – '),
+      if (e['voided'] == true) s.comReverted,
       if (kind == 'elo' && e['rating'] != null) s.comEloValue('${e['rating']}'),
       if (e['minutes'] != null) _span(s, e['minutes'] as int),
       if (e['until'] != null) s.comUntil(_date(e['until'] as int)),
@@ -776,9 +772,10 @@ class _ComStaffState extends State<_ComStaff> {
     final players = _rows(e['players']), changes = _rows(e['changes']), waiting = _rows(e['waiting']);
     // Not a game you played in yourself, except for the server's owner.
     final correct = canCorrect &&
-        const ['ended', 'cancelled', 'result'].contains(kind) &&
+        (const ['ended', 'cancelled', 'result'].contains(kind) || kind == 'revert' && e['target'] == null) &&
         e['matchId'] != null &&
-        (widget.state.group?.isOwner == true || !players.any((p) => p['id'] == widget.state.user?.id));
+        (widget.state.group?.isOwner == true ||
+            !players.followedBy(changes).any((p) => p['id'] == widget.state.user?.id));
     final header = Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -829,13 +826,23 @@ class _ComStaffState extends State<_ComStaff> {
                     _person(c, detail: '${c['size']}v${c['size']}', trailing: '${c['before']} → ${c['after']}'),
                   if (correct) ...[
                     const SizedBox(height: 8),
-                    Align(
-                      alignment: AlignmentDirectional.centerStart,
-                      child: OutlinedButton.icon(
-                        onPressed: () => _correct(e['matchId'] as String),
-                        icon: const Icon(Icons.edit_outlined),
-                        label: Text(s.comResultChange),
-                      ),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        OutlinedButton.icon(
+                          onPressed: () => _correct(e['matchId'] as String),
+                          icon: const Icon(Icons.edit_outlined),
+                          label: Text(s.comResultChange),
+                        ),
+                        if (e['winner'] != null && e['voided'] != true)
+                          OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(foregroundColor: danger),
+                            onPressed: () => _correct(e['matchId'] as String, voiding: true),
+                            icon: const Icon(Icons.block_rounded),
+                            label: Text(s.comVoidGame),
+                          ),
+                      ],
                     ),
                   ],
                 ],
