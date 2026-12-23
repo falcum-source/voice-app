@@ -11,11 +11,16 @@ import { liveKit } from '../livekit.mjs';
 
 async function setup(t, { dir = ':memory:', ...options } = {}) {
   const db = openDatabase(dir);
-  let lists = 0, pages = 0; // how often everyone's read marks, and a page of messages, were read from the database
+  // How often everyone's read marks, only some people's, and a page of messages, were read from the database.
+  let lists = 0, some = 0, pages = 0;
   const prepare = db.prepare.bind(db);
   db.prepare = sql => {
-    const query = prepare(sql), all = query.all.bind(query);
-    if (sql.includes('FROM channel_reads r JOIN users u') && !sql.includes('r.user_id = ?')) query.all = (...args) => { lists++; return all(...args); };
+    const query = prepare(sql), all = query.all.bind(query), get = query.get.bind(query);
+    if (sql.includes('FROM channel_reads r JOIN users u')) {
+      const picks = / r\.user_id (=|IN)/.test(sql.split('WHERE')[1]);
+      query.all = (...args) => { if (picks) some++; else lists++; return all(...args); };
+      query.get = (...args) => { some++; return get(...args); };
+    }
     if (sql.includes('WHERE m.channel_id = ? AND m.seq < ?')) query.all = (...args) => { pages++; return all(...args); };
     return query;
   };
@@ -40,7 +45,7 @@ async function setup(t, { dir = ':memory:', ...options } = {}) {
   for (const user of [ben, cy]) await api(user, 'groups/join', { code: group.inviteCode });
   const channel = group.channels[0].id, path = `channels/${channel}`;
   await api(ana, `${path}/messages`, { text: 'hello' });
-  return { db, server, api, signUp, ana, ben, cy, group, channel, path, lists: () => lists, pages: () => pages };
+  return { db, server, api, signUp, ana, ben, cy, group, channel, path, lists: () => lists, some: () => some, pages: () => pages };
 }
 const seqs = page => Object.fromEntries(page.reads.map(r => [r.username, r.seq]));
 
@@ -179,6 +184,41 @@ test('someone typing or reading: an app that has the messages gets only that', a
   const left = await api(ana, `${path}/messages?since=${viewer.page.mark}`);
   if (left.same) assert.deepEqual([left.members, left.reads], [2, []]);
   assert.deepEqual((await viewer.look()).reads.map(r => r.userId), [ben.id]);
+});
+
+test('after many read a channel, each gets exactly those who read since, from one look', async t => {
+  const { api, signUp, ana, ben, cy, group, path, lists, some } = await setup(t);
+  const dan = await signUp('dan'), eve = await signUp('eve'), fay = await signUp('fay');
+  for (const user of [dan, eve, fay]) await api(user, 'groups/join', { code: group.inviteCode });
+  const { message } = await api(ana, `${path}/messages`, { text: 'again' });
+  await api(cy, `${path}/read`, { seq: message.seq - 1 });
+  const { mark } = await api(ana, `${path}/messages`);
+  const since = async (user, looks, from = mark) => {
+    const before = [lists(), some()];
+    const page = await api(user, `${path}/messages?since=${from}`);
+    assert.deepEqual([lists() - before[0], some() - before[1]], [0, looks]);
+    assert.ok(page.readsSince);
+    return seqs(page);
+  };
+  assert.deepEqual(await since(ana, 0), {}); // nobody read: nothing is looked up
+  await api(ana, `${path}/typing`, { typing: true });
+  assert.deepEqual(await since(ben, 0), {});
+  await api(ben, `${path}/read`, {});
+  assert.deepEqual(await since(ben, 0), {}); // only yourself: that isn't a receipt to show you
+  for (const user of [cy, dan, eve, fay]) await api(user, `${path}/read`, {});
+  // Someone marking it unread moves their mark back, a new name shows, and who has left isn't in it.
+  await api(dan, `${path}/unread`, { seq: message.seq });
+  await api(eve, 'me/display-name', { displayName: 'Evie' }, 'PUT');
+  await api(fay, `groups/${group.id}/leave`, {});
+  const all = { [ben.username]: message.seq, [cy.username]: message.seq, [dan.username]: message.seq - 1, [eve.username]: message.seq };
+  const without = user => Object.fromEntries(Object.entries(all).filter(([name]) => name !== user.username));
+  for (const user of [ana, ben, cy, dan, eve]) assert.deepEqual(await since(user, 1), without(user));
+  const page = await api(ana, `${path}/messages?since=${mark}`);
+  assert.equal(page.reads.find(r => r.userId === eve.id).displayName, 'Evie');
+  // Those who read before aren't in it again.
+  await api(ben, `${path}/unread`, { seq: message.seq });
+  assert.deepEqual(await since(ana, 1, page.mark), { [ben.username]: message.seq - 1 });
+  assert.deepEqual(seqs(await api(ana, `${path}/messages`)), { ...all, [ben.username]: message.seq - 1 });
 });
 
 test('an app that can’t know its messages are still right gets the whole page', async t => {
