@@ -3722,6 +3722,10 @@ class Api {
 
   /// Someone's banner picture ([version] from their [ProfileLook], so a new one isn't served from the cache).
   Future<Uint8List?> banner(String userId, String version) => _bytes('GET', '/api/banners/$userId?v=$version');
+
+  /// It [width] pixels wide: (its bytes, whether they're a copy that size), like [picturePreview].
+  Future<(Uint8List?, bool)> bannerPreview(String userId, String version, int width) =>
+      _sized('/api/banners/$userId?v=$version&w=$width', width);
   Future<void> setStatus(String status) => _send('PUT', '/api/me/status', {'status': status});
 
   /// Tells the server you've stepped away (or are back), so others see you as idle while your status is online.
@@ -4375,6 +4379,8 @@ class Api {
   Future<Group> removeGroupBanner(String groupId) => _groupFrom(_send('DELETE', '/api/groups/$groupId/banner'));
   Future<Uint8List?> groupBanner(String groupId, String version) =>
       _bytes('GET', '/api/groups/$groupId/banner?v=$version');
+  Future<(Uint8List?, bool)> groupBannerPreview(String groupId, String version, int width) =>
+      _sized('/api/groups/$groupId/banner?v=$version&w=$width', width);
   Future<Group> deleteRole(String roleId) => _groupFrom(_send('DELETE', '/api/roles/$roleId'));
   /// Sets [userId]'s nickname in a server (your own, or someone's below you with Manage nicknames); empty clears it.
   Future<Group> setNickname(String groupId, String userId, String nickname) =>
@@ -5440,16 +5446,17 @@ class Api {
       final kept = (await cachedPicture(server, key, chat: true))?.$1;
       if (kept != null) return (kept, key == copy);
     }
-    var sized = false;
-    final bytes = await _bytes(
-      'GET',
-      '/api/pictures/${picture.id}?w=$width',
-      timeout: const Duration(minutes: 1),
-      readHeaders: (headers) => sized = headers['x-sized'] == '$width',
-    );
+    final (bytes, sized) = await _sized('/api/pictures/${picture.id}?w=$width', width, const Duration(minutes: 1));
     if (bytes != null && bytes.length <= _keptPictureBytes && session != null && token == session) {
       unawaited(cachePicture(server, sized ? copy : whole, bytes, chat: true));
     }
+    return (bytes, sized);
+  }
+
+  /// What's at [path], which asks for it [width] pixels wide: (its bytes, whether they're a copy that size).
+  Future<(Uint8List?, bool)> _sized(String path, int width, [Duration timeout = const Duration(seconds: 30)]) async {
+    var sized = false;
+    final bytes = await _bytes('GET', path, timeout: timeout, readHeaders: (all) => sized = all['x-sized'] == '$width');
     return (bytes, sized);
   }
 

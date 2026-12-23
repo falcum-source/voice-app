@@ -471,3 +471,94 @@ test('a copy that can’t be written down is sent all the same', { skip }, async
   const got = await whileWritten(fill, async copies => [await copies.chatPicture('new', 416, { patient: true }), await copies.chatPicture('old', 416)]);
   assert.deepEqual([got[0].type, got[1].image], ['image/webp', Buffer.from([1, 2])]);
 });
+
+// ---------- Still banners, as wide as they're shown ----------
+
+test('a still banner comes as wide as it is asked for, and its copies go with it', { skip }, async () => {
+  const [hal, ivy] = [await person('bannerhal'), await person('bannerivy')];
+  const { id: group } = await chatOf(hal, ivy);
+  const picture = await detailed(1920, 1080).jpeg({ quality: 88 }).toBuffer();
+  const next = await detailed(1920, 1080, { seed: 9 }).jpeg({ quality: 88 }).toBuffer();
+  for (const [table, owner, id, path, put, version] of [
+    ['banners', 'user_id', hal.id, `/api/banners/${hal.id}`, '/api/me/banner', body => body.profile.banner],
+    ['group_banners', 'group_id', group, `/api/groups/${group}/banner`, `/api/groups/${group}/banner`, body => body.group.banner],
+  ]) {
+    const kept = () => db.prepare(`SELECT w, type FROM ${table}_sizes WHERE ${owner} = ? ORDER BY w`).all(id).map(row => ({ ...row }));
+    const save = async bytes => {
+      const answer = await call('PUT', put, hal.token, bytes);
+      assert.equal(answer.status, 200);
+      await pause();
+      return version(await answer.json());
+    };
+    const at = await save(picture);
+    const copy = async (v, w, itself = picture) => {
+      for (let i = 0; ; i++) {
+        const answer = await call('GET', `${path}?v=${v}&w=${w}`, ivy.token), bytes = await bytesOf(answer);
+        if (answer.headers.get('x-sized') || i === 200) return { answer, bytes };
+        assert.deepEqual(bytes, itself); // (until its copy is there)
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+    };
+    const { answer, bytes } = await copy(at, 352);
+    assert.deepEqual([answer.headers.get('x-sized'), answer.headers.get('content-type'), answer.headers.get('etag')], ['352', 'image/jpeg', `"${at}-352"`]);
+    const about = await sharp(bytes).metadata();
+    assert.deepEqual([about.format, about.width, about.height, about.chromaSubsampling], ['jpeg', 352, 198, '4:4:4']);
+    assert.ok(psnr(await sharp(bytes).raw().toBuffer(), await sharp(picture).resize(352, 198).raw().toBuffer()) > 33);
+    assert.deepEqual(await inPieces(`${path}?v=${at}&w=352`, ivy.token), bytes);
+    assert.equal((await call('GET', `${path}?v=${at}&w=352`, ivy.token, null, { 'if-none-match': `"${at}-352"` })).status, 304);
+    // Apps that ask for no width get what they always did, and so does whoever asks for one they never use.
+    const whole = await call('GET', `${path}?v=${at}`, ivy.token);
+    assert.deepEqual([whole.headers.get('x-sized'), whole.headers.get('etag')], [null, `"${at}"`]);
+    assert.deepEqual(await bytesOf(whole), picture);
+    assert.deepEqual(await inPieces(`${path}?v=${at}&w=353`, ivy.token, BIG), picture);
+    assert.equal((await call('GET', `${path}?v=${at}&w=352`)).status, 401);
+    // The last six widths are kept.
+    for (let w = 384; w < 384 + 6 * 32; w += 32) await copy(at, w);
+    assert.deepEqual(kept(), [384, 416, 448, 480, 512, 544].map(w => ({ w, type: 'image/jpeg' })));
+    // Another banner: none of the one before is left.
+    const now = await save(next);
+    assert.deepEqual(kept(), []);
+    const { bytes: newer } = await copy(now, 352, next);
+    assert.ok(psnr(await sharp(newer).raw().toBuffer(), await sharp(next).resize(352, 198).raw().toBuffer()) > 33);
+    // Moving ones, and small ones, are sent themselves.
+    for (const other of [await gif(20, { width: 320, height: 180 }), await detailed(640, 360).jpeg({ quality: 50 }).toBuffer()]) {
+      const v = await save(other);
+      assert.deepEqual(await inPieces(`${path}?v=${v}&w=192`, ivy.token, BIG), other);
+      assert.deepEqual(await inPieces(`${path}?v=${v}&w=352`, ivy.token, BIG), other);
+    }
+    // Taken off, or its owner gone.
+    await copy(await save(picture), 352);
+    assert.equal((await call('DELETE', put, hal.token)).status, 200);
+    assert.deepEqual([(await call('GET', `${path}?w=352`, ivy.token)).status, kept()], [404, []]);
+  }
+  await call('PUT', '/api/me/banner', hal.token, picture);
+  await inPieces(`/api/banners/${hal.id}?w=352`, ivy.token);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM banners_sizes').get().n, 1);
+  db.prepare('DELETE FROM users WHERE id = ?').run(hal.id);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM banners_sizes').get().n, 0);
+});
+
+test('a banner changed while a copy of it is made never comes as the new one', { skip }, async () => {
+  const leo = await person('bannerleo');
+  const first = await detailed(1920, 1080).jpeg({ quality: 88 }).toBuffer();
+  const second = await detailed(1920, 1080).negate().jpeg({ quality: 88 }).toBuffer();
+  assert.equal((await call('PUT', '/api/me/banner', leo.token, first)).status, 200);
+  await pause();
+  const early = [352, 384, 416, 448, 480].map(w => call('GET', `/api/banners/${leo.id}?w=${w}`, leo.token, null, { range: 'bytes=0-' }));
+  const { profile } = await (await call('PUT', '/api/me/banner', leo.token, second)).json();
+  for (const answer of await Promise.all(early)) {
+    assert.equal(answer.status, 206);
+    const version = /^"(\w+)/.exec(answer.headers.get('etag'))[1], bytes = await bytesOf(answer);
+    const { width, height } = await sharp(bytes).metadata();
+    const same = sharp(version === profile.banner ? second : first).resize(width, height);
+    assert.ok(psnr(await sharp(bytes).raw().toBuffer(), await same.raw().toBuffer()) > 30);
+  }
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM banners_sizes s JOIN banners b USING (user_id) WHERE b.user_id = ? AND s.updated_at <> b.updated_at').get(leo.id).n, 0);
+});
+
+test('a banner’s copy that can’t be written down is sent all the same', { skip }, async () => {
+  const picture = await detailed(1920, 1080).jpeg({ quality: 88 }).toBuffer();
+  const copy = await whileWritten(db => db.prepare("INSERT INTO banners VALUES ('ana', ?, 'image/jpeg', 1)").run(picture),
+    copies => copies.banner('banners', 'ana', 352, { patient: true }));
+  assert.deepEqual([copy.at, copy.type], [1, 'image/jpeg']);
+});

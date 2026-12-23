@@ -122,7 +122,11 @@ class ProfileCards {
 
   // A cancelled gesture should neither surface an error nor leave a spinner.
   void prepare(String id, String? server) {
-    if (peek(id, server) == null) load(id, server).ignore();
+    if (peek(id, server) != null) return;
+    load(id, server).then((card) {
+      final version = card.look.banner, width = Banners.instance.cardWidth;
+      if (version != null && width != null) unawaited(Banners.instance.of(id, version, width));
+    }).ignore();
   }
 
   Future<Profile> load(String id, String? server, {bool force = false}) {
@@ -151,7 +155,6 @@ class ProfileCards {
               _recent.remove(key);
               _recent[key] = (DateTime.now(), card);
               if (_recent.length > 32) _recent.remove(_recent.keys.first);
-              if (card.look.banner case final version?) unawaited(Banners.instance.of(id, version));
             }
             return card;
           },

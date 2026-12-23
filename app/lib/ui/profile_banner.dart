@@ -42,40 +42,20 @@ class ProfileBanner extends StatefulWidget {
 }
 
 class _ProfileBannerState extends State<ProfileBanner> {
-  Uint8List? _fetched;
-  String? _for; // the version [_fetched] is, or is being fetched for
+  late final _shown = ShownBanner(() {
+    if (mounted) setState(() {});
+  });
 
   @override
-  void initState() {
-    super.initState();
-    _fetch();
-  }
-
-  @override
-  void didUpdateWidget(ProfileBanner old) {
-    super.didUpdateWidget(old);
-    _fetch();
-  }
-
-  void _fetch() {
-    final version = widget.look?.banner;
-    if (widget.picture != null || version == _for) return;
-    _for = version;
-    if (version == null) {
-      _fetched = null;
-      return;
-    }
-    _fetched = Banners.instance.ready(widget.userId, version);
-    if (_fetched != null) return;
-    Banners.instance.of(widget.userId, version).then((bytes) {
-      if (mounted && _for == version) setState(() => _fetched = bytes);
-    });
+  void dispose() {
+    _shown.dispose();
+    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final color = ProfileBanner.colorOf(widget.username, widget.look);
-    final picture = widget.picture ?? (widget.look?.banner == null ? null : _fetched);
+    final version = widget.look?.banner;
     return SizedBox(
       height: widget.height,
       width: double.infinity,
@@ -87,24 +67,29 @@ class _ProfileBannerState extends State<ProfileBanner> {
             colors: [color, Color.lerp(color, Colors.black, .45)!],
           ),
         ),
-        child: picture == null
+        child: widget.picture == null && version == null
             ? null
             : LayoutBuilder(
-                // Decoded about as wide as it's shown (a banner is 1920 across, shown far smaller). Moves only while
-                // the app is the window you're using.
+                // Loaded and decoded about as wide as it's shown (a banner is 1920 across, shown far smaller). Moves only
+                // while the app is the window you're using.
                 // On a layer of its own, at a width rounded up to a step of 32 (see ServerBanner).
-                builder: (context, constraints) => WhileActive(
-                  decorative: true,
-                  child: RepaintBoundary(
-                    child: Image(
-                      image: bannerPicture(context, picture, constraints.maxWidth),
-                      fit: BoxFit.cover,
-                      gaplessPlayback: true,
-                      filterQuality: FilterQuality.medium,
-                      errorBuilder: (_, _, _) => const SizedBox(),
+                builder: (context, constraints) {
+                  final picture = widget.picture ??
+                      _shown.at(widget.userId, version!, bannerPixels(context, constraints.maxWidth));
+                  if (picture == null) return const SizedBox();
+                  return WhileActive(
+                    decorative: true,
+                    child: RepaintBoundary(
+                      child: Image(
+                        image: bannerPicture(context, picture, constraints.maxWidth),
+                        fit: BoxFit.cover,
+                        gaplessPlayback: true,
+                        filterQuality: FilterQuality.medium,
+                        errorBuilder: (_, _, _) => const SizedBox(),
+                      ),
                     ),
-                  ),
-                ),
+                  );
+                },
               ),
       ),
     );

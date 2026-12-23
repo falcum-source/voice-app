@@ -23,7 +23,7 @@ import { createPieces } from './pieces.mjs';
 import { createChat, isEmoji, isLoneGifLink, MAX_VIDEO_BYTES, readsEncrypted, viewer, viewerBuild, viewerPlatform } from './chat.mjs';
 import { hasProfanity, muteMinutesFor, punishmentOf, tidyBlockedWords, tidyPunishment } from './word-filter.mjs';
 import { createLinks } from './links.mjs';
-import { createCopies } from './picture-copies.mjs';
+import { copyWidth, createCopies } from './picture-copies.mjs';
 import { createGifs } from './gifs.mjs';
 import { createTranslate } from './translate.mjs';
 import { createCom, comRoom } from './com.mjs';
@@ -3090,10 +3090,17 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     q.dropBanner.run(req.user.id);
     return { profile: profileShape(req.user.id) };
   }));
-  app.get('/api/banners/:userId', auth, (req, res, next) => {
+  // With ?w= (see copyWidth) a still one comes no wider than that, where there's such a copy: x-sized says so.
+  const bannerCopy = (table, owner, req) => {
+    const w = copyWidth(req.query.w);
+    return w ? copies.banner(table, owner, w, { patient: Boolean(req.get('range')) }) : null;
+  };
+  app.get('/api/banners/:userId', auth, async (req, res, next) => {
+    const copy = await bannerCopy('banners', req.params.userId, req);
     const banner = q.bannerAt.get(req.params.userId);
     if (!banner) return next(new ApiError(404, 'No banner.'));
-    const version = banner.updated_at.toString(36), etag = `"${version}"`;
+    const sized = copy?.at === banner.updated_at && copy; // (or it was changed while the copy was made)
+    const version = banner.updated_at.toString(36), etag = `"${version}${sized ? `-${req.query.w}` : ''}"`;
     // Asked for by its version (the apps do), it never changes: browsers needn't ask again. Else they ask each time.
     res.set({ etag, 'last-modified': new Date(banner.updated_at).toUTCString(),
       'cache-control': req.query.v === version ? 'private, max-age=31536000, immutable' : 'private, no-cache' });
@@ -3102,7 +3109,8 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     // must not get the banner of a look that went up since: better none, until they load the profile again.
     const asked = parseInt(req.query.v, 36);
     if (asked && asked !== banner.updated_at && q.lookAt.get(req.params.userId, asked)) return next(new ApiError(404, 'No banner.'));
-    const { image, type } = q.banner.get(req.params.userId);
+    if (sized) res.set('x-sized', req.query.w);
+    const { image, type } = sized || q.banner.get(req.params.userId);
     res.set('content-type', type).end(asBuffer(image));
   });
 
@@ -4753,9 +4761,14 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     return { group: await groupDetail(group, req.user.id) };
   }));
   // Anyone signed in can see a server's banner (it shows on invites too).
-  app.get('/api/groups/:groupId/banner', auth, (req, res, next) => {
+  app.get('/api/groups/:groupId/banner', auth, async (req, res, next) => {
+    const copy = await bannerCopy('group_banners', req.params.groupId, req);
     const banner = eq.bannerAt.get(req.params.groupId);
     if (!banner) return next(new ApiError(404, 'No banner.'));
+    if (copy?.at === banner.updated_at) {
+      res.set('x-sized', req.query.w);
+      return sendPicture(req, res, `${banner.updated_at.toString(36)}-${req.query.w}`, () => copy);
+    }
     sendPicture(req, res, banner.updated_at.toString(36), () => eq.banner.get(req.params.groupId));
   });
   // And without signing in, to whoever has a working invite: the picture a shared invite link shows in other apps.

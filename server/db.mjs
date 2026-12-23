@@ -784,6 +784,20 @@ export function openDatabase(dataDir) {
     type TEXT NOT NULL,
     updated_at INTEGER NOT NULL
   )`);
+  // Still banners as wide as the apps show them, made like the chats' (picture_sizes above): of one version of the banner, and
+  // gone with it.
+  for (const [table, owner] of [['banners', 'user_id'], ['group_banners', 'group_id']]) {
+    db.exec(`CREATE TABLE IF NOT EXISTS ${table}_sizes (
+      ${owner} TEXT NOT NULL REFERENCES ${table}(${owner}) ON DELETE CASCADE,
+      w INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      type TEXT,
+      image BLOB,
+      UNIQUE (${owner}, w)
+    );
+    CREATE TRIGGER IF NOT EXISTS ${table}_sizes_gone AFTER UPDATE ON ${table}
+      BEGIN DELETE FROM ${table}_sizes WHERE ${owner} = OLD.${owner}; END`);
+  }
   // Saved profile looks: a profile picture and/or banner kept aside, to switch back to later (Settings → Profile).
   db.exec(`CREATE TABLE IF NOT EXISTS profile_saves (
     id TEXT PRIMARY KEY,

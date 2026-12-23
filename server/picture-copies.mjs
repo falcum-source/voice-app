@@ -1,5 +1,5 @@
-// Copies of pictures at what the apps show of them: the first frame of a moving profile picture, and a picture in a chat
-// as wide as its preview there. Made here once, when it's first asked for, with sharp (an optional package: without it
+// Copies of pictures at what the apps show of them: the first frame of a moving profile picture, a picture in a chat as
+// wide as its preview there, and a still banner as wide as its card. Made here once, when it's first asked for, with sharp (an optional package: without it
 // everyone gets the original, as before), and kept in the database beside the picture. Whether someone may see a picture
 // is for the route that sends it to check, before asking here for its copy: a copy has no address of its own.
 let sharpModule;
@@ -8,7 +8,7 @@ const loadSharp = () => sharpModule ??= import('sharp').then(m => m.default, () 
 const MAX_PIXELS = 40_000_000; // of one frame: far above any picture the apps make
 const SECONDS = 10; // for one copy
 
-// How wide copies of chat pictures are: steps of 32 pixels, as the app's previews (previewProvider in chat_preview.dart),
+// How wide copies are: steps of 32 pixels, as the app's previews (previewProvider in chat_preview.dart, bannerPixels),
 // so one is never made smaller a second time on the device. 0 for anything else that's asked for.
 const [NARROWEST, WIDEST, STEP] = [192, 1600, 32];
 export const copyWidth = asked => {
@@ -17,6 +17,7 @@ export const copyWidth = asked => {
 };
 const TALLEST = 1600; // as the previews too
 const LARGE = 200 * 1024; // smaller files are quick enough themselves, and then open at once
+const LARGE_BANNER = 64 * 1024; // (several show at once)
 const WIDTHS = 6; // of one picture; it's sent itself at any more
 const DAY = 24 * 3600e3;
 const UNUSED = 30 * DAY; // one nobody asked for this long goes,
@@ -93,6 +94,15 @@ export function createCopies({ db, load = loadSharp, log = console, now = Date.n
     oldest: db.prepare('SELECT rowid AS id, used_at, size FROM picture_sizes ORDER BY used_at, size LIMIT 4'),
     dropSize: db.prepare('DELETE FROM picture_sizes WHERE rowid = ?'),
   };
+  const banners = Object.fromEntries([['banners', 'user_id'], ['group_banners', 'group_id']].map(([table, owner]) => [table, {
+    about: db.prepare(`SELECT updated_at, type, length(image) AS size FROM ${table} WHERE ${owner} = ?`),
+    picture: db.prepare(`SELECT image FROM ${table} WHERE ${owner} = ? AND updated_at = ?`),
+    size: db.prepare(`SELECT type, image FROM ${table}_sizes WHERE ${owner} = ? AND w = ? AND updated_at = ?`),
+    putSize: db.prepare(`INSERT OR REPLACE INTO ${table}_sizes (${owner}, w, updated_at, type, image)
+      SELECT ${owner}, ?3, updated_at, ?4, ?5 FROM ${table} WHERE ${owner} = ?1 AND updated_at = ?2`),
+    dropOld: db.prepare(`DELETE FROM ${table}_sizes WHERE rowid IN
+      (SELECT rowid FROM ${table}_sizes WHERE ${owner} = ? ORDER BY rowid DESC LIMIT -1 OFFSET ${WIDTHS})`),
+  }]));
   const asBuffer = blob => Buffer.from(blob.buffer, blob.byteOffset, blob.byteLength);
   // Nobody goes without a picture because its copy can't be written down (a full disk, or a live update's other server
   // writing just then).
@@ -160,10 +170,32 @@ export function createCopies({ db, load = loadSharp, log = console, now = Date.n
     }
   }
 
-  // The picture `id` of a chat at most `w` (see copyWidth) wide: { type, image }, or null when the picture itself is what to
-  // send: it's scrambled, moves, isn't much bigger, or can't be read (that's remembered too).
+  // What `make` gives (a copy, or null for none) of a picture of `size` bytes, in its turn.
   // `patient`: it's asked for in pieces, which must all be of the same one, so whoever asks waits for it. Otherwise only
   // about as long as the picture itself takes to download on a good connection; the next one to ask then gets the copy.
+  async function inTime(key, size, patient, make) {
+    if (!patient && !making.has(key) && later.length >= WAITING) return null;
+    const ahead = later.length + 1;
+    const made = once(key, later, async () => {
+      const since = performance.now();
+      const copy = await make();
+      typical += (performance.now() - since - typical) / 8;
+      return copy;
+    });
+    made.catch(() => {}); // (nobody may be waiting for it any more)
+    if (patient) return made;
+    const wait = Math.min(Math.max(size / 6250, 150), 1000); // ms at 50 Mbit/s
+    if (ahead * typical > wait) return null;
+    let timer;
+    const enough = new Promise(resolve => { timer = setTimeout(resolve, wait, null); });
+    return Promise.race([made, enough]).finally(() => clearTimeout(timer));
+  }
+  const still = type => ['image/jpeg', 'image/png', 'image/webp'].includes(type); // (or a WebP that moves: see sized)
+  const smaller = (sharp, image, w) => sized(sharp, asBuffer(image), w)
+    .catch(error => { log.error(`A picture could not be made smaller: ${error.message}`); return null; });
+
+  // The picture `id` of a chat at most `w` (see copyWidth) wide: { type, image }, or null when the picture itself is what to
+  // send: it's scrambled, moves, isn't much bigger, or can't be read (that's remembered too), or its copy isn't there in time.
   async function chatPicture(id, w, { patient = false } = {}) {
     const had = q.size.get(id, w);
     if (had) {
@@ -172,31 +204,37 @@ export function createCopies({ db, load = loadSharp, log = console, now = Date.n
       return had.image && { type: had.type, image: asBuffer(had.image) };
     }
     const about = q.about.get(id);
-    if (!about || about.size < LARGE || !['image/jpeg', 'image/png', 'image/webp'].includes(about.type)) return null;
+    if (!about || about.size < LARGE || !still(about.type)) return null;
     if (q.widths.get(id).n >= WIDTHS) return null;
     const sharp = await load();
     if (!sharp) return null;
-    const key = `picture ${id} ${w}`;
-    if (!patient && !making.has(key) && later.length >= WAITING) return null;
-    const ahead = later.length + 1;
-    const made = once(key, later, async () => {
+    return inTime(`picture ${id} ${w}`, about.size, patient, async () => {
       const picture = q.picture.get(id);
       if (!picture || q.widths.get(id).n >= WIDTHS) return null; // (many can be asked for at once)
-      const since = performance.now();
-      const copy = await sized(sharp, asBuffer(picture.image), w)
-        .catch(error => { log.error(`A picture could not be made smaller: ${error.message}`); return null; });
-      typical += (performance.now() - since - typical) / 8;
+      const copy = await smaller(sharp, picture.image, w);
       keepSize(id, w, copy);
       return copy;
     });
-    made.catch(() => {}); // (nobody may be waiting for it any more)
-    if (patient) return made;
-    const wait = Math.min(Math.max(about.size / 6250, 150), 1000); // ms at 50 Mbit/s
-    if (ahead * typical > wait) return null;
-    let timer;
-    const enough = new Promise(resolve => { timer = setTimeout(resolve, wait, null); });
-    return Promise.race([made, enough]).finally(() => clearTimeout(timer));
   }
 
-  return { avatarStill, chatPicture };
+  // Likewise the banner of `owner` (a person's in `banners`, a server's in `group_banners`), with which one it's a copy of:
+  // { at, type, image }. Of the widths the last ones asked for the first time are kept.
+  async function banner(table, owner, w, { patient = false } = {}) {
+    const q = banners[table], about = q.about.get(owner);
+    if (!about || about.size < LARGE_BANNER || !still(about.type)) return null;
+    const at = about.updated_at, had = q.size.get(owner, w, at);
+    if (had) return had.image && { at, type: had.type, image: asBuffer(had.image) };
+    const sharp = await load();
+    if (!sharp) return null;
+    return inTime(`${table} ${owner} ${at} ${w}`, about.size, patient, async () => {
+      const picture = q.picture.get(owner, at);
+      if (!picture) return null;
+      const copy = await smaller(sharp, picture.image, w);
+      write(q.putSize, owner, at, w, copy?.type ?? null, copy?.image ?? null);
+      write(q.dropOld, owner);
+      return copy && { at, ...copy };
+    });
+  }
+
+  return { avatarStill, chatPicture, banner };
 }

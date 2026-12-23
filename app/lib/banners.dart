@@ -1,7 +1,7 @@
 // Banner pictures across the top of profile cards (and servers' channel lists and invites): fetched by user (or
 // server) and version (so a new one is never mixed up with
-// the old), kept for the most recently seen people, and made wide (3:1) on this device before they're uploaded (GIFs
-// go as they are, to stay animated).
+// the old) and as wide as they're shown, kept for the most recently seen people, and made wide (3:1) on this device before
+// they're uploaded (GIFs go as they are, to stay animated).
 import 'dart:async';
 import 'dart:math';
 import 'dart:ui' as ui;
@@ -43,6 +43,12 @@ class Banners {
 
   static String _key(String userId, String version) => '$userId@$version';
 
+  /// How wide each copy of a banner that's here is ([bannerPixels]); the banners themselves have none.
+  static final _copies = Expando<int>();
+
+  /// How wide the last profile card showed its banner: the next one's starts loading before that card is there.
+  int? cardWidth;
+
   // Pictures come from the server the app's signed in to, the same one profile pictures come from; a new server (or
   // signing out) starts afresh.
   Api? get _current {
@@ -58,9 +64,6 @@ class Banners {
   /// The banner if it's already here (so it shows without a flicker).
   Uint8List? ready(String userId, String version) => _ready(_key(userId, version));
 
-  /// A server's banner if it's already here.
-  Uint8List? readyServer(String groupId, String version) => _ready(_key('server:$groupId', version));
-
   Uint8List? _ready(String key) {
     _current;
     final bytes = _pictures.remove(key);
@@ -68,37 +71,53 @@ class Banners {
     return bytes;
   }
 
-  /// Someone's banner picture, [version] from their ProfileLook. Null when they have none or it couldn't be loaded.
-  Future<Uint8List?> of(String userId, String version) =>
-      _of(_key(userId, version), (api) => api.banner(userId, version));
-
-  /// A server's banner picture, [version] from its Group or InviteInfo.
-  Future<Uint8List?> ofServer(String groupId, String version) =>
-      _of(_key('server:$groupId', version), (api) => api.groupBanner(groupId, version));
-
-  Future<Uint8List?> _of(String key, Future<Uint8List?> Function(Api api) fetch) {
-    final have = _ready(key);
+  /// The banner of someone (or of a [server]), [version] from their ProfileLook (its Group or InviteInfo), for a place
+  /// [width] pixels across (see [bannerPixels]): a copy that wide, or the banner itself when that's here already, moves, or
+  /// isn't much bigger. Null when there's none or it couldn't be loaded.
+  Future<Uint8List?> of(String id, String version, int width, {bool server = false}) {
+    final whole = _key(server ? 'server:$id' : id, version), copy = '$whole@$width';
+    final have = _ready(whole) ?? _ready(copy);
     if (have != null) return SynchronousFuture(have);
     final api = _current;
     if (api == null) return SynchronousFuture(null);
-    return _loading[key] ??= () async {
-      try {
-        // A banner never changes under the same version, so one kept on this device from before is used as it is.
-        final kept = await cachedPicture(api.baseUrl, 'banner:$key');
-        if (kept != null) {
-          if (identical(api, _api)) _put(key, kept.$1);
-          return kept.$1;
-        }
-        final bytes = await fetch(api);
-        if (bytes != null && identical(api, _api)) _put(key, bytes);
-        if (bytes != null) unawaited(cachePicture(api.baseUrl, 'banner:$key', bytes));
+    return _loading[copy] ??= () async {
+      Uint8List keep(String key, Uint8List bytes) {
+        if (key == copy) _copies[bytes] = width;
+        if (identical(api, _api)) _put(key, bytes);
         return bytes;
+      }
+
+      try {
+        // Another width of it is on its way. That may well be the banner itself (one that moves, up to 10 MB, has no
+        // copies), which does for every place.
+        final other = _loading.entries.where((e) => e.key.startsWith('$whole@')).firstOrNull;
+        final came = await other?.value;
+        if (came != null && _copies[came] == null) return came;
+        // A banner never changes under the same version, so one kept on this device from before is used as it is.
+        for (final key in [copy, whole]) {
+          final kept = await cachedPicture(api.baseUrl, 'banner:$key');
+          if (kept != null) return keep(key, kept.$1);
+        }
+        final (bytes, sized) = width > 1600
+            ? (await (server ? api.groupBanner : api.banner)(id, version), false)
+            : await (server ? api.groupBannerPreview : api.bannerPreview)(id, version, width);
+        if (bytes == null) return null;
+        unawaited(cachePicture(api.baseUrl, 'banner:${sized ? copy : whole}', bytes));
+        return keep(sized ? copy : whole, bytes);
       } catch (_) {
         return null; // offline or a server error: the card shows its colour instead
       } finally {
-        if (identical(api, _api)) _loading.remove(key);
+        if (identical(api, _api)) _loading.remove(copy);
       }
     }();
+  }
+
+  /// What's here of it to show at once: what [of] gives, else a copy of another width until that's loaded.
+  Uint8List? _here(String id, String version, int width, {required bool server}) {
+    final whole = _key(server ? 'server:$id' : id, version);
+    return _ready(whole) ??
+        _ready('$whole@$width') ??
+        _ready(_pictures.keys.lastWhere((key) => key.startsWith('$whole@'), orElse: () => ''));
   }
 
   /// Keeps a banner you just uploaded, so your card shows it without downloading it again.
@@ -129,6 +148,67 @@ class Banners {
     for (final oldest in remove) {
       _bytes -= _pictures.remove(oldest)!.length;
     }
+  }
+}
+
+/// The banner that one place shows: loaded as wide as it is there, and again when it gets wider (a window or side bar made
+/// bigger), with what it had shown until then. [changed] is called when another one is here.
+class ShownBanner {
+  ShownBanner(this._changed, {this.server = false});
+  final VoidCallback _changed;
+
+  /// A server's banner. The one before stays until a new one is here, so it doesn't flicker.
+  final bool server;
+
+  Uint8List? _bytes;
+  (String, String)? _which;
+  int _asked = 0, _got = 0; // how wide
+  DateTime? _failed; // when it last couldn't be loaded
+  Timer? _growing;
+
+  /// The banner [version] of [id] for a place [width] pixels across; null until it's here.
+  Uint8List? at(String id, String version, int width) {
+    width = max(width, 192); // the narrowest there is
+    final which = (id, version);
+    if (which != _which) {
+      _growing?.cancel();
+      _which = which;
+      _asked = width;
+      _got = 0;
+      _failed = null;
+      final here = Banners.instance._here(id, version, width, server: server);
+      if (here != null || !server) _bytes = here;
+      if (here == null || (Banners._copies[here] ?? width) != width) _load(which, width);
+    } else if (width > _asked &&
+        (_bytes == null || Banners._copies[_bytes!] != null) &&
+        (_failed == null || DateTime.now().difference(_failed!).abs() > const Duration(seconds: 10))) {
+      // Only once it stays so.
+      _asked = width;
+      _growing?.cancel();
+      _growing = Timer(const Duration(milliseconds: 250), () => _load(which, width));
+    }
+    return _bytes;
+  }
+
+  void _load((String, String) which, int width) {
+    Banners.instance.of(which.$1, which.$2, width, server: server).then((bytes) {
+      if (which != _which || width < _got) return;
+      if (bytes == null) {
+        // Tried again when it's drawn a while later.
+        if (_asked == width) _asked = _got;
+        _failed = DateTime.now();
+        return;
+      }
+      _got = width;
+      _failed = null;
+      _bytes = bytes;
+      _changed();
+    });
+  }
+
+  void dispose() {
+    _growing?.cancel();
+    _which = null;
   }
 }
 
