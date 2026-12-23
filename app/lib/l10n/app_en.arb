@@ -492,6 +492,8 @@
   "reconnecting": "Reconnecting…",
   "inCall": "In a call",
   "you": "You",
+  "messageTooLong": "Messages can be up to 2000 characters.",
+  "@messageTooLong": {"x-pendingTranslation": true},
   "messageDeleted": "Message deleted",
   "translatedFrom": "Translated from {source}",
   "@translatedFrom": {

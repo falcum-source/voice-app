@@ -26,6 +26,19 @@ const _pictures = {
   'webpAlpha': 'UklGRmwAAABXRUJQVlA4WAoAAAAQAAAAJAAAFAAAQUxQSAoAAAABB1DAiAhERP8DVlA4IDwAAAAwAwCdASolABUAPtFmrFCoJaQipWgBABoJZwDOsA8KmggAAP7qZf9VU9frW//jeP8l39u+yk8rGE8AAAA=',
 };
 
+class _Uploads extends Api {
+  _Uploads() : super('http://test');
+  final go = Completer<void>();
+  final sent = <int>[];
+
+  @override
+  Future<ChatPicture> uploadPicture(String channelId, OutgoingPicture picture) async {
+    sent.add(picture.bytes.single);
+    await go.future;
+    return ChatPicture('picture ${picture.bytes.single}', 1, 1);
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -124,6 +137,20 @@ void main() {
     await pending;
     expect(reads, 0);
     expect(draft.added, isEmpty);
+  });
+
+  test('a ticket picture added or taken off while others upload', () async {
+    OutgoingPicture picture(int n) => OutgoingPicture(Uint8List.fromList([n]), 'image/png', 1, 1);
+    final api = _Uploads();
+    final draft = TicketPictureDraft();
+    draft.added.addAll([picture(1), picture(2)]);
+    final sending = draft.upload(api, 'tickets');
+    draft.added.addAll([picture(3), picture(4)]); // pasted
+    draft.removeAdded(draft.added[1]);
+    api.go.complete();
+    expect((await sending).pictures, ['picture 1', 'picture 3', 'picture 4']);
+    expect(api.sent, [1, 3, 4]);
+    draft.dispose();
   });
 
   test('a PNG', () => expect(pictureSizeOf(base64Decode(_pictures['png']!)), (37, 21)));

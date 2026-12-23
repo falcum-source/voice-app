@@ -778,7 +778,7 @@ class _TicketScreenState extends State<TicketScreen> {
     final typed = reply.text, pictures = [...replyPictures.added];
     setState(() => sending = true);
     try {
-      final uploaded = channel == null ? null : await replyPictures.upload(api, channel);
+      final uploaded = channel == null ? null : await replyPictures.upload(api, channel, only: pictures);
       await api.replyToTicket(
         widget.ticketId,
         words,

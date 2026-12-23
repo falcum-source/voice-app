@@ -499,6 +499,12 @@ class _ChatActions extends StatelessWidget {
   );
 }
 
+/// Says why [chat] couldn't scroll to a message ([ChannelChat.focusOn] gave false).
+void showNotReached(BuildContext context, ChannelChat chat) => showMessage(
+  context,
+  chat.olderFailed || !chat.loaded ? 'Couldn’t load that message. Try again.' : 'That message is too far back to scroll to.',
+);
+
 /// The channel's pinned messages, newest pin first, with Unpin for whoever may.
 Future<void> showPins(BuildContext context, AppState state, ChannelChat chat) => showAppDialog<void>(
   context: context,
@@ -558,9 +564,7 @@ class _PinsDialogState extends State<_PinsDialog> {
     final chat = widget.chat;
     Navigator.pop(context);
     final reached = await chat.focusOn(m.id, m.seq);
-    if (!reached && outer.mounted && AppScope.of(outer).chat == chat) {
-      showMessage(outer, chat.olderFailed ? 'Couldn’t load that message. Try again.' : 'That message is too far back to scroll to.');
-    }
+    if (!reached && outer.mounted) showNotReached(outer, chat);
   }
 
   @override
@@ -1266,6 +1270,10 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
 
   KeyEventResult _key(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) return KeyEventResult.ignored;
+    // While a word is still being composed (Japanese, Chinese, Korean), the keys are the keyboard's own, as in the
+    // search: browsers send them here too, and the Enter that puts the word in sent the message.
+    final composing = input.value.composing;
+    if (!_touchDevice && composing.isValid && !composing.isCollapsed) return KeyEventResult.ignored;
     final key = event.logicalKey;
     // While @, # or : suggestions show: up and down pick one, Enter or Tab puts it in, Escape hides them.
     if (suggestions.isNotEmpty) {
@@ -1492,6 +1500,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     }
     // Slow mode: nothing new goes until the wait is over (the Send button says how long).
     if (chat.slowModeLeft > Duration.zero) return;
+    // The server counts an emoji as 2 characters or more, and a custom one as its whole code, where the box counts 1:
+    // too long there, the words stay here to be shortened instead of in a message that can never be sent.
+    if (chat.isServer && words.length > 2000) return showError(context, context.l10n.messageTooLong);
     final answering = replyTo;
     final ping = _replyPing;
     input.clear();
@@ -3019,7 +3030,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       return;
     }
     final reached = await chat.focusOn(id, null);
-    if (!reached && mounted) showMessage(context, 'That message is too far back to scroll to.');
+    if (!reached && mounted) showNotReached(context, chat);
   }
 
   /// The card of whoever a join, leave or mute line is about (their name in it was tapped).
@@ -6404,7 +6415,7 @@ class _ReplyQuote extends StatelessWidget {
 
   Future<void> _open(BuildContext context, ChannelChat chat, String id) async {
     final reached = await chat.focusOn(id, reply.seq);
-    if (!reached && context.mounted) showMessage(context, 'That message is too far back to scroll to.');
+    if (!reached && context.mounted) showNotReached(context, chat);
   }
 
   @override
