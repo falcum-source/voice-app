@@ -154,6 +154,20 @@ class Video {
       }
     }
   }
+  // A frame to fill whose memory is there already: a picture is 7 to 11 MB, and new memory for each is cleared by
+  // Windows and again by the vector before it's written. Only this thread takes frames from here and only latest_
+  // hands them out, so one that nobody else holds can't get another holder meanwhile. One Flutter still draws from is
+  // never taken.
+  std::shared_ptr<Frame> Spare() {
+    for (const auto& frame : spare_) {
+      if (frame.use_count() != 1) continue;
+      std::atomic_thread_fence(std::memory_order_acquire);  // after all that its last holder did with it
+      return frame;
+    }
+    auto made = std::make_shared<Frame>();
+    if (spare_.size() < 4) spare_.push_back(made);
+    return made;
+  }
   void Display(Ptr sample) {
     auto caps = gst.caps(sample);
     auto info = caps ? gst.structure(caps, 0) : nullptr;
@@ -161,7 +175,7 @@ class Video {
     int w = 0, h = 0;
     if (!info || !buf || !gst.integer(info, "width", &w) || !gst.integer(info, "height", &h) ||
         w < 1 || h < 1 || w > 2560 || h > 2560 || w * h > 2560 * 1080) return;
-    auto picture = std::make_shared<Frame>();
+    auto picture = Spare();
     picture->width = w;
     picture->height = h;
     const auto size = static_cast<size_t>(w) * h * 4;
@@ -179,6 +193,7 @@ class Video {
   }
   std::mutex mutex_;
   std::shared_ptr<Frame> latest_;
+  std::vector<std::shared_ptr<Frame>> spare_;  // Read's thread only (see Spare)
   std::atomic<bool> stop_{false};
   bool waiting_ = true;
   Ptr pipeline_ = nullptr, input_ = nullptr, output_ = nullptr;
