@@ -304,7 +304,8 @@ extension _PlanBanners on _BannerArt {
           glow(x, 75, 110, 0x88ff3f8a);
         });
         final beat = 1 + .05 * pow(.5 + .5 * sin(phase * 4), 3);
-        place(x, 74, 1.2 * beat, () => still(2, () {
+        // Not [still], or a picture would be kept of every size it beats through.
+        place(x, 74, 1.2 * beat, () {
           const heart = 'M0 46C-60 6-56-40-26-40C-10-40-2-30 0-20C2-30 10-40 26-40C56-40 60 6 0 46Z';
           shape(0xff1a0c2c, heart);
           c.save();
@@ -323,7 +324,7 @@ extension _PlanBanners on _BannerArt {
           }
           c.drawPath(_shapeOf(heart), pen(0x66ff5f9f, 6));
           c.drawPath(_shapeOf(heart), pen(0xffffb0d0, 2));
-        }, at: const Rect.fromLTRB(-62, -48, 62, 54)));
+        });
         for (int side = -1; side <= 1; side += 2) {
           for (int j = 0; j < 9; j += 2) {
             final v = 27.0 + j * 12, t = (time * 2 + j / 9) % 1, bend = 20 + 9.0 * (j - 4).abs();

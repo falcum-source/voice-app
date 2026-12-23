@@ -127,6 +127,31 @@ void main() {
     });
   }
 
+  testWidgets('what changes size as it moves is not kept as a picture of every size', (tester) async {
+    tester.view.devicePixelRatio = 3;
+    addTearDown(tester.view.reset);
+    // Each moment twice: a picture is made the second time it's asked for.
+    int loop(ComBanner banner, double shift) {
+      const steps = 8;
+      for (int i = 0; i < steps * 2; i++) {
+        final recorder = ui.PictureRecorder();
+        paintComBanner(Canvas(recorder), const Size(390, 130), banner, (i % steps + shift) / steps);
+        recorder.endRecording().dispose();
+      }
+      return cardLayerBytes;
+    }
+
+    final growing = <String>[];
+    for (final banner in all) {
+      trimCardLayers();
+      // Some pieces are only there for a part of the loop. After that, other moments have nothing of their own to keep.
+      loop(banner, 0);
+      final kept = loop(banner, .5), more = loop(banner, .23);
+      if (more > kept) growing.add('${banner.id}: ${kept >> 10} KB, then ${more >> 10} KB');
+    }
+    expect(growing, isEmpty);
+  });
+
   testWidgets('a painted banner waits for its picture in its own colours, then shows it', (tester) async {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);

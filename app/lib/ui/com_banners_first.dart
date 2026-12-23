@@ -646,7 +646,8 @@ extension _FirstBanners on _BannerArt {
             line(u, 138, u + 8, 138, _thin(pale, .8), 2);
           }
         });
-        place(x, 74, 1.24 + .03 * sin(phase * 2), () => still(2, () => _patch(0xffff7f9f, 0xfffff2e7), at: const Rect.fromLTRB(-50, -40, 78, 60)));
+        // Not [still]: its size changes with every frame, and a picture would be kept of each.
+        place(x, 74, 1.24 + .03 * sin(phase * 2), () => _patch(0xffff7f9f, 0xfffff2e7));
       case 'orbit':
         place(x, 76, 1.2, () => still(1, () => _ringed(0xff8f8cff, 0xffd8dcff, 0xffe8ecff), at: const Rect.fromLTRB(-66, -42, 66, 42)));
         for (final (i, r, s) in [(0, 92.0, 6.0), (1, 126.0, 9.0)]) {
