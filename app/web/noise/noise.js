@@ -78,6 +78,10 @@
         };
         const sent = out.stream.getAudioTracks()[0];
         running.set(sent, { context, gate, voice });
+        // Muting stops this track and keeps the filter, and unmuting starts a new graph. So close this one with its
+        // track: otherwise it goes on cleaning silence, at full cost, for as long as you are muted.
+        const end = sent.stop.bind(sent);
+        sent.stop = () => { end(); window.destinovaNoise.stop(sent); };
         return sent;
       } catch (e) {
         context.close().catch(() => {});
@@ -101,7 +105,7 @@
     stop(sent) {
       const graph = running.get(sent);
       if (!graph) return;
-      running.delete(sent);
+      running.delete(sent); // before stopping the track, which calls this too
       sent.stop();
       graph.gate.port.postMessage('destroy');
       graph.context.close().catch(() => {});
