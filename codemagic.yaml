@@ -134,8 +134,9 @@ workflows:
       - name: Build number
         script: |
           set -euo pipefail
-          # One above the newest build Apple has (GitHub uses its run number; Apple wants each one higher).
-          latest=$(app-store-connect get-latest-testflight-build-number "$APP_STORE_APP_ID")
+          # One above the newest build Apple has (GitHub uses its run number; Apple wants each one higher). Of all
+          # versions: by itself this looks only at the highest one, and 1.0.3 has older builds than 0.1.5.
+          latest=$(app-store-connect get-latest-testflight-build-number "$APP_STORE_APP_ID" --all-versions)
           build=${IOS_BUILD:-$((latest + 1))}
           if [ "$build" -le "$latest" ]; then echo "Apple already has build $latest: $build is too low." >&2; exit 1; fi
           echo "APP_BUILD=$build" >> "$CM_ENV"
