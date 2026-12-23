@@ -2504,8 +2504,14 @@ class ChannelPage {
     this.slowModeLeft = Duration.zero,
     this.linksOnly = false,
     this.linksOnlyExempt = false,
+    this.same = false,
   });
   final String name;
+
+  /// Only what changed around the messages, which are still the same (see [Api.channelChanges]): who is typing, how many
+  /// people there are, how far you had read and [reads] (in a server just the people who read since, in a DM or group
+  /// chat everyone). The rest is empty.
+  final bool same;
 
   /// How far you had read in it (0: nothing yet); null from a server from before it said.
   final int? readSeq;
@@ -2540,12 +2546,8 @@ class ChannelPage {
     messages: ChatMessage._page(json['messages'] as List),
     more: json['more'] == true,
     mark: json['mark'] as String? ?? '',
-    typing: [for (final t in json['typing'] as List? ?? []) t as String],
-    reads: [
-      for (final r in json['reads'] as List? ?? [])
-        ReadMark(r['userId'] as String, r['username'] as String, (r['seq'] as num).toInt(),
-            r['at'] is num ? DateTime.fromMillisecondsSinceEpoch((r['at'] as num).toInt()) : null),
-    ],
+    typing: _typing(json),
+    reads: _reads(json),
     members: (json['members'] as num?)?.toInt() ?? 0,
     chatId: (json['channel'] as Map<String, dynamic>)['kind'] == 'server'
         ? null
@@ -2560,6 +2562,24 @@ class ChannelPage {
     linksOnly: (json['channel'] as Map<String, dynamic>)['linksOnly'] == true,
     linksOnlyExempt: (json['channel'] as Map<String, dynamic>)['linksOnlyExempt'] == true,
   );
+  factory ChannelPage._changes(Map<String, dynamic> json) => ChannelPage(
+    same: true,
+    name: '',
+    messages: const [],
+    more: false,
+    mark: json['mark'] as String,
+    typing: _typing(json),
+    reads: _reads(json),
+    members: (json['members'] as num?)?.toInt() ?? 0,
+    raw: json,
+    readSeq: (json['readSeq'] as num?)?.toInt(),
+  );
+  static List<String> _typing(Map<String, dynamic> json) => [for (final t in json['typing'] as List? ?? []) t as String];
+  static List<ReadMark> _reads(Map<String, dynamic> json) => [
+    for (final r in json['reads'] as List? ?? [])
+      ReadMark(r['userId'] as String, r['username'] as String, (r['seq'] as num).toInt(),
+          r['at'] is num ? DateTime.fromMillisecondsSinceEpoch((r['at'] as num).toInt()) : null),
+  ];
 }
 
 /// Your friends, the requests people sent you, and the ones you sent that are still waiting.
@@ -4614,11 +4634,20 @@ class Api {
 
   /// The newest messages, or the ones before [before]. With [mark], the server holds the answer until something in
   /// the channel changes (or about 25 seconds pass), so new messages show at once.
-  Future<ChannelPage> messages(String channelId, {int? before, String? mark}) async {
+  Future<ChannelPage> messages(String channelId, {int? before, String? mark}) =>
+      _messages(channelId, before: before, mark: mark);
+
+  /// The newest messages again, for a chat that has the page that came with the mark [since]: when its messages are
+  /// still the same, the answer is only what else changed ([ChannelPage.same]). Only for a page that says its server
+  /// can (`changes`); one that can't tell sends the whole page.
+  Future<ChannelPage> channelChanges(String channelId, String since) => _messages(channelId, since: since);
+
+  Future<ChannelPage> _messages(String channelId, {int? before, String? mark, String? since}) async {
     final session = token;
     final query = [
       if (before != null) 'before=$before',
       if (mark != null) 'mark=${Uri.encodeQueryComponent(mark)}',
+      if (since != null) 'since=${Uri.encodeQueryComponent(since)}',
     ].join('&');
     final json = await _send(
       'GET',
@@ -4626,6 +4655,10 @@ class Api {
       null,
       Duration(seconds: mark != null ? 45 : 15),
     );
+    if (since != null && json['same'] == true && json['mark'] is String) {
+      _retryServer = json['retrySafe'] == true ? baseUrl : null;
+      return ChannelPage._changes(json);
+    }
     final channel = json['channel'];
     if (channel is! Map<String, dynamic> || json['messages'] is! List) throw ApiException.unreachable();
     _retryServer = json['retrySafe'] == true ? baseUrl : null;

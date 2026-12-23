@@ -6132,6 +6132,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   // Both lists of DMs change, and the other person's friends list and servers show your status again (or not).
   function restrictChanged(me, other) {
     if (!q.userById.get(other)) return;
+    chat.viewChanged(me); // their messages go from your chats (or come back)
     dmsChanged(null, me);
     dmsChanged(null, other);
     friendsChanged(me, other);
