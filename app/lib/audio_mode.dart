@@ -266,31 +266,34 @@ const _mic = MethodChannel('destinova/mic');
 /// (noise_models.dart): RNNoise cleans until it's there, then it's sent again with the model's folder.
 Future<void> setAppMicCleanup(int strength, int engine) {
   if (!appMicrophone) return Future.value();
-  if (!Desktop.available) return _applyCleanup(strength, engine);
   _releaseCleanup?.cancel();
   _releaseCleanup = null;
-  final active = _windowsCleanup;
-  if (active != null && active.strength == strength && active.engine == engine) return active.ready;
+  final active = _sentCleanup;
+  // Phones always send it: Android also joins a voice engine that was started anew with it.
+  if (Desktop.available && active != null && active.strength == strength && active.engine == engine) {
+    return active.ready;
+  }
   final ready = _applyCleanup(strength, engine);
-  _windowsCleanup = (strength: strength, engine: engine, ready: ready);
+  _sentCleanup = (strength: strength, engine: engine, ready: ready);
   return ready;
 }
 
 Object? _cleanup;
-({int strength, int engine, Future<void> ready})? _windowsCleanup;
+({int strength, int engine, Future<void> ready})? _sentCleanup;
 Timer? _releaseCleanup;
 
-/// Keep the filter warm through a short mute or room switch. A hang-up
-/// cancels pending model loads immediately, even before the first block.
-void releaseWindowsMicCleanup({bool standby = false}) {
-  if (_windowsCleanup == null) return;
+/// Keep the filter warm through a room switch (on Windows also a short mute).
+/// A hang-up cancels pending model loads immediately, even before the first
+/// block, and gives back the memory of the noise removal's model.
+void releaseMicCleanup({bool standby = false}) {
+  if (_sentCleanup == null) return;
   if (standby) {
-    _releaseCleanup ??= Timer(const Duration(seconds: 12), releaseWindowsMicCleanup);
+    _releaseCleanup ??= Timer(const Duration(seconds: 12), releaseMicCleanup);
     return;
   }
   _releaseCleanup?.cancel();
   _releaseCleanup = null;
-  _windowsCleanup = null;
+  _sentCleanup = null;
   _cleanup = null;
   unawaited(_mic.invokeMethod<void>('releaseCleanup').catchError((Object error) {
     debugPrint('Releasing mic clean-up: $error');

@@ -34,6 +34,11 @@ final class MicCleanupNative {
     if (loaded) set(strength, engine, modelDir == null ? "" : modelDir);
   }
 
+  /** After a call: frees DeepFilterNet's model, also one still being made. {@link #setCleanup} makes it again. */
+  static void releaseModel() {
+    if (loaded) release();
+  }
+
   /** The voice engine started over: starts fresh, its gate closed. */
   static void startOver() {
     if (loaded) reset();
@@ -77,6 +82,7 @@ final class MicCleanupNative {
   private static native void configure(float boost, boolean eq, float low, float mid, float high,
       boolean level, float target, float maxGain, float gate, boolean comp, float threshold, float ratio);
   private static native void set(int strength, int engine, String modelDir);
+  private static native void release();
   private static native void reset();
   private static native void level(boolean on, float target, float maxDb, float floorDb, float boost);
   private static native int processBuffer(java.nio.ByteBuffer buffer, int offset, int n, boolean restart, boolean waitForChime);

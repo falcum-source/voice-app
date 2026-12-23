@@ -186,6 +186,9 @@ class FakeCall {
   final packets = <lk.UserPacket>[];
   final volumes = <(String track, double volume)>[];
 
+  /// What the app asked the microphone's clean-up in the phone's or Windows' own code (`destinova/mic`).
+  final mic = <MethodCall>[];
+
   /// Before a message goes out: to hold it back, or to lose it (throw).
   Future<void> Function()? sending;
 
@@ -392,6 +395,7 @@ class FakeCall {
     for (final name in ['FlutterWebRTC.Method', 'FlutterWebRTC.Event', 'destinova/mic', 'destinova/desktop', 'destinova/audioRoutes', 'destinova/voice', 'destinova/screen']) {
       messenger.setMockMethodCallHandler(MethodChannel(name), (call) async {
         final args = call.arguments;
+        if (name == 'destinova/mic') mic.add(call);
         switch (call.method) {
           case 'getUserMedia':
             final id = 'mic${_opened++}';

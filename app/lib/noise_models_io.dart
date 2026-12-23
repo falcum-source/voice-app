@@ -30,7 +30,9 @@ const _models = <int, _Model>{
 
 // build-apps.sh links DeepFilterNet only on arm64 Android. Other Android
 // builds run RNNoise and would spend call bandwidth on a model they can't use.
-bool get androidNoiseModels => Abi.current() == Abi.androidArm64;
+bool get androidNoiseModels => testAndroidNoiseModels ?? Abi.current() == Abi.androidArm64;
+@visibleForTesting
+bool? testAndroidNoiseModels;
 bool get _needsModels =>
     defaultTargetPlatform == TargetPlatform.windows ||
     (defaultTargetPlatform == TargetPlatform.android && androidNoiseModels);

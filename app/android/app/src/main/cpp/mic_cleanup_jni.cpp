@@ -41,6 +41,11 @@ extern "C" JNIEXPORT void JNICALL Java_com_destinovacall_app_MicCleanupNative_se
   Cleanup().Set(strength, engine, dir);
 }
 
+// The caller serializes this with processing. Freeing the model happens on a thread of its own.
+extern "C" JNIEXPORT void JNICALL Java_com_destinovacall_app_MicCleanupNative_release(JNIEnv*, jclass) {
+  Cleanup().ReleaseModel();
+}
+
 extern "C" JNIEXPORT void JNICALL Java_com_destinovacall_app_MicCleanupNative_reset(JNIEnv*, jclass) {
   Cleanup().Reset();
 }

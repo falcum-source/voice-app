@@ -39,6 +39,7 @@ import 'l10n/language.dart' show AppLocalizations, englishStrings;
 import 'mic_chain.dart';
 import 'mic_publication.dart';
 import 'noise_filter.dart';
+import 'noise_models.dart';
 import 'phone_audio.dart';
 import 'screen_adaptation.dart';
 import 'screen_playback.dart';
@@ -1421,7 +1422,8 @@ class VoiceController extends ChangeNotifier {
         onMicError?.call(microphoneProblem(e));
       }
     } finally {
-      if (_room == room && !micLive) releaseWindowsMicCleanup(standby: true);
+      // Phones keep it until the call ends, so unmuting never waits for the model.
+      if (Desktop.available && _room == room && !micLive) releaseMicCleanup(standby: true);
     }
   }
 
@@ -5143,7 +5145,7 @@ class VoiceController extends ChangeNotifier {
     _mediaPing = null;
     _micStartup.leave();
     _restartOnUnmute = false;
-    releaseWindowsMicCleanup(standby: switching);
+    releaseMicCleanup(standby: switching);
     _talking = {};
     _micStopped = false;
     serverMuted = false;
@@ -5528,9 +5530,13 @@ class VoiceController extends ChangeNotifier {
     final before = processing;
     processing = next;
     notifyListeners();
-    if ((!Desktop.available || ((connected || connecting) && micLive)) &&
-        (before.noiseStrength != next.noiseStrength || before.noiseEngine != next.noiseEngine)) {
-      unawaited(setAppMicCleanup(next.noiseStrength, _noiseEngine));
+    if (before.noiseStrength != next.noiseStrength || before.noiseEngine != next.noiseEngine) {
+      if ((connected || connecting) && (micLive || !Desktop.available)) {
+        unawaited(setAppMicCleanup(next.noiseStrength, _noiseEngine));
+      } else if (isAndroid && next.noiseStrength > 0) {
+        // Joining sends it. Its model is fetched now already, so the next call doesn't start without it.
+        unawaited(fetchNoiseModel(_noiseEngine));
+      }
     }
     // The sound chain changes live (in the apps; the browser's is part of its filter, below).
     unawaited(setMicChain(next));
