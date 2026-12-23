@@ -1,9 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:destinova/updater.dart';
-import 'package:destinova/updater_install_io.dart' show downloadTo;
+import 'package:destinova/updater_install_io.dart' show clearFor, downloadTo, shareDownload;
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -42,6 +43,50 @@ Future<AvailableUpdate?> _check(Object data, {int status = 200, String? token}) 
     return http.Response(jsonEncode(data), status);
   }),
 );
+
+const _noWaits = [Duration.zero, Duration.zero, Duration.zero];
+final _setup = Uri.parse('https://example.com/setup');
+
+/// A folder of its own for the installer, gone after the test.
+Future<Directory> _folder() async {
+  final folder = await Directory.systemTemp.createTemp('destinova-update-test-');
+  addTearDown(() => folder.delete(recursive: true));
+  return folder;
+}
+
+/// A server with [file] that closes the connection after [cut] bytes of an answer, and continues with Range like the
+/// site and GitHub do unless [ranges] is off. The Range headers asked for go in [asked].
+class _Site {
+  _Site(this.file, {this.cut, this.ranges = true});
+  List<int> file;
+  int? cut;
+  bool ranges;
+  final asked = <String?>[];
+
+  Future<http.StreamedResponse> _answer(http.BaseRequest request) async {
+    final range = request.headers['range'];
+    asked.add(range);
+    final from = ranges && range != null ? int.parse(RegExp(r'^bytes=(\d+)-$').firstMatch(range)![1]!) : 0;
+    if (from > 0 && from >= file.length) return http.StreamedResponse(const Stream.empty(), 416);
+    Stream<List<int>> body() async* {
+      final end = cut == null || from + cut! >= file.length ? file.length : from + cut!;
+      yield file.sublist(from, end);
+      if (end < file.length) throw const SocketException('Disconnected');
+    }
+
+    return http.StreamedResponse(
+      body(),
+      from > 0 ? 206 : 200,
+      contentLength: file.length - from,
+      headers: {if (from > 0) 'content-range': 'bytes $from-${file.length - 1}/${file.length}'},
+    );
+  }
+
+  Future<String> download(File to, String hash, {void Function(double)? onProgress}) => http.runWithClient(
+    () => downloadTo(to, _setup, hash, onProgress ?? (_) {}, waits: _noWaits),
+    () => MockClient.streaming((request, _) => _answer(request)),
+  );
+}
 
 void main() {
   testWidgets('a failed or incomplete check is distinct from being up to date', (tester) async {
@@ -111,22 +156,217 @@ void main() {
     expect(await folder.list().length, 1);
   });
 
-  test('a connection lost during a download leaves no partial installer behind', () async {
-    final folder = await Directory.systemTemp.createTemp('destinova-update-test-');
-    addTearDown(() => folder.delete(recursive: true));
+  test('a connection lost during a download never gives a partial installer', () async {
+    final folder = await _folder();
     final saved = File('${folder.path}/installer');
     Stream<List<int>> interrupted() async* {
       yield [1, 2, 3];
       throw const SocketException('Disconnected');
     }
 
+    var count = 0;
     await http.runWithClient(() async {
       await expectLater(
-        downloadTo(saved, Uri.parse('https://example.com/setup'), _sha, (_) {}),
+        downloadTo(saved, _setup, _sha, (_) {}, waits: _noWaits),
         throwsA(isA<SocketException>()),
       );
-    }, () => MockClient.streaming((req, _) async => http.StreamedResponse(interrupted(), 200)));
+    }, () => MockClient.streaming((req, _) async {
+      count++;
+      return http.StreamedResponse(interrupted(), 200);
+    }));
+    expect(await saved.exists(), isFalse);
+    expect(count, 4, reason: 'three more tries that bring nothing new');
+    // What did come in waits under another name for the next try.
+    expect((await folder.list().toList()).single.path, endsWith('.part'));
+  });
+
+  test('a broken download goes on where it was', () async {
+    final folder = await _folder();
+    final saved = File('${folder.path}/installer');
+    final bytes = List.generate(1000, (i) => i * 7 % 256);
+    final site = _Site(bytes, cut: 400);
+    final progress = <double>[];
+    expect(await site.download(saved, sha256.convert(bytes).toString(), onProgress: progress.add), saved.path);
+    expect(site.asked, [null, 'bytes=400-', 'bytes=800-']);
+    expect(progress, [.4, .8, 1]);
+    expect(await saved.readAsBytes(), bytes);
+    expect(await folder.list().length, 1);
+  });
+
+  test('the next start goes on with what an earlier one got', () async {
+    final folder = await _folder();
+    final saved = File('${folder.path}/installer');
+    final bytes = List.generate(1000, (i) => i * 7 % 256);
+    final hash = sha256.convert(bytes).toString();
+    final site = _Site(bytes, cut: 300);
+    // The connection breaks and then there's none.
+    var count = 0;
+    await http.runWithClient(
+      () => expectLater(
+        downloadTo(saved, _setup, hash, (_) {}, waits: _noWaits),
+        throwsA(isA<SocketException>()),
+      ),
+      () => MockClient.streaming((request, _) async =>
+          count++ == 0 ? site._answer(request) : throw const SocketException('Offline')),
+    );
+    expect(count, 4);
+    expect(await saved.exists(), isFalse);
+    site
+      ..asked.clear()
+      ..cut = null;
+    expect(await site.download(saved, hash), saved.path);
+    expect(site.asked, ['bytes=300-']);
+    expect(await saved.readAsBytes(), bytes);
+    // All of it was in, but the app closed before the file got its name.
+    await saved.rename('${saved.path}.${hash.substring(0, 16)}.part');
+    site.asked.clear();
+    expect(await site.download(saved, hash), saved.path);
+    expect(site.asked, isEmpty);
+    expect(await folder.list().length, 1);
+  });
+
+  test('a server that only sends whole files, or another file, starts the download again', () async {
+    final folder = await _folder();
+    final saved = File('${folder.path}/installer');
+    final bytes = List.generate(1000, (i) => i * 7 % 256);
+    final hash = sha256.convert(bytes).toString();
+    final part = File('${saved.path}.${hash.substring(0, 16)}.part');
+    // No Range: the whole file comes again.
+    await part.writeAsBytes(bytes.sublist(0, 300));
+    var site = _Site(bytes, ranges: false);
+    expect(await site.download(saved, hash), saved.path);
+    expect(site.asked, ['bytes=300-']);
+    expect(await saved.readAsBytes(), bytes);
+    // What was here isn't the start of this file: found out from the fingerprint, then once from the start.
+    await saved.delete();
+    await part.writeAsBytes(List.filled(300, 9));
+    site = _Site(bytes);
+    expect(await site.download(saved, hash), saved.path);
+    expect(site.asked, ['bytes=300-', null]);
+    expect(await saved.readAsBytes(), bytes);
+    // More of it than there is on the server.
+    await saved.delete();
+    await part.writeAsBytes(List.filled(2000, 9));
+    site = _Site(bytes);
+    expect(await site.download(saved, hash), saved.path);
+    expect(site.asked, ['bytes=2000-', null]);
+    // The rest of something else: an answer from another place than asked for isn't put behind it.
+    await saved.delete();
+    await part.writeAsBytes(bytes.sublist(0, 300));
+    final asked = <String?>[];
+    await http.runWithClient(
+      () => downloadTo(saved, _setup, hash, (_) {}, waits: _noWaits),
+      () => MockClient((request) async {
+        asked.add(request.headers['range']);
+        return request.headers['range'] == null
+            ? http.Response.bytes(bytes, 200)
+            : http.Response.bytes(bytes.sublist(200), 206, headers: {'content-range': 'bytes 200-999/1000'});
+      }),
+    );
+    expect(asked, ['bytes=300-', null]);
+    expect(await saved.readAsBytes(), bytes);
+    // Wrong from the start as well: said after that one more time, with nothing left behind.
+    await saved.delete();
+    await part.writeAsBytes(List.filled(300, 9));
+    site = _Site(List.filled(1000, 8));
+    await expectLater(site.download(saved, hash), throwsA(isA<FileSystemException>()));
+    expect(site.asked, ['bytes=300-', null]);
     expect(await folder.list().isEmpty, isTrue);
+  });
+
+  test('an answer of no use that breaks off as well doesn\'t end the download', () async {
+    final folder = await _folder();
+    final saved = File('${folder.path}/installer');
+    final bytes = List.generate(1000, (i) => i * 7 % 256);
+    final hash = sha256.convert(bytes).toString();
+    await File('${saved.path}.${hash.substring(0, 16)}.part').writeAsBytes(bytes.sublist(0, 300));
+    final broken = StreamController<List<int>>(onCancel: () async => throw const SocketException('Disconnected'));
+    var count = 0;
+    await http.runWithClient(
+      () => downloadTo(saved, _setup, hash, (_) {}, waits: _noWaits),
+      () => MockClient.streaming((request, _) async => count++ == 0
+          ? http.StreamedResponse(broken.stream, 416)
+          : http.StreamedResponse(Stream.value(bytes), 200, contentLength: bytes.length)),
+    );
+    expect(count, 2);
+    expect(await saved.readAsBytes(), bytes);
+  });
+
+  test('a refused download is not asked for again and keeps what there is', () async {
+    final folder = await _folder();
+    final saved = File('${folder.path}/installer');
+    final part = File('${saved.path}.${_sha.substring(0, 16)}.part');
+    await part.writeAsBytes([1, 2, 3]);
+    var count = 0;
+    await http.runWithClient(
+      () => expectLater(downloadTo(saved, _setup, _sha, (_) {}), throwsA(isA<HttpException>())),
+      () => MockClient((request) async {
+        count++;
+        return http.Response('', 503);
+      }),
+    );
+    await http.runWithClient(
+      () => expectLater(downloadTo(saved, _setup, _sha, (_) {}), throwsA(isA<SocketException>())),
+      () => MockClient((request) async {
+        count++;
+        throw const SocketException('Offline');
+      }),
+    );
+    expect(count, 2);
+    expect(await part.readAsBytes(), [1, 2, 3]);
+  });
+
+  test('everyone who wants the same update waits for one download', () async {
+    final result = Completer<String>();
+    late void Function(double) report;
+    var starts = 0;
+    Future<String> start(void Function(double) onProgress) {
+      starts++;
+      report = onProgress;
+      return result.future;
+    }
+
+    final launcher = <double>[], dialog = <double>[];
+    final first = shareDownload(_sha, launcher.add, start);
+    report(.25);
+    final second = shareDownload(_sha, dialog.add, start);
+    report(.5);
+    result.complete('/installer');
+    expect(await first, '/installer');
+    expect(await second, '/installer');
+    expect(launcher, [.25, .5]);
+    expect(dialog, [.25, .5], reason: 'the one who joins sees how far it is at once');
+    expect(starts, 1);
+    // Once it's over (well or not), the next one starts anew.
+    await expectLater(shareDownload(_sha, (_) {}, (_) async => throw Exception('Offline')), throwsException);
+    expect(await shareDownload(_sha, (_) {}, (_) async => '/again'), '/again');
+  });
+
+  test('an installed update takes its installer and unfinished downloads along', () async {
+    final folder = await _folder();
+    final update = File('${folder.path}/DestinovaSetup-update.exe');
+    final gone = [
+      update,
+      File('${update.path}.attempt'),
+      File('${update.path}.${'ab' * 8}.part'),
+      File('${update.path}.${'cd' * 8}.1766450000000000.part'),
+    ];
+    final kept = [
+      File('${folder.path}/DestinovaSetup-update.log'),
+      File('${folder.path}/DestinovaTestSetup-update.exe'),
+      File('${folder.path}/DestinovaTestSetup-update.exe.${'ab' * 8}.part'),
+    ];
+    for (final file in [...gone, ...kept]) {
+      await file.writeAsString('x');
+    }
+    await clearFor(update);
+    for (final file in gone) {
+      expect(await file.exists(), isFalse, reason: file.path);
+    }
+    for (final file in kept) {
+      expect(await file.exists(), isTrue, reason: file.path);
+    }
+    await clearFor(update); // nothing there is fine too
   });
 
   test('what a closed app left of an earlier download goes with the next one', () async {
@@ -135,7 +375,8 @@ void main() {
     final left = File('${folder.path}/destinova-old/download');
     final running = File('${folder.path}/destinova-now/download');
     final other = File('${folder.path}/another/download');
-    for (final file in [left, running, other]) {
+    final olderPart = File('${folder.path}/installer.${'cd' * 8}.part');
+    for (final file in [left, running, other, olderPart]) {
       await file.create(recursive: true);
     }
     for (final file in [left, other]) {
@@ -148,6 +389,7 @@ void main() {
       () => MockClient((req) async => http.Response.bytes(bytes, 200)),
     );
     expect(await left.parent.exists(), isFalse);
+    expect(await olderPart.exists(), isFalse, reason: 'part of an update nobody gets any more');
     expect(await running.exists(), isTrue);
     expect(await other.exists(), isTrue);
   });

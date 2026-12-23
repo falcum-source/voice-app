@@ -100,6 +100,8 @@ Future<void> main(List<String> args) async {
   try {
     update = await findUpdate(server);
     await recordUpdateCheck(prefs, args);
+    // The installer that brought this version isn't needed any more.
+    if (update == null) unawaited(clearDownloadedUpdate());
   } catch (e) {
     debugPrint('Update check failed: $e');
   }

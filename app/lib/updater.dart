@@ -167,7 +167,7 @@ Future<void> runUpdate(String path) async {
   await install.run(path);
 }
 
-/// Android: deletes a downloaded APK once it's no longer needed (the update is installed).
+/// Deletes a downloaded update once it's no longer needed (it's installed).
 Future<void> clearDownloadedUpdate() => install.clear();
 
 /// Android: whether the person has allowed Destinova to install its updates (asked once, in Android's settings).
