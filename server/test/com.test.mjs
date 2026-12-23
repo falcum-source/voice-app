@@ -2112,7 +2112,8 @@ for (const size of [1, 2, 5]) test(`COM ${size}v${size} ${size > 1 ? 'makes one 
   await acceptAndVote(com, people);
   const tick = async () => {
     t.mock.timers.tick(5000);
-    await new Promise(resolve => setImmediate(resolve));
+    // (a few turns: on a busy computer the answer isn't always there after one)
+    for (let turn = 0; turn < 5; turn++) await new Promise(resolve => setImmediate(resolve));
   };
   await tick();
   assert.deepEqual(asked, []); // The room isn't open yet.
