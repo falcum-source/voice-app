@@ -52,6 +52,7 @@ class LinkCards {
 
   /// Lets go of the pictures kept (iOS or Android said memory is low); ones on screen stay with their widget.
   void forgetPictures() {
+    _standIns.clear();
     _pictures.clear();
     _pictureBytes.clear();
     Pictures.linkPictureBytes = 0;
@@ -113,6 +114,20 @@ class LinkCards {
       _trimPictures();
     }));
     return picture;
+  }
+
+  // The tiles' copies of GIFs picked in the GIF picker, by the GIF's own path, until that is here.
+  final _standIns = <String, (Uint8List, GifTile)>{};
+
+  /// The favourite GIF at [path] was picked, to be sent. Where its [tile]'s copy was shown it isn't here itself yet: it's
+  /// loaded right away, and the message shows that copy until then.
+  void picked(Api api, String path, GifTile tile) {
+    rememberSize(path, (tile.width, tile.height));
+    if (_pictures.containsKey(path)) return;
+    final shown = _pictures[tile.path];
+    final bytes = shown == null ? null : settledValue<Uint8List?>(shown);
+    if (bytes != null) _standIns[path] = (bytes, tile);
+    unawaited(picture(api, path).whenComplete(() => _standIns.remove(path)));
   }
 
   // A link picture may be kept a day, as the server tells browsers. Its place there goes by the picture's own address: the
@@ -499,13 +514,37 @@ class _LinkCardState extends State<_LinkCard> {
 /// A link card's picture, fetched through the server. Decoded at the size it's shown (not full size), so big
 /// pictures don't use much memory or slow scrolling.
 /// A picture from a link card's address on the server (e.g. a favourite GIF that isn't GIPHY's), covering its box.
-class LinkPicture extends StatelessWidget {
-  const LinkPicture({super.key, required this.api, required this.path});
+class LinkPicture extends StatefulWidget {
+  const LinkPicture({super.key, required this.api, required this.path, this.tile});
   final Api api;
   final String path;
+  final GifTile? tile; // a smaller copy of it, shown where that has pixels enough
 
   @override
-  Widget build(BuildContext context) => _Picture(api: api, path: path, cover: true);
+  State<LinkPicture> createState() => _LinkPictureState();
+}
+
+class _LinkPictureState extends State<LinkPicture> {
+  // Chosen once: it would start again if it changed while it's shown (its copy only now made, or it's here itself now).
+  String? _chosen;
+
+  @override
+  void didUpdateWidget(LinkPicture old) {
+    super.didUpdateWidget(old);
+    if (old.path != widget.path) _chosen = null;
+  }
+
+  String _choose(Size box) {
+    final tile = widget.tile;
+    if (tile == null || LinkCards.instance._pictures.containsKey(widget.path)) return widget.path;
+    final across = math.max(box.width, box.height * tile.width / tile.height) * MediaQuery.devicePixelRatioOf(context);
+    return across <= GifTile.pixels ? tile.path : widget.path;
+  }
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, box) => _Picture(api: widget.api, path: _chosen ??= _choose(box.biggest), cover: true),
+  );
 }
 
 class _Picture extends StatelessWidget {
@@ -539,7 +578,11 @@ class _Picture extends StatelessWidget {
       available: LinkCards.instance._pictures.containsKey(path),
       load: () => LinkCards.instance.picture(api, path, keep: keep),
       builder: (context, snapshot) {
-        final bytes = snapshot.data;
+        final whole = snapshot.data;
+        final standIn = whole != null || cover || snapshot.connectionState == ConnectionState.done
+            ? null
+            : LinkCards.instance._standIns[path];
+        final bytes = whole ?? standIn?.$1;
         if (bytes == null) {
           if (snapshot.connectionState == ConnectionState.done) onFailure?.call(false);
           if (quiet || snapshot.connectionState == ConnectionState.done) return const SizedBox.shrink();
@@ -551,12 +594,16 @@ class _Picture extends StatelessWidget {
             child: known == null ? const AspectRatio(aspectRatio: 16 / 9, child: empty) : _naturalSize(empty, known, width),
           );
         }
-        final natural = quiet ? null : LinkCards.instance.dimensions(path, bytes);
+        final natural = switch (standIn?.$2) {
+          final tile? => (tile.width, tile.height),
+          _ => quiet ? null : LinkCards.instance.dimensions(path, bytes),
+        };
         Widget decode(int pixels) => chatPreviewImage(
           bytes,
           pixels,
           fit: cover ? BoxFit.cover : BoxFit.contain,
           errorBuilder: (_, _, _) {
+            if (standIn != null) return const SizedBox.shrink();
             if (keep) LinkCards.instance.broken(api, path, bytes);
             onFailure?.call(true);
             return const SizedBox.shrink();
@@ -578,9 +625,10 @@ class _Picture extends StatelessWidget {
         if (radius > 0) image = ClipRRect(borderRadius: BorderRadius.circular(radius), child: image);
         final tap = onTapPicture == null ? onTap : () => onTapPicture!(bytes);
         if (tap == null) return image;
+        // (A stand-in can't be opened. Its widgets are the same ones, so the GIF itself is drawn right over it.)
         return MouseRegion(
-          cursor: onTapPicture == null ? SystemMouseCursors.click : SystemMouseCursors.zoomIn,
-          child: GestureDetector(onTap: tap, child: image),
+          cursor: standIn != null ? MouseCursor.defer : onTapPicture == null ? SystemMouseCursors.click : SystemMouseCursors.zoomIn,
+          child: GestureDetector(onTap: standIn != null ? null : tap, child: image),
         );
       },
     );

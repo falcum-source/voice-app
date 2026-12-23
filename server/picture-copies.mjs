@@ -1,7 +1,8 @@
 // Copies of pictures at what the apps show of them: the first frame of a moving profile picture, a picture in a chat as
-// wide as its preview there, and a still banner as wide as its card. Made here once, when it's first asked for, with sharp (an optional package: without it
-// everyone gets the original, as before), and kept in the database beside the picture. Whether someone may see a picture
-// is for the route that sends it to check, before asking here for its copy: a copy has no address of its own.
+// wide as its preview there, a still banner as wide as its card, and a big favourite GIF for its tile in the GIF picker.
+// Made here once, when it's first asked for, with sharp (an optional package: without it everyone gets the original, as
+// before), and kept in the database beside the picture. Whether someone may see a picture is for the route that sends it
+// to check, before asking here for its copy: a copy has no address of its own.
 let sharpModule;
 const loadSharp = () => sharpModule ??= import('sharp').then(m => m.default, () => null);
 
@@ -23,6 +24,12 @@ const DAY = 24 * 3600e3;
 const UNUSED = 30 * DAY; // one nobody asked for this long goes,
 const KEEP_BYTES = 256 * 1024 ** 2; // and the ones longest unused past this in all (each of the 14 daily backups has them too)
 const WAITING = 60; // copies waiting to be made; more pictures at once are sent themselves
+
+// Favourite GIFs: a copy this wide of one that's at least WIDE_GIF wide, or HARDLY_WIDER and heavy. A moving WebP of nearly
+// the same size takes more to play than the GIF does, so the rest are left as they are.
+export const TILE = 480;
+const [WIDE_GIF, HARDLY_WIDER] = [830, 600];
+const [HEAVY_GIF, LIGHT_GIF] = [4 * 1024 * 1024, 1024 * 1024];
 
 // Whether a GIF's first frame covers all of it, as nearly every one does. Where it doesn't, the apps leave the rest
 // see-through and sharp makes it black.
@@ -112,13 +119,13 @@ export function createCopies({ db, load = loadSharp, log = console, now = Date.n
 
   // One picture at a time, however many are asked for: this machine carries the calls too. The work itself is done in a
   // thread of sharp's, so other requests don't wait for it. Profile pictures go before chats' (`soon`): they're small, and
-  // whoever asked has nothing else to show.
-  const soon = [], later = [];
-  let busy = false, typical = 100; // (how long one of a chat takes, in ms)
+  // whoever asked has nothing else to show. Favourite GIFs go last: one takes a second or two, and nobody waits for it.
+  const soon = [], later = [], last = [];
+  let busy = false, onGif = false, typical = 100; // (how long one of a chat takes, in ms)
   async function next() {
     if (busy) return;
     busy = true;
-    for (let work; (work = soon.shift() ?? later.shift());) await work();
+    for (let work; (work = soon.shift() ?? later.shift() ?? last.shift());) await work();
     busy = false;
   }
   const inTurn = (list, work) => new Promise((resolve, reject) => {
@@ -137,14 +144,15 @@ export function createCopies({ db, load = loadSharp, log = console, now = Date.n
   // null when that picture itself is what to send (it isn't a GIF, or its still wouldn't be the same; that's remembered
   // too).
   // Whoever asks waits for it, also when it has to be made first: the original now and the still a moment later would
-  // give an app that fetches in pieces some of each.
-  async function avatarStill(userId, updatedAt) {
+  // give an app that fetches in pieces some of each. Only behind a favourite GIF, which takes seconds, do the ones who
+  // aren't `patient` (they don't fetch in pieces) get the original.
+  async function avatarStill(userId, updatedAt, { patient = false } = {}) {
     const kept = q.still.get(userId, updatedAt);
     if (kept) return kept.image && asBuffer(kept.image);
     if (q.avatarType.get(userId, updatedAt)?.type !== 'image/gif') return null;
     const sharp = await load();
     if (!sharp) return null;
-    return once(`avatar ${userId} ${updatedAt}`, soon, async () => {
+    const made = once(`avatar ${userId} ${updatedAt}`, soon, async () => {
       const avatar = q.avatar.get(userId, updatedAt);
       if (!avatar) return null;
       const moving = asBuffer(avatar.image);
@@ -155,6 +163,9 @@ export function createCopies({ db, load = loadSharp, log = console, now = Date.n
       write(q.putStill, userId, updatedAt, smaller);
       return smaller;
     });
+    if (!onGif || patient) return made;
+    made.catch(() => {}); // (nobody waits for it)
+    return null;
   }
 
   let kept = 0, counted = 0; // the bytes of all sizes, counted again every hour (some go with their picture)
@@ -185,7 +196,7 @@ export function createCopies({ db, load = loadSharp, log = console, now = Date.n
     made.catch(() => {}); // (nobody may be waiting for it any more)
     if (patient) return made;
     const wait = Math.min(Math.max(size / 6250, 150), 1000); // ms at 50 Mbit/s
-    if (ahead * typical > wait) return null;
+    if (onGif || ahead * typical > wait) return null;
     let timer;
     const enough = new Promise(resolve => { timer = setTimeout(resolve, wait, null); });
     return Promise.race([made, enough]).finally(() => clearTimeout(timer));
@@ -236,5 +247,63 @@ export function createCopies({ db, load = loadSharp, log = console, now = Date.n
     });
   }
 
-  return { avatarStill, chatPicture, banner };
+  const gifs = {
+    about: db.prepare(`SELECT length(g.image) AS size, t.used_at, t.width, t.height FROM gif_files g
+      LEFT JOIN gif_tiles t ON t.gif_id = g.id WHERE g.id = ? AND g.host = ?`),
+    picture: db.prepare('SELECT image FROM gif_files WHERE id = ?'),
+    tile: db.prepare('SELECT image, used_at FROM gif_tiles WHERE gif_id = ?'),
+    put: db.prepare(`INSERT OR REPLACE INTO gif_tiles (gif_id, used_at, width, height, image)
+      SELECT id, ?2, ?3, ?4, ?5 FROM gif_files WHERE id = ?1`),
+    use: db.prepare('UPDATE gif_tiles SET used_at = ? WHERE gif_id = ?'),
+    dropOld: db.prepare('DELETE FROM gif_tiles WHERE used_at < ?'),
+  };
+  async function smallGif(sharp, bytes) {
+    const [width, height] = [bytes.readUInt16LE(6), bytes.readUInt16LE(8)];
+    if (width < (bytes.length > HEAVY_GIF ? HARDLY_WIDER : WIDE_GIF) || !firstFrameFills(bytes)) return null;
+    const options = { animated: true, limitInputPixels: 2 * MAX_PIXELS }; // (of all its frames)
+    if (((await sharp(bytes, options).metadata()).pages ?? 1) < 2) return null;
+    const image = await sharp(bytes, options).timeout({ seconds: 2 * SECONDS }).resize({ width: TILE })
+      .webp({ quality: 90, smartSubsample: true, effort: 2 }).toBuffer();
+    return image.length < bytes.length / 2 ? { width, height, image } : null;
+  }
+  async function makeTile(id) {
+    const sharp = await load();
+    return sharp && once(`gif ${id}`, last, async () => {
+      onGif = true;
+      try {
+        const gif = gifs.picture.get(id);
+        if (!gif) return null;
+        const tile = await smallGif(sharp, asBuffer(gif.image))
+          .catch(error => { log.error(`A favourite GIF could not be made smaller: ${error.message}`); return null; });
+        write(gifs.dropOld, now() - UNUSED);
+        write(gifs.put, id, now(), tile?.width ?? null, tile?.height ?? null, tile?.image ?? null);
+        return tile;
+      } finally {
+        onGif = false;
+      }
+    });
+  }
+
+  const wanted = new Set(); // those being made for a list of favourites, or waiting for that
+  // Whether there's a small copy, TILE wide, of the favourite GIF `id` of this server's own (/gif/<id>.gif at `host`): the
+  // GIF's own size, or null. One that may need it gets it for the next time, a few at a time.
+  function gifTile(id, host) {
+    const about = gifs.about.get(id, host);
+    if (!about) return null;
+    if (about.used_at != null) return about.width && { width: about.width, height: about.height };
+    if (about.size > LIGHT_GIF && !wanted.has(id) && wanted.size < 4) {
+      wanted.add(id);
+      makeTile(id).catch(error => log.error(error)).finally(() => wanted.delete(id));
+    }
+    return null;
+  }
+  // That copy: { type, bytes }, or null for the GIF itself. Made again if it went because nobody asked for it.
+  async function gifTilePicture(id) {
+    const had = gifs.tile.get(id);
+    if (had && had.used_at < now() - 7 * DAY) write(gifs.use, now(), id);
+    const image = (had ?? await makeTile(id))?.image;
+    return image ? { type: 'image/webp', bytes: asBuffer(image) } : null;
+  }
+
+  return { avatarStill, chatPicture, banner, gifTile, gifTilePicture };
 }

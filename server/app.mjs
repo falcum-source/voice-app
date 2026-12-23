@@ -23,7 +23,7 @@ import { createPieces } from './pieces.mjs';
 import { createChat, isEmoji, isLoneGifLink, MAX_VIDEO_BYTES, readsEncrypted, viewer, viewerBuild, viewerPlatform } from './chat.mjs';
 import { hasProfanity, muteMinutesFor, punishmentOf, tidyBlockedWords, tidyPunishment } from './word-filter.mjs';
 import { createLinks } from './links.mjs';
-import { copyWidth, createCopies } from './picture-copies.mjs';
+import { copyWidth, createCopies, TILE } from './picture-copies.mjs';
 import { createGifs } from './gifs.mjs';
 import { createTranslate } from './translate.mjs';
 import { createCom, comRoom } from './com.mjs';
@@ -2952,12 +2952,13 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   // it nearly everywhere, and they fetch the picture itself (up to 5 MB) only where it plays.
   const avatarVersion = avatar => (avatar ? `"${avatar.updated_at.toString(36)}"` : null);
   // Someone's picture as it is now, to send, or null without one. `still`: a moving one (a GIF) as its first frame. That's
-  // made the first time, and by then the picture may have been changed or taken away: then it starts over.
-  async function avatarNow(username, still) {
+  // made the first time, and by then the picture may have been changed or taken away: then it starts over. (`patient`: see
+  // avatarStill.)
+  async function avatarNow(username, still, patient = false) {
     for (;;) {
       const at = q.avatarAt.get(username); // the picture itself (up to 5 MB) is only read to send it
       if (!at) return null;
-      const frame = still ? await copies.avatarStill(at.user_id, at.updated_at) : null;
+      const frame = still ? await copies.avatarStill(at.user_id, at.updated_at, { patient }) : null;
       const avatar = frame ? q.avatarAt.get(username) : q.avatar.get(username);
       if (avatar?.updated_at !== at.updated_at) continue;
       return frame ? { type: 'image/png', bytes: frame, moving: true, at } : { type: avatar.type, bytes: asBuffer(avatar.image), at };
@@ -2966,7 +2967,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   app.get('/api/avatars/:username', auth, async (req, res) => {
     const { username } = req.params, had = q.avatarAt.get(username);
     const same = had && req.get('if-none-match') === avatarVersion(had);
-    const avatar = same ? { at: had } : await avatarNow(username, req.query.still === '1');
+    const avatar = same ? { at: had } : await avatarNow(username, req.query.still === '1', Boolean(req.get('range')));
     if (!avatar) fail(404, 'No picture.');
     res.set({ etag: avatarVersion(avatar.at), 'last-modified': new Date(avatar.at.updated_at).toUTCString(), 'cache-control': 'private, no-cache' });
     if (same) return res.status(304).end();
@@ -6174,9 +6175,15 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     moveGif: db.prepare('UPDATE gif_favourites SET folder_id = ? WHERE user_id = ? AND url = ?'),
     dropGif: db.prepare('DELETE FROM gif_favourites WHERE user_id = ? AND url = ?'),
   };
+  // `tile`: a big one of this server's own has a small copy for the picker, { path, width, height } (the GIF's own size; the
+  // copy is TILE wide). `preview` stays the GIF itself.
   const favouriteGifs = userId => ({
     folders: favq.folders.all(userId),
-    gifs: favq.gifs.all(userId).map(g => ({ url: g.url, preview: giphyLink(g.preview) ?? links.proxied(g.preview), title: g.title, folder: g.folder_id })),
+    gifs: favq.gifs.all(userId).map(g => {
+      const preview = giphyLink(g.preview) ?? links.proxied(g.preview), own = ownGif(g.preview);
+      const tile = own && copies.gifTile(own.id, own.host);
+      return { url: g.url, preview, title: g.title, folder: g.folder_id, ...(tile && { tile: { path: `${preview}&w=${TILE}`, ...tile } }) };
+    }),
   });
   // Only GIPHY's own GIF files, so the apps load nothing from anywhere else.
   const giphyLink = value => {
@@ -6239,14 +6246,22 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     count: db.prepare('SELECT COUNT(*) AS n, COALESCE(SUM(LENGTH(image)), 0) AS bytes FROM gif_files WHERE user_id = ?'),
     insert: db.prepare('INSERT INTO gif_files (id, user_id, hash, host, image, created_at) VALUES (?, ?, ?, ?, ?, ?)'),
     one: db.prepare('SELECT host, image FROM gif_files WHERE id = ?'),
+    hostOf: db.prepare('SELECT host FROM gif_files WHERE id = ?'),
   };
   const gifFileLink = /^\/gif\/([A-Za-z0-9_-]{22})\.gif$/;
-  links.setOwnImages?.(raw => {
+  // Which of these a link would be, going by the link alone: { id, host }.
+  function ownGif(raw) {
     let u;
     try { u = new URL(raw); } catch { return null; }
     const id = gifFileLink.exec(u.pathname)?.[1];
-    const file = id && !u.search && gfq.one.get(id);
-    return file && file.host === u.host ? { type: 'image/gif', bytes: Buffer.from(file.image) } : null;
+    return id && !u.search ? { id, host: u.host } : null;
+  }
+  links.setOwnImages?.(raw => {
+    const own = ownGif(raw), file = own && gfq.one.get(own.id);
+    return file && file.host === own.host ? { type: 'image/gif', bytes: Buffer.from(file.image) } : null;
+  }, async (raw, w) => {
+    const own = w === String(TILE) && ownGif(raw);
+    return own && gfq.hostOf.get(own.id)?.host === own.host ? copies.gifTilePicture(own.id) : null;
   });
   app.get('/gif/:file', (req, res, next) => {
     const id = gifFileLink.exec(`/gif/${req.params.file}`)?.[1];

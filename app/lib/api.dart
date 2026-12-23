@@ -6456,6 +6456,11 @@ class FavouriteGifs {
           g['preview'] as String? ?? g['url'] as String,
           g['title'] as String? ?? '',
           g['folder'] as String?,
+          tile: switch (g['tile']) {
+            {'path': final String path, 'width': final int width, 'height': final int height} =>
+              GifTile(path, width, height),
+            _ => null,
+          },
         ),
     ],
   );
@@ -6468,11 +6473,21 @@ class GifFolder {
 }
 
 class FavouriteGif {
-  const FavouriteGif(this.url, this.preview, this.title, this.folder);
+  const FavouriteGif(this.url, this.preview, this.title, this.folder, {this.tile});
   final String url;
   final String preview;
   final String title;
   final String? folder;
+  final GifTile? tile; // of a big one, on servers that make them
+}
+
+/// A small moving copy of a GIF [width] by [height], for the picker: [pixels] wide.
+class GifTile {
+  const GifTile(this.path, this.width, this.height);
+  static const pixels = 480;
+  final String path;
+  final int width;
+  final int height;
 }
 
 /// A Critical Ops player, as /search shows them: totals over every season, and this season's ranked.

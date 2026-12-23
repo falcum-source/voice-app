@@ -445,6 +445,15 @@ export function openDatabase(dataDir) {
     created_at INTEGER NOT NULL,
     UNIQUE (user_id, hash)
   )`);
+  // A small moving copy of the big ones for the GIF picker, made by picture-copies.mjs (`width` and `height`: the GIF's own).
+  // Without an image: that GIF is fine itself. In a table of its own: after `image` above, reading it would read all of that.
+  db.exec(`CREATE TABLE IF NOT EXISTS gif_tiles (
+    gif_id TEXT PRIMARY KEY REFERENCES gif_files(id) ON DELETE CASCADE,
+    used_at INTEGER NOT NULL,
+    width INTEGER,
+    height INTEGER,
+    image BLOB
+  )`);
   // The picture you chose for one of your server folders in the server list (the folders themselves are in your
   // settings, under `serverFolders`). Only you see it.
   db.exec(`CREATE TABLE IF NOT EXISTS folder_pictures (
