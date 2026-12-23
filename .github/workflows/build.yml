@@ -790,6 +790,11 @@ jobs:
         if: hashFiles('.github/lighter-video-drawing.ps1') != ''
         shell: pwsh
         run: ../.github/lighter-video-drawing.ps1
+      # The voice engine's statistics reach the app without being copied over and over (see the script).
+      - name: Lighter replies from the voice engine
+        if: hashFiles('.github/lighter-replies.ps1') != ''
+        shell: pwsh
+        run: ../.github/lighter-replies.ps1
       # Fast games on the graphics card keep their sharpness and frame rate (see the script).
       - name: Whole game shares
         shell: pwsh
@@ -1054,6 +1059,11 @@ jobs:
         if: hashFiles('.github/lighter-video-drawing.ps1') != ''
         shell: pwsh
         run: ../.github/lighter-video-drawing.ps1
+      # The voice engine's statistics reach the app without being copied over and over (see the script).
+      - name: Lighter replies from the voice engine
+        if: hashFiles('.github/lighter-replies.ps1') != ''
+        shell: pwsh
+        run: ../.github/lighter-replies.ps1
       # Fast games on the graphics card keep their sharpness and frame rate (see the script).
       - name: Whole game shares
         shell: pwsh

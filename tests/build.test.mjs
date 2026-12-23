@@ -50,6 +50,20 @@ test('the Windows packages leave out what only the linker needs, and updates rem
   assert.match(job('store'), /Remove-Item [^\n]*Release\\\*\.lib, [^\n]*Release\\\*\.exp\s+flutter pub add --dev msix/);
 });
 
+test('both Windows packages patch flutter_webrtc after fetching it and before building', () => {
+  for (const name of ['windows', 'store']) {
+    const steps = job(name);
+    const order = ['use-webrtc-h264.ps1', 'lighter-video-drawing.ps1', 'lighter-replies.ps1'].map(file => {
+      assert.equal(steps.split('run: ../.github/' + file).length, 2, name + ' ' + file);
+      return steps.indexOf('run: ../.github/' + file);
+    });
+    order.push(steps.indexOf('flutter build windows'));
+    assert.deepEqual(order, order.toSorted((a, b) => a - b));
+    // An older release's build brings its own scripts, and may have none for this.
+    assert.match(steps, /if: hashFiles\('.github\/lighter-replies.ps1'\) != ''\s+shell: pwsh\s+run: ..\/.github\/lighter-replies.ps1/);
+  }
+});
+
 test('iOS reuses only matching audio outputs and keeps the Swift check on cache hits', () => {
   const ios = job('ios');
   assert.ok(ios.includes('rust-cache-key.sh app/native/dfn app/native/core app/native/broadcast'));
