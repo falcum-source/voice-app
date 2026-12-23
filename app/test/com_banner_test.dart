@@ -131,8 +131,9 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     const size = Size(750, 150);
-    final painted = comBannersOf(ComBannerKind.christmas);
-    expect(painted, hasLength(5));
+    final painted = paintedComBanners;
+    expect(painted, hasLength(9));
+    expect(painted, containsAll(comBannersOf(ComBannerKind.christmas)));
     // Whatever the tests before it read goes with the last banner on screen.
     await tester.pumpWidget(ComBannerView(painted.first, still: true));
     await tester.pumpWidget(const SizedBox());

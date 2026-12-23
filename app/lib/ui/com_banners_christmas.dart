@@ -1,15 +1,8 @@
 part of 'card_styles.dart';
 
-/// Christmas, collected by opening COM on the days around it (server/com-christmas.mjs). Each is a painted picture
-/// (assets/com_banners, made by art/com-banners) with what moves drawn over it: snow, lights, smoke, the fire, the
-/// sleigh. Everything over a picture counts in the picture's own units: 150 high and [_wide] wide.
+/// Christmas, collected by opening COM on the days around it (server/com-christmas.mjs): painted pictures (see
+/// [_PictureBanners]) with snow, lights, smoke, the fire and the sleigh over them.
 extension _ChristmasBanners on _BannerArt {
-  static const _wide = 1040.0;
-
-  /// What the picture is about stands here, and at [mid] on the banner.
-  static const _middle = 602.0;
-  static const _bulbs = [0xffff3b2c, 0xffffb42a, 0xff36cf66, 0xff3f8cff, 0xffffd894];
-
   bool drawChristmas(String id) {
     switch (id) {
       case 'christmas-village':
@@ -39,7 +32,8 @@ extension _ChristmasBanners on _BannerArt {
             _snowfall(x - 36, x + 36, 2.6, size: .55);
             c.restore();
           }
-          _hearthFire(flicker);
+          _softDots(_Dot.glow, [(602, 101, 34, _thin(0xffff7a20, .5 * flicker))], plus: true);
+          _flames(602, 113, 52);
           _lightUp(_hearthLights);
         });
       case 'christmas-fir':
@@ -58,163 +52,6 @@ extension _ChristmasBanners on _BannerArt {
         return false;
     }
     return true;
-  }
-
-  /// The picture [name] with the light of its lamps on it, [lamps] from 0 to 1, and [over] it what moves. That gets
-  /// the first and the last unit in sight: a narrow banner shows the part around [_middle].
-  void _painting(String name, double lamps, void Function(double from, double to) over) {
-    final picture = _Paintings.of(name), light = _Paintings.of('$name-light');
-    sky([Color.lerp(banner.shade, banner.accent, .08)!, banner.shade, Color.lerp(banner.shade, banner.accent, .2)!]);
-    if (picture == null || light == null) return;
-    // Wider than the picture: closer to it, with less of its sky.
-    final near = max(1.0, end / _wide), seen = end / near;
-    final from = (_middle - mid / near).clamp(0.0, max(0.0, _wide - seen)).toDouble();
-    c.save();
-    c.scale(near);
-    c.translate(-from, _BannerArt.high * (1 / near - 1) * .7);
-    const all = Rect.fromLTWH(0, 0, _wide, _BannerArt.high);
-    final paint = Paint()..filterQuality = FilterQuality.medium;
-    c.drawImageRect(picture, _Paintings.whole(picture), all, paint);
-    c.drawImageRect(
-      light,
-      _Paintings.whole(light),
-      all,
-      paint
-        ..blendMode = BlendMode.plus
-        ..color = Color.fromRGBO(255, 255, 255, lamps.clamp(0, 1)),
-    );
-    over(from, from + seen);
-    c.restore();
-  }
-
-  /// Many soft [dots] in one go: x, y, how far they reach and their colour. [plus] adds their light to what's there.
-  void _softDots(_Dot shape, List<(double, double, double, int)> dots, {bool plus = false}) {
-    final at = Rect.fromLTWH(shape.index * 64, 0, 64, 64);
-    c.drawAtlas(
-      _Paintings.dots,
-      [
-        for (final (x, y, r, _) in dots)
-          RSTransform.fromComponents(
-            rotation: 0,
-            scale: r / 32,
-            anchorX: 32,
-            anchorY: 32,
-            translateX: x,
-            translateY: y,
-          ),
-      ],
-      List.filled(dots.length, at),
-      [for (final (_, _, _, color) in dots) Color(color)],
-      BlendMode.modulate,
-      null,
-      Paint()
-        ..filterQuality = FilterQuality.medium
-        ..blendMode = plus ? BlendMode.plus : BlendMode.srcOver,
-    );
-  }
-
-  static int _faded(int color, double alpha) => color & 0xffffff | (alpha.clamp(0, 1) * 255).round() << 24;
-
-  /// Snow, a flake for every [each] units: the near ones bigger and faster, blown [wind] to the left on their way.
-  void _snowfall(double from, double to, double each, {double wind = 16, double size = 1}) {
-    final flakes = <(double, double, double, int)>[], room = to - from + wind + 12;
-    for (int i = 0; i < 150 * (to - from) / each / 100; i++) {
-      final depth = (i * .381966 + .2) % 1, t = (time * (depth > .7 ? 2 : 1) + i * .5698403) % 1;
-      final x = from - 6 + room * ((i + .5) * .7548777 % 1) - wind * t + 3 * sin(phase + i * 2.1);
-      flakes.add((x, 158 * t - 4, (.9 + 1.5 * depth * depth) * size, _faded(0xfff4f6ff, .45 + .5 * depth)));
-    }
-    _softDots(_Dot.flake, flakes);
-  }
-
-  /// Stars that come and go, down to [low], beside what the picture is about.
-  void _twinkles(double from, double to, double low, int seed) => _softDots(_Dot.star, [
-    for (int i = 0; i < 16; i++)
-      if ((40 + 960 * ((i + seed) * .7548777 % 1), 4 + low * ((i + seed) * .5698403 % 1)) case (final x, final y)
-          when x > from - 4 && x < to + 4 && (x - _middle).abs() > 82)
-        (
-          x,
-          y,
-          1.6 + 1.6 * any(i, seed),
-          _faded(0xfffff6e4, .15 + .7 * pow(.5 + .5 * sin(phase * (1 + i % 3) + i * 2.4), 2)),
-        ),
-  ], plus: true);
-
-  /// Smoke out of the chimney at ([x], [y]).
-  void _chimney(double x, double y, int color, double s) => _softDots(_Dot.glow, [
-    for (int i = 0; i < 14; i++)
-      if ((time + i / 14) % 1 case final t)
-        (
-          x + s * (22 * t * t + 7 * t + 2.2 * sin(phase * 2 + i * 1.3) * t),
-          y - s * 34 * pow(t, .8),
-          s * (2.6 + 9 * t),
-          _faded(color, .62 * pow(1 - t, 1.2) * min(1, t * 9)),
-        ),
-  ]);
-
-  /// The lights a picture has: x, y and what's there (see [_villageLights]).
-  void _lightUp(List<(double, double, int)> lights) {
-    final glows = <(double, double, double, int)>[], cores = <(double, double, double, int)>[];
-    final stars = <(double, double, double, int)>[];
-    for (final (i, (x, y, kind)) in lights.indexed) {
-      switch (kind) {
-        case < 5:
-          final on = .5 + .5 * sin(phase * (1 + kind % 3) + i * 2.4);
-          glows.add((x, y, 4.8, _faded(_bulbs[kind], .2 + .6 * on)));
-          cores.add((x, y, 1.2, _mix(_bulbs[kind], 0xffffffff, .06 + .34 * on)));
-        case 6:
-          final s = 1 + .16 * sin(phase * 9 + i * 2), u = x + .35 * sin(phase * 5 + i);
-          glows.add((x, y - 1, 8 * s, _faded(0xffffa040, .55)));
-          cores
-            ..add((x, y, 1.5, 0xffffa030))
-            ..add((u, y - 1.7 * s, 1.1, 0xffffd060))
-            ..add((u, y - 3 * s, .6, 0xffffe8a0));
-        case 9:
-          final on = .5 + .5 * sin(phase * 2);
-          glows.add((x, y, 13 + 3 * on, _faded(0xffffd880, .5 + .2 * on)));
-          stars.add((x, y, 6.5 + 2 * on, 0xfffff2c4));
-        default:
-          final on = .62 + .22 * sin(phase * 5 + i * 1.7) + .14 * sin(phase * 11 + i * 2.9);
-          glows.add((x, y, kind == 7 ? 12 : 9, _faded(0xffff9a30, .5 * on)));
-      }
-    }
-    _softDots(_Dot.glow, glows, plus: true);
-    _softDots(_Dot.flake, cores);
-    if (stars.isNotEmpty) _softDots(_Dot.star, stars, plus: true);
-  }
-
-  /// One of the [count] pictures side by side in [strip], [at] going from 0 to 1 through them, turning into the next.
-  void _frame(Image strip, int count, double at, Rect place, Paint paint) {
-    final w = strip.width / count, n = at % 1 * count, i = n.floor() % count;
-    final alpha = paint.color.a;
-    for (final (frame, share) in [(i, 1.0), ((i + 1) % count, n - n.floorToDouble())]) {
-      c.drawImageRect(
-        strip,
-        Rect.fromLTWH(frame * w, 0, w, strip.height.toDouble()),
-        place,
-        paint..color = paint.color.withValues(alpha: alpha * share),
-      );
-    }
-    paint.color = paint.color.withValues(alpha: alpha);
-  }
-
-  void _hearthFire(double flicker) {
-    final flames = _Paintings.of('flames');
-    const x = 602.0, y = 113.0;
-    _softDots(_Dot.glow, [(x, y - 12, 34, _faded(0xffff7a20, .5 * flicker))], plus: true);
-    if (flames != null) {
-      final paint = Paint()..filterQuality = FilterQuality.medium;
-      _frame(flames, 24, time * 5, const Rect.fromLTRB(x - 26, y - 38, x + 26, y), paint);
-    }
-    _softDots(_Dot.flake, [
-      for (int i = 0; i < 12; i++)
-        if ((time * 3 + i * .618034) % 1 case final t)
-          (
-            x - 15 + 30 * any(i, 3) + 4 * sin(phase * 3 + i * 2),
-            y - 8 - 26 * t,
-            .8 * (1 - t * .5),
-            _faded(0xffffc060, sin(t * pi)),
-          ),
-    ], plus: true);
   }
 
   /// Eight reindeer and the sleigh, in front of the moon.
@@ -239,7 +76,7 @@ extension _ChristmasBanners on _BannerArt {
         x + u,
         wave(back) + 6 + 14 * t * t + (any(i, 5) - .5) * (4 + 22 * t) + 3 * sin(phase * 2 + t * 9),
         (1 + 2.4 * any(i, 6)) * (1 - .5 * t),
-        _faded(i.isEven ? 0xffffe2a0 : 0xffffffff, pow(1 - t, 1.3) * (.55 + .45 * sin(phase * 6 + i * 2.2))),
+        _thin(i.isEven ? 0xffffe2a0 : 0xffffffff, pow(1 - t, 1.3) * (.55 + .45 * sin(phase * 6 + i * 2.2))),
       ));
     }
     _softDots(_Dot.star, trail, plus: true);
@@ -271,94 +108,6 @@ extension _ChristmasBanners on _BannerArt {
     _softDots(_Dot.glow, [(x + u, wave(u) - 4.6, 6 + sin(phase * 4), 0xd0ff2a1c)]);
     _softDots(_Dot.flake, [(x + u, wave(u) - 4.6, 1.2, 0xffff4a34)]);
   }
-}
-
-/// What the shared picture of dots has side by side.
-enum _Dot { glow, flake, star }
-
-/// The painted pictures under the Christmas banners: read the first time one is drawn, gone with the last card on
-/// screen.
-class _Paintings {
-  _Paintings._();
-
-  static final _read = <String, Image>{};
-  static final _reading = <String, Future<void>>{};
-
-  /// Tells whoever drew without one that it's there.
-  static final changes = ValueNotifier(0);
-
-  static Rect whole(Image image) => Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble());
-
-  /// The picture [name], or null until it's read.
-  static Image? of(String name) {
-    final image = _read[name];
-    if (image == null) unawaited(read(name));
-    return image;
-  }
-
-  static Future<void> read(String name) => _reading[name] ??= () async {
-    try {
-      final codec = await instantiateImageCodecFromBuffer(await rootBundle.loadBuffer('assets/com_banners/$name.webp'));
-      final frame = await codec.getNextFrame();
-      codec.dispose();
-      // Not wanted any more, or read again since.
-      if (!_reading.containsKey(name) || _read.containsKey(name)) {
-        frame.image.dispose();
-        return;
-      }
-      _read[name] = frame.image;
-      changes.value++;
-    } catch (error) {
-      // Its colours stay; it isn't read over and over.
-      debugPrint('Banner picture $name: $error');
-    }
-  }();
-
-  static void clear() {
-    for (final image in _read.values) {
-      image.dispose();
-    }
-    _read.clear();
-    _reading.clear();
-  }
-
-  /// Small and always the same, so it stays.
-  static final Image dots = () {
-    final recorder = PictureRecorder(), canvas = Canvas(recorder);
-    void soft(int i, List<double> stops, List<double> alphas) => canvas.drawRect(
-      Rect.fromLTWH(i * 64, 0, 64, 64),
-      Paint()
-        ..shader = RadialGradient(
-          stops: stops,
-          colors: [for (final alpha in alphas) Color.fromRGBO(255, 255, 255, alpha)],
-        ).createShader(Rect.fromLTWH(i * 64 + 1, 1, 62, 62)),
-    );
-    soft(0, const [0, .25, .55, 1], const [1, .55, .16, 0]);
-    soft(1, const [0, .55, 1], const [1, .92, 0]);
-    soft(2, const [0, .12, .4], const [1, .5, 0]);
-    final star = Path()..moveTo(160, 1);
-    for (final (x, y) in const [(191.0, 32.0), (160.0, 63.0), (129.0, 32.0), (160.0, 1.0)]) {
-      star.quadraticBezierTo(160, 32, x, y);
-    }
-    canvas.drawPath(star, Paint()..color = const Color(0xd9ffffff));
-    final picture = recorder.endRecording();
-    final image = picture.toImageSync(192, 64);
-    picture.dispose();
-    return image;
-  }();
-}
-
-/// How much the painted pictures take now, in bytes.
-@visibleForTesting
-int get comPaintingBytes => _Paintings._read.values.fold(0, (sum, image) => sum + image.width * image.height * 4);
-
-/// Reads the pictures [banner] is painted with.
-@visibleForTesting
-Future<void> readComPaintings(ComBanner banner) async {
-  if (!comBannersOf(ComBannerKind.christmas).contains(banner)) return;
-  await Future.wait([
-    for (final name in [banner.id, '${banner.id}-light', 'flames', 'reindeer', 'sleigh']) _Paintings.read(name),
-  ]);
 }
 
 // Where the lights stand in the pictures: a kind below 5 is a bulb in that colour, 6 a candle, 7 a lantern, 8 a lamp post and 9 the star
