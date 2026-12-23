@@ -1280,10 +1280,14 @@ class VoiceController extends ChangeNotifier {
     // A broadcast can still be reading the phone's mic while a previous
     // track change is pending. Silence it immediately on key release or mute.
     if (!sending) unawaited(setVoiceGoesOut(false));
-    return _micWaiting ??= _micChange = _micChange.then((_) {
+    if (_micWaiting case final waiting?) return waiting;
+    late final Future<void> change;
+    change = _micChange.then((_) {
+      if (_micWaiting != change) return null; // for a call you have switched from since (see [join])
       _micWaiting = null;
       return _applyMicNow();
     });
+    return _micWaiting = _micChange = change;
   }
 
   Future<void> _applyMicNow() async {
@@ -2249,7 +2253,8 @@ class VoiceController extends ChangeNotifier {
           .catchError((Object e) => debugPrint('Voice state: $e')),
     );
     final id = roomId;
-    if (id != null && !again && micChanged) onAnnounce?.call(id, micOff: micOff, deafened: deafened);
+    // Also when it's told again: someone may come in between a mute and its turn here (see [_applyMic]).
+    if (id != null && micChanged) onAnnounce?.call(id, micOff: micOff, deafened: deafened);
   }
 
   /// Tells the room whose screens you watch now (see [_announce]).
@@ -4539,7 +4544,10 @@ class VoiceController extends ChangeNotifier {
     });
     // A computer connects to the new room meanwhile (closing the old connection takes about half a second, or 5 when
     // the network is gone). Only the microphone waits, whoever asks for it: the old call may still be recording.
-    if (!onPhone) _micChange = _micChange.then((_) => left);
+    if (!onPhone) {
+      _micChange = _micChange.then((_) => left);
+      _micWaiting = null; // a change the old call still had waiting is ahead of that wait
+    }
     // Room passes can overlap phone disconnect and engine startup. DM calls
     // still wait for setup before requesting their pass.
     final overlap = !dmCall && loadPass == null;
@@ -4922,8 +4930,7 @@ class VoiceController extends ChangeNotifier {
         _lossEvery,
         (_) => unawaited(_measureLoss().catchError((Object e) => debugPrint('Voice loss: $e'))),
       );
-      // The others hear now whether you're muted, not when the microphone's turn comes. A microphone change asked for
-      // before this join may be ahead of the wait for the old call (see [_micWaiting]).
+      // The others hear now whether you're muted, not when the microphone's turn comes.
       if (participant != null) _announce(participant);
       await left;
       if (_room != room || attempt != _joins) return;
