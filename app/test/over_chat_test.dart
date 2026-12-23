@@ -5,6 +5,7 @@ import 'package:destinova/avatars.dart';
 import 'package:destinova/picture_cache.dart';
 import 'package:destinova/state.dart';
 import 'package:destinova/ui/chat_view.dart' show ChatScreen, ChatView;
+import 'package:destinova/ui/dms_view.dart' show openDm;
 import 'package:destinova/ui/home_screen.dart' show HomeScreen, openChannel;
 import 'package:destinova/ui/swipe_back.dart' show PhonePageRoute, phonePages;
 import 'package:destinova/ui/theme.dart' show showAppDialog;
@@ -48,15 +49,17 @@ void main() {
 
   HomeServer team() => HomeServer()..also['/api/channels/c0/read'] = () => <String, Object>{};
 
+  void noPictures() => Avatars.instance
+    ..clear()
+    ..api = null;
+
   /// [test] with a channel's chat open as a phone's page.
   Future<void> withChat(
     WidgetTester tester,
     HomeServer server,
     Future<void> Function(HomeServer server, AppState state) test,
   ) => withHome(tester, server, size: _phone, (state) async {
-    Avatars.instance
-      ..clear()
-      ..api = null;
+    noPictures();
     await frames(tester, 20);
     openChannel(navigator(tester).context, state, state.group!.channels.first);
     await frames(tester, 40);
@@ -66,6 +69,9 @@ void main() {
 
   void page(WidgetTester tester) => navigator(tester).push(
     PhonePageRoute<void>(builder: (_) => const Scaffold(body: Text('another page'))),
+  );
+  void settings(WidgetTester tester) => navigator(tester).push(
+    MaterialPageRoute<void>(builder: (_) => const Scaffold(body: Text('another page'))),
   );
   void dialog(WidgetTester tester) => showAppDialog<void>(
     context: tester.element(find.byType(ChatView)),
@@ -179,4 +185,121 @@ void main() {
       expect(pictures.asked, unorderedEquals([for (var i = 1; i < 5; i++) 'person$i#100$i']));
     });
   }, variant: phones);
+
+  final windows = TargetPlatformVariant.only(TargetPlatform.windows);
+  Finder box() => find.descendant(of: find.byType(ChatView), matching: find.byType(TextField));
+  EditableTextState typing(WidgetTester tester) =>
+      tester.state(find.descendant(of: box(), matching: find.byType(EditableText)));
+
+  /// [test] with a channel's chat open beside the lists, as on a PC.
+  Future<void> beside(WidgetTester tester, Future<void> Function(AppState state) test) =>
+      withHome(tester, team(), (state) async {
+        noPictures();
+        await frames(tester, 40);
+        expect(typing(tester).widget.focusNode.hasFocus, isTrue, reason: 'ready to type in');
+        await test(state);
+      });
+
+  testWidgets('on a PC the chat beside the lists stays as it is too', (tester) async {
+    await beside(tester, (state) async {
+      // Used once: the message box, and a key while nothing has the keys.
+      await tester.tap(box());
+      await frames(tester);
+      typing(tester).widget.focusNode.unfocus();
+      await frames(tester);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
+      await frames(tester);
+      expect(typing(tester).widget.controller.text, 'a');
+
+      for (final open in [dialog, settings, sheet]) {
+        final counts = await built({'ChatView', '_MessageRow', '_Bubble', '_ChannelTitle'}, () async {
+          open(tester);
+          await frames(tester, 30);
+          navigator(tester).pop();
+          await frames(tester, 30);
+        });
+        expect(counts, isEmpty);
+      }
+    });
+  }, variant: windows);
+
+  testWidgets('a group chat that gets another name says so in its message box', (tester) async {
+    final server = team();
+    final crew = {
+      'id': 'crew',
+      'kind': 'group',
+      'title': 'Old crew',
+      'ownerId': 'u3',
+      'members': [server.member('u0'), server.member('u3'), server.member('u4')],
+      'channelId': 'd1',
+      'unread': 0,
+    };
+    server
+      ..also['/api/dms'] = (() => {'dms': [crew]})
+      ..also['/api/channels/d1/read'] = () => <String, Object>{};
+    await withHome(tester, server, (state) async {
+      noPictures();
+      await state.loadDms();
+      openDm(navigator(tester).context, state, state.dms.single);
+      await frames(tester, 40);
+      state.chat!.kind = 'group'; // (every chat of this server comes as a channel)
+      await state.loadDms();
+      await frames(tester);
+      expect(find.text('Message Old crew'), findsOneWidget);
+      dialog(tester);
+      await frames(tester);
+      crew['title'] = 'New crew';
+      await state.loadDms();
+      navigator(tester).pop();
+      await frames(tester);
+      expect(find.text('Message New crew'), findsOneWidget);
+    });
+  }, variant: windows);
+
+  final search = find.byWidgetPredicate((w) => '${w.runtimeType}' == '_Search', skipOffstage: false);
+
+  testWidgets('on a PC keys only go to the chat while nothing is open over it', (tester) async {
+    await beside(tester, (state) async {
+      Future<void> ctrlF() async {
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+        await frames(tester);
+      }
+
+      for (final open in [dialog, settings]) {
+        open(tester);
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyX);
+        await frames(tester);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyX);
+        await ctrlF();
+        expect(search, findsNothing);
+        if (open == dialog) {
+          await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        } else {
+          navigator(tester).pop();
+        }
+        await tester.pump();
+        expect(find.byType(ChatView), findsOneWidget);
+        final node = typing(tester).widget.focusNode;
+        expect(typing(tester).widget.controller.text, isEmpty);
+
+        // And at once after it closed.
+        node.unfocus();
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyH);
+        await tester.pump();
+        expect(node.hasFocus, isTrue);
+        expect(typing(tester).widget.controller.text, 'h');
+        await frames(tester);
+        expect(find.text('a question'), findsNothing);
+        typing(tester).widget.controller.clear();
+        await frames(tester);
+      }
+      await ctrlF();
+      await frames(tester);
+      expect(search, findsOneWidget);
+    });
+  }, variant: windows);
 }

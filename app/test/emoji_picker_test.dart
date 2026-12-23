@@ -76,8 +76,8 @@ void main() {
       });
 
       void open() => unawaited(pickEmoji(tester.element(find.byType(HomeScreen)), group: state.group, custom: true));
-      // The favourite once, and the chat behind it once: a page over it is news to it.
-      expect(await during(open), {'EmojiCell': 1, 'ChatView': 1});
+      // The favourite once, and the chat behind it not at all.
+      expect(await during(open), {'EmojiCell': 1});
       final field = tester.widget<EditableText>(find.byType(EditableText).last);
       expect(field.focusNode.hasFocus, isTrue);
       expect(find.byTooltip('Clear'), findsNothing);

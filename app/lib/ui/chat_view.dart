@@ -179,7 +179,7 @@ class _ChatScreenState extends State<ChatScreen> {
   Widget build(BuildContext context) {
     final (state, chat) = (widget.state, this.chat);
     final com = chat.isServer && state.group?.channels.any((c) => c.id == chat.channelId && c.isCom) == true;
-    final madeOf = (state, chat, com, chat.channelName);
+    final madeOf = (state, chat, com);
     final changed = _around.changed(state, chat);
     if (_page case final page? when !changed && madeOf == _madeOf) return page;
     _madeOf = madeOf;
@@ -655,7 +655,7 @@ class ChatView extends StatefulWidget {
   static bool openSearch() {
     final newest = _ChatViewState._newest;
     if (newest == null) return false;
-    if (newest.mounted && !newest._isTickets && (ModalRoute.of(newest.context)?.isCurrent ?? true)) {
+    if (newest.mounted && !newest._isTickets && newest._onTop) {
       unawaited(showMessageSearch(newest.context, newest.widget.state, newest.chat));
     }
     return true;
@@ -671,10 +671,12 @@ class ChatView extends StatefulWidget {
   State<ChatView> createState() => _ChatViewState();
 }
 
-/// Tells the chat it's in that something opened over their page, or closed again: only this is built for that, not the
-/// chat.
+/// Tells the chat it's in which page they are on, and each time something opened over that page or closed again. The
+/// chat mustn't ask itself ([ModalRoute.of] with its own context, also in a callback): all of it would be built again
+/// from then on whenever that happens, in the very frame something starts to move.
 class _OnPage extends StatefulWidget {
-  const _OnPage({required this.onChange});
+  const _OnPage({required this.onPage, required this.onChange});
+  final ValueChanged<ModalRoute<Object?>?> onPage;
   final VoidCallback onChange;
 
   @override
@@ -687,7 +689,7 @@ class _OnPageState extends State<_OnPage> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    ModalRoute.of(context);
+    widget.onPage(ModalRoute.of(context));
     if (_known) widget.onChange();
     _known = true;
   }
@@ -1020,7 +1022,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     HardwareKeyboard.instance.addHandler(_typedAnywhere);
     _open.add(this);
     _stopBrowserPictures = listenForBrowserPictures(
-      wanted: () => _newest == this && (ModalRoute.of(context)?.isCurrent ?? true),
+      wanted: () => _newest == this && _onTop,
       onPictures: (pictures, others) =>
           _addPictures([for (final bytes in pictures) () async => bytesToSend(await bytes())], others),
       onDrop: () => setState(() => dropping = false),
@@ -1166,6 +1168,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     }
   }
 
+  /// The page the chat is on, and whether nothing is open over it (see [_OnPage]).
+  ModalRoute<Object?>? _page;
+  bool get _onTop => _page?.isCurrent ?? true;
   Timer? _pageRests;
 
   /// Something opened over the chat (a page, a dialog, a menu), or closed again (see [_OnPage]): whose picture is on
@@ -1188,7 +1193,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   void _focusSoon() {
     if (!_hasKeyboard) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && (ModalRoute.of(context)?.isCurrent ?? true)) focus.requestFocus();
+      if (mounted && _onTop) focus.requestFocus();
     });
   }
 
@@ -1201,7 +1206,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     if (_picking && event is KeyDownEvent && mounted && _newest == this) {
       final key = event.logicalKey;
       if ((key == LogicalKeyboardKey.escape || key == LogicalKeyboardKey.delete) &&
-          (ModalRoute.of(context)?.isCurrent ?? true) &&
+          _onTop &&
           !_anotherTextBox) {
         if (key == LogicalKeyboardKey.escape) {
           _clearLit();
@@ -1213,7 +1218,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     }
     if (isFindKey(event) && _hasKeyboard && mounted && !_isTickets) {
       // The search shortcut (Ctrl+F unless changed): the search (the newest chat on screen takes it).
-      if (_newest != this || !(ModalRoute.of(context)?.isCurrent ?? true)) return false;
+      if (_newest != this || !_onTop) return false;
       unawaited(showMessageSearch(context, widget.state, chat));
       return true;
     }
@@ -1222,7 +1227,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     if (context.getInheritedWidgetOfExactType<AppScope>()?.state.voice.isToggleShortcut(event) ?? false) return false;
     if (_isPaste(event)) {
       // Ctrl+V with nothing else taking the keys: a copied picture goes into the message box.
-      if (_newest == this && (ModalRoute.of(context)?.isCurrent ?? true) && !_anotherTextBox) {
+      if (_newest == this && _onTop && !_anotherTextBox) {
         unawaited(_pasteClipboard());
       }
       return false;
@@ -1233,7 +1238,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     }
     final keys = HardwareKeyboard.instance;
     if (keys.isControlPressed || keys.isAltPressed || keys.isMetaPressed) return false;
-    if (!(ModalRoute.of(context)?.isCurrent ?? true) || focus.context == null) return false;
+    if (!_onTop || focus.context == null) return false;
     if (_anotherTextBox) return false;
     focus.requestFocus();
     final at = input.selection.isValid ? input.selection : TextSelection.collapsed(offset: input.text.length);
@@ -3445,7 +3450,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       onDragDone: _dropped,
       child: Stack(
         children: [
-          _OnPage(onChange: _pageChanged),
+          _OnPage(onPage: (route) => _page = route, onChange: _pageChanged),
           _chat(),
           if (dropping) const Positioned.fill(child: IgnorePointer(child: MotionIn(child: _DropHere()))),
         ],

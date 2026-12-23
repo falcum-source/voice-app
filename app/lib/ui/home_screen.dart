@@ -336,6 +336,7 @@ class ChatSurroundings {
     final kind = group?.channels.where((c) => c.id == chat.channelId).firstOrNull?.kind;
     final now = <Object?>[
       chat,
+      chat.channelName,
       _messagesOnly.contains(kind) ? settled : group,
       // Shown by the clock: that you're muted, and which messages are from today.
       group?.memberById(chat.myId)?.muted,
