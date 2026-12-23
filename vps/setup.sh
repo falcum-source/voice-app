@@ -409,20 +409,22 @@ relay_part() {
       # relay:end
 EOF
 }
+# idle: a phone that left the app gets a packet every 15 s, which wakes its radio, for as long as its unused connection
+# is kept. The apps use one again for 15 s at most, and what they wait for comes within 25 s, so a minute is enough.
 write_caddyfile() {
 {
   echo "# Written by vps/setup.sh; running it again rewrites this."
   echo "{"
   echo "  servers {"
   echo "    timeouts {"
-  echo "      idle 5m"
+  echo "      idle 1m"
   echo "    }"
   echo "  }"
   if [ "$TURN_TLS" = 1 ]; then
     cat <<EOF
   servers :443 {
     timeouts {
-      idle 5m
+      idle 1m
     }
     # Connections for $TURN are voice relays, not web pages: take the encryption off and pass them to
     # LiveKit's relay (with the sender's address). Everything else goes on to the sites as usual.

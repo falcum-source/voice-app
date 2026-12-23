@@ -117,6 +117,21 @@ test('a site is brought up to date with its branch, and the app downloads in it 
   assert.equal(update(), '');
 });
 
+test('an unused connection is closed after a minute, with and without the voice relay', t => {
+  const dir = folder(t);
+  for (const relay of [0, 1]) {
+    const write = 'write_caddyfile() {\n' + setup.split('\nwrite_caddyfile() {\n')[1].split('\n}\nwrite_caddyfile\n')[0] + '\n}\n';
+    const file = join(dir, 'Caddyfile' + relay);
+    const result = spawnSync('bash', ['-eu', '-c', `points_here() { true; }; TURN_TLS=${relay} TURN=turn.x VOICE=voice.x TEST=test.x LIVE=x\n`
+      + write.replaceAll('/etc/caddy/Caddyfile', file) + 'write_caddyfile'], { encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    // The part for port 443 replaces the general one there: it has to say it too.
+    const parts = readFileSync(file, 'utf8').match(/^  servers.*\{\n    timeouts \{\n      idle .+$/gm);
+    assert.deepEqual(parts.map(part => part.replace(/\s+/g, ' ').trim()),
+      ['servers { timeouts { idle 1m', ...relay ? ['servers :443 { timeouts { idle 1m'] : []]);
+  }
+});
+
 test('the lines to paste on an existing server bring it the same scripts, and stop when something is not right', t => {
   const paste = readFileSync(join(import.meta.dirname, 'README.md'), 'utf8').split('## Sending more at once\n')[1].split('```sh\n')[1].split('```')[0];
   const code = text => text.replace(/^ *#(?!!).*\n/gm, '');
