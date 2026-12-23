@@ -60,14 +60,17 @@ Future<void> _trim(Directory folder, {String? justWritten}) async {
   final busy = {for (final id in _pending.keys) _name(id)};
   var room = keepBytes, kept = 0;
   for (final (file, stat) in files) {
-    room -= stat.size;
+    final name = file.uri.pathSegments.last;
+    // What a story's editor played a video from (see _openClip): under a name nothing asks for again.
+    final left = justWritten == null && name.startsWith('story-new-');
+    if (!left) room -= stat.size;
     // What's being written or fetched now is left alone. The first time nothing is: a part was cut off by the app closing.
     final inUse =
         justWritten != null &&
         (file.path == justWritten ||
             file.path.endsWith('.part') ||
-            busy.contains(file.uri.pathSegments.last.split('.').first));
-    if (inUse || (room >= 0 && !file.path.endsWith('.part'))) {
+            busy.contains(name.split('.').first));
+    if (inUse || (room >= 0 && !left && !file.path.endsWith('.part'))) {
       kept += stat.size;
       continue;
     }

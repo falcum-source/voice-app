@@ -157,6 +157,8 @@ void main() {
         File('${folder.path}/$id.mp4').setLastModifiedSync(DateTime.now().subtract(Duration(hours: hours)));
     // Left by an app that was closed in the middle.
     file('${folder.path}/cut.mp4.part');
+    // What a story's editor played it from, in versions before it played the file it's sent from.
+    file('${folder.path}/story-new-1798024817829-0.mp4');
     keepBytes = video.length * 3;
     await keepVideo('a', video);
     expect(kept(), ['a']);
