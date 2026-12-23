@@ -18,6 +18,7 @@ import 'freeze_watch.dart';
 import 'graphics_cache.dart';
 import 'incoming_links.dart';
 import 'idle.dart';
+import 'l10n/flutter_texts.dart';
 import 'l10n/language.dart';
 import 'quiet_update.dart';
 import 'sounds.dart';
@@ -267,7 +268,7 @@ class UpdateScreen extends StatelessWidget {
     builder: (_) => MaterialApp(
       locale: AppLanguage.instance.value,
       supportedLocales: AppLanguage.names.keys,
-      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      localizationsDelegates: localizationsDelegates,
       debugShowCheckedModeBanner: false,
       theme: buildTheme(),
       themeAnimationCurve: Motion.resize,
@@ -563,7 +564,7 @@ class DestinovaApp extends StatelessWidget {
         navigatorKey: _navigator,
         locale: AppLanguage.instance.value,
         supportedLocales: AppLanguage.names.keys,
-        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        localizationsDelegates: localizationsDelegates,
         debugShowCheckedModeBanner: false,
         theme: buildTheme(),
         themeAnimationCurve: Motion.resize,
@@ -705,7 +706,7 @@ class GameChatApp extends StatelessWidget {
     child: _Restyle(builder: (context) => MaterialApp(
       locale: AppLanguage.instance.value,
       supportedLocales: AppLanguage.names.keys,
-      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      localizationsDelegates: localizationsDelegates,
       debugShowCheckedModeBanner: false,
       theme: buildTheme(),
       themeAnimationCurve: Motion.resize,
