@@ -12,6 +12,7 @@ import 'chat_files.dart';
 import 'chat_places.dart';
 import 'core/core.dart';
 import 'api.dart';
+import 'calm.dart';
 import 'e2ee.dart' show unreadableText;
 import 'live.dart';
 import 'message_history.dart';
@@ -421,11 +422,28 @@ class ChannelChat extends ChangeNotifier {
     if (!active) return null;
     _refreshing = true;
     try {
-      final startedAt = _lastDelivered;
-      final since = _changesSince;
-      final page = since == null
-          ? await api.messages(channelId, mark: live == null ? _mark : null)
-          : await api.channelChanges(channelId, since, reads: reads, members: members);
+      late int startedAt;
+      late String? since;
+      late ChannelPage page;
+      Future<void> ask() async {
+        startedAt = _lastDelivered;
+        since = _changesSince;
+        page = since == null
+            ? await api.messages(channelId, mark: live == null ? _mark : null)
+            : await api.channelChanges(channelId, since!, reads: reads, members: members);
+      }
+
+      await ask();
+      // With messages to see already, the others wait until the page they're on (or a menu, a dialog over it) is in its
+      // place: they'd hold it up halfway.
+      if (active && loaded && messages.isNotEmpty && !page.same && Calm.moving) {
+        final turn = rowsTurn;
+        // (Kept on the device now: the chat may well be closed by then.)
+        if (page.raw != null && !_predatesSend(page, startedAt)) ChatCache.write(channelId, page.raw!);
+        await Calm.still();
+        // Reacted to, edited or sent something meanwhile: this page may not have that yet.
+        if (active && rowsTurn != turn) await ask();
+      }
       if (!active) return null;
       if (since == null) _wholeAt = DateTime.now();
       if (page.same) {

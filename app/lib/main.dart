@@ -12,6 +12,7 @@ import 'android_update.dart';
 import 'audio_mode.dart';
 import 'phone_audio.dart';
 import 'background_warning.dart';
+import 'calm.dart';
 import 'crash_reports.dart';
 import 'device_heat.dart';
 import 'freeze_watch.dart';
@@ -467,7 +468,7 @@ class DestinovaApp extends StatelessWidget {
   }
   final AppState state;
   final _navigator = GlobalKey<NavigatorState>();
-  final _observers = <NavigatorObserver>[OpeningsObserver()];
+  final _observers = <NavigatorObserver>[OpeningsObserver(), Calm()];
 
   /// Opens a popup after the next frame, and asks for that frame: nothing else may be drawing one.
   void _popUp(Future<void> Function(BuildContext context) show) {

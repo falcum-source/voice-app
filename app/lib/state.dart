@@ -23,6 +23,7 @@ import 'server_folders.dart';
 import 'settings_sync.dart';
 import 'avatars.dart';
 import 'banners.dart';
+import 'calm.dart';
 import 'chat.dart';
 import 'chat_files.dart';
 import 'chat_places.dart';
@@ -49,6 +50,7 @@ import 'voice_messages.dart';
 import 'ui/card_styles.dart' show cardRegistry;
 import 'ui/link_card.dart' show LinkCards;
 import 'ui/custom_emoji.dart' show iconPictures;
+import 'ui/swipe_back.dart' show phonePages;
 import 'ui/window_active.dart' show windowActive, windowShown;
 
 /// The server the phone and PC apps talk to. A different one can be set when building:
@@ -2485,8 +2487,20 @@ class AppState extends ChangeNotifier {
       try {
         // (Without that, a tapped notification can be asking for it already: the same answer does. Should it have
         // changed since, the wait from its mark ends at once.)
-        final (fresh, mark, raw) = await (live.announced ? api.groupUpdate(id) : _fetchGroup(id));
-        if (group?.id != id || session != api.token) return null;
+        final announced = live.announced;
+        Future<(Group, String, String)> ask() => announced ? api.groupUpdate(id) : _fetchGroup(id);
+        bool open() => group?.id == id && session == api.token;
+        var (fresh, mark, raw) = await ask();
+        if (!open()) return null;
+        // Not while a dialog, a sheet or Settings is on its way in or out: the channels under it can be built again all
+        // at once. (Under the phone layout's own pages they wait by themselves.)
+        if (!group!.isStill(raw) && Calm.moving && !phonePages.moving) {
+          final shown = group!, changes = shown.changes;
+          await Calm.still();
+          // Something in it was changed here meanwhile, which this answer may not have yet.
+          if (open() && (!identical(group, shown) || shown.changes != changes)) (fresh, mark, raw) = await ask();
+          if (!open()) return null;
+        }
         // The check every 25 seconds mostly finds nothing new, like the first one after coming back to a server: then
         // nothing is redrawn (the whole window would be, that first time while its channels still slide in).
         if (!group!.isStill(raw)) _applyGroup(id, fresh..cameAs(raw));
@@ -2679,6 +2693,15 @@ class AppState extends ChangeNotifier {
     _tapDms = null;
     final (loaded, requests, raw, restrictedDms, loadedStories) =
         await _orAsk(early != null && early.fits(session, '') ? early.answer : null, api.dms);
+    // A check nobody waits for, with a list to see already: not in the middle of a page's slide.
+    if (poll && dms.isNotEmpty && _pendingNotification == null && Calm.moving) {
+      (Object, Object, Object, Object, Object?) now() => (dms, dmRequests, dmRestricted, stories, _pendingNotification);
+      final before = now();
+      await Calm.still();
+      // One was read, left, begun or answered here meanwhile, a story taken down, or a notification tapped (maybe for a
+      // new one): this answer may not have that yet.
+      if (api.token == session && ticket >= _dmsShown && now() != before) return loadDms(poll: true);
+    }
     if (ticket < _dmsShown || api.token != session) return;
     _dmsShown = ticket;
     _catchUpChat(loaded);

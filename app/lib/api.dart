@@ -1690,7 +1690,13 @@ class Group {
   bool isStill(String text) => _answer == _key(text);
 
   /// Something in it was changed here, before the server said so: its next answer is then applied, whatever it is.
-  void changedHere() => lists = _answer = null;
+  void changedHere() {
+    lists = _answer = null;
+    changes++;
+  }
+
+  /// How often that happened.
+  int changes = 0;
 
   /// Whether this and [other] are the same server as the channel list shows it: its channels and rooms, who's in them,
   /// and how the members are called there.
