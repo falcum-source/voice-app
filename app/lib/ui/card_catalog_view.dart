@@ -191,14 +191,20 @@ class _CardCatalogScreenState extends State<CardCatalogScreen> {
               )
             : d == null
             ? const Center(child: CircularProgressIndicator())
-            : TabBarView(children: [_cardsTab(), _bundlesTab(), _shopTab()]),
+            : TabBarView(
+                children: [
+                  LayoutBuilder(builder: (context, box) => _cardsTab(box.maxWidth)),
+                  _bundlesTab(),
+                  _shopTab(),
+                ],
+              ),
       ),
     );
   }
 
   // ---------- Cards ----------
 
-  Widget _cardsTab() {
+  Widget _cardsTab(double width) {
     final styles = _styles;
     final batches = {
       for (final s in styles)
@@ -315,8 +321,15 @@ class _CardCatalogScreenState extends State<CardCatalogScreen> {
                 style: const TextStyle(color: mutedText, fontSize: 12, fontWeight: FontWeight.w700, letterSpacing: .6),
               ),
             ),
-            Wrap(spacing: 10, runSpacing: 14, children: [for (final s in cards) _tile(s, previews)]),
-            const SizedBox(height: 18),
+            // A row at a time, so that only the ones on screen are made.
+            ...cardRows(
+              [for (final s in cards) _tile(s, previews)],
+              width: width - 32,
+              tile: 104,
+              spacing: 10,
+              runSpacing: 14,
+            ),
+            const SizedBox(height: 4),
           ],
         ],
       ),

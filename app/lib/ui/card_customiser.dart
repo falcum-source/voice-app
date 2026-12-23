@@ -95,16 +95,21 @@ class _CardCustomiserState extends State<_CardCustomiser> {
             const SizedBox(height: 12),
             _palette(),
             Flexible(
-              child: SingleChildScrollView(
-                key: ValueKey(step),
-                child: Padding(
-                  padding: const EdgeInsets.only(bottom: 12),
-                  child: switch (step) {
-                    0 => _colours(),
-                    1 => _frames(),
-                    2 => _effects(),
-                    _ => _fullCards(),
-                  },
+              child: LayoutBuilder(
+                builder: (context, box) => CustomScrollView(
+                  key: ValueKey(step),
+                  shrinkWrap: true,
+                  // Or it could be pulled up and down also when everything fits.
+                  physics: const ScrollPhysics(),
+                  slivers: [
+                    ...switch (step) {
+                      0 => _colours(box.maxWidth),
+                      1 => _frames(box.maxWidth),
+                      2 => _effects(box.maxWidth),
+                      _ => _fullCards(box.maxWidth),
+                    },
+                    const SliverToBoxAdapter(child: SizedBox(height: 2)),
+                  ],
                 ),
               ),
             ),
@@ -218,19 +223,29 @@ class _CardCustomiserState extends State<_CardCustomiser> {
 
   static const _heading = TextStyle(color: mutedText, fontSize: 12, fontWeight: FontWeight.w600, letterSpacing: .4);
 
-  /// The step's choices, a headed grid for each of its sections; [under] goes below the first one.
-  Widget _sections(List<(String, List<Widget>)> sections, {Widget? under, int underAt = 0}) => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      for (final (i, (title, options)) in sections.indexed) ...[
-        if (i > 0) const SizedBox(height: 18),
-        Text(title.toUpperCase(), style: _heading),
-        const SizedBox(height: 8),
-        Wrap(spacing: 8, runSpacing: 10, children: options),
-        if (i == underAt && under != null) under,
-      ],
+  /// The step's choices as slivers [width] wide, a headed grid for each of its sections; [under] goes below the first
+  /// one. Of the choices, only the rows on screen are made, and made again when one is picked.
+  List<Widget> _sections(double width, List<(String, List<Widget>)> sections, {Widget? under, int underAt = 0}) => [
+    for (final (i, (title, options)) in sections.indexed) ...[
+      // Keyed: [under] comes and goes between them.
+      SliverToBoxAdapter(
+        key: ValueKey('heading $i'),
+        child: Padding(
+          padding: EdgeInsets.only(top: i > 0 ? 8 : 0, bottom: 8),
+          child: Text(title.toUpperCase(), style: _heading),
+        ),
+      ),
+      SliverList.list(
+        key: ValueKey('options $i'),
+        children: cardRows(options, width: width, tile: 92, spacing: 8, runSpacing: 10),
+      ),
+      if (i == underAt && under != null)
+        SliverToBoxAdapter(
+          key: const ValueKey('under'),
+          child: Padding(padding: const EdgeInsets.fromLTRB(0, 4, 0, 10), child: under),
+        ),
     ],
-  );
+  ];
 
   // Keep the controls next to the live preview, even for designs selected
   // near the bottom of the scrolling list.
@@ -316,11 +331,12 @@ class _CardCustomiserState extends State<_CardCustomiser> {
     );
   }
 
-  Widget _colours() {
+  List<Widget> _colours(double width) {
     final g = parts.gradient ?? defaultCardGradient;
     void gradient(int top, int bottom) =>
         setState(() => parts = _base.copyWith(colours: CardParts.customColours, gradient: (top, bottom)));
     return _sections(
+      width,
       [
         for (final (title, picks) in CardParts.colourGroups)
           (
@@ -346,7 +362,6 @@ class _CardCustomiserState extends State<_CardCustomiser> {
           : Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const SizedBox(height: 14),
                 const Text(
                   'Your gradient',
                   style: TextStyle(color: mutedText, fontSize: 12, fontWeight: FontWeight.w600),
@@ -402,7 +417,7 @@ class _CardCustomiserState extends State<_CardCustomiser> {
     );
   }
 
-  Widget _frames() => _sections([
+  List<Widget> _frames(double width) => _sections(width, [
     for (final (title, picks) in CardParts.frameGroups)
       (
         title,
@@ -415,7 +430,7 @@ class _CardCustomiserState extends State<_CardCustomiser> {
 
   /// Whole designs, each picked as it is (its colours, frame and effect): one section per batch, numbered, not named
   /// after the batch. The owners and admins see the hidden ones here to test them.
-  Widget _fullCards() => _sections([
+  List<Widget> _fullCards(double width) => _sections(width, [
     for (final (i, (_, styles)) in _newStyles.indexed)
       (
         CardAccess.now.value.all && styles.any((s) => !CardAccess.now.value.added.contains(s.id))
@@ -436,7 +451,7 @@ class _CardCustomiserState extends State<_CardCustomiser> {
       ),
   ]);
 
-  Widget _effects() => _sections([
+  List<Widget> _effects(double width) => _sections(width, [
     for (final (title, effects) in CardParts.effectGroups)
       (
         title,

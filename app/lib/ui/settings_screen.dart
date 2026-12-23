@@ -1881,20 +1881,11 @@ class SettingsSection extends StatelessWidget {
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
-          child: Text(
-            title,
-            style: const TextStyle(color: mutedText, fontWeight: FontWeight.w600, fontSize: 13),
-          ),
-        ),
+        _title(title),
         Material(
           color: _cardColor,
           clipBehavior: Clip.antiAlias,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(14),
-            side: const BorderSide(color: Colors.white10),
-          ),
+          shape: _shape,
           child: MotionSize(
             child: Column(
               children: [
@@ -1906,6 +1897,31 @@ class SettingsSection extends StatelessWidget {
       ],
     ),
   );
+
+  static Widget _title(String title) => Padding(
+    padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+    child: Text(
+      title,
+      style: const TextStyle(color: mutedText, fontWeight: FontWeight.w600, fontSize: 13),
+    ),
+  );
+
+  static const _shape = RoundedRectangleBorder(
+    borderRadius: BorderRadius.all(Radius.circular(14)),
+    side: BorderSide(color: Colors.white10),
+  );
+
+  /// A section around [sliver], for a list too long to make in one go. What's tapped in it needs a Material of its own:
+  /// a splash on the page's would be under the section.
+  static List<Widget> slivers(String title, Widget sliver) => [
+    SliverToBoxAdapter(key: ValueKey('$title title'), child: _title(title)),
+    DecoratedSliver(
+      key: ValueKey(title),
+      decoration: ShapeDecoration(color: _cardColor, shape: _shape),
+      sliver: sliver,
+    ),
+    SliverToBoxAdapter(key: ValueKey('$title end'), child: const SizedBox(height: 20)),
+  ];
 }
 
 /// A row that opens another settings page.

@@ -201,6 +201,8 @@ void main() {
     expect(find.text('Dark flames colour'), findsOneWidget);
     await tap(find.bySemanticsLabel('Mint'));
     await tap(find.text('Next'));
+    // Below the choices on screen, which are the only ones made.
+    await tester.scrollUntilVisible(find.text('Glow'), 60, scrollable: find.byType(Scrollable).last);
     expect(find.text('Glow'), findsOneWidget);
     expect(find.text('Glow colour'), findsOneWidget);
     await tap(find.bySemanticsLabel('Rose'));

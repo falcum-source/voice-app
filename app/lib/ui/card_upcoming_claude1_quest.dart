@@ -1412,81 +1412,83 @@ void _c1QuestHoard(_C1 k) {
   k.stroke(belly, rim, .5 * u);
 
   // The near gold: a heap of coins, lighter on top.
-  final heap = _c1QuestHeapPath(k, 0);
-  _c1QuestShadeFill(k, heap, Offset(0, k.h - 24 * u), Offset(0, k.h), const [Color(0xFFC0800C), Color(0xFF8E5408), Color(0xFF522C05)], const [0, .5, 1]);
-  final edges = Path(), faces = Path(), shines = Path(), deep = Path();
-  final random = Random(19);
-  for (var i = 0; i < 58; i++) {
-    final x = k.w * random.nextDouble(), top = k.h - _c1QuestHeap(k, x);
-    final down = i < 20 ? .02 * random.nextDouble() : random.nextDouble() * random.nextDouble();
-    final c = Offset(x, top + down * (k.h - top) + .4 * u);
-    final wide = (4.2 + 1.4 * random.nextDouble()) * u, flat = .34 + .3 * random.nextDouble(), turn = (random.nextDouble() - .5) * .9;
-    final coin = Path()..addOval(Rect.fromCenter(center: Offset.zero, width: wide, height: wide * flat));
-    final spin = Matrix4.rotationZ(turn).storage;
-    (down > .45 ? deep : edges).addPath(coin, c + Offset(0, .7 * u), matrix4: spin);
-    if (down > .45) continue;
-    faces.addPath(coin, c, matrix4: spin);
-    shines.addPath(Path()..addArc(Rect.fromCenter(center: Offset.zero, width: wide * .66, height: wide * flat * .62), pi * 1.05, pi * .6), c, matrix4: spin);
-  }
-  k.fill(deep, const Color(0x50FFC03A));
-  k.fill(edges, const Color(0xFF8A5206));
-  k.fill(faces, const Color(0xFFFFC62E));
-  k.stroke(shines, const Color(0xFFFFF3B0), .4 * u);
+  k.still(0, Rect.fromLTRB(0, k.h - 32 * u, k.w, k.h), (k) {
+    final heap = _c1QuestHeapPath(k, 0);
+    _c1QuestShadeFill(k, heap, Offset(0, k.h - 24 * u), Offset(0, k.h), const [Color(0xFFC0800C), Color(0xFF8E5408), Color(0xFF522C05)], const [0, .5, 1]);
+    final edges = Path(), faces = Path(), shines = Path(), deep = Path();
+    final random = Random(19);
+    for (var i = 0; i < 58; i++) {
+      final x = k.w * random.nextDouble(), top = k.h - _c1QuestHeap(k, x);
+      final down = i < 20 ? .02 * random.nextDouble() : random.nextDouble() * random.nextDouble();
+      final c = Offset(x, top + down * (k.h - top) + .4 * u);
+      final wide = (4.2 + 1.4 * random.nextDouble()) * u, flat = .34 + .3 * random.nextDouble(), turn = (random.nextDouble() - .5) * .9;
+      final coin = Path()..addOval(Rect.fromCenter(center: Offset.zero, width: wide, height: wide * flat));
+      final spin = Matrix4.rotationZ(turn).storage;
+      (down > .45 ? deep : edges).addPath(coin, c + Offset(0, .7 * u), matrix4: spin);
+      if (down > .45) continue;
+      faces.addPath(coin, c, matrix4: spin);
+      shines.addPath(Path()..addArc(Rect.fromCenter(center: Offset.zero, width: wide * .66, height: wide * flat * .62), pi * 1.05, pi * .6), c, matrix4: spin);
+    }
+    k.fill(deep, const Color(0x50FFC03A));
+    k.fill(edges, const Color(0xFF8A5206));
+    k.fill(faces, const Color(0xFFFFC62E));
+    k.stroke(shines, const Color(0xFFFFF3B0), .4 * u);
 
-  // A goblet lying on the left of it, a crown on the right, and cut gems.
-  _c1QuestAt(k, Offset(12 * u, k.h - _c1QuestHeap(k, 12 * u) - 3.4 * u), -.42, () {
-    final cup = Path()
-      ..moveTo(-4 * u, -5.6 * u)
-      ..lineTo(4 * u, -5.6 * u)
-      ..quadraticBezierTo(3.8 * u, .2 * u, 0, .8 * u)
-      ..quadraticBezierTo(-3.8 * u, .2 * u, -4 * u, -5.6 * u);
-    k.fill(
-      Path()
-        ..addRect(Rect.fromLTRB(-.8 * u, .4 * u, .8 * u, 4.8 * u))
-        ..addOval(Rect.fromCenter(center: Offset(0, 5.2 * u), width: 6.6 * u, height: 2 * u)),
-      const Color(0xFFB8780C),
-    );
-    k.fill(cup, const Color(0xFFFFC62E));
-    k.fill(
-      Path()
-        ..moveTo(1.2 * u, -5.6 * u)
+    // A goblet lying on the left of it, a crown on the right, and cut gems.
+    _c1QuestAt(k, Offset(12 * u, k.h - _c1QuestHeap(k, 12 * u) - 3.4 * u), -.42, () {
+      final cup = Path()
+        ..moveTo(-4 * u, -5.6 * u)
         ..lineTo(4 * u, -5.6 * u)
         ..quadraticBezierTo(3.8 * u, .2 * u, 0, .8 * u)
-        ..quadraticBezierTo(2 * u, -1.6 * u, 1.2 * u, -5.6 * u),
-      const Color(0xFFB8780C),
-    );
-    k.canvas.drawOval(Rect.fromCenter(center: Offset(0, -5.6 * u), width: 8 * u, height: 2 * u), k._fill..color = const Color(0xFF6A3E06));
-    k.canvas.drawOval(Rect.fromCenter(center: Offset(0, -5.6 * u), width: 8 * u, height: 2 * u), k._pen..color = const Color(0xFFFFF0B0)..strokeWidth = .45 * u);
-    k.line(Offset(-2.6 * u, -4.2 * u), Offset(-2.2 * u, -1.4 * u), const Color(0xFFFFF6C8), .6 * u);
-    k.disc(Offset(.4 * u, -2.6 * u), .9 * u, const Color(0xFFE0284A));
-  });
-  _c1QuestAt(k, Offset(86 * u, k.h - _c1QuestHeap(k, 86 * u) - 2.6 * u), .2, () {
-    final crown = Path()
-      ..moveTo(-6 * u, 3 * u)
-      ..lineTo(-7 * u, -4 * u)
-      ..lineTo(-3.6 * u, -.6 * u)
-      ..lineTo(0, -5.8 * u)
-      ..lineTo(3.6 * u, -.6 * u)
-      ..lineTo(7 * u, -4 * u)
-      ..lineTo(6 * u, 3 * u)
-      ..close();
-    k.fill(crown.shift(Offset(0, .8 * u)), const Color(0xFF6A3E06));
-    k.fill(crown, const Color(0xFFFFCE3A));
-    k.canvas.drawRect(Rect.fromLTRB(-6.1 * u, 1 * u, 6.1 * u, 3 * u), k._fill..color = const Color(0xFFD08E10));
-    k.line(Offset(-6 * u, 1 * u), Offset(6 * u, 1 * u), const Color(0xFFFFF3B0), .4 * u);
-    for (final (x, y) in const [(-7.0, -4.0), (0.0, -5.8), (7.0, -4.0)]) {
-      k.disc(Offset(x * u, y * u), 1.05 * u, const Color(0xFFFFF0B0));
-    }
-    k.disc(Offset(0, 2 * u), .85 * u, const Color(0xFFE0284A));
-    k.disc(Offset(-3.6 * u, 2 * u), .7 * u, const Color(0xFF28C08A));
-    k.disc(Offset(3.6 * u, 2 * u), .7 * u, const Color(0xFF3A8CFF));
-  });
-  for (final (x, down, size, turn, n) in const [(27.0, 1.0, 5.4, -.3, 0), (58.0, .6, 4.6, .25, 1), (72.0, 2.0, 5.8, -.15, 2), (41.0, 3.4, 4.0, .5, 0), (96.0, 9.0, 4.6, .3, 1)]) {
-    _c1QuestAt(k, Offset(x * u, k.h - _c1QuestHeap(k, x * u) + down * u), turn, () {
-      final (dark, mid, light) = const [(Color(0xFF8A0E2A), Color(0xFFE0284A), Color(0xFFFF8AA0)), (Color(0xFF0C6A4A), Color(0xFF28C08A), Color(0xFF9AF4CC)), (Color(0xFF1A3C9A), Color(0xFF3A8CFF), Color(0xFFA8D0FF))][n];
-      _c1QuestGem(k, size * u, dark, mid, light);
+        ..quadraticBezierTo(-3.8 * u, .2 * u, -4 * u, -5.6 * u);
+      k.fill(
+        Path()
+          ..addRect(Rect.fromLTRB(-.8 * u, .4 * u, .8 * u, 4.8 * u))
+          ..addOval(Rect.fromCenter(center: Offset(0, 5.2 * u), width: 6.6 * u, height: 2 * u)),
+        const Color(0xFFB8780C),
+      );
+      k.fill(cup, const Color(0xFFFFC62E));
+      k.fill(
+        Path()
+          ..moveTo(1.2 * u, -5.6 * u)
+          ..lineTo(4 * u, -5.6 * u)
+          ..quadraticBezierTo(3.8 * u, .2 * u, 0, .8 * u)
+          ..quadraticBezierTo(2 * u, -1.6 * u, 1.2 * u, -5.6 * u),
+        const Color(0xFFB8780C),
+      );
+      k.canvas.drawOval(Rect.fromCenter(center: Offset(0, -5.6 * u), width: 8 * u, height: 2 * u), k._fill..color = const Color(0xFF6A3E06));
+      k.canvas.drawOval(Rect.fromCenter(center: Offset(0, -5.6 * u), width: 8 * u, height: 2 * u), k._pen..color = const Color(0xFFFFF0B0)..strokeWidth = .45 * u);
+      k.line(Offset(-2.6 * u, -4.2 * u), Offset(-2.2 * u, -1.4 * u), const Color(0xFFFFF6C8), .6 * u);
+      k.disc(Offset(.4 * u, -2.6 * u), .9 * u, const Color(0xFFE0284A));
     });
-  }
+    _c1QuestAt(k, Offset(86 * u, k.h - _c1QuestHeap(k, 86 * u) - 2.6 * u), .2, () {
+      final crown = Path()
+        ..moveTo(-6 * u, 3 * u)
+        ..lineTo(-7 * u, -4 * u)
+        ..lineTo(-3.6 * u, -.6 * u)
+        ..lineTo(0, -5.8 * u)
+        ..lineTo(3.6 * u, -.6 * u)
+        ..lineTo(7 * u, -4 * u)
+        ..lineTo(6 * u, 3 * u)
+        ..close();
+      k.fill(crown.shift(Offset(0, .8 * u)), const Color(0xFF6A3E06));
+      k.fill(crown, const Color(0xFFFFCE3A));
+      k.canvas.drawRect(Rect.fromLTRB(-6.1 * u, 1 * u, 6.1 * u, 3 * u), k._fill..color = const Color(0xFFD08E10));
+      k.line(Offset(-6 * u, 1 * u), Offset(6 * u, 1 * u), const Color(0xFFFFF3B0), .4 * u);
+      for (final (x, y) in const [(-7.0, -4.0), (0.0, -5.8), (7.0, -4.0)]) {
+        k.disc(Offset(x * u, y * u), 1.05 * u, const Color(0xFFFFF0B0));
+      }
+      k.disc(Offset(0, 2 * u), .85 * u, const Color(0xFFE0284A));
+      k.disc(Offset(-3.6 * u, 2 * u), .7 * u, const Color(0xFF28C08A));
+      k.disc(Offset(3.6 * u, 2 * u), .7 * u, const Color(0xFF3A8CFF));
+    });
+    for (final (x, down, size, turn, n) in const [(27.0, 1.0, 5.4, -.3, 0), (58.0, .6, 4.6, .25, 1), (72.0, 2.0, 5.8, -.15, 2), (41.0, 3.4, 4.0, .5, 0), (96.0, 9.0, 4.6, .3, 1)]) {
+      _c1QuestAt(k, Offset(x * u, k.h - _c1QuestHeap(k, x * u) + down * u), turn, () {
+        final (dark, mid, light) = const [(Color(0xFF8A0E2A), Color(0xFFE0284A), Color(0xFFFF8AA0)), (Color(0xFF0C6A4A), Color(0xFF28C08A), Color(0xFF9AF4CC)), (Color(0xFF1A3C9A), Color(0xFF3A8CFF), Color(0xFFA8D0FF))][n];
+        _c1QuestGem(k, size * u, dark, mid, light);
+      });
+    }
+  });
   // The gold glittering.
   k.each(7, 6, (i, dice, life) {
     final x = k.w * dice.nextDouble();
