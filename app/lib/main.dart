@@ -19,6 +19,7 @@ import 'graphics_cache.dart';
 import 'incoming_links.dart';
 import 'idle.dart';
 import 'l10n/language.dart';
+import 'quiet_update.dart';
 import 'sounds.dart';
 import 'start_time.dart';
 import 'start_with_windows.dart';
@@ -68,6 +69,10 @@ Future<void> main(List<String> args) async {
   DeviceHeat.start();
   // Windows and phones adjust media caches for visibility and memory pressure.
   MemoryTrim.start();
+  // Installers must come from the release channel baked into this copy. A custom chat server
+  // selected on the sign-in screen only provides the chat API.
+  const server = builtInServer;
+  StartCheck? check;
   // On the website, right-click opens the app's own menus (a message's reactions and actions, a room's options)
   // instead of the browser's.
   // Start the shared preferences read during platform setup. Appearance still
@@ -76,6 +81,13 @@ Future<void> main(List<String> args) async {
     if (kIsWeb) BrowserContextMenu.disableContextMenu(),
     setUpWindow(),
     SharedPreferences.getInstance().then(AppLanguage.instance.load),
+    // The Windows app looks for an update only on its first start after the computer starts (or someone signs in to
+    // Windows), not each time it's closed and opened again; Check for updates in the tray icon's menu does it any time.
+    // Asked before anything else, as the app waits for the answer.
+    if (hasCustomTitleBar && canAutoUpdate)
+      SharedPreferences.getInstance().then((prefs) {
+        if (firstStartThisSession(prefs, args)) check = StartCheck(() => findUpdate(server));
+      }),
   ]);
   await Appearance.instance.load();
   // The Windows app's window and tray icon, and the website's tab icon, in the appearance's colours (app_logo.dart).
@@ -83,27 +95,24 @@ Future<void> main(List<String> args) async {
   // The Windows app and the website: the cursor set picked in Settings (cursors.dart).
   await CursorStyle.instance.load();
   if (!hasCustomTitleBar) return launch(await prepare());
-  // The Windows app looks for an update only on its first start after the computer starts (or someone signs in to
-  // Windows), not each time it's closed and opened again; Check for updates in the tray icon's menu does it any time.
-  final prefs = await SharedPreferences.getInstance();
-  final checking = canAutoUpdate && firstStartThisSession(prefs, args);
-  // The Windows app: asks whether there's a newer version while it gets ready, at the same time. A newer version is
-  // installed first (like Discord); otherwise the app opens as soon as the answer comes.
-  runApp(UpdateScreen(checking: checking));
-  // Installers must come from the release channel baked into this copy. A custom chat server
-  // selected on the sign-in screen only provides the chat API.
-  const server = builtInServer;
+  final asked = check;
+  // The Windows app: gets ready while it waits for whether there's a newer version. A newer version is installed first
+  // (like Discord); otherwise the app opens as soon as the answer comes.
+  runApp(UpdateScreen(checking: asked != null));
   final preparing = prepare();
-  if (!checking) return launch(await preparing);
-  final asking = Stopwatch()..start();
+  if (asked == null) return launch(await preparing);
+  asked.opensAfter(preparing);
   AvailableUpdate? update;
   try {
-    update = await findUpdate(server);
-    await recordUpdateCheck(prefs, args);
+    update = await asked.answer;
+    await recordUpdateCheck(await SharedPreferences.getInstance(), args);
+    // The installer that brought this version isn't needed any more.
+    if (update == null) unawaited(clearDownloadedUpdate());
   } catch (e) {
     debugPrint('Update check failed: $e');
   }
-  StartTime.updateCheck = asking.elapsed;
+  StartTime.updateCheck = asked.took;
+  StartTime.updateWait = asked.waited;
   if (update != null) {
     // The website's download page, for when the update gets stuck.
     final site = Uri.parse(server.endsWith('/') ? server : '$server/').resolve('/download');
@@ -190,6 +199,8 @@ Future<void> launch(AppState state) async {
   refreshStartWithWindows();
   // Windows: "Check for updates" in the tray icon's menu.
   if (hasCustomTitleBar) CloseToTray.setCheckUpdates(app.checkForUpdates);
+  // Windows: fetches an update while nobody is at the computer, for the next start to install.
+  fetchUpdatesQuietly(state);
   // Windows: who's in your call, over the game you're playing.
   GameOverlay.instance.start(state.prefs, state.voice);
   // Windows: its shortcut opens your messages over the game.
@@ -218,6 +229,7 @@ Future<void> launch(AppState state) async {
     app.showUpdate,
     onOldApp: app.askToRemoveOldApp,
     openedFromNotification: () async => await state.alerts.openedFromNotification() || await state.push.openedFromNotification(),
+    loaded: canUpdateInBackground ? firstLoad(state, () => state.starting) : null,
   ));
   // The website opened with an invite or friend link on a Windows PC: offers it to the Windows app, like Discord.
   if (kIsWeb) offerStartLinkInApp();

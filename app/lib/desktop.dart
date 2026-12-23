@@ -439,6 +439,17 @@ class Desktop {
     ];
   }
 
+  /// Whether nobody is at the computer (windows/runner/quiet.cpp): how long ago the mouse or keyboard was last used in
+  /// any program, whether something covers the screen, and whether the connection is a metered one (null: not known
+  /// yet, ask again in a second). Null where that can't be read.
+  static Future<({Duration idle, bool fullScreen, bool? metered})?> quietMoment() async {
+    final got = await _call<Map<Object?, Object?>>('quietMoment');
+    if (got case {'idle': final int idle, 'fullScreen': final bool fullScreen, 'metered': final int metered}) {
+      return (idle: Duration(seconds: idle), fullScreen: fullScreen, metered: metered < 0 ? null : metered == 1);
+    }
+    return null;
+  }
+
   /// The icon of the program at [path], about [size] pixels: its width, height and pixels (blue, green, red, alpha, top
   /// row first). Null when it has none. [window]: the icon its open window shows comes first (an emulator's window
   /// shows the game's icon).

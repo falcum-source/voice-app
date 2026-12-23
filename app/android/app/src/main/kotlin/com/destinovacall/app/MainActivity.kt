@@ -350,6 +350,10 @@ class MainActivity : FlutterActivity() {
                         )
                         result.success(null)
                     }
+                    // The installed APK, which an update has most of its bytes from (lib/update_patch.dart). Only reads.
+                    "apkPath" -> result.success(
+                        if (applicationInfo.splitSourceDirs.isNullOrEmpty()) applicationInfo.sourceDir else null
+                    )
                     // Opens Android's "update this app?" screen for the downloaded APK.
                     "install" -> {
                         val file = File(call.argument<String>("path")!!)

@@ -5,6 +5,8 @@
 // until the owner greenlights it, and the server answers each with the build they may have (server/releases.mjs).
 //   - Windows, like Discord: runs the installer silently and closes; the installer reopens the new version. The app
 //     gets ready while it waits for the answer (see main.dart), so it opens as soon as the answer comes.
+//     While nobody is at the computer the running app fetches it already (quiet_update.dart), so that start only has
+//     to check and install it.
 //   - Android: the app opens at once and checks in the background (see android_update.dart). Android doesn't let an
 //     app replace itself unasked, so once the update is downloaded the person taps Install, and Android asks them to
 //     confirm.
@@ -62,6 +64,27 @@ Future<void> recordUpdateCheck(SharedPreferences prefs, List<String> args) async
   if (arg != null) await prefs.setString('updateCheckSession', arg.substring('--session='.length));
 }
 
+/// The check at the Windows app's start, asked before the window is even there, and how long it took.
+class StartCheck {
+  StartCheck(Future<AvailableUpdate?> Function() find) {
+    answer = find().whenComplete(_time.stop);
+    // It can fail before anyone waits for it. Whoever does is still told.
+    answer.ignore();
+  }
+
+  late final Future<AvailableUpdate?> answer;
+  final _time = Stopwatch()..start();
+  Duration? _ready;
+
+  /// [ready]: everything else the app needs before it opens.
+  void opensAfter(Future<void> ready) => ready.then((_) => _ready = _time.elapsed).ignore();
+
+  Duration get took => _time.elapsed;
+
+  /// How much of it the app only waited for the answer.
+  Duration get waited => _ready == null ? Duration.zero : took - _ready!;
+}
+
 class AvailableUpdate {
   AvailableUpdate(this.version, this.url, this.sha256);
   final String version;
@@ -97,9 +120,11 @@ Future<AvailableUpdate?> findUpdate(String server) async {
 /// can't be read (then the update check gets what everyone gets).
 Future<String?> _signInFor(String server) async {
   try {
-    final chosen = (await SharedPreferences.getInstance()).getString('server');
+    final prefs = await SharedPreferences.getInstance();
+    final chosen = prefs.getString('server');
     if (chosen != null && chosen != server) return null;
-    return await DeviceSecrets.read('token');
+    // One from before protected storage is only moved there while the app gets ready, which may be after this.
+    return prefs.getString('token') ?? await DeviceSecrets.read('token');
   } catch (_) {
     return null;
   }
@@ -155,6 +180,14 @@ typedef UpdateDownload = Future<String?> Function(AvailableUpdate update, void F
 Future<String?> downloadUpdate(AvailableUpdate update, [void Function(double progress)? onProgress]) =>
     install.download(update.url, update.sha256, onProgress ?? (_) {});
 
+/// The same with nobody waiting for it (quiet_update.dart): [stop] ends it until the next time, unless someone wants
+/// the update meanwhile ("Check for updates"), who then gets this download.
+Future<String?> downloadQuietly(AvailableUpdate update, Future<void> stop) =>
+    install.download(update.url, update.sha256, (_) {}, stop: stop);
+
+/// Whether a whole update is saved here (not which one).
+Future<bool> updateSaved() => install.isSaved();
+
 /// Windows: starts a downloaded installer and closes the app; the installer reopens the new version.
 /// Android: opens Android's own "update this app?" screen for the downloaded APK.
 /// A test Windows app started with a trial WebRTC library keeps it: an update found at start closes the app before
@@ -167,7 +200,7 @@ Future<void> runUpdate(String path) async {
   await install.run(path);
 }
 
-/// Android: deletes a downloaded APK once it's no longer needed (the update is installed).
+/// Deletes a downloaded update once it's no longer needed (it's installed).
 Future<void> clearDownloadedUpdate() => install.clear();
 
 /// Android: whether the person has allowed Destinova to install its updates (asked once, in Android's settings).
