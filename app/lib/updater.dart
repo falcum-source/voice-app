@@ -62,6 +62,27 @@ Future<void> recordUpdateCheck(SharedPreferences prefs, List<String> args) async
   if (arg != null) await prefs.setString('updateCheckSession', arg.substring('--session='.length));
 }
 
+/// The check at the Windows app's start, asked before the window is even there, and how long it took.
+class StartCheck {
+  StartCheck(Future<AvailableUpdate?> Function() find) {
+    answer = find().whenComplete(_time.stop);
+    // It can fail before anyone waits for it. Whoever does is still told.
+    answer.ignore();
+  }
+
+  late final Future<AvailableUpdate?> answer;
+  final _time = Stopwatch()..start();
+  Duration? _ready;
+
+  /// [ready]: everything else the app needs before it opens.
+  void opensAfter(Future<void> ready) => ready.then((_) => _ready = _time.elapsed).ignore();
+
+  Duration get took => _time.elapsed;
+
+  /// How much of it the app only waited for the answer.
+  Duration get waited => _ready == null ? Duration.zero : took - _ready!;
+}
+
 class AvailableUpdate {
   AvailableUpdate(this.version, this.url, this.sha256);
   final String version;
@@ -97,9 +118,11 @@ Future<AvailableUpdate?> findUpdate(String server) async {
 /// can't be read (then the update check gets what everyone gets).
 Future<String?> _signInFor(String server) async {
   try {
-    final chosen = (await SharedPreferences.getInstance()).getString('server');
+    final prefs = await SharedPreferences.getInstance();
+    final chosen = prefs.getString('server');
     if (chosen != null && chosen != server) return null;
-    return await DeviceSecrets.read('token');
+    // One from before protected storage is only moved there while the app gets ready, which may be after this.
+    return prefs.getString('token') ?? await DeviceSecrets.read('token');
   } catch (_) {
     return null;
   }

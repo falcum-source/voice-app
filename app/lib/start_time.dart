@@ -18,6 +18,9 @@ class StartTime {
   /// The Windows app's update check at its first start after the computer starts (the app waits for its answer).
   static Duration? updateCheck;
 
+  /// How much of it the app was ready to open and only waited for the answer.
+  static Duration? updateWait;
+
   /// Called first thing in main.
   static void begin(List<String> args) {
     _sinceDart.start();
@@ -43,6 +46,7 @@ class StartTime {
     final from = _processStart == null ? 'from the app\'s code starting' : 'from opening it';
     return 'Last start ($from): on screen ${s(shown)}'
         '${loaded == null ? '' : ', everything loaded ${s(loaded!)}'}'
-        '${updateCheck == null ? '' : ' (update check ${s(updateCheck!)})'}';
+        '${updateCheck == null ? '' : ' (update check ${s(updateCheck!)}'
+            '${updateWait == null ? '' : ', ${s(updateWait!)} of it waiting for the answer'})'}';
   }
 }

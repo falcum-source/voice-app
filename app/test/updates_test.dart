@@ -529,6 +529,35 @@ void main() {
     expect(await other.exists(), isTrue);
   });
 
+  testWidgets('the check at the start is asked early, and still fails to whoever waits for it later', (tester) async {
+    // Failed before the app got to waiting for it: no error of its own, and the start hears of it.
+    final offline = StartCheck(() async => throw Exception('Offline'));
+    await tester.pump(const Duration(seconds: 1));
+    expect(tester.takeException(), isNull);
+    await expectLater(offline.answer, throwsException);
+
+    // The app was ready before the answer came.
+    var result = Completer<AvailableUpdate?>();
+    var check = StartCheck(() => result.future)..opensAfter(Future.value());
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 60)));
+    result.complete(null);
+    expect(await check.answer, isNull);
+    expect(check.waited, greaterThan(const Duration(milliseconds: 40)));
+    expect(check.took, greaterThanOrEqualTo(check.waited));
+
+    // The answer was there first.
+    final ready = Completer<void>();
+    result = Completer()..complete(AvailableUpdate('0.2.0', _setup, _sha));
+    check = StartCheck(() => result.future)..opensAfter(ready.future);
+    expect((await check.answer)?.version, '0.2.0');
+    final took = check.took;
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+    ready.complete();
+    await tester.pump();
+    expect(check.took, took);
+    expect(check.waited, Duration.zero);
+  });
+
   testWidgets('the Android update waits for the first chats, not for ever', (tester) async {
     final state = _Loads();
     var done = false;
