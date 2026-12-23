@@ -1145,14 +1145,14 @@ class AppState extends ChangeNotifier {
 
   void setChannelsWidth(double? width) {
     channelsWidth = width;
-    notifyListeners();
+    _notifyRest();
   }
 
   void setDmCallHeight(double? height, {bool resizing = false, bool? forStream}) {
     dmCallHeight = height;
     resizingDmCall = resizing;
     if (forStream != null || height == null) dmCallHeightForStream = height != null && forStream!;
-    notifyListeners();
+    _notifyRest();
   }
 
   /// Keeps the dragged sizes for next time (after a drag, or a double-click back to the default).
@@ -1481,6 +1481,20 @@ class AppState extends ChangeNotifier {
   }
 
   bool _disposed = false;
+
+  /// Goes up each time this says something changed. The home screen is also built again for everything in a call: by
+  /// this it knows which parts of it have nothing new to show.
+  int rev = 0;
+
+  @override
+  void notifyListeners() {
+    rev++;
+    super.notifyListeners();
+  }
+
+  /// Says that only something changed that the server list, your DMs and your friends don't show, so they stay as
+  /// they are ([rev]).
+  void _notifyRest() => super.notifyListeners();
 
   @override
   void dispose() {
@@ -2669,6 +2683,7 @@ class AppState extends ChangeNotifier {
       if (i < 0) continue;
       g.channels[i] = g.channels[i].read();
       if (identical(g, group)) _groupRaw = null; // a new message can bring back the answer from before this
+      g.lists = null;
     }
   }
 
@@ -2723,9 +2738,23 @@ class AppState extends ChangeNotifier {
   String? movedTo(String userId) {
     final move = _moved[userId];
     if (move == null) return null;
-    if (DateTime.now().difference(move.at) < const Duration(seconds: 15)) return move.roomId;
+    if (DateTime.now().difference(move.at) < moveShown) return move.roomId;
     _moved.remove(userId);
     return null;
+  }
+
+  @visibleForTesting
+  static Duration moveShown = const Duration(seconds: 15);
+
+  /// When [movedTo] next changes by itself; null if nobody was just moved.
+  DateTime? get moveEnds {
+    final now = DateTime.now();
+    DateTime? first;
+    for (final move in _moved.values) {
+      final end = move.at.add(moveShown);
+      if (end.isAfter(now) && (first == null || end.isBefore(first))) first = end;
+    }
+    return first;
   }
 
   /// Someone was just moved to another voice room: shows them there at once, before the server has them in it (their
@@ -2739,10 +2768,13 @@ class AppState extends ChangeNotifier {
       room.inVoice.removeWhere((u) => u.id == person.id);
       if (room.id == roomId) room.inVoice.add(person);
     }
+    shown.lists = null;
     notifyListeners();
   }
 
   void _applyGroup(String id, Group fresh) {
+    int mentions() => groups.where((g) => g.id == id).fold(0, (n, g) => n + mentionsIn(g));
+    final list = groups, reading = chat, counted = mentions();
     _rememberGroup(fresh);
     if (group?.id == id) group = fresh;
     // A new name or icon shows in the server list too.
@@ -2770,7 +2802,12 @@ class AppState extends ChangeNotifier {
         open.channelName = channel.name;
       }
     }
-    notifyListeners();
+    // Mostly someone's status or who's in a room. The server list only shows the server's name, icon and count.
+    if (identical(groups, list) && identical(chat, reading) && mentions() == counted) {
+      _notifyRest();
+    } else {
+      notifyListeners();
+    }
   }
 
   Future<void> createGroup(String name) async {

@@ -2,6 +2,7 @@
 // the open channel, voice room (or the member list) filling the rest, like Discord. On a phone: the channels and rooms
 // list, with a voice bar along the bottom; a channel opens as its own page.
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
@@ -222,15 +223,26 @@ class _HeldChat extends StatefulWidget {
 class _HeldChatState extends State<_HeldChat> {
   Widget? _kept;
   List<Object?> _from = const [];
+  final _settled = _Settled();
+
+  // Channels whose messages are all there is: who's online, in a room or what's unread elsewhere isn't in them. The
+  // others (COM, its reports and chats, tickets, guess the rank) look things up again whenever the server changed.
+  static const _messagesOnly = {'text', 'announcement', 'rules', 'updates', 'audit'};
 
   @override
   Widget build(BuildContext context) {
     final s = widget.state;
     final chat = s.chat;
     if (chat == null) return _kept ?? const SizedBox.shrink(); // on its way out
+    final group = chat.isServer ? s.group : null;
+    final settled = _settled.of(group);
+    final kind = group?.channels.where((c) => c.id == chat.channelId).firstOrNull?.kind;
     final from = <Object?>[
       chat,
-      chat.isServer ? s.group : null,
+      _messagesOnly.contains(kind) ? settled : group,
+      // Shown by the clock: that you're muted, and which messages are from today.
+      group?.memberById(chat.myId)?.muted,
+      DateUtils.dateOnly(DateTime.now()),
       chat.isServer ? null : s.listedDm(chat.channelId)?.members.map((m) => '${m.id} ${m.username}').join(','),
       s.openRequest,
       s.openRestricted,
@@ -245,6 +257,59 @@ class _HeldChatState extends State<_HeldChat> {
     return _kept = ChatView(s, chat, key: ValueKey(chat.channelId));
   }
 }
+
+/// For a part that shows nothing of what comes and goes in the open server ([Group.sameInChat], or for the channel list
+/// [Group.sameInList]): a number that stays the same for as long as only that changes.
+class _Settled {
+  _Settled([this._same = _sameInChat]);
+  final bool Function(Group, Group) _same;
+  static bool _sameInChat(Group a, Group b) => a.sameInChat(b);
+  Group? _last;
+  int _turn = 0;
+
+  int of(Group? now) {
+    final last = _last;
+    // (compared with the one before it, not with the first of them: that one may have been changed in place since)
+    if (!identical(now, last) && (now == null || last == null || !_same(now, last))) _turn++;
+    _last = now;
+    return _turn;
+  }
+}
+
+/// A part of the home screen, kept as it is while everything in [from] is the same (compared one by one). The page is
+/// built again for everything the app and the call hear; the servers, the DMs, the friends and the members show
+/// nothing from the call, so what happens there (someone muting, a camera) leaves them alone. The language, the
+/// appearance and the size still reach them, as they ask for those themselves.
+class _Held extends StatefulWidget {
+  const _Held(this.from, this.make, {super.key});
+  final List<Object?> from;
+  final Widget Function() make;
+
+  @override
+  State<_Held> createState() => _HeldState();
+}
+
+class _HeldState extends State<_Held> {
+  Widget? _kept;
+  List<Object?> _from = const [];
+
+  @override
+  Widget build(BuildContext context) {
+    final kept = _kept;
+    if (kept != null && listEquals(widget.from, _from)) return kept;
+    _from = widget.from;
+    return _kept = widget.make();
+  }
+}
+
+// What each of those shows, but for what it listens to itself. (namesTurn: a name or its font changed.)
+Widget _heldRail(AppState state) =>
+    _Held([state.rev, namesTurn, state.voice.groupId], () => GroupRail(state)); // the speaker on the call's server
+Widget _heldHome(AppState state) => _Held([state.rev, namesTurn], () => HomeSidebar(state), key: const ValueKey('home'));
+Widget _heldFriends(AppState state) =>
+    _Held([state.rev, namesTurn], () => FriendsView(state), key: const ValueKey('friends'));
+Widget _heldMembers(AppState state, Group group) =>
+    _Held([state.rev, namesTurn, group], () => MembersView(state, group), key: const ValueKey('members'));
 
 /// The channels' and members' widths beside the chat (PC/tablet): narrower on a tablet or a small window. The
 /// channels / DMs column can be dragged wider or narrower at its right edge ([AppState.channelsWidth]), keeping room
@@ -274,7 +339,7 @@ Widget _sidebar(BuildContext context, AppState state, {required bool phone}) {
     change: home ? 'home' : (group?.id, state.starting),
     onMount: false,
     fade: !Appearance.instance.glassy,
-    child: home ? HomeSidebar(state) : (phone ? channels : _belowStatusBar(channels)),
+    child: home ? _heldHome(state) : (phone ? channels : _belowStatusBar(channels)),
   );
 }
 
@@ -307,7 +372,7 @@ class _WideLayout extends StatelessWidget {
             Expanded(
               child: Row(
                 children: [
-                  GroupRail(state),
+                  _heldRail(state),
                   Expanded(
                     child: ColoredBox(
                       color: panelColor,
@@ -334,14 +399,14 @@ class _WideLayout extends StatelessWidget {
               ? _HeldChat(state, key: ValueKey(state.chat!.channelId))
               : state.starting
               ? const LoadingMessages()
-              : FriendsView(state))
+              : _heldFriends(state))
         : group == null
         ? _belowStatusBar(state.starting ? const LoadingMessages() : const NoGroupView())
         : state.chat != null
         ? _HeldChat(state, key: ValueKey(state.chat!.channelId))
         : inThisGroup
         ? SafeArea(left: false, right: false, child: VoiceView(state))
-        : _belowStatusBar(MembersView(state, group));
+        : _belowStatusBar(_heldMembers(state, group));
     final main = MotionIn(
       // Chats already animate their own timeline, leaving the composer in place.
       change: state.chat == null ? (state.showFriends, group?.id, state.starting, inThisGroup) : null,
@@ -374,7 +439,7 @@ class _WideLayout extends StatelessWidget {
                   alignment: Alignment.centerLeft,
                   minWidth: membersWidth,
                   maxWidth: membersWidth,
-                  child: _belowStatusBar(MembersView(state, group, showHeader: false, compact: true)),
+                  child: _MembersPane(state, group, open: membersOpen),
                 ),
               ),
             ),
@@ -424,6 +489,42 @@ class _WideLayout extends StatelessWidget {
   }
 }
 
+/// The member list on the right (PC/tablet). Closed, nobody sees it, but it was still laid out behind the edge and
+/// built again for everything the app hears, and a sliding role name in it kept the whole app drawing. So it's first
+/// built when it's opened, and once closed it's left as it was: not built, nothing in it moving, and where you had
+/// scrolled to kept for the next time.
+class _MembersPane extends StatefulWidget {
+  const _MembersPane(this.state, this.group, {required this.open});
+  final AppState state;
+  final Group group;
+  final bool open;
+
+  @override
+  State<_MembersPane> createState() => _MembersPaneState();
+}
+
+class _MembersPaneState extends State<_MembersPane> {
+  Widget? _kept;
+  List<Object?> _from = const [];
+
+  @override
+  void didUpdateWidget(_MembersPane old) {
+    super.didUpdateWidget(old);
+    if (old.group.id != widget.group.id) _kept = null;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final from = [widget.state.rev, namesTurn, widget.group];
+    if (widget.open && (_kept == null || !listEquals(from, _from))) {
+      _from = from;
+      _kept = _belowStatusBar(MembersView(widget.state, widget.group, showHeader: false, compact: true));
+    }
+    // (always here, so opening and closing it keeps the list itself)
+    return TickerMode(enabled: widget.open, child: _kept ?? const SizedBox.shrink());
+  }
+}
+
 /// A part of the tablet layout without an app bar of its own: its contents start below the status bar, with its
 /// colour reaching under it.
 Widget _belowStatusBar(Widget child) => SafeArea(left: false, right: false, bottom: false, child: child);
@@ -446,7 +547,7 @@ class _PhoneLayout extends StatelessWidget {
           Expanded(
             child: Row(
               children: [
-                GroupRail(state),
+                _heldRail(state),
                 Expanded(
                   child: ColoredBox(
                     color: panelColor,
@@ -1795,7 +1896,7 @@ class RoomsPanel extends StatelessWidget {
                 padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
                 children: [
                   // Channels and rooms in no category first, then each category with its own (see _ChannelTree).
-                  _ChannelTree(state, group),
+                  _HeldTree(state, group),
                   const SizedBox(height: 16),
                 ],
               ),
@@ -1804,6 +1905,49 @@ class RoomsPanel extends StatelessWidget {
         ),
       ],
     );
+  }
+}
+
+/// The channel list ([_ChannelTree]), kept as it is while everything in it is the same: someone's status or game isn't
+/// in it. It has the call you're in, so what happens there builds it again.
+class _HeldTree extends StatefulWidget {
+  const _HeldTree(this.state, this.group);
+  final AppState state;
+  final Group group;
+
+  @override
+  State<_HeldTree> createState() => _HeldTreeState();
+}
+
+class _HeldTreeState extends State<_HeldTree> {
+  final _settled = _Settled((a, b) => a.sameInList(b));
+
+  // Someone you just moved, and a room you just left, show as they will be for a few seconds. Then the server's word
+  // counts again, also when nothing else happens.
+  Timer? _again;
+  int _turn = 0;
+
+  @override
+  void dispose() {
+    _again?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final state = widget.state;
+    _again?.cancel();
+    final ends = [?state.moveEnds, ?state.voice.leftEnds]..sort();
+    _again = ends.isEmpty
+        ? null
+        : Timer(ends.first.difference(DateTime.now()), () => setState(() => _turn++));
+    return _Held([
+      state.rev,
+      state.voice.rev,
+      namesTurn,
+      _settled.of(widget.group),
+      _turn,
+    ], () => _ChannelTree(state, widget.group));
   }
 }
 
@@ -3336,7 +3480,12 @@ class _RoomTile extends StatelessWidget {
               child: Row(
                 children: [
                   if (mineHere)
-                    SpeakerBuilder(voice, p.id, (speaking) => Avatar(p.name, size: 26, speaking: speaking))
+                    // Painted on its own: the ring fades as they talk, and the whole room is one item of the list.
+                    SpeakerBuilder(
+                      voice,
+                      p.id,
+                      (speaking) => RepaintBoundary(child: Avatar(p.name, size: 26, speaking: speaking)),
+                    )
                   else
                     Avatar(p.name, size: 26),
                   const SizedBox(width: 8),
@@ -4085,7 +4234,7 @@ class _AddServerChoice extends StatelessWidget {
 }
 
 /// The group's members; tap someone to block, report or (for owners) remove them.
-class MembersView extends StatelessWidget {
+class MembersView extends StatefulWidget {
   const MembersView(this.state, this.group, {super.key, this.showHeader = true, this.compact = false});
   final AppState state;
   final Group group;
@@ -4095,7 +4244,40 @@ class MembersView extends StatelessWidget {
   final bool compact;
 
   @override
+  State<MembersView> createState() => _MembersViewState();
+}
+
+class _MembersViewState extends State<MembersView> {
+  AppState get state => widget.state;
+  Group get group => widget.group;
+  bool get showHeader => widget.showHeader;
+  bool get compact => widget.compact;
+
+  // The rows as last built, by member, with what they showed of what comes and goes: someone's status changing in a
+  // big server builds their row again, not every row on screen. Anything else that changed starts over.
+  final _rows = <String, (String, Widget)>{};
+  List<Object?> _from = const [];
+  final _settled = _Settled();
+
+  Widget _row(User m) {
+    final custom = m.id == state.user?.id ? state.customStatusOf(m) : m.customStatus;
+    final shows = jsonEncode([m.status, custom, m.activity, m.streaming, m.live, m.listening]);
+    final kept = _rows[m.id];
+    // Their own words can end at a time: that shows whenever the list is built, so such a row isn't kept.
+    if (kept != null && kept.$1 == shows && custom?.until == null) return kept.$2;
+    final tile = _MemberTile(this, m);
+    final row = m.status == 'offline' ? Opacity(opacity: .45, child: tile) : tile;
+    _rows[m.id] = (shows, row);
+    return row;
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final from = [state.rev, namesTurn, _settled.of(group), compact];
+    if (!listEquals(from, _from)) {
+      _from = from;
+      _rows.clear();
+    }
     // On Android the last members scroll clear of the navigation buttons or a tablet's taskbar (drawn over the app).
     final under = defaultTargetPlatform == TargetPlatform.android ? MediaQuery.paddingOf(context).bottom : 0.0;
     final header = <Widget>[
@@ -4144,9 +4326,7 @@ class MembersView extends StatelessWidget {
         if (index < header.length) return header[index];
         final row = rows[index - header.length];
         if (row is (String, Color?, int, Role?)) return _heading(row);
-        final person = row as User;
-        final tile = _member(context, person);
-        return person.status == 'offline' ? Opacity(opacity: .45, child: tile) : tile;
+        return _row(row as User);
       },
     );
   }
@@ -4218,15 +4398,32 @@ class MembersView extends StatelessWidget {
       ('Offline', null, offline, null),
     ];
   }
+}
+
+/// One person in the member list, kept while nothing it shows has changed (see [_MembersViewState._row]).
+class _MemberTile extends StatelessWidget {
+  const _MemberTile(this.list, this.m);
+  final _MembersViewState list;
+  final User m;
 
   // A member's custom status (yours as you just set it), if they have one now.
   CustomStatus? _customStatus(User m) {
+    final state = list.state;
     final custom = m.id == state.user?.id ? state.customStatusOf(m) : m.customStatus;
     return custom == null || custom.expired ? null : custom;
   }
 
-  Widget _member(BuildContext context, User m) => GestureDetector(
-            onSecondaryTapDown: (d) => showMemberMenu(context, state, group, m, d.globalPosition),
+  // The server and the member as they are when the row is pressed: it may have been built a while ago.
+  User get _now => list.group.memberById(m.id) ?? m;
+  void _open() => personMenu(list.context, list.state, _now, server: list.group);
+
+  @override
+  Widget build(BuildContext context) {
+    final state = list.state;
+    final group = list.group;
+    final compact = list.compact;
+    return GestureDetector(
+            onSecondaryTapDown: (d) => showMemberMenu(list.context, state, list.group, _now, d.globalPosition),
             child: PlayGifsOnHover(
               child: ListTile(
                 contentPadding: const EdgeInsets.symmetric(horizontal: 4),
@@ -4278,11 +4475,12 @@ class MembersView extends StatelessWidget {
                     ? null
                     : CustomStatusLine(_customStatus(m)),
                 trailing: m.id == state.user?.id || compact ? null : const Icon(Icons.more_vert),
-                onTap: () => personMenu(context, state, m, server: group),
-                onLongPress: () => personMenu(context, state, m, server: group),
+                onTap: _open,
+                onLongPress: _open,
               ),
             ),
           );
+  }
 }
 
 /// "12 members · 5 online".

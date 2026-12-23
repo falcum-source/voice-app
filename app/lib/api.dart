@@ -1636,7 +1636,58 @@ class Group {
     this.onboarding,
     this.onboardingPending = false,
     this.onboardingAnswers = const {},
+    this.rest,
+    this.lists,
   });
+
+  /// Everything the server said about it but its members, rooms and channels, as it was sent; null when it came
+  /// another way (a change made here). Only to tell whether any of that changed, also what this app doesn't know yet.
+  final String? rest;
+
+  /// Its rooms and channels as they were sent, in the same way and for the same reason. Whoever changes one of those
+  /// in place takes this away: it's then no longer what the server said.
+  String? lists;
+
+  /// Whether this and [other] are the same server as the channel list shows it: its channels and rooms, who's in them,
+  /// and how the members are called there.
+  bool sameInList(Group other) =>
+      identical(this, other) || lists != null && lists == other.lists && sameInChat(other);
+
+  /// Whether this and [other] are the same server as an ordinary channel's messages show it: only what comes and goes
+  /// differs (who's online and what they're doing, who's in the rooms, what's unread). Something new about a channel
+  /// or a member that a chat shows has to be compared here too.
+  bool sameInChat(Group other) {
+    if (identical(this, other)) return true;
+    if (id != other.id || rest == null || rest != other.rest) return false;
+    if (channels.length != other.channels.length || members.length != other.members.length) return false;
+    for (var i = 0; i < channels.length; i++) {
+      final a = channels[i], b = other.channels[i];
+      if (a.id != b.id ||
+          a.name != b.name ||
+          a.kind != b.kind ||
+          a.canSend != b.canSend ||
+          a.slowMode != b.slowMode ||
+          a.slowModeExempt != b.slowModeExempt ||
+          a.linksOnly != b.linksOnly ||
+          a.linksOnlyExempt != b.linksOnlyExempt ||
+          a.follow != b.follow) {
+        return false;
+      }
+    }
+    for (var i = 0; i < members.length; i++) {
+      final a = members[i], b = other.members[i];
+      if (a.id != b.id ||
+          a.username != b.username ||
+          a.displayName != b.displayName ||
+          a.nickname != b.nickname ||
+          a.level != b.level ||
+          a.mutedUntil != b.mutedUntil ||
+          !listEquals(a.roleIds, b.roleIds)) {
+        return false;
+      }
+    }
+    return true;
+  }
 
   /// The server's onboarding: there for its members while it's on, and always for those who can change it.
   final Onboarding? onboarding;
@@ -1772,7 +1823,9 @@ class Group {
 
   factory Group.fromJson(Map<String, dynamic> json) => Group._fromJson(json, _members(json));
 
-  factory Group._fromJson(Map<String, dynamic> json, List<User> members) => Group(
+  factory Group._fromJson(Map<String, dynamic> json, List<User> members, {String? rest, String? lists}) => Group(
+    rest: rest,
+    lists: lists,
     id: json['id'] as String,
     name: json['name'] as String,
     isOwner: json['isOwner'] == true,
@@ -2751,11 +2804,17 @@ class _GroupPage {
   final Map<String, dynamic> group;
   final String mark, raw;
   final List<User> members;
+  late final _rest = jsonEncode({
+    for (final e in group.entries)
+      if (e.key != 'rooms' && e.key != 'channels') e.key: e.value,
+  });
+  late final _lists = jsonEncode([group['rooms'], group['channels']]);
 
   /// Whether its members are nearly all of the answer: then only the changed ones are asked for after a change.
   bool get big => members.length >= 100;
 
-  (Group, String, String) open() => (Group._fromJson(group, List.of(members)), mark, raw);
+  (Group, String, String) open() =>
+      (Group._fromJson(group, List.of(members), rest: _rest, lists: _lists), mark, raw);
 }
 
 typedef DmInbox = (List<DmChat>, List<DmChat>, String, List<DmChat>, List<Story>);
