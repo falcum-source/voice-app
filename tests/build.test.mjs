@@ -342,8 +342,16 @@ test('every job that keeps the Flutter SDK takes the unused Android engines out 
   assert.equal(key(check), key(workflow));
   assert.match(key(workflow), /:os:.*:version:.*:arch:.*:hash:-small/);
   const trim = /^      - (\*small-sdk|&small-sdk\n        name: .+|name: Leave Android's engine copies out of the kept SDK.*)\n/;
-  for (const [file, jobs] of [[workflow, 8], [check, 1]]) {
+  for (const [file, jobs] of [[workflow, 7], [check, 1]]) {
     const steps = file.split(/^      - (?=uses: subosito|&windows-flutter\n|\*windows-flutter\n)/m).slice(1);
+    // The iPhone builds here don't keep it: on a Mac that takes longer than it saves. So there is nothing to take out.
+    const without = steps.findIndex(step => /^uses: subosito.+\n(?: {8}.+\n)* {8}.*cache: false/.test(step));
+    if (file === workflow) {
+      const [step] = steps.splice(without, 1);
+      assert.ok(job('ios').includes(step.split('\n      - ')[0]));
+      assert.match(step, /^uses: .+\n {8}if: .+\n {8}with: \{ flutter-version: '\$\{\{ env\.FLUTTER_VERSION \}\}', cache: false \}\n/);
+      assert.doesNotMatch(job('ios'), /FLUTTER_SDK_KEY|artifacts\/engine/);
+    } else assert.equal(without, -1);
     assert.equal(steps.length, jobs);
     for (const step of steps) {
       const [, own, next] = step.match(/^(.+\n(?: {8}.+\n)*)([\s\S]*)$/);

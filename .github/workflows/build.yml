@@ -113,7 +113,8 @@ concurrency:
 env:
   FLUTTER_VERSION: 3.50.2
   # The Flutter SDK is kept between runs without what we never use (the small-sdk step after each flutter-action), under
-  # a name of its own so nobody gets, or saves, a whole one. The colons are flutter-action's. As in ios-check.yml.
+  # a name of its own so nobody gets, or saves, a whole one. The colons are flutter-action's. As in ios-check.yml. (Not
+  # in the iPhone builds here: see there.)
   FLUTTER_SDK_KEY: 'flutter-:os:-:channel:-:version:-:arch:-:hash:-small'
   # Treat a stalled cache segment as a miss and let the job rebuild.
   SEGMENT_DOWNLOAD_TIMEOUT_MINS: 3
@@ -235,7 +236,7 @@ jobs:
         with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true, cache-key: '${{ env.FLUTTER_SDK_KEY }}' }
       # Android's engine nine times over, 669 MB that no build or test opens (Gradle gets its own from Maven). Taken
       # out here, before the SDK is saved for the next runs: all our caches together have to fit in GitHub's 10 GB, or
-      # they push each other out and the next build starts cold. Every job does this, as they share the saved SDK.
+      # they push each other out and the next build starts cold. Every job that keeps the SDK does this, as they share it.
       - &small-sdk
         name: Leave Android's engine copies out of the kept SDK
         shell: bash
@@ -1610,12 +1611,11 @@ jobs:
       - name: Compare broadcast PCM conversion with Swift
         if: steps.claim.outputs.won == 'true'
         run: bash native/test/run_broadcast.sh
+      # Downloaded every time, while the other jobs keep it between runs: on a Mac putting it back takes about as long as
+      # downloading it, keeping it took 1 to 2 minutes more at the end, and 1.4 GB of the 10 GB all our caches share.
       - uses: subosito/flutter-action@v2
         if: steps.claim.outputs.won == 'true'
-        with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true, cache-key: '${{ env.FLUTTER_SDK_KEY }}' }
-      - name: Leave Android's engine copies out of the kept SDK
-        if: steps.claim.outputs.won == 'true'
-        run: rm -fv "$FLUTTER_ROOT"/bin/cache/artifacts/engine/android-*/flutter.jar
+        with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: false }
       # CocoaPods: Swift Package Manager hung for 20+ minutes resolving the add-ons on GitHub's Macs.
       - name: Use CocoaPods for the add-ons
         if: ${{ steps.claim.outputs.won == 'true' && (!inputs.swift_packages) }}
