@@ -2,8 +2,9 @@
 // Kept in one SQLite file (DATA_DIR/destinova.db) so the server needs no separate database.
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { Worker } from 'node:worker_threads';
 
 export function openDatabase(dataDir) {
   let file = ':memory:';
@@ -1187,26 +1188,43 @@ export function handleFor(db, name, keepTag = null, selfId = '') {
 
 // A full copy of the database every day in DATA_DIR/backups (the last 14 are kept). A day's copy is never replaced:
 // a restart later that day would otherwise swap it for one made after whatever it was needed to undo (a deleted
-// account was lost that way on 2026-12-17).
+// account was lost that way on 2026-12-17). The copying itself (seconds, with every picture in it) happens in a thread
+// of its own, so nobody waits for it.
 export function startBackups(db, dataDir, { delayMs = 60e3 } = {}) {
   const folder = join(dataDir, 'backups');
   mkdirSync(folder, { recursive: true, mode: 0o700 });
   chmodSync(folder, 0o700);
   for (const name of readdirSync(folder)) if (/^destinova-.*\.sqlite$/.test(name)) chmodSync(join(folder, name), 0o600);
-  const backUp = () => {
+  const { file } = db.prepare('PRAGMA database_list').all().find(d => d.name === 'main');
+  const copyTo = part => {
+    // A database in memory can't be opened a second time.
+    if (!file) return db.exec(`VACUUM INTO '${part.replaceAll("'", "''")}'`);
+    return new Promise((resolve, reject) => {
+      const worker = new Worker(new URL('./backup-worker.mjs', import.meta.url), { workerData: { file, copy: part } });
+      worker.once('error', reject);
+      worker.once('exit', code => (code === 0 ? resolve() : reject(new Error(`it ended with code ${code}`))));
+    });
+  };
+  const makeCopy = async () => {
+    const name = `destinova-${new Date().toISOString().slice(0, 10)}.sqlite`;
+    // Made under another name and renamed, so a copy cut short (a restart midway) isn't taken for the day's.
+    const part = join(folder, `${name}.part`);
     try {
-      const name = `destinova-${new Date().toISOString().slice(0, 10)}.sqlite`;
       if (existsSync(join(folder, name))) return;
-      rmSync(join(folder, `${name}.part`), { force: true });
-      // Made under another name and renamed, so a copy cut short (a restart midway) isn't taken for the day's.
-      db.exec(`VACUUM INTO '${join(folder, `${name}.part`).replaceAll("'", "''")}'`);
-      chmodSync(join(folder, `${name}.part`), 0o600);
-      renameSync(join(folder, `${name}.part`), join(folder, name));
+      rmSync(part, { force: true });
+      writeFileSync(part, '', { mode: 0o600 }); // private from the start: SQLite fills an empty file that is there
+      await copyTo(part);
+      chmodSync(part, 0o600);
+      renameSync(part, join(folder, name));
       for (const old of readdirSync(folder).filter(f => f.endsWith('.sqlite')).sort().slice(0, -14)) rmSync(join(folder, old));
     } catch (error) {
       console.error('Backup failed:', error.message);
+      try { rmSync(part, { force: true }); } catch { /* removed before the next try */ }
     }
   };
+  // One at a time: asked again while a copy is being made, it's the same copy.
+  let running = null;
+  const backUp = () => (running ??= makeCopy().finally(() => { running = null; }));
   setTimeout(backUp, delayMs).unref();
   // Checked every hour, so a day isn't skipped when the server started late the day before.
   setInterval(backUp, 3600e3).unref();
