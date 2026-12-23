@@ -1,0 +1,67 @@
+// The database's indexes: deleting something must not read whole tables to find what points to it, and opening the
+// database waits for a server that is still writing to it (a live update runs two next to each other for a moment).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Worker } from 'node:worker_threads';
+import { openDatabase } from '../db.mjs';
+
+const plan = (db, sql) => db.prepare('EXPLAIN QUERY PLAN ' + sql).all().map(row => row.detail);
+
+test('deleting a message, picture or channel never reads every message or picture', () => {
+  const db = openDatabase(':memory:');
+  for (const table of ['messages', 'pictures', 'channels']) {
+    const steps = plan(db, `DELETE FROM ${table} WHERE id = 'x'`);
+    assert.deepEqual(steps.filter(step => /^SCAN (messages|hidden_messages|pictures)\b/.test(step)), [], `${table}: ${steps.join(' | ')}`);
+  }
+  db.close();
+});
+
+test('a reply and a message keep standing when what they point to is deleted', () => {
+  const db = openDatabase(':memory:');
+  db.exec(`INSERT INTO users (id, email, username, password, created_at) VALUES ('u', 'u@example.com', 'u#0001', 'x', 1);
+    INSERT INTO groups (id, name, owner_id, invite_code, created_at) VALUES ('g', 'Squad', 'u', 'CODE', 1);
+    INSERT INTO channels (id, group_id, name, created_at) VALUES ('c', 'g', 'general', 1), ('d', 'g', 'other', 1);
+    INSERT INTO pictures (id, channel_id, user_id, image, type, width, height, created_at) VALUES ('p', 'c', 'u', X'00', 'image/png', 1, 1, 1),
+      ('q', 'd', 'u', X'00', 'image/png', 1, 1, 1);
+    INSERT INTO messages (id, channel_id, user_id, text, reply_to, picture_id, created_at) VALUES ('m', 'd', 'u', 'first', NULL, NULL, 1),
+      ('n', 'c', 'u', 'reply', 'm', 'p', 2);
+    INSERT INTO hidden_messages (user_id, message_id) VALUES ('u', 'm'), ('u', 'n')`);
+  db.prepare("DELETE FROM pictures WHERE id = 'p'").run();
+  assert.deepEqual({ ...db.prepare("SELECT reply_to, picture_id FROM messages WHERE id = 'n'").get() }, { reply_to: 'm', picture_id: null });
+  db.prepare("DELETE FROM channels WHERE id = 'd'").run();
+  assert.deepEqual({ ...db.prepare("SELECT reply_to, picture_id FROM messages WHERE id = 'n'").get() }, { reply_to: null, picture_id: null });
+  assert.deepEqual(db.prepare('SELECT message_id FROM hidden_messages').all().map(row => row.message_id), ['n']);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM pictures').get().n, 0);
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+  db.close();
+});
+
+test('opening the database waits for another server that is writing to it', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'opening-'));
+  let writer;
+  try {
+    const old = openDatabase(dir);
+    old.exec('DROP INDEX messages_by_reply'); // as made by a server from before this index
+    old.close();
+    writer = new Worker(`const { parentPort, workerData } = require('node:worker_threads');
+      const db = new (require('node:sqlite').DatabaseSync)(workerData);
+      db.exec('BEGIN IMMEDIATE');
+      parentPort.postMessage('writing');
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);
+      db.exec('COMMIT');
+      db.close();`, { eval: true, workerData: join(dir, 'destinova.db') });
+    await once(writer, 'message');
+    const db = openDatabase(dir);
+    assert.ok(db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'messages_by_reply'").get());
+    // Once open, a request never waits for another process.
+    assert.equal(db.prepare('PRAGMA busy_timeout').get().timeout, 0);
+    db.close();
+  } finally {
+    await writer?.terminate();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -15,6 +15,10 @@ export function openDatabase(dataDir) {
   if (file !== ':memory:') {
     for (const suffix of ['', '-wal', '-shm', '-journal']) if (existsSync(file + suffix)) chmodSync(file + suffix, 0o600);
   }
+  // A live update opens the database while the server it replaces is still writing to it: changes made here wait for
+  // such a write to end instead of failing. Put back at the end, so requests never hold everyone up waiting.
+  const wait = db.prepare('PRAGMA busy_timeout').get().timeout;
+  db.exec('PRAGMA busy_timeout = 3000');
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA foreign_keys = ON;
@@ -1143,6 +1147,14 @@ export function openDatabase(dataDir) {
   db.exec('CREATE INDEX IF NOT EXISTS messages_by_send_time ON messages(channel_id, user_id, created_at) WHERE kind IS NULL');
   db.exec('CREATE INDEX IF NOT EXISTS messages_by_time ON messages(created_at)');
   db.exec('CREATE INDEX IF NOT EXISTS users_by_created ON users(created_at)');
+  // For each message, picture or channel deleted, SQLite looks for the replies, messages, hidden messages and pictures
+  // that point to it. Without these it read whole tables each time (deleting a channel held the server up for seconds).
+  // One at a time, so a server still running during an update can write in between.
+  db.exec('CREATE INDEX IF NOT EXISTS messages_by_reply ON messages(reply_to) WHERE reply_to IS NOT NULL');
+  db.exec('CREATE INDEX IF NOT EXISTS messages_by_picture ON messages(picture_id) WHERE picture_id IS NOT NULL');
+  db.exec('CREATE INDEX IF NOT EXISTS hidden_by_message ON hidden_messages(message_id)');
+  db.exec('CREATE INDEX IF NOT EXISTS pictures_by_channel ON pictures(channel_id)');
+  db.exec(`PRAGMA busy_timeout = ${wait}`);
   return db;
 }
 
