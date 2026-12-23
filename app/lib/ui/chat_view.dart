@@ -6226,7 +6226,7 @@ class _Bubble extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   if (m.text.isNotEmpty) _LinkText(m.text, color: ink, group: group, chat: chat),
-                  if (hasLink && !m.pending && !m.noEmbeds) LinkCardList(api: chat.api, text: m.text),
+                  if (hasLink && !m.pending && !m.noEmbeds) LinkCardList(api: chat.api, text: m.text, keep: chat.isServer),
                   if (m.editedAt != null)
                     Padding(
                       padding: const EdgeInsets.only(top: 2),
@@ -6285,6 +6285,7 @@ class _Bubble extends StatelessWidget {
           LinkCardList(
             api: chat.api,
             text: m.text,
+            keep: chat.isServer,
             orElse: Container(
               padding: const EdgeInsets.fromLTRB(12, 7, 12, 7),
               decoration: decoration,
@@ -6359,6 +6360,7 @@ class _Bubble extends StatelessWidget {
                             LinkCardList(
                               api: chat.api,
                               text: m.text,
+                              keep: chat.isServer,
                               orElse: gif ? _LinkText(m.text, color: ink, group: group, chat: chat) : null,
                             )
                           else if (gif)
