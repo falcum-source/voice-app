@@ -10,7 +10,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:video_player/video_player.dart';
 
-import '../api.dart' show videoTypeOf;
+import '../api.dart' show OutgoingPicture;
 import '../l10n/language.dart';
 import '../video_poster.dart';
 import '../video_source.dart';
@@ -256,13 +256,18 @@ class StoryVideo extends StatelessWidget {
 
 /// Opens a video that isn't sent yet in a player; tests put their own in.
 @visibleForTesting
-Future<VideoPlayerController?> Function(Uint8List bytes) storyClipOpener = _openClip;
+Future<VideoPlayerController?> Function(OutgoingPicture video) storyClipOpener = _openClip;
 
 var _clips = 0;
-Future<VideoPlayerController?> _openClip(Uint8List bytes) async {
-  // Never the name of a video kept from before (they outlive the app).
-  final id = 'story-new-${DateTime.now().millisecondsSinceEpoch}-${_clips++}';
-  final player = await videoController(id, () async => bytes);
+Future<VideoPlayerController?> _openClip(OutgoingPicture video) async {
+  final VideoPlayerController? player;
+  if (video.file case final file?) {
+    player = sendingController(file);
+  } else {
+    // Never the name of a video kept from before (they outlive the app).
+    final id = 'story-new-${DateTime.now().millisecondsSinceEpoch}-${_clips++}';
+    player = await videoController(id, () async => video.bytes);
+  }
   try {
     await player?.initialize();
     return player;
@@ -415,24 +420,24 @@ class _MoveLayerState extends State<_MoveLayer> {
 
 /// What the editor shares: the picture or video (a new one if it was retaken) and its elements, encoded (empty for none).
 class StoryDraft {
-  const StoryDraft(this.bytes, this.layers, {this.official = false});
+  const StoryDraft(this.picture, this.layers, {this.official = false});
   final bool official;
-  final Uint8List bytes;
+  final OutgoingPicture picture;
   final String layers;
 }
 
-/// Makes a story out of a picture or a video ([bytes] say which): text, stickers and links on top, a preview, then share. Pops with a [StoryDraft],
-/// or nothing when closed.
+/// Makes a story out of a [picture] or a video: text, stickers and links on top, a preview, then share. Pops with a
+/// [StoryDraft], whose picture is then the caller's to let go of, or nothing when closed.
 class StoryEditor extends StatefulWidget {
-  const StoryEditor(this.bytes, {super.key, this.username, this.retake, this.canPostOfficial = false});
+  const StoryEditor(this.picture, {super.key, this.username, this.retake, this.canPostOfficial = false});
   final bool canPostOfficial;
-  final Uint8List bytes;
+  final OutgoingPicture picture;
 
   /// Who is posting, for the small picture on the "Your story" button.
   final String? username;
 
   /// Takes another picture (or films another video) in place of this one (the camera button); none hides the button.
-  final Future<Uint8List?> Function(BuildContext context)? retake;
+  final Future<OutgoingPicture?> Function(BuildContext context)? retake;
   @override
   State<StoryEditor> createState() => _StoryEditorState();
 }
@@ -441,7 +446,10 @@ class _StoryEditorState extends State<StoryEditor> with UnsavedWork {
   final layers = <StoryLayer>[];
   StoryLayer? selected;
   bool preview = false;
-  late Uint8List bytes = widget.bytes;
+  late OutgoingPicture picture = widget.picture;
+
+  /// Handed over with a [StoryDraft]: it isn't this page's any more.
+  bool shared = false;
 
   /// The video playing over and over behind the elements, and its first frame (null for a picture, or until ready).
   VideoPlayerController? clip;
@@ -451,7 +459,7 @@ class _StoryEditorState extends State<StoryEditor> with UnsavedWork {
   /// everyone can play.
   bool unplayable = false;
 
-  bool get video => videoTypeOf(bytes) != null;
+  bool get video => picture.video;
 
   @override
   void initState() {
@@ -461,20 +469,31 @@ class _StoryEditorState extends State<StoryEditor> with UnsavedWork {
 
   @override
   void dispose() {
-    unawaited(clip?.dispose());
+    unawaited(_close(clip, shared ? null : picture));
     super.dispose();
   }
 
-  Future<void> _open() async {
-    final old = clip, shown = bytes, type = videoTypeOf(bytes);
+  /// Lets go of a player, then of the video it played if that's [unwanted]: Windows can't delete one that's open.
+  static Future<void> _close(VideoPlayerController? player, OutgoingPicture? unwanted) async {
+    try {
+      await player?.dispose();
+    } finally {
+      unwanted?.discard();
+    }
+  }
+
+  /// Shows [picture], in place of [before] if it was taken again.
+  Future<void> _open([OutgoingPicture? before]) async {
+    final old = clip, shown = picture;
     clip = null;
     poster = null;
     unplayable = false;
-    unawaited(old?.dispose());
-    if (type == null) return;
-    bool current() => mounted && identical(shown, bytes);
+    unawaited(_close(old, before));
+    if (!shown.video) return;
+    bool current() => mounted && identical(shown, picture);
+    final file = shown.file;
     unawaited(
-      videoPoster(shown, type).then((frame) {
+      (file == null ? videoPoster(shown.bytes, shown.type) : videoPosterOf(file.path)).then((frame) {
         if (current() && frame != null) setState(() => poster = frame);
       }, onError: (Object _) {}),
     );
@@ -637,14 +656,18 @@ class _StoryEditorState extends State<StoryEditor> with UnsavedWork {
       showMessage(context, 'Shorten the text or remove an element before sharing.');
       return;
     }
-    Navigator.pop(context, StoryDraft(bytes, data, official: official));
+    shared = true;
+    Navigator.pop(context, StoryDraft(picture, data, official: official));
   }
 
   Future<void> _retake() async {
     final next = await widget.retake?.call(context);
-    if (next == null || !mounted) return;
-    setState(() => bytes = next);
-    unawaited(_open());
+    if (next == null) return;
+    // Closed meanwhile, or on its way out: the one before is being shared then.
+    if (!mounted || shared) return next.discard();
+    final before = picture;
+    setState(() => picture = next);
+    unawaited(_open(before));
   }
 
   @override
@@ -692,7 +715,7 @@ class _StoryEditorState extends State<StoryEditor> with UnsavedWork {
             onTap: preview || i == null ? null : () => setState(() => selected = null),
             child: StoryCanvas(
               radius: 20,
-              image: video ? StoryVideo(clip, poster: poster) : StoryPicture(bytes),
+              image: video ? StoryVideo(clip, poster: poster) : StoryPicture(picture.bytes),
               layers: layers,
               selected: preview ? null : i,
               onSelect: preview ? null : select,

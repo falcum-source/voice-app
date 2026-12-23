@@ -12,12 +12,12 @@ import 'package:video_player/video_player.dart';
 import '../api.dart';
 import '../l10n/language.dart';
 import '../picked_files.dart';
-import '../pictures.dart';
 import '../state.dart';
+import 'media_to_send.dart';
 import 'profile_card.dart' show showProfile;
 import 'theme.dart';
 import 'story_editor.dart';
-import 'video_view.dart' show VideoVolume, readyVideo, videoLengthOf, videoSizeOf;
+import 'video_view.dart' show VideoVolume, readyVideo, videoLengthIn, videoLengthOf;
 import 'window_active.dart' show windowShown;
 
 /// Whether a camera can be opened for a story here: phones (apps and phone browsers) and browsers, which offer the
@@ -74,22 +74,19 @@ class _StoryRowState extends State<StoryRow> {
     });
   }
 
-  /// What goes out for a picture or video, made ready; throws why it can't be a story.
-  Future<OutgoingPicture> _prepare(Uint8List bytes) async {
-    final type = videoTypeOf(bytes);
-    if (type == null) {
-      final picture = await preparePicture(bytes);
-      if (picture.bytes.length > 10 * 1024 * 1024) throw ApiException(413, 'Stories can be up to 10 MB.');
-      return picture;
+  /// Throws why [picture] can't be a story.
+  static Future<void> _check(AppLocalizations l10n, OutgoingPicture picture) async {
+    if (!picture.video) {
+      if (picture.length > 10 * 1024 * 1024) throw ApiException(413, 'Stories can be up to 10 MB.');
+      return;
     }
-    if (bytes.length > maxVideoBytes) throw ApiException(413, context.l10n.storyVideoTooBig);
+    if (picture.length > maxVideoBytes) throw ApiException(413, l10n.storyVideoTooBig);
     // A little over is fine: cameras stop a moment late. A video that doesn't say is measured by the server.
-    final length = videoLengthOf(bytes);
+    final file = picture.file;
+    final length = file == null ? videoLengthOf(picture.bytes) : await videoLengthIn(file.length, file.read);
     if (length != null && length > storyVideoLength + const Duration(seconds: 1)) {
-      throw ApiException(400, context.l10n.storyVideoTooLong(storyVideoLength.inSeconds));
+      throw ApiException(400, l10n.storyVideoTooLong(storyVideoLength.inSeconds));
     }
-    final (width, height) = videoSizeOf(bytes) ?? (720, 1280);
-    return OutgoingPicture(bytes, type, width, height);
   }
 
   /// Takes a picture or video (or, where there's no camera, chooses one) and opens it in the editor, ready to share.
@@ -99,17 +96,20 @@ class _StoryRowState extends State<StoryRow> {
     if (busy) return;
     setState(() => busy = true);
     var video = from == _From.film;
+    // What has to be let go of here in the end; in the editor it's the editor's.
+    OutgoingPicture? ours;
     try {
-      final bytes = await storyPicturePicker(context, camera: from != _From.library, video: from == _From.film);
-      if (bytes == null || !mounted || session != state.api.token) return;
-      video = videoTypeOf(bytes) != null;
-      final picture = await _prepare(bytes);
+      final picture = ours = await storyPicturePicker(context, camera: from != _From.library, video: from == _From.film);
+      if (picture == null || !mounted || session != state.api.token) return;
+      video = picture.video;
+      await _check(context.l10n, picture);
       if (!mounted || session != state.api.token) return;
+      ours = null;
       final result = await Navigator.push<StoryDraft>(
         context,
         MaterialPageRoute(
           builder: (_) => StoryEditor(
-            picture.bytes,
+            picture,
             username: state.user?.username,
             // The editor's camera button: another picture (or video) in place of the one being edited.
             retake: video && _storyCamera && _inCall ? null : (context) => _retake(context, video),
@@ -117,10 +117,9 @@ class _StoryRowState extends State<StoryRow> {
           ),
         ),
       );
-      if (result == null || !mounted || session != state.api.token) return;
-      video = videoTypeOf(result.bytes) != null;
-      final shared = identical(result.bytes, picture.bytes) ? picture : await _prepare(result.bytes);
-      if (!mounted || session != state.api.token) return;
+      final shared = ours = result?.picture;
+      if (result == null || shared == null || !mounted || session != state.api.token) return;
+      video = shared.video;
       // A video can take a while to upload; the + shows it's busy.
       if (shared.video) showMessage(context, context.l10n.storyVideoSharing);
       await state.api.postStory(shared, layers: result.layers.isEmpty ? null : result.layers, official: result.official);
@@ -129,6 +128,7 @@ class _StoryRowState extends State<StoryRow> {
     } catch (error) {
       if (mounted) showMessage(context, error is ApiException ? error.message : video ? context.l10n.storyVideoFailed : 'Couldn’t share this picture.');
     } finally {
+      ours?.discard();
       if (mounted) setState(() => busy = false);
     }
   }
@@ -177,14 +177,17 @@ class _StoryRowState extends State<StoryRow> {
     if (from != null && mounted) await _add(from);
   }
 
-  Future<Uint8List?> _retake(BuildContext context, bool video) async {
-    final bytes = await storyPicturePicker(context, camera: true, video: video);
-    if (bytes == null || videoTypeOf(bytes) == null) return bytes;
+  static Future<OutgoingPicture?> _retake(BuildContext context, bool video) async {
+    final l10n = context.l10n;
+    OutgoingPicture? picture;
     try {
-      return (await _prepare(bytes)).bytes;
+      picture = await storyPicturePicker(context, camera: true, video: video);
+      if (picture != null) await _check(l10n, picture);
+      return picture;
     } catch (error) {
+      picture?.discard();
       if (context.mounted) {
-        showMessage(context, error is ApiException ? error.message : context.l10n.storyVideoFailed);
+        showMessage(context, error is ApiException ? error.message : video ? l10n.storyVideoFailed : 'Couldn’t share this picture.');
       }
       return null;
     }
@@ -373,11 +376,11 @@ const _logo = ResizeImage(AssetImage('assets/icon/icon.png'), width: 512);
 
 /// Where the story row gets its pictures and videos; tests put their own in.
 @visibleForTesting
-Future<Uint8List?> Function(BuildContext context, {bool camera, bool video}) storyPicturePicker = pickStoryPicture;
+Future<OutgoingPicture?> Function(BuildContext context, {bool camera, bool video}) storyPicturePicker = pickStoryPicture;
 
-/// A picture or video for a story: from the camera when [camera] and there is one (filmed when [video]), else chosen
-/// from the device (either).
-Future<Uint8List?> pickStoryPicture(BuildContext context, {bool camera = false, bool video = false}) async {
+/// A picture or video for a story, ready to send: from the camera when [camera] and there is one (filmed when [video]),
+/// else chosen from the device (either).
+Future<OutgoingPicture?> pickStoryPicture(BuildContext context, {bool camera = false, bool video = false}) async {
   final useCamera = camera && _storyCamera;
   XFile? file;
   try {
@@ -406,12 +409,12 @@ Future<Uint8List?> pickStoryPicture(BuildContext context, {bool camera = false, 
   }
   if (file == null) return null;
   try {
-    // Refused before it's read into memory: a long video can be gigabytes.
+    // Refused before it's read or copied: a long video can be gigabytes.
     if (await file.length() > maxVideoBytes) {
       if (context.mounted) showMessage(context, context.l10n.storyVideoTooBig);
       return null;
     }
-    return await file.readAsBytes();
+    return await fileToSend(file);
   } finally {
     unawaited(dropPicked([file.path]));
   }

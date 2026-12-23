@@ -338,6 +338,9 @@ Future<void> keepSent(String id, SendingVideo video) async {
   video.discard();
 }
 
+/// A player for a video that isn't sent yet, from the file it's sent from.
+VideoPlayerController? sendingController(SendingVideo video) => VideoPlayerController.file(File(video.path));
+
 /// A video on this device already, to send again from its file; null when it isn't here.
 Future<SendingVideo?> keptToSend(String id) async {
   SendingVideo? video;

@@ -130,8 +130,13 @@ void main() {
       }
 
       picked = [file('${temporary.path}/$_uuid/story.mp4')];
-      expect(await pickStoryPicture(context), video);
+      final story = await pickStoryPicture(context);
+      expect(await story!.file!.read(), video);
       await gone();
+      story.discard();
+      while (sending.listSync().isNotEmpty) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
       // Too big: refused, and its copy goes too.
       picked = [file('${temporary.path}/$_uuid/long.mp4')];
       final long = picked.single.openSync(mode: FileMode.append);
