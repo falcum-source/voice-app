@@ -1,7 +1,8 @@
 // The banners for the top of a COM profile. The app draws them (app/lib/ui/com_banners.dart and com_banners_more.dart,
 // the same ids in the same order). Every one is a card style's: these go with the cards of batch claude-2 (bannerCard),
-// and every other style has one under its own id. Whoever may use the card may use its banner; nobody else sees it in
-// the app. Ids are kept with people's profiles: never reuse or rename one.
+// and every other style has one under its own id. A banner is for whoever really has its card (com.mjs, bannerOwned), not
+// for who may only wear it for now; nobody else sees it in the app. Ids are kept with people's profiles: never reuse or
+// rename one.
 
 /** Also collected by opening COM around Christmas, one a day in this order (com-christmas.mjs). */
 export const christmasBanners = ['christmas-village', 'santa-flight', 'christmas-hearth', 'christmas-fir',
@@ -30,3 +31,13 @@ export const comBanners = ['clutch', 'sigil', 'starfall', 'panels', 'great-wave'
 
 /** The card style a banner goes with. */
 export const bannerCard = banner => comBanners.includes(banner) ? 'claude2-' + banner : banner;
+
+/** The banner that goes with a card someone wears: its own, for one of batch claude-2 the scene it's made of, and for one
+ * put together in the Customise menu its colours' or its frame's. Null: none. */
+export function wornBanner(style) {
+  if (!style || ['plain', 'banner', 'none'].includes(style)) return null;
+  const [, colours, frame] = /^mix_([^_]+)_([^_]+)_/.exec(style) ?? [];
+  if (colours) return wornBanner(/^[0-9a-f]{6}-[0-9a-f]{6}$/.test(colours) ? 'custom' : colours) ?? wornBanner(frame);
+  if (/^custom-[0-9a-f]{6}-[0-9a-f]{6}$/.test(style)) return 'custom';
+  return style.startsWith('claude2-') ? style.slice('claude2-'.length) : style;
+}
