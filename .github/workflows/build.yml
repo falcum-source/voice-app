@@ -535,6 +535,9 @@ jobs:
               sleep $((attempt * 5))
               continue
             fi
+            # The installers are compressed already: git trying it again was most of this step. What's published is the same.
+            git -C out config core.compression 0
+            git -C out config core.bigFileThreshold 1m
             mkdir -p out/web/downloads
             if [ "$HELD" = "true" ]; then
               # Only the files that aren't the apps (Android's signing key fingerprint).

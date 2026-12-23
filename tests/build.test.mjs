@@ -231,3 +231,13 @@ test('the iPhone signing tools install behind the other steps, and signing waits
     assert.equal(readFileSync(env.GITHUB_PATH, 'utf8'), code ? '' : join(home, 'codemagic/bin') + '\n');
   }
 });
+
+test('publishing the apps skips git compression in its own clone only, and still checks the split installer', () => {
+  const apps = job('deploy-apps');
+  const clone = apps.indexOf('clone -q --depth 1 -b "$DEPLOY_BRANCH" "$repo" out');
+  const settings = apps.indexOf('git -C out config core.compression 0\n            git -C out config core.bigFileThreshold 1m\n');
+  assert.ok(clone > 0 && settings > clone && settings < apps.indexOf('git add -A'));
+  assert.doesNotMatch(workflow, /config --global core\.|-c core\.(compression|bigFileThreshold)/);
+  assert.equal(workflow.split('core.compression').length, 2);
+  assert.match(apps, /split -b 80M -d -a 3 DestinovaSetup\.exe DestinovaSetup\.exe\.part\n +cat DestinovaSetup\.exe\.part\?\?\? \| cmp - DestinovaSetup\.exe\n/);
+});
