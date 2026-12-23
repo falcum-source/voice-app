@@ -245,6 +245,23 @@ abstract final class Motion {
       unseen(context) ? Duration.zero : time(context, milliseconds);
 }
 
+/// A [LayoutBuilder] that fills the room it has, for one with a lot in it. Anything that's built again below a plain one
+/// has that laid out again too, and where its size isn't settled from above, all of the page around it: a countdown, a
+/// cursor or one icon changing painted the whole page again each time. Here it stays with what changed: the size is
+/// fixed, so the layout stops at it, and the boundary outside keeps the page's own painting out of it, the one inside
+/// what is in here out of that.
+class ContainedLayout extends StatelessWidget {
+  const ContainedLayout({super.key, required this.builder});
+  final LayoutWidgetBuilder builder;
+
+  @override
+  Widget build(BuildContext context) => RepaintBoundary(
+    child: SizedBox.expand(
+      child: LayoutBuilder(builder: (context, space) => RepaintBoundary(child: builder(context, space))),
+    ),
+  );
+}
+
 /// Animate just the incoming content. Keeping an outgoing chat or form alive
 /// would also keep its focus, media players and listeners alive.
 class MotionIn extends StatefulWidget {
@@ -291,13 +308,16 @@ class _MotionInState extends State<MotionIn> with SingleTickerProviderStateMixin
     super.dispose();
   }
 
+  // (Moving it paints what it's in again: not the page around it.)
   @override
-  Widget build(BuildContext context) => AnimatedBuilder(
-    animation: _progress,
-    builder: (context, child) => Transform.translate(offset: Offset(0, widget.rise * (1 - _progress.value)), child: child),
-    child: FadeTransition(
-      opacity: widget.fade ? _progress.drive(Tween(begin: .55, end: 1.0)) : kAlwaysCompleteAnimation,
-      child: widget.child,
+  Widget build(BuildContext context) => RepaintBoundary(
+    child: AnimatedBuilder(
+      animation: _progress,
+      builder: (context, child) => Transform.translate(offset: Offset(0, widget.rise * (1 - _progress.value)), child: child),
+      child: FadeTransition(
+        opacity: widget.fade ? _progress.drive(Tween(begin: .55, end: 1.0)) : kAlwaysCompleteAnimation,
+        child: widget.child,
+      ),
     ),
   );
 }

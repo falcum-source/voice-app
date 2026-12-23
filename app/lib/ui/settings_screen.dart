@@ -1825,7 +1825,7 @@ class SettingsPage extends StatelessWidget {
           // Made out here: the space changes on every frame the keyboard slides, and only the padding needs it.
           final rows = builder?.call() ?? children;
           final last = list?.call();
-          return LayoutBuilder(
+          return ContainedLayout(
             // Glass pages skip the full route fade. Move only their contents.
             builder: (context, box) {
               final padding = EdgeInsets.symmetric(horizontal: max(16, (box.maxWidth - 720) / 2), vertical: 16);

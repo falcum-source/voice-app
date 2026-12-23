@@ -3532,7 +3532,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           else if (_isTickets && !chat.unavailable)
             Expanded(child: TicketsView(widget.state, chat, key: ValueKey('tickets:${chat.channelId}')))
           else
-            Expanded(child: LayoutBuilder(builder: (context, space) {
+            Expanded(child: ContainedLayout(builder: (context, space) {
               // The bar at the top goes by itself when the line is already on screen: a few new messages, or a taller
               // chat (the keyboard went away).
               if (chat.loaded && unread.first != null && !_newSeen) {
