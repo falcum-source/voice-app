@@ -378,9 +378,12 @@ class _Badge extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       children: [
         if (icon != null) ...[Icon(icon, size: 13, color: color), const SizedBox(width: 4)],
-        Text(
-          text,
-          style: TextStyle(fontSize: 12, color: color, fontWeight: FontWeight.w600),
+        Flexible(
+          child: Text(
+            text,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: 12, color: color, fontWeight: FontWeight.w600),
+          ),
         ),
       ],
     ),

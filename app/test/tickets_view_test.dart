@@ -1,7 +1,8 @@
-// A ticket: writing a reply while the last one is still going out.
+// Tickets: writing a reply while the last one is still going out, and the list on a narrow phone.
 import 'dart:async';
 
 import 'package:destinova/api.dart';
+import 'package:destinova/chat.dart';
 import 'package:destinova/state.dart';
 import 'package:destinova/ui/theme.dart';
 import 'package:destinova/ui/ticket_pictures.dart';
@@ -14,6 +15,29 @@ class _Api extends Api {
   _Api() : super('http://test', token: 'test');
   final uploads = <Completer<void>>[];
   final sent = <(String, List<String>)>[];
+
+  @override
+  Future<TicketList> tickets(String channelId) async => TicketList(
+    [
+      Ticket(
+        id: 't',
+        number: 1234,
+        kind: 'x',
+        kindName: 'Ideas for the server and app', // (up to 30 letters)
+        title: 'It’s broken',
+        status: 'in_progress',
+        authorId: 'a',
+        authorName: 'alex#0001',
+        createdAt: DateTime(2026),
+        updatedAt: DateTime(2026),
+        pictureCount: 2,
+        videoCount: 1,
+        replies: 12,
+      ),
+    ],
+    canOpen: true,
+    canManage: false,
+  );
 
   @override
   Future<TicketDetail> ticket(String ticketId) async => TicketDetail(
@@ -58,7 +82,33 @@ class _State extends Fake implements AppState {
   final _Api api = _Api();
 }
 
+class _Chat extends ChangeNotifier implements ChannelChat {
+  @override
+  String get channelId => 'c';
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 void main() {
+  testWidgets('a ticket with a long type, pictures and replies fits a narrow phone', (tester) async {
+    tester.view
+      ..devicePixelRatio = 1
+      ..physicalSize = const Size(360, 640);
+    addTearDown(tester.view.reset);
+    final chat = _Chat();
+    addTearDown(chat.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildTheme(),
+        home: Scaffold(body: TicketsView(_State(), chat)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('It’s broken'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('what’s written and added while a reply is sent stays for the next one', (tester) async {
     final state = _State();
     await tester.pumpWidget(
