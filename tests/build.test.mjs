@@ -9,6 +9,35 @@ import { appTestParts } from '../.github/app-test-parts.mjs';
 const workflow = readFileSync('.github/workflows/build.yml', 'utf8');
 const job = name => workflow.split('\n  ' + name + ':\n')[1].split(/\n  [\w-]+:\n/)[0];
 
+// Which jobs a run of Build goes through and how each ends, worked out from their needs and conditions as GitHub does.
+// `ends` says how a job ends (it succeeds otherwise), `outputs` what it hands on.
+const jobs = Object.fromEntries(('\n' + workflow.split('\njobs:\n')[1]).split(/\n  (?=[\w-]+:\n)/).slice(1)
+  .map(text => [text.slice(0, text.indexOf(':')), text]));
+const defaults = Object.fromEntries([...workflow.split('\n    inputs:\n')[1].split(/\n\S/)[0].matchAll(/^ {6}(\w+):\n(?: {8}.+\n)*? {8}default: '?(.*?)'?$/gm)]
+  .map(([, name, value]) => [name, value === 'true' || value !== 'false' && value]));
+const orEmpty = values => new Proxy(values, { get: (all, name) => all[name] ?? '' }); // what isn't there is '' to GitHub
+function runOf(event, inputs = {}, { ends = {}, outputs = {}, vars = {}, ref = 'refs/heads/main', cancelled = false } = {}) {
+  const result = {}, before = {};
+  const work = name => {
+    if (result[name]) return result[name];
+    const needs = (jobs[name].match(/^    needs: \[?([^\]\n]+)/m)?.[1] ?? '').split(', ').filter(Boolean);
+    for (const need of needs) work(need);
+    // success() looks at everything the job waited for, also through others: a skipped one skips the next, too.
+    before[name] = new Set(needs.flatMap(need => [need, ...before[need]]));
+    const fine = () => !cancelled && [...before[name]].every(job => result[job] === 'success');
+    const [, folded, line = ''] = jobs[name].match(/^    if: (?:>-\n((?: {6}.*\n)+)|(.+)$)/m) ?? [];
+    const condition = (folded ?? line).replace(/^\$\{\{ | \}\}$/g, '').replace(/\.([\w-]+)/g, '["$1"]').replace(/\s+/g, ' ').trim();
+    const pass = !condition || new Function('needs', 'inputs', 'github', 'vars', 'always', 'cancelled', `return ${condition}`)(
+      Object.fromEntries(needs.map(need => [need, { result: result[need], outputs: orEmpty(result[need] === 'success' ? outputs[need] ?? {} : {}) }])),
+      orEmpty(event === 'workflow_dispatch' ? { ...defaults, ...inputs } : {}),
+      { event_name: event, ref }, orEmpty(vars), () => true, () => cancelled);
+    return result[name] = pass && (/(always|cancelled)\(\)/.test(condition) || fine()) ? ends[name] ?? 'success' : 'skipped';
+  };
+  Object.keys(jobs).forEach(work);
+  return result;
+}
+const ran = result => Object.keys(result).filter(name => result[name] !== 'skipped');
+
 test('the site requires all four independent jobs and same-run artifacts', () => {
   const site = job('deploy-site');
   assert.match(site, /needs: \[server-tests, app-tests, web, picture-check\]/);
@@ -271,6 +300,51 @@ test('the iPhone signing tools install behind the other steps, and signing waits
     assert.match(second.stdout, /pip -m pip install .*-r \.\.\/\.github\/ios-requirements\.txt/);
     assert.equal(readFileSync(env.GITHUB_PATH, 'utf8'), code ? '' : join(home, 'codemagic/bin') + '\n');
   }
+});
+
+test('an iPhone build looks for a free Mac again until one took it, but never keeps the next release waiting', t => {
+  const rounds = ['ios', 'ios-2', 'ios-3', 'ios-4'], checks = ['ios-retry-2', 'ios-retry-3', 'ios-retry-4'];
+  const search = result => ran(result).filter(name => name.startsWith('ios'));
+  const none = Object.fromEntries(rounds.map(name => [name, 'cancelled'])); // how GitHub ends a job that got no Mac
+  // How far the search goes: the round in which a Mac takes the build (5: none does), and how that round ends.
+  const looking = (inputs, round, end, more = {}) => search(runOf('workflow_dispatch', inputs, { ...more,
+    ends: { ...none, ...(round < 5 && { [rounds[round - 1]]: end }), ...more.ends },
+    outputs: Object.fromEntries(checks.map((name, i) => [name, { needed: String(round > i + 1) }])) }));
+  for (const inputs of [{ phone_check: true }, { ios: true }, { ios: true, ios_live: true }]) {
+    assert.deepEqual(looking(inputs, 5), ['ios', 'ios-retry-2', 'ios-2', 'ios-retry-3', 'ios-3', 'ios-retry-4', 'ios-4']);
+    assert.deepEqual(looking(inputs, 1, 'success'), ['ios']);
+    // The other three Macs never came: that round counts as cancelled although the app is built. Or its build failed.
+    for (const end of ['cancelled', 'failure']) {
+      assert.deepEqual(looking(inputs, 1, end), ['ios', 'ios-retry-2']);
+      assert.deepEqual(looking(inputs, 3, end), ['ios', 'ios-retry-2', 'ios-2', 'ios-retry-3', 'ios-3', 'ios-retry-4']);
+    }
+    assert.deepEqual(looking(inputs, 2, 'success'), ['ios', 'ios-retry-2', 'ios-2']);
+    // Stopped by hand, or with a paid Mac to turn to: no further round.
+    assert.deepEqual(looking(inputs, 5, null, { cancelled: true }).filter(name => name !== 'ios-fallback'), []);
+    const paid = looking(inputs, 5, null, { vars: { IOS_PAID_MAC: 'macos-latest-xlarge' } });
+    assert.deepEqual(paid, inputs.ios ? ['ios', 'ios-fallback'] : ['ios']);
+  }
+  // Releases wait for each other, whatever they're for: one that looks for a Mac ends when it always did.
+  assert.match(workflow, /^  group: \$\{\{ github\.event_name == 'workflow_dispatch' && \(inputs\.release && 'release' \|\| format\('dispatch-\{0\}', github\.run_id\)\)/m);
+  for (const more of [{}, { apps: true }, { same_version: true }]) assert.deepEqual(looking({ release: true, ios: true, ...more }, 5), ['ios']);
+  // Nothing of it in runs without the iPhone.
+  for (const [event, inputs] of [['push'], ['pull_request'], ['workflow_dispatch', { release: true, apps: true }], ['workflow_dispatch', { store: true, play: true }]]) {
+    assert.deepEqual(search(runOf(event, inputs)), []);
+  }
+  // The check itself, with a gh that knows the claim tag or doesn't.
+  const dir = mkdtempSync(join(tmpdir(), 'ios-retry-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, 'gh'), '#!/bin/bash\n[[ $* == "api repos/me/app/git/ref/tags/ios-claim/77-2" && $CLAIMED == yes ]]\n', { mode: 0o755 });
+  const script = jobs['ios-retry-2'].split('        run: |\n')[1].split(/\n(?! {10}|$)/)[0].replace(/^ {10}/gm, '');
+  for (const [claimed, needed] of [['yes', 'false'], ['no', 'true']]) {
+    const output = join(dir, claimed);
+    const run = spawnSync('bash', ['-e', '-c', script], { encoding: 'utf8', env: { ...process.env, PATH: dir + ':' + process.env.PATH,
+      CLAIMED: claimed, GITHUB_OUTPUT: output, GITHUB_REPOSITORY: 'me/app', GITHUB_RUN_ID: '77', GITHUB_RUN_ATTEMPT: '2' } });
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(readFileSync(output, 'utf8'), `needed=${needed}\n`);
+  }
+  for (const name of checks) assert.match(jobs[name], /^    permissions: \{ contents: read \}$/m);
+  for (const name of checks.slice(1)) assert.match(jobs[name], /^    steps: \*ios-retry-steps$/m);
 });
 
 test('publishing the apps skips git compression in its own clone only, and still checks the split installer', () => {

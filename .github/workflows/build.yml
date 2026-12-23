@@ -1425,8 +1425,8 @@ jobs:
     # since one kind can go without a free Mac for a long time (Dec 2026): the first that starts builds the app (the Claim
     # step), the others end in seconds when they get a Mac. The Xcode 27 image (`xcode-27`) never started a job
     # (Dec 2026); App Store Connect warns about the iOS 26 SDK until it's used, which doesn't block TestFlight. Add it
-    # once Xcode 27 is fully out on GitHub's Macs.
-    strategy:
+    # once Xcode 27 is fully out on GitHub's Macs. When none comes free, ios-2 to ios-4 look again (below).
+    strategy: &ios-macs
       fail-fast: false
       matrix:
         mac: ${{ fromJSON(inputs.intel_mac && '["macos-15-intel"]' || '["macos-latest", "macos-26", "macos-15", "macos-15-intel"]') }}
@@ -1447,7 +1447,7 @@ jobs:
       # "ios_live": the live server and the normal app, like a release (see the Version step for the code it builds).
       API_URL: ${{ (inputs.release || inputs.ios_live || inputs.phone_check) && (vars.API_URL || 'https://destinovacall.com') || (vars.TEST_API_URL || 'https://test.destinovacall.com') }}
       TEST_APP: ${{ (inputs.release || inputs.ios_live || inputs.phone_check) && 'false' || 'true' }}
-    # The paid Mac (ios-paid) runs these same steps.
+    # The further rounds (ios-2 to ios-4) and the paid Mac (ios-paid) run these same steps.
     steps: &ios-steps
       # Only the first Mac to start builds: it makes the run's claim tag; a Mac that finds the tag there does nothing.
       - name: Claim the build
@@ -1826,6 +1826,12 @@ jobs:
       - name: Remove the Apple key
         if: ${{ always() && steps.claim.outputs.won == 'true' && (always()) }}
         run: rm -f "$RUNNER_TEMP"/AuthKey_*.p8
+      # The jobs of Macs that never came free count as failed, so GitHub also shows a run that built the app as failed.
+      - name: Say that the app is built
+        if: steps.claim.outputs.won == 'true'
+        run: |
+          uploaded=$([ -z "$ASC_KEY_ID" ] || echo ", uploaded to App Store Connect")
+          echo "The iPhone app is built (${{ matrix.mac }}, build ${{ github.run_number }}$uploaded). GitHub still shows the run as failed when other Macs never came free. Don't run it again for that: it would build the same build number once more." >> "$GITHUB_STEP_SUMMARY"
 
   # Paid fallback: when none of the free Macs started the iPhone build (GitHub drops a job that gets no Mac after about
   # 15 minutes, as on Dec 14, 2026), build it on a paid one instead. Off until the repository variable IOS_PAID_MAC names
@@ -1865,6 +1871,90 @@ jobs:
     runs-on: ${{ matrix.mac }}
     # Paid per minute: a hanging build stops sooner than on the free Macs.
     timeout-minutes: 60
+    permissions: { contents: write }
+    defaults: { run: { working-directory: app } }
+    env: *ios-env
+    steps: *ios-steps
+
+  # No free Mac in time (GitHub drops a job that gets none after about 15 minutes; often for hours on end in Dec 2026):
+  # look again, three more times one after the other, so a run looks for about an hour without anyone watching it. Each
+  # round is the ios job once more: the same Macs, the same steps and the same claim tag, so still only one Mac builds.
+  # Only a round nobody took leads to the next: a Mac that built the app, or tried and failed, left the claim tag.
+  # Not cancelled() (instead of always()): cancelling the run stops the search.
+  # Not for a release: releases wait for each other (see "concurrency"), so the next one, maybe only for the website or
+  # Windows, would wait for this search.
+  # Not with a paid Mac either: ios-fallback uses that one after the first round.
+  ios-retry-2:
+    name: ios (no free Mac? look again)
+    needs: ios
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && (inputs.ios || inputs.phone_check) && !inputs.release && vars.IOS_PAID_MAC == '' && needs.ios.result != 'success' && needs.ios.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    permissions: { contents: read }
+    outputs: { needed: '${{ steps.check.outputs.needed }}' }
+    steps: &ios-retry-steps
+      - name: Did a free Mac take the build?
+        id: check
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          tag="ios-claim/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" >/dev/null 2>&1; then
+            echo "A Mac took the iPhone build: no need to look again."
+            echo "needed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "No free Mac started the iPhone build: looking again."
+            echo "needed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  ios-2:
+    needs: ios-retry-2
+    if: ${{ !cancelled() && needs.ios-retry-2.outputs.needed == 'true' }}
+    strategy: *ios-macs
+    name: ios (${{ matrix.mac }}, second round)
+    runs-on: ${{ matrix.mac }}
+    timeout-minutes: 120
+    permissions: { contents: write }
+    defaults: { run: { working-directory: app } }
+    env: *ios-env
+    steps: *ios-steps
+
+  # A round that wasn't needed is skipped, and that ends the search.
+  ios-retry-3:
+    name: ios (still no free Mac? look again)
+    needs: ios-2
+    if: ${{ !cancelled() && needs.ios-2.result != 'success' && needs.ios-2.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    permissions: { contents: read }
+    outputs: { needed: '${{ steps.check.outputs.needed }}' }
+    steps: *ios-retry-steps
+
+  ios-3:
+    needs: ios-retry-3
+    if: ${{ !cancelled() && needs.ios-retry-3.outputs.needed == 'true' }}
+    strategy: *ios-macs
+    name: ios (${{ matrix.mac }}, third round)
+    runs-on: ${{ matrix.mac }}
+    timeout-minutes: 120
+    permissions: { contents: write }
+    defaults: { run: { working-directory: app } }
+    env: *ios-env
+    steps: *ios-steps
+
+  ios-retry-4:
+    name: ios (still no free Mac? look once more)
+    needs: ios-3
+    if: ${{ !cancelled() && needs.ios-3.result != 'success' && needs.ios-3.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    permissions: { contents: read }
+    outputs: { needed: '${{ steps.check.outputs.needed }}' }
+    steps: *ios-retry-steps
+
+  ios-4:
+    needs: ios-retry-4
+    if: ${{ !cancelled() && needs.ios-retry-4.outputs.needed == 'true' }}
+    strategy: *ios-macs
+    name: ios (${{ matrix.mac }}, last round)
+    runs-on: ${{ matrix.mac }}
+    timeout-minutes: 120
     permissions: { contents: write }
     defaults: { run: { working-directory: app } }
     env: *ios-env
