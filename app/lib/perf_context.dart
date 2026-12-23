@@ -221,7 +221,7 @@ class PerfContextCollector {
       if (w is Visibility && !w.visible) return;
       if (w is BackdropFilter) blurs++;
       if (w is RawImage) pictures++;
-      final name = _screenName(w.runtimeType.toString());
+      final name = _names.putIfAbsent(w.runtimeType, () => _screenName(w.runtimeType.toString()));
       if (name != null && !screens.contains(name)) screens.add(name);
       e.debugVisitOnstageChildren(visit);
     }
@@ -301,6 +301,10 @@ class PerfContextCollector {
     'RawView',
     'RawGestureDetectorView',
   };
+
+  // Each widget type's screen name (null for most). There are thousands of widgets on screen but far fewer types, and
+  // a type's name never changes.
+  static final _names = <Type, String?>{};
 
   static String? _screenName(String type) {
     final generic = type.indexOf('<');
