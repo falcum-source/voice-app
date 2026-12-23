@@ -340,6 +340,44 @@ void main() {
     await tester.pumpAndSettle();
   });
 
+  testWidgets('a level in a server with a long name stays inside a phone’s card', (tester) async {
+    mockDevices(tester);
+    tester.view
+      ..physicalSize = const Size(360, 800)
+      ..devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final me = User('me', 'me#0001');
+    const name = 'The friendly late night gaming community';
+    final api = _Api();
+    final state = AppState(await SharedPreferences.getInstance(), api)
+      ..user = me
+      ..group = Group(
+        id: 'server',
+        name: name,
+        ownerId: me.id,
+        isOwner: true,
+        inviteCode: '',
+        rooms: [],
+        members: [me, User(friend.id, friend.username, level: 12)],
+        levels: true,
+      );
+    addTearDown(state.dispose);
+    await tester.pumpWidget(AppScope(
+      state: state,
+      child: MaterialApp(theme: buildTheme(), home: const Scaffold(body: Text('open'))),
+    ));
+    final context = tester.element(find.text('open'));
+    unawaited(showProfile(context, state, friend, server: state.group));
+    await tester.pump();
+    api.requests.single.complete(card('Hello'));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('Level 12 in $name'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    Navigator.pop(tester.element(find.text('Hello')));
+    await tester.pumpAndSettle();
+  });
+
   testWidgets('game history updates while visible, preserves the selected period and clears every cached card', (tester) async {
     mockDevices(tester);
     final api = _Api();
@@ -1071,4 +1109,42 @@ void main() {
       await tester.pump();
     },
   );
+
+  testWidgets('servers and friends you share open and show what is pointed at', (tester) async {
+    mockDevices(tester);
+    final api = _Api();
+    final state = AppState(await SharedPreferences.getInstance(), api)..user = User('me', 'me#0001');
+    await tester.pumpWidget(
+      AppScope(
+        state: state,
+        child: MaterialApp(
+          theme: buildTheme(),
+          home: const Scaffold(body: Text('open')),
+        ),
+      ),
+    );
+    unawaited(showProfile(tester.element(find.text('open')), state, friend));
+    await tester.pump();
+    api.requests.single.complete(
+      Profile(
+        look: const ProfileLook(),
+        user: friend,
+        joinedAt: DateTime(2023),
+        mutualServers: [GroupSummary('g', 'Shared server', false)],
+        mutualFriends: [User('bea', 'Bea#0002')],
+        friend: null,
+        blocked: false,
+      ),
+    );
+    await tester.pumpAndSettle();
+    for (final (header, row) in [('MUTUAL SERVERS — 1', 'Shared server'), ('MUTUAL FRIENDS — 1', 'Bea')]) {
+      await tester.ensureVisible(find.text(header));
+      await tester.tap(find.text(header));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull); // (Flutter says so when a row's effects would be hidden)
+      expect(find.text(row), findsOneWidget);
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 1));
+  });
 }

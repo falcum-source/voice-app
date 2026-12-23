@@ -36,3 +36,36 @@ test('FCM uses one access token for concurrent requests, short call expiry and e
   await send('new', { kind: 'match' });
   assert.equal(messages[2].android.ttl, '20s');
 });
+
+test('FCM: a busy Google or an old access is tried again, a refused message is not', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'qa-fcm-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'test.json');
+  const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  writeFileSync(file, JSON.stringify({ project_id: 'qa', client_email: 'test@example.com',
+    private_key: privateKey.export({ type: 'pkcs8', format: 'pem' }) }));
+  let auth = 0, answers = [], sent = 0;
+  const waits = [];
+  const send = fcmSender(file, async url => {
+    if (url === 'https://oauth2.googleapis.com/token') {
+      auth++;
+      return Response.json({ access_token: 'fake', expires_in: 3600 });
+    }
+    sent++;
+    const status = answers.shift() ?? 200;
+    if (status === 'timeout') throw new Error('timed out');
+    return status === 502 ? new Response('<html>Bad gateway</html>', { status }) : Response.json({}, { status });
+  }, async ms => { waits.push(ms); });
+  const tries = async (data, ...list) => {
+    answers = list;
+    sent = 0;
+    const result = await send('new', data).catch(error => error.message);
+    return [result, sent];
+  };
+  assert.deepEqual(await tries({ kind: 'dm' }, 502, 'timeout'), ['sent', 3]);
+  assert.deepEqual(waits, [1000, 5000]);
+  assert.deepEqual(await tries({ kind: 'dm' }, 401), ['sent', 2]);
+  assert.equal(auth, 2); // asked for a new access
+  assert.deepEqual(await tries({ call: '1' }, 503, 503, 503), ['FCM delivery failed (503)', 2]); // a call is over soon
+  assert.deepEqual(await tries({ kind: 'dm' }, 400), ['FCM delivery failed (400)', 1]);
+});

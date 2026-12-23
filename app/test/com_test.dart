@@ -202,9 +202,13 @@ class _Api extends Api {
     };
   }
 
+  /// Holds the log's older entries back.
+  Completer<void>? logWait;
+
   @override
   Future<Map<String, dynamic>> comStaffLog(String groupId, {String topic = 'all', String search = '', int? before}) async {
     logReads.add((topic, search, before));
+    if (before != null) await logWait?.future;
     Map<String, dynamic> row(int id, String kind, [Map<String, dynamic> more = const {}]) => {
       'id': id, 'at': 1750000000000, 'kind': kind, ...more,
     };
@@ -467,7 +471,7 @@ class _Api extends Api {
   Map<String, dynamic>? match, result, roomNotice, offer;
   bool hosted = false, fullParty = false;
   // What the server answers to starting a search, if it refuses.
-  ApiException? refusal;
+  ApiException? refusal, answerFailure;
   final profiles = <String>[];
   String? peerStyle;
   ComCard? comCard, peerComCard;
@@ -643,6 +647,7 @@ class _Api extends Api {
   @override
   Future<ComState> matchmaking(String groupId, [Map<String, dynamic>? action]) async {
     calls.add(action);
+    if (answerFailure != null && '${action?['action']}'.endsWith('Match')) throw answerFailure!;
     switch (action?['action']) {
       case 'setMatchmaking':
         paused = action!['enabled'] == false;
@@ -1766,6 +1771,8 @@ void main() {
       Future<void> pick(String name) async {
         await tester.tap(phone ? find.byTooltip('Change banner') : find.text('Change banner'));
         await tester.pumpAndSettle();
+        await tester.enterText(find.byType(TextField).last, name.toLowerCase());
+        await tester.pumpAndSettle();
         final tile = find.ancestor(
           of: find.byWidgetPredicate((w) => w is ComBannerView && w.still && w.banner.name == name).last,
           matching: find.byType(InkWell),
@@ -1787,6 +1794,38 @@ void main() {
       await pick(cardStyleOf('com-legend').name);
       expect(api.calls.last, {'comBanner': 'com-neon'});
       expect(find.text('Choose your COM banner'), findsOneWidget);
+      await tester.enterText(find.byType(TextField).last, 'no such banner');
+      await tester.pumpAndSettle();
+      expect(find.text('No banner by that name.'), findsOneWidget);
+      await tester.enterText(find.byType(TextField).last, '');
+      await tester.pumpAndSettle();
+      // By kind, and only what's in sight is built. Cards that aren't out yet don't show, nor do their banners.
+      final ink = find.widgetWithText(ChoiceChip, 'Ink');
+      await tester.ensureVisible(ink);
+      await tester.pumpAndSettle();
+      await tester.tap(ink);
+      await tester.pumpAndSettle();
+      expect(find.text('Night Sigil'), findsOneWidget);
+      expect(find.text('Automatic'), findsNothing);
+      final cards = find.widgetWithText(ChoiceChip, 'From player cards');
+      await tester.ensureVisible(cards);
+      await tester.pumpAndSettle();
+      await tester.tap(cards);
+      await tester.pumpAndSettle();
+      expect(tester.widgetList(find.byWidgetPredicate((w) => w is ComBannerView && w.still)).length, lessThan(30));
+      await tester.enterText(find.byType(TextField).last, cardStyleOf('ocean').name);
+      await tester.pumpAndSettle();
+      expect(find.byWidgetPredicate((w) => w is ComBannerView && w.banner.id == 'ocean'), findsOneWidget);
+      await tester.enterText(find.byType(TextField).last, upcomingGpt1CardStyles.first.name);
+      await tester.pumpAndSettle();
+      expect(find.text('No banner by that name.'), findsOneWidget);
+      await tester.enterText(find.byType(TextField).last, '');
+      await tester.pumpAndSettle();
+      final all = find.widgetWithText(ChoiceChip, 'All');
+      await tester.ensureVisible(all);
+      await tester.pumpAndSettle();
+      await tester.tap(all);
+      await tester.pumpAndSettle();
       // The first one is the automatic one.
       final auto = find.ancestor(
         of: find.byWidgetPredicate((w) => w is ComBannerView && w.still).first,
@@ -3184,6 +3223,25 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('an answer to a match that a restarting server missed can be given again', (tester) async {
+    final api = _Api()..queued = 1;
+    final (state, _) = await leave(tester, api);
+    api
+      ..queued = null
+      ..offer = _offer;
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+    api.answerFailure = ApiException(502, 'Bad gateway');
+    await tester.tap(find.bySemanticsLabel('Decline'));
+    await tester.pumpAndSettle();
+    expect(find.text('Match found'), findsOneWidget);
+    api.answerFailure = null;
+    await tester.tap(find.bySemanticsLabel('Decline'));
+    await tester.pumpAndSettle();
+    expect(find.text('Match found'), findsNothing);
+    state.comWatch.stop();
+  });
+
   testWidgets('declining a match away from COM ends the checks', (tester) async {
     final api = _Api()..queued = 1;
     final (_, opened) = await leave(tester, api);
@@ -3999,6 +4057,22 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('The details changed. Review the action again.'), findsOneWidget);
     expect(find.text('Review changes'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('older log entries still come when they take longer than the next check for new ones', (tester) async {
+    final api = _Api()..admin = true;
+    await _open(tester, api, const Size(1350, 900), kind: 'com-log');
+    await tester.tap(find.text('Log'));
+    await tester.pumpAndSettle();
+    api.logWait = Completer();
+    final list = find.descendant(of: find.byType(ListView).last, matching: find.byType(Scrollable)).first;
+    await tester.scrollUntilVisible(find.text('More'), 100, scrollable: list);
+    await tester.tap(find.text('More'));
+    await tester.pump(const Duration(seconds: 6));
+    api.logWait!.complete();
+    await tester.pumpAndSettle();
+    expect(find.textContaining('old'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

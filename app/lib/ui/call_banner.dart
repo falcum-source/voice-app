@@ -82,7 +82,9 @@ class _IncomingCallBannerState extends State<IncomingCallBanner> {
                   key: ValueKey(call.chatId),
                   leaving: _leaving.contains(call.chatId),
                   onGone: () => _gone(call.chatId),
-                  child: _CallCard(widget.state, call),
+                  child: _CallCard(widget.state, call, onError: (e) {
+                    if (mounted) showError(context, e);
+                  }),
                 ),
               _FoundMatch(widget.state),
             ],
@@ -158,9 +160,12 @@ class _SlideDownState extends State<_SlideDown> with SingleTickerProviderStateMi
 }
 
 class _CallCard extends StatelessWidget {
-  const _CallCard(this.state, this.call);
+  const _CallCard(this.state, this.call, {required this.onError});
   final AppState state;
   final IncomingCall call;
+
+  /// Why answering failed: the card itself has gone by then.
+  final void Function(Object error) onError;
 
   @override
   Widget build(BuildContext context) => _Card(
@@ -180,8 +185,8 @@ class _CallCard extends StatelessWidget {
         iconColor: Colors.black,
         label: context.l10n.answer,
         onTap: () => state.answerCall(call).then((_) {
-          if (context.mounted && state.voice.error != null) showError(context, state.voice.error!);
-        }),
+          if (state.voice.error case final error?) onError(error);
+        }, onError: onError),
       ),
     ],
   );

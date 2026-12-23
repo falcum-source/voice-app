@@ -348,20 +348,90 @@ class _ComBannerPickerState extends State<_ComBannerPicker> {
     }
   }
 
+  /// Which are listed: one kind of those for everyone, [_comCards], [_cards], or all of them.
+  Object? only;
+  static const _comCards = 'com', _cards = 'cards';
+  String search = '';
+  final _scroll = ScrollController();
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  void _list(VoidCallback change) {
+    setState(change);
+    if (_scroll.hasClients) _scroll.jumpTo(0);
+  }
+
+  static String _kindName(AppLocalizations s, ComBannerKind kind) => switch (kind) {
+    ComBannerKind.comic => s.comBannerComic,
+    ComBannerKind.ink => s.comBannerInk,
+    ComBannerKind.print => s.comBannerPrint,
+    ComBannerKind.dream => s.comBannerDream,
+    ComBannerKind.pixel => s.comBannerPixel,
+    ComBannerKind.dusk => s.comBannerDusk,
+    ComBannerKind.plans => s.comBannerPlans,
+    ComBannerKind.wild => s.comBannerWild,
+    ComBannerKind.legend => s.comBannerLegend,
+  };
+
+  /// What's listed now, the ones you can use first.
+  List<(String, String?, List<ComBanner>)> _sections(AppLocalizations s) {
+    final words = search.toLowerCase();
+    List<ComBanner> found(Iterable<ComBanner> banners) {
+      final named = [for (final b in banners) if (b.name.toLowerCase().contains(words)) b];
+      return [
+        for (final mine in [true, false])
+          for (final b in named)
+            if (_bannerMine(widget.state, b) == mine) b,
+      ];
+    }
+
+    return [
+      for (final kind in ComBannerKind.values)
+        if (only == null || only == kind) (_kindName(s, kind), null, found(comBannersOf(kind))),
+      if (only == null || only == _comCards) (s.comBannerCards, s.comBannerCardsHint, found(cardComBanners)),
+      if (only == null || only == _cards)
+        // Of cards that aren't out yet, only for who sees those cards.
+        (s.comBannerStyles, s.comBannerStylesHint, found(styleComBanners.where((b) => cardStyleShown(b.id)))),
+    ].where((section) => section.$3.isNotEmpty).toList();
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = context.l10n;
     final user = widget.state.user;
     if (user == null) return const SizedBox.shrink();
     final phone = MediaQuery.sizeOf(context).width < 700;
+    final field = TextField(
+      decoration: InputDecoration(hintText: s.search, prefixIcon: const Icon(Icons.search, size: 20), isDense: true),
+      inputFormatters: [LengthLimitingTextInputFormatter(40)],
+      onChanged: (value) => _list(() => search = value.trim()),
+    );
+    final chips = [
+      for (final (what, name) in <(Object?, String)>[
+        (null, s.comStaffAll),
+        for (final kind in ComBannerKind.values) (kind, _kindName(s, kind)),
+        (_comCards, s.comBannerCards),
+        (_cards, s.comBannerStyles),
+      ])
+        ChoiceChip(
+          label: Text(name),
+          selected: only == what,
+          showCheckmark: false,
+          visualDensity: VisualDensity.compact,
+          onSelected: (_) => _list(() => only = what),
+        ),
+    ];
     return Dialog(
       backgroundColor: pageDialogColor,
       clipBehavior: Clip.antiAlias,
       insetPadding: EdgeInsets.symmetric(horizontal: phone ? 12 : 40, vertical: 24),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 900),
+        constraints: const BoxConstraints(maxWidth: 980),
         child: Column(
-          mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Padding(
@@ -369,6 +439,8 @@ class _ComBannerPickerState extends State<_ComBannerPicker> {
               child: Row(
                 children: [
                   Expanded(child: Text(s.comBannerChoose, style: _ComProfileState._title)),
+                  if (!phone) SizedBox(width: 240, child: field),
+                  const SizedBox(width: 6),
                   IconButton(
                     tooltip: s.close,
                     icon: const Icon(Icons.close_rounded),
@@ -377,26 +449,73 @@ class _ComBannerPickerState extends State<_ComBannerPicker> {
                 ],
               ),
             ),
-            Flexible(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(20, 4, 20, 22),
-                child: ValueListenableBuilder(
-                  valueListenable: CardAccess.now,
-                  builder: (context, _, _) => Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      _tile(
-                        _bannerFor(widget.state, user, widget.profile, automatic: true),
-                        null,
-                        s.comBannerAuto,
-                        detail: s.comBannerAutoHint,
-                      ),
-                      _section(s.comBannerEveryone),
-                      _tiles(newComBanners),
-                      _section(s.comBannerCards, s.comBannerCardsHint),
-                      _tiles(cardComBanners),
-                    ],
-                  ),
+            if (phone) Padding(padding: const EdgeInsets.fromLTRB(20, 0, 20, 8), child: field),
+            if (phone)
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+                child: Row(spacing: 6, children: chips),
+              )
+            else
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 2, 20, 10),
+                child: Wrap(spacing: 6, runSpacing: 6, children: chips),
+              ),
+            Expanded(
+              child: ValueListenableBuilder(
+                valueListenable: CardAccess.now,
+                builder: (context, _, _) => LayoutBuilder(
+                  builder: (context, space) {
+                    final sections = _sections(s);
+                    final columns = space.maxWidth < 560 ? 1 : 2;
+                    final width = (space.maxWidth - 40 - 12 * (columns - 1)) / columns;
+                    return CustomScrollView(
+                      controller: _scroll,
+                      slivers: [
+                        if (only == null && search.isEmpty)
+                          SliverPadding(
+                            padding: const EdgeInsets.fromLTRB(20, 4, 20, 0),
+                            sliver: SliverToBoxAdapter(
+                              child: _tile(
+                                _bannerFor(widget.state, user, widget.profile, automatic: true),
+                                null,
+                                s.comBannerAuto,
+                                detail: s.comBannerAutoHint,
+                              ),
+                            ),
+                          ),
+                        if (sections.isEmpty)
+                          SliverFillRemaining(
+                            hasScrollBody: false,
+                            child: Center(child: Text(s.comBannerNone, style: _ComProfileState._label)),
+                          ),
+                        for (final (title, detail, banners) in sections) ...[
+                          SliverPadding(
+                            padding: const EdgeInsets.symmetric(horizontal: 20),
+                            sliver: SliverToBoxAdapter(child: _section(title, detail)),
+                          ),
+                          SliverPadding(
+                            padding: const EdgeInsets.symmetric(horizontal: 20),
+                            // Hundreds of them: only what's in sight is drawn.
+                            sliver: SliverGrid.builder(
+                              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                                crossAxisCount: columns,
+                                crossAxisSpacing: 12,
+                                mainAxisSpacing: 10,
+                                mainAxisExtent: width / 5 + 10 + MediaQuery.textScalerOf(context).scale(14) * 1.5,
+                              ),
+                              itemCount: banners.length,
+                              itemBuilder: (_, i) => KeyedSubtree(
+                                key: ValueKey(banners[i].id),
+                                child: _tile(banners[i], banners[i].id, banners[i].name),
+                              ),
+                            ),
+                          ),
+                        ],
+                        const SliverToBoxAdapter(child: SizedBox(height: 22)),
+                      ],
+                    );
+                  },
                 ),
               ),
             ),
@@ -407,7 +526,7 @@ class _ComBannerPickerState extends State<_ComBannerPicker> {
   }
 
   Widget _section(String title, [String? detail]) => Padding(
-    padding: const EdgeInsets.only(top: 22, bottom: 10),
+    padding: const EdgeInsets.only(top: 18, bottom: 10),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -415,23 +534,6 @@ class _ComBannerPickerState extends State<_ComBannerPicker> {
         if (detail != null) ...[const SizedBox(height: 3), Text(detail, style: _ComProfileState._label)],
       ],
     ),
-  );
-
-  Widget _tiles(List<ComBanner> banners) => LayoutBuilder(
-    builder: (_, space) {
-      final columns = space.maxWidth < 520 ? 1 : 2;
-      return Wrap(
-        spacing: 12,
-        runSpacing: 14,
-        children: [
-          for (final banner in banners)
-            SizedBox(
-              width: (space.maxWidth - 12 * (columns - 1)) / columns,
-              child: _tile(banner, banner.id, banner.name),
-            ),
-        ],
-      );
-    },
   );
 
   Widget _tile(ComBanner banner, String? id, String name, {String? detail}) {
@@ -491,6 +593,8 @@ class _ComBannerPickerState extends State<_ComBannerPicker> {
           const SizedBox(height: 6),
           Text(
             name,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
             style: TextStyle(fontWeight: FontWeight.w700, color: active ? accent : (mine ? null : mutedText)),
           ),
           if (detail != null) Text(detail, style: _ComProfileState._label),

@@ -25,6 +25,7 @@ void main() {
   final scope = MessageOutbox.scope(host, session, 'one');
 
   setUp(() async {
+    ChatCache.clear(); // what the last test left unsent
     SharedPreferences.setMockInitialValues({});
     prefs = await SharedPreferences.getInstance();
   });

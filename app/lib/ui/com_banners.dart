@@ -26,7 +26,7 @@ const newComBanners = <ComBanner>[
   ComBanner('panels', 'Last Page', shade: Color(0xFF2B141D), accent: Color(0xFFFF9DB2)),
   ComBanner('great-wave', 'Great Wave', shade: Color(0xFF0B2A44), accent: Color(0xFFF1D8A2)),
   ComBanner('jade-dragon', 'Jade Dragon', shade: Color(0xFF06211E), accent: Color(0xFF6FE3B4)),
-  ComBanner('insert-coin', 'Insert Coin', shade: Color(0xFF150B33), accent: Color(0xFFFFD24A)),
+  ComBanner('insert-coin', 'Arcade Night', shade: Color(0xFF150B33), accent: Color(0xFFFFD24A)),
   ComBanner('last-train', 'Last Train', shade: Color(0xFF251537), accent: Color(0xFFFFB489)),
   ComBanner('site-plan', 'Site Plan', shade: Color(0xFF08213D), accent: Color(0xFF8FD0FF)),
   ComBanner('jelly-drift', 'Jelly Drift', shade: Color(0xFF070F33), accent: Color(0xFFFF9BE8)),
@@ -44,16 +44,48 @@ final cardComBanners = <ComBanner>[
     ),
 ];
 
+/// One for every other card in the app.
+final styleComBanners = <ComBanner>[
+  for (final style in allCardStyles)
+    if (_firstPlaces.containsKey(style.id) || _cardPlaces.containsKey(style.id)) _styleBanner(style),
+];
+
+ComBanner _styleBanner(CardStyle style) {
+  final hue = _cardHue(style);
+  var shade = Color(isLightCardColor(Color(hue.low)) ? _mix(hue.near, 0xff10131f, .72) : hue.top);
+  // The page under it is dark, with light words.
+  while (shade.computeLuminance() > .06) {
+    shade = Color.lerp(shade, const Color(0xff0c0e16), .2)!;
+  }
+  var accent = Color(_mix(hue.light, 0xffffffff, .22));
+  while (accent.computeLuminance() < .28) {
+    accent = Color.lerp(accent, const Color(0xffffffff), .15)!;
+  }
+  return ComBanner(style.id, style.name, shade: shade, accent: accent, style: style);
+}
+
 final _comBanners = {
-  for (final banner in [...newComBanners, ...cardComBanners]) banner.id: banner,
+  for (final banner in [...newComBanners, ...moreComBanners, ...cardComBanners, ...styleComBanners]) banner.id: banner,
 };
 
 /// The banner a COM profile shows: the one they picked, else the one that goes with the card they wear in COM, else one
 /// of [newComBanners] that stays the same for this [player].
 ComBanner comBannerOf(String? picked, {String? cardStyle, required String player}) =>
     _comBanners[picked] ??
-    _comBanners[cardStyle] ??
+    _cardBanner(cardStyle) ??
     newComBanners[player.codeUnits.fold(0, (sum, unit) => (sum * 31 + unit) & 0xffffff) % newComBanners.length];
+
+/// The banner that goes with a card: its own, for one of batch claude-2 the scene it's made of, and for one put together
+/// in the Customise menu its colours' or its frame's.
+ComBanner? _cardBanner(String? id) {
+  if (id == null || id == 'plain' || id == 'banner') return null;
+  if (id.startsWith('claude2-')) return _comBanners[id.substring('claude2-'.length)];
+  if (id.startsWith('mix_')) {
+    final parts = CardParts.of(id);
+    return _cardBanner(parts.custom ? 'custom' : parts.colours) ?? _comBanners[parts.frame];
+  }
+  return _comBanners[id] ?? (customCardColors(id) == null ? null : _comBanners['custom']);
+}
 
 /// Draws [banner] over the whole of its box. It moves with the cards' clock while it's in sight, unless [still].
 class ComBannerView extends StatefulWidget {
@@ -179,7 +211,14 @@ class _BannerArt extends _ComArt {
     c.clipRect(Offset.zero & size);
     c.scale(scale);
     _area(Rect.fromLTRB(0, 0, end, high), scale, scale);
-    banner.style == null ? drawNew(banner.id) : drawForCard();
+    switch (banner.style) {
+      case null:
+        drawNew(banner.id);
+      case final style when style.decor.isCom:
+        drawForCard();
+      case final style:
+        drawForStyle(style);
+    }
     _drift();
     c.restore();
     c.scale(scale);

@@ -2,6 +2,7 @@
 // looked up at each start. A new one is sent to the server for us to read and kept on the device; on Android it is
 // also shown with a "Copy report" button (Windows sends it quietly; see main.dart).
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -16,6 +17,25 @@ import 'updater.dart' show appVersion;
 class CrashReports {
   static const _channel = MethodChannel('destinova/crashes');
   static const savedKey = 'lastCrashReport';
+  static const _unsentKey = 'crashReportsUnsent';
+
+  /// Sends [report], and those (the newest three) that couldn't be sent at an earlier start, as there was no connection.
+  static Future<void> _send(SharedPreferences prefs, Api api, [Map<String, dynamic>? report]) async {
+    var waiting = [...?prefs.getStringList(_unsentKey), if (report != null) jsonEncode(report)];
+    if (waiting.length > 3) waiting = waiting.sublist(waiting.length - 3);
+    for (final one in [...waiting]) {
+      await prefs.setStringList(_unsentKey, waiting);
+      try {
+        await api.sendCrashReports(jsonDecode(one) as Map<String, dynamic>);
+      } catch (e) {
+        debugPrint('Crash report not sent: $e');
+        // One the server refuses wouldn't be taken the next time either.
+        if (e is! ApiException || e.temporary) return;
+      }
+      waiting.remove(one);
+    }
+    await prefs.remove(_unsentKey);
+  }
 
   /// The newest unexpected close since the last start, as text to show and copy; null if there was none.
   static Future<String?> check(SharedPreferences prefs, Api api) async {
@@ -29,22 +49,23 @@ class CrashReports {
       final found = await _channel.invokeMapMethod<String, dynamic>('since', {'since': checkedAt});
       await prefs.setInt('crashCheckedAt', now);
       final reports = [for (final r in found?['reports'] as List? ?? const []) Map<String, dynamic>.from(r as Map)];
-      if (found == null || reports.isEmpty) return null;
+      if (found == null || reports.isEmpty) {
+        unawaited(_send(prefs, api));
+        return null;
+      }
       // A crash while the app was already closing (quit from the tray or the close button) is sent to us, but the
       // person saw it close as they asked, so it isn't shown as "closed unexpectedly".
       final shown = reports.where((r) => r['closing'] != true).toList();
       final device = found['device'] as String?;
       final os = found['os'] as String?;
       unawaited(
-        api
-            .sendCrashReports({
-              'platform': platform.toLowerCase(),
-              'appVersion': appVersion.isEmpty ? 'dev' : appVersion,
-              'device': device,
-              'os': os,
-              'reports': reports,
-            })
-            .catchError((Object e) => debugPrint('Crash report not sent: $e')),
+        _send(prefs, api, {
+          'platform': platform.toLowerCase(),
+          'appVersion': appVersion.isEmpty ? 'dev' : appVersion,
+          'device': device,
+          'os': os,
+          'reports': reports,
+        }),
       );
       final text = StringBuffer()
         ..writeln('$appName crash report')

@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { storyStore } from '../stories.mjs';
 
-const root = mkdtempSync(join(tmpdir(), 'story-test-'));
+const root = mkdtempSync(join(tmpdir(), '.story-test-'));
 const mediaDir = join(root, 'media');
 let db, server, base;
 before(async () => {

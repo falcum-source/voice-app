@@ -668,32 +668,44 @@ class _RoleSettings extends StatelessWidget {
   );
 
   Future<void> _createRole(BuildContext context, AppState state, Group group) async {
-    final made = await editRole(context, group: group);
-    if (made == null) return;
-    try {
-      final before = {for (final r in group.roles) r.id};
-      var after = await state.api.createRole(
-        group.id,
-        made.name,
-        made.color,
-        auto: made.auto,
-        permissions: made.permissions,
-        color2: made.color2,
-        animated: made.animated,
-        hidden: made.hidden,
-        plain: made.plain,
-        mentionable: made.mentionable,
-        noLinks: made.noLinks,
-        noEmbeds: made.noEmbeds,
-      );
-      state.setGroup(after);
-      final newRole = after.roles.where((r) => !before.contains(r.id)).firstOrNull;
-      if (newRole != null && made.icon != null) {
-        after = await _saveIcon(state, after, newRole.id, made.icon);
+    RoleChoice? made;
+    while (true) {
+      if (!context.mounted) return;
+      made = await editRole(context, group: group, draft: made);
+      if (made == null) return;
+      try {
+        final before = {for (final r in state.group?.id == group.id ? state.group!.roles : group.roles) r.id};
+        var after = await state.api.createRole(
+          group.id,
+          made.name,
+          made.color,
+          auto: made.auto,
+          permissions: made.permissions,
+          color2: made.color2,
+          animated: made.animated,
+          hidden: made.hidden,
+          plain: made.plain,
+          mentionable: made.mentionable,
+          noLinks: made.noLinks,
+          noEmbeds: made.noEmbeds,
+        );
         state.setGroup(after);
+        if (made.icon == null) return;
+        // Someone else can have made one at the same moment.
+        final name = made.name;
+        final newRole = after.roles.where((r) => !before.contains(r.id) && r.name == name).lastOrNull;
+        if (newRole == null) return;
+        try {
+          after = await _saveIcon(state, after, newRole.id, made.icon);
+          state.setGroup(after);
+        } catch (e) {
+          if (context.mounted) showError(context, e); // the role itself is there
+        }
+        return;
+      } catch (e) {
+        // It didn't work: the page opens again as it was left.
+        if (context.mounted) showError(context, e);
       }
-    } catch (e) {
-      if (context.mounted) showError(context, e);
     }
   }
 }
@@ -1088,6 +1100,7 @@ class _LevelSettingsBodyState extends State<_LevelSettingsBody> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     DropdownButtonFormField<String>(
+                      isExpanded: true,
                       borderRadius: BorderRadius.circular(10),
                       dropdownColor: dialogColor.withValues(alpha: 1),
                       key: ValueKey('level-channel-$channelId'),
@@ -1095,7 +1108,7 @@ class _LevelSettingsBodyState extends State<_LevelSettingsBody> {
                       decoration: const InputDecoration(labelText: 'Channel'),
                       items: [
                         const DropdownMenuItem(value: '', child: Text('Where they wrote')),
-                        for (final c in group.channels) DropdownMenuItem(value: c.id, child: Text('# ${c.name}')),
+                        for (final c in group.channels) DropdownMenuItem(value: c.id, child: Text('# ${c.name}', overflow: TextOverflow.ellipsis)),
                       ],
                       onChanged: busy
                           ? null
@@ -1232,11 +1245,13 @@ class _WordFilterBodyState extends State<_WordFilterBody> {
   Future<void> _save() async {
     setState(() => busy = true);
     try {
+      final text = words.text;
       final group = await widget.state.api.saveServerSettings(widget.group.id, {'blockedWords': _typed});
       widget.state.setGroup(group);
-      // The server tidies the list (repeats dropped): show it as kept.
-      words.text = (group.settings?.blockedWords ?? const <String>[]).join('\n');
-      if (mounted) showMessage(context, 'Word filter saved');
+      if (!mounted) return;
+      // The server tidies the list (repeats dropped): show it as kept, unless more was typed since.
+      if (words.text == text) words.text = (group.settings?.blockedWords ?? const <String>[]).join('\n');
+      showMessage(context, 'Word filter saved');
     } catch (e) {
       if (mounted) showError(context, e);
     } finally {
@@ -1359,12 +1374,13 @@ class _FilterPunishSectionState extends State<_FilterPunishSection> {
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
       child: DropdownButtonFormField<int>(
+        isExpanded: true,
         borderRadius: BorderRadius.circular(10),
         dropdownColor: dialogColor.withValues(alpha: 1),
         key: ValueKey('$key-$value'),
         initialValue: value,
         decoration: InputDecoration(labelText: label),
-        items: [for (final (v, text) in all) DropdownMenuItem(value: v, child: Text(text))],
+        items: [for (final (v, text) in all) DropdownMenuItem(value: v, child: Text(text, overflow: TextOverflow.ellipsis))],
         onChanged: busy ? null : (v) => v == null || v == value ? null : _save({key: v}),
       ),
     );
@@ -1396,6 +1412,7 @@ class _FilterPunishSectionState extends State<_FilterPunishSection> {
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
           child: DropdownButtonFormField<String>(
+            isExpanded: true,
             borderRadius: BorderRadius.circular(10),
             dropdownColor: dialogColor.withValues(alpha: 1),
             key: ValueKey('growth-${p.growth}'),
@@ -1419,6 +1436,7 @@ class _FilterPunishSectionState extends State<_FilterPunishSection> {
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
             child: DropdownButtonFormField<String>(
+              isExpanded: true,
               borderRadius: BorderRadius.circular(10),
               dropdownColor: dialogColor.withValues(alpha: 1),
               key: ValueKey('removal-${p.removal}'),
@@ -1518,6 +1536,7 @@ class _RewardDialogState extends State<_RewardDialog> {
             ),
             const SizedBox(height: 12),
             DropdownButtonFormField<String>(
+              isExpanded: true,
               borderRadius: BorderRadius.circular(10),
               dropdownColor: dialogColor.withValues(alpha: 1),
               initialValue: roleId,
@@ -1565,20 +1584,28 @@ class _RoleList extends StatefulWidget {
 }
 
 class _RoleListState extends State<_RoleList> {
-  /// The order just dragged into, shown until the server answers.
+  /// The order just moved into, shown until the server answers the last move.
   List<Role>? moved;
+  int _moves = 0;
+
+  /// The moves are saved one after another, so the server ends with the last one.
+  Future<void> _saves = Future.value();
 
   Future<void> _move(int from, int to) async {
     if (from == to) return;
-    final roles = [...widget.group.roles];
+    final roles = [...moved ?? widget.group.roles];
     roles.insert(to, roles.removeAt(from));
+    final move = ++_moves;
     setState(() => moved = roles);
+    final state = widget.state, id = widget.group.id;
+    final save = _saves.then((_) => state.api.orderRoles(id, [for (final r in roles) r.id]));
+    _saves = save.then((_) {}, onError: (Object _) {});
     try {
-      widget.state.setGroup(await widget.state.api.orderRoles(widget.group.id, [for (final r in roles) r.id]));
+      state.setGroup(await save);
     } catch (e) {
       if (mounted) showError(context, e);
     } finally {
-      if (mounted) setState(() => moved = null);
+      if (mounted && move == _moves) setState(() => moved = null);
     }
   }
 
@@ -1605,8 +1632,8 @@ class _RoleListState extends State<_RoleList> {
                 widget.group,
                 role,
                 canEdit: widget.mine(i),
-                canMoveUp: widget.mine(i) && widget.mine(i - 1),
-                canMoveDown: widget.mine(i) && widget.mine(i + 1),
+                moveUp: widget.mine(i) && widget.mine(i - 1) ? () => _move(i, i - 1) : null,
+                moveDown: widget.mine(i) && widget.mine(i + 1) ? () => _move(i, i + 1) : null,
                 handle: widget.mine(i) && roles.length > 1
                     ? Tooltip(
                         message: 'Drag to move it up or down',
@@ -1640,16 +1667,18 @@ class _RoleRow extends StatelessWidget {
     this.group,
     this.role, {
     required this.canEdit,
-    required this.canMoveUp,
-    required this.canMoveDown,
+    this.moveUp,
+    this.moveDown,
     this.handle,
   });
   final AppState state;
   final Group group;
   final Role role;
   final bool canEdit;
-  final bool canMoveUp;
-  final bool canMoveDown;
+
+  /// Null where it can't move that way.
+  final VoidCallback? moveUp;
+  final VoidCallback? moveDown;
 
   /// What to drag it by, when it can be moved.
   final Widget? handle;
@@ -1692,8 +1721,8 @@ class _RoleRow extends StatelessWidget {
               tooltip: 'Role options',
               onSelected: (choice) => switch (choice) {
                 'edit' => _edit(context),
-                'up' => _move(context, -1),
-                'down' => _move(context, 1),
+                'up' => moveUp?.call(),
+                'down' => moveDown?.call(),
                 'members' => _pickMembers(context),
                 'everyone' => _giveEveryone(context),
                 _ => _delete(context),
@@ -1715,12 +1744,12 @@ class _RoleRow extends StatelessWidget {
                     child: ListTile(leading: Icon(Icons.groups_outlined), title: Text('Give to everyone')),
                   ),
                 ],
-                if (canMoveUp)
+                if (moveUp != null)
                   const PopupMenuItem(
                     value: 'up',
                     child: ListTile(leading: Icon(Icons.arrow_upward), title: Text('Move up')),
                   ),
-                if (canMoveDown)
+                if (moveDown != null)
                   const PopupMenuItem(
                     value: 'down',
                     child: ListTile(leading: Icon(Icons.arrow_downward), title: Text('Move down')),
@@ -1742,27 +1771,33 @@ class _RoleRow extends StatelessWidget {
   }
 
   Future<void> _edit(BuildContext context) async {
-    final changed = await editRole(context, group: group, role: role);
-    if (changed == null) return;
-    try {
-      final after = await state.api.updateRole(
-        role.id,
-        name: changed.name,
-        color: changed.color,
-        auto: changed.auto,
-        permissions: changed.permissions,
-        color2: changed.color2,
-        animated: changed.animated,
-        hidden: changed.hidden,
-        plain: changed.plain,
-        mentionable: changed.mentionable,
-        noLinks: changed.noLinks,
-        noEmbeds: changed.noEmbeds,
-      );
-      state.setGroup(after);
-      if (changed.icon != null) state.setGroup(await _saveIcon(state, after, role.id, changed.icon));
-    } catch (e) {
-      if (context.mounted) showError(context, e);
+    RoleChoice? changed;
+    while (true) {
+      if (!context.mounted) return;
+      changed = await editRole(context, group: group, role: role, draft: changed);
+      if (changed == null) return;
+      try {
+        final after = await state.api.updateRole(
+          role.id,
+          name: changed.name,
+          color: changed.color,
+          auto: changed.auto,
+          permissions: changed.permissions,
+          color2: changed.color2,
+          animated: changed.animated,
+          hidden: changed.hidden,
+          plain: changed.plain,
+          mentionable: changed.mentionable,
+          noLinks: changed.noLinks,
+          noEmbeds: changed.noEmbeds,
+        );
+        state.setGroup(after);
+        if (changed.icon != null) state.setGroup(await _saveIcon(state, after, role.id, changed.icon));
+        return;
+      } catch (e) {
+        // It didn't work: the page opens again as it was left.
+        if (context.mounted) showError(context, e);
+      }
     }
   }
 
@@ -1891,19 +1926,6 @@ class _RoleRow extends StatelessWidget {
     }
   }
 
-  Future<void> _move(BuildContext context, int by) async {
-    final ids = [for (final r in group.roles) r.id];
-    final from = ids.indexOf(role.id);
-    ids
-      ..removeAt(from)
-      ..insert(from + by, role.id);
-    try {
-      state.setGroup(await state.api.orderRoles(group.id, ids));
-    } catch (e) {
-      if (context.mounted) showError(context, e);
-    }
-  }
-
   Future<void> _delete(BuildContext context) async {
     final sure = await confirm(
       context,
@@ -1949,34 +1971,42 @@ Future<Group> _saveIcon(AppState state, Group group, String roleId, RoleIconChoi
 }
 
 /// Opens a page for a role's name, colour, whether everyone who joins gets it, and what it lets people do. Null when
-/// left without saving. Permissions you don't have yourself can't be switched (the owner has them all).
-Future<RoleChoice?> editRole(BuildContext context, {required Group group, Role? role}) => Navigator.push<RoleChoice>(
+/// left without saving. Permissions you don't have yourself can't be switched (the owner has them all). [draft]: what was
+/// chosen before, when that couldn't be saved.
+Future<RoleChoice?> editRole(
+  BuildContext context, {
+  required Group group,
+  Role? role,
+  RoleChoice? draft,
+}) => Navigator.push<RoleChoice>(
   context,
   MaterialPageRoute(
-    builder: (_) => _RolePage(group: group, role: role),
+    builder: (_) => _RolePage(group: group, role: role, draft: draft),
   ),
 );
 
 class _RolePage extends StatefulWidget {
-  const _RolePage({required this.group, this.role});
+  const _RolePage({required this.group, this.role, this.draft});
   final Group group;
   final Role? role;
+  final RoleChoice? draft;
 
   @override
   State<_RolePage> createState() => _RolePageState();
 }
 
 class _RolePageState extends State<_RolePage> {
-  late final name = TextEditingController(text: widget.role?.name ?? '');
-  late var color = widget.role?.color ?? roleColors[3];
-  late int? color2 = widget.role?.color2;
-  late var animated = widget.role?.animated ?? false;
+  late final _draft = widget.draft;
+  late final name = TextEditingController(text: _draft?.name ?? widget.role?.name ?? '');
+  late var color = _draft?.color ?? widget.role?.color ?? roleColors[3];
+  late int? color2 = _draft == null ? widget.role?.color2 : _draft.color2;
+  late var animated = _draft?.animated ?? widget.role?.animated ?? false;
 
   /// Picking the gradient's two colours yourself (shown when the role's gradient isn't one of the presets).
   late var customGradient = color2 != null && !rolePresets.any((p) => p.$2 == color && p.$3 == color2);
 
   /// The icon as changed here; null while it's as it was.
-  RoleIconChoice? icon;
+  late RoleIconChoice? icon = _draft?.icon;
 
   /// The role as it will look, for the previews: with the icon as changed here.
   Role get _shown => Role(
@@ -2016,13 +2046,13 @@ class _RolePageState extends State<_RolePage> {
       if (mounted) showError(context, e is String ? e : 'That file isn’t a picture the app can read. Try a PNG, JPEG or GIF.');
     }
   }
-  late var auto = widget.role?.auto ?? false;
-  late var hidden = widget.role?.hidden ?? false;
-  late var plain = widget.role?.plain ?? false;
-  late var mentionable = widget.role?.mentionable ?? true;
-  late var noLinks = widget.role?.noLinks ?? false;
-  late var noEmbeds = widget.role?.noEmbeds ?? false;
-  late final perms = {...?widget.role?.permissions};
+  late var auto = _draft?.auto ?? widget.role?.auto ?? false;
+  late var hidden = _draft?.hidden ?? widget.role?.hidden ?? false;
+  late var plain = _draft?.plain ?? widget.role?.plain ?? false;
+  late var mentionable = _draft?.mentionable ?? widget.role?.mentionable ?? true;
+  late var noLinks = _draft?.noLinks ?? widget.role?.noLinks ?? false;
+  late var noEmbeds = _draft?.noEmbeds ?? widget.role?.noEmbeds ?? false;
+  late final perms = {...?(_draft?.permissions ?? widget.role?.permissions)};
 
   bool get _new => widget.role == null;
 
@@ -2532,41 +2562,44 @@ Future<int?> pickColor(BuildContext context, int start) {
           title: const Text('Custom colour'),
           content: SizedBox(
             width: 360,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  children: [
-                    Container(
-                      width: 56,
-                      height: 56,
-                      decoration: BoxDecoration(color: hsv.toColor(), shape: BoxShape.circle),
-                    ),
-                    const SizedBox(width: 16),
-                    Expanded(
-                      child: TextField(
-                        controller: hex,
-                        maxLength: 7,
-                        decoration: const InputDecoration(labelText: 'Hex code', prefixText: '#', counterText: ''),
-                        onChanged: (text) {
-                          final clean = text.replaceAll('#', '').trim();
-                          final n = clean.length == 6 ? int.tryParse(clean, radix: 16) : null;
-                          if (n != null) setState(() => hsv = HSVColor.fromColor(roleColor(n)));
-                        },
+            // Scrolls: with the keyboard up for the hex code, a phone has no room for all of it.
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Container(
+                        width: 56,
+                        height: 56,
+                        decoration: BoxDecoration(color: hsv.toColor(), shape: BoxShape.circle),
                       ),
-                    ),
-                  ],
-                ),
-                slider('Hue', hsv.hue, 360, [
-                  for (var h = 0; h <= 360; h += 60) HSVColor.fromAHSV(1, h.toDouble(), 1, 1).toColor(),
-                ], (v) => set(hsv.withHue(v))),
-                slider('Saturation', hsv.saturation, 1, [
-                  hsv.withSaturation(0).toColor(),
-                  hsv.withSaturation(1).toColor(),
-                ], (v) => set(hsv.withSaturation(v))),
-                slider('Brightness', hsv.value, 1, [Colors.black, hsv.withValue(1).toColor()], (v) => set(hsv.withValue(v))),
-              ],
+                      const SizedBox(width: 16),
+                      Expanded(
+                        child: TextField(
+                          controller: hex,
+                          maxLength: 7,
+                          decoration: const InputDecoration(labelText: 'Hex code', prefixText: '#', counterText: ''),
+                          onChanged: (text) {
+                            final clean = text.replaceAll('#', '').trim();
+                            final n = clean.length == 6 ? int.tryParse(clean, radix: 16) : null;
+                            if (n != null) setState(() => hsv = HSVColor.fromColor(roleColor(n)));
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                  slider('Hue', hsv.hue, 360, [
+                    for (var h = 0; h <= 360; h += 60) HSVColor.fromAHSV(1, h.toDouble(), 1, 1).toColor(),
+                  ], (v) => set(hsv.withHue(v))),
+                  slider('Saturation', hsv.saturation, 1, [
+                    hsv.withSaturation(0).toColor(),
+                    hsv.withSaturation(1).toColor(),
+                  ], (v) => set(hsv.withSaturation(v))),
+                  slider('Brightness', hsv.value, 1, [Colors.black, hsv.withValue(1).toColor()], (v) => set(hsv.withValue(v))),
+                ],
+              ),
             ),
           ),
           actions: [
@@ -2766,9 +2799,11 @@ class _MutedChip extends StatelessWidget {
       children: [
         const Icon(Icons.volume_off_outlined, size: 12, color: danger),
         const SizedBox(width: 4),
-        Text(
-          'Muted until ${_MuteSettings._until(until)}',
-          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: danger),
+        Flexible(
+          child: Text(
+            'Muted until ${_MuteSettings._until(until)}',
+            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: danger),
+          ),
         ),
       ],
     ),
@@ -2801,7 +2836,13 @@ class RoleChip extends StatelessWidget {
             RoleIcon(role, size: 14),
             const SizedBox(width: 4),
           ],
-          Text(role.name, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+          Flexible(
+            child: Text(
+              role.name,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+            ),
+          ),
         ],
       ),
     );
@@ -2885,12 +2926,13 @@ class _NoticeSettingState extends State<_NoticeSetting> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   DropdownButtonFormField<String>(
+                    isExpanded: true,
                     borderRadius: BorderRadius.circular(10),
                     dropdownColor: dialogColor.withValues(alpha: 1),
                     key: ValueKey(widget.channelId),
                     initialValue: widget.channelId,
                     decoration: const InputDecoration(labelText: 'Channel'),
-                    items: [for (final c in group.channels) DropdownMenuItem(value: c.id, child: Text('# ${c.name}'))],
+                    items: [for (final c in group.channels) DropdownMenuItem(value: c.id, child: Text('# ${c.name}', overflow: TextOverflow.ellipsis))],
                     onChanged: busy ? null : (id) => _save({widget.channelKey: id}),
                   ),
                   const SizedBox(height: 12),

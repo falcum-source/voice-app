@@ -332,6 +332,7 @@ class Alerts extends ChangeNotifier {
     Sounds.instance.ringSound = true;
     Sounds.instance.setAlertVolume(1);
     unawaited(_prefs.remove('alerts.choices'));
+    unawaited(_prefs.remove('alerts.messageSounds')); // (the one switch from before)
     unawaited(_prefs.remove('alerts.voiceSounds'));
     unawaited(_prefs.remove('alerts.ringSound'));
     unawaited(_prefs.remove('alerts.soundVolume'));

@@ -197,3 +197,21 @@ test('guess the rank: clips brought in with the site key, as an account that can
   assert.equal(own.status, 200);
   assert.equal((await fetch(`${base}/api/admin/guess/${channel}/clips/${own.body.clip.id}`, { method: 'DELETE', headers: { authorization: 'Bearer ' + KEY } })).status, 404);
 });
+
+test('guess the rank: a clip posted after the newest one was deleted is new to everyone too', async () => {
+  const [ben, fan] = [await person('gben3'), await person('gfan3')];
+  const owner = (await api('POST', '/api/login', { body: { login: 'gadmin@example.com', password: 'password123' } })).body;
+  const group = (await api('POST', '/api/groups', { token: owner.token, body: { name: 'Deleted clips' } })).body.group;
+  for (const who of [ben, fan]) await api('POST', '/api/groups/join', { token: who.token, body: { code: group.inviteCode } });
+  const channel = (await api('POST', `/api/groups/${group.id}/channels`, { token: owner.token, body: { name: 'guess', kind: 'guess' } })).body.channel.id;
+  await api('PUT', `/api/channels/${channel}/guess-settings`, { token: owner.token, body: { checkCops: false } });
+  const post = async () => (await api('POST', `/api/channels/${channel}/guess`, { token: ben.token, body: { videoId: await uploadVideo(channel, ben.token), rank: 0 } })).body.clip;
+  const unread = async () => (await api('GET', `/api/groups/${group.id}`, { token: fan.token })).body.group.channels.find(c => c.id === channel).unread;
+  const first = await post();
+  assert.equal(await unread(), 1);
+  await api('GET', `/api/channels/${channel}/guess`, { token: fan.token });
+  assert.equal(await unread(), 0);
+  assert.equal((await api('DELETE', `/api/guess-clips/${first.id}`, { token: ben.token })).status, 200);
+  await post();
+  assert.equal(await unread(), 1);
+});

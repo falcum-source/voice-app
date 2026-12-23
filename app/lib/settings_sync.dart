@@ -65,11 +65,22 @@ class SettingsSync {
   void Function(List<String>) applyHiddenStreaks = (_) {};
   void hiddenStreaksChanged() => _changed(_hidden);
 
+  /// What has to outlast the app: which sections were changed here and aren't on the account yet, and what the account
+  /// had then. A change made offline, or just before the app closed, was otherwise undone by the account's older
+  /// settings the next time it opened.
+  String? Function() kept = () => null;
+  void Function(String?) keep = (_) {};
+
   /// The account's settings as last fetched or saved.
   Map<String, dynamic> _settings = {};
 
-  /// What was changed on this device and isn't on the account yet.
+  /// What was changed on this device and isn't on the account yet, and what of it is being saved right now.
   final _unsaved = <String>{};
+  final _saving = <String>{};
+
+  /// Changed in an earlier run of the app, and the account's settings from before the unsaved changes.
+  final _earlier = <String>{};
+  Map<String, dynamic> _base = {};
   Timer? _save;
   Timer? _retry;
   Future<void> _work = Future.value(); // one fetch or save at a time, in order
@@ -83,8 +94,22 @@ class SettingsSync {
     _loaded = false;
     _settings = {};
     _mark = null;
+    _base = {};
+    _earlier.clear();
+    try {
+      final json = jsonDecode(kept() ?? '{}') as Map<String, dynamic>;
+      _base = json['account'] as Map<String, dynamic>? ?? {};
+      _earlier.addAll([...json['unsaved'] as List? ?? const []].cast<String>());
+    } catch (_) {}
     return _queue(session);
   }
+
+  void _keep() => keep(
+    jsonEncode({
+      'account': _base,
+      'unsaved': [..._unsaved.union(_saving).union(_earlier)],
+    }),
+  );
 
   /// Clear account choices on sign-out.
   void stop() {
@@ -94,6 +119,10 @@ class SettingsSync {
     _loaded = false;
     _settings = {};
     _unsaved.clear();
+    _saving.clear();
+    _earlier.clear();
+    _base = {};
+    keep(null);
     _mark = null;
     _resetLocal();
   }
@@ -110,6 +139,7 @@ class SettingsSync {
   void _changed(String key) {
     if (api.token == null) return;
     _unsaved.add(key);
+    _keep();
     if (!_loaded) return; // saved once the account's settings arrive (see _sync)
     _save?.cancel();
     final session = _session;
@@ -136,9 +166,11 @@ class SettingsSync {
     }
     if (session != _session) return;
     _take(fresh);
+    _keep();
     if (_unsaved.isEmpty) return;
     final keys = {..._unsaved};
     _unsaved.clear();
+    _saving.addAll(keys);
     final Map<String, dynamic> next;
     try {
       // As the server will give it back, so it compares the same later.
@@ -149,6 +181,7 @@ class SettingsSync {
     _settings = next;
     try {
       await api.saveSettings(next, changed: keys);
+      if (session == _session) _base = next;
     } on ApiException catch (e) {
       if (session != _session) return;
       // Refused (too big, say): trying the same again won't help. Anything else is tried again.
@@ -159,6 +192,9 @@ class SettingsSync {
       if (session != _session) return;
       _unsaved.addAll(keys);
       _later(session);
+    } finally {
+      _saving.clear();
+      if (session == _session) _keep();
     }
   }
 
@@ -180,7 +216,10 @@ class SettingsSync {
   /// The first time, what the account doesn't have yet is saved from this device.
   void _take(Map<String, dynamic> fresh) {
     final before = _settings;
-    _settings = fresh;
+    // Another device chose something else since: that's the newer choice.
+    _unsaved.addAll(_earlier.where((key) => _same(fresh[key], _base[key])));
+    _earlier.clear();
+    _base = _settings = fresh;
     bool isNew(String key) => !_unsaved.contains(key) && !_same(fresh[key], before[key]);
     final notificationsNow = fresh[_notifications];
     final emojis = fresh[_emojis];

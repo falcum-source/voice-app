@@ -123,3 +123,34 @@ test('a DM call closed before the app was in it is cleared the same way', async 
   assert.equal((await api('POST', `/api/dms/${dm.id}/call/left`, { token: ana.token, body: {} })).status, 400);
   assert.equal((await api('POST', `/api/dms/${dm.id}/call/left`, { token: eve.token, body: { device } })).status, 404);
 });
+
+for (const [when, seen] of [['before LiveKit lists either', false], ['once LiveKit lists both', true]]) {
+  test(`two people calling each other at the same moment are in one call, and neither phone keeps ringing (${when})`, async t => {
+    const [ana, ben] = [await person(`bothana${seen}`), await person(`bothben${seen}`)];
+    await api('POST', '/api/friends', { token: ana.token, body: { username: ben.username } });
+    await api('POST', `/api/friends/${ana.id}/accept`, { token: ben.token });
+    const { dm } = (await api('POST', '/api/dms', { token: ana.token, body: { userIds: [ben.id] } })).body;
+    // Both have said they joined before LiveKit answers who is in the call.
+    let asked = 0, answer;
+    const both = new Promise(resolve => { answer = resolve; });
+    const looks = t.mock.method(fakeLiveKit, 'occupants', async rooms => {
+      if (++asked === 2) answer();
+      await both;
+      return new Map(rooms.map(room => [room, seen ? [ana.id, ben.id] : []]));
+    });
+    await Promise.all([ana, ben].map(p => api('POST', `/api/dms/${dm.id}/call/joined`, { token: p.token })));
+    looks.mock.restore();
+    for (const p of [ana, ben]) {
+      assert.deepEqual((await api('GET', '/api/calls', { token: p.token })).body.calls, [], `${p.username}’s phone doesn’t ring for the call they’re in`);
+    }
+    const lines = async () => (await api('GET', `/api/channels/${dm.channelId}/messages`, { token: ben.token })).body.messages
+      .filter(m => m.kind === 'call').map(m => m.text);
+    assert.deepEqual(await lines(), ['started a call']);
+    // They talked, and hung up.
+    connect('call_' + dm.id, ana.id);
+    connect('call_' + dm.id, ben.id);
+    known.clear();
+    for (const p of [ana, ben]) await api('POST', `/api/dms/${dm.id}/call/left`, { token: p.token, body: { device: 'device-of-both' } });
+    assert.deepEqual(await lines(), ['started a call that lasted under a minute']);
+  });
+}

@@ -404,9 +404,8 @@ const upcomingGpt1CardStyles = <CardStyle>[
   ),
 ];
 
-void _paintGpt1(Canvas canvas, Size size, CardDecor decor, double time) {
-  if (size.isEmpty) return;
-  final (primary, secondary, draw) = switch (decor) {
+/// The two colours of each scene and what draws it.
+(int, int, void Function(_Scenes s)) _gpt1Art(CardDecor decor) => switch (decor) {
     CardDecor.gpt1ThornOath => (0xffff355b, 0xffffb788, (_Scenes s) => s.thornOath()),
     CardDecor.gpt1RedRoost => (0xffff5d53, 0xffffd4a0, (_Scenes s) => s.redRoost()),
     CardDecor.gpt1LastMass => (0xffc373ff, 0xffffe69d, (_Scenes s) => s.lastMass()),
@@ -459,6 +458,10 @@ void _paintGpt1(Canvas canvas, Size size, CardDecor decor, double time) {
     CardDecor.gpt1FineTime => (0xffc59762, 0xfffff3cb, (_Scenes s) => s.fineTime()),
     _ => throw StateError('Missing scene for $decor'),
   };
+
+void _paintGpt1(Canvas canvas, Size size, CardDecor decor, double time) {
+  if (size.isEmpty) return;
+  final (primary, secondary, draw) = _gpt1Art(decor);
   final unit = min(size.width / 200, size.height / 103);
   canvas.scale(unit);
   final scene = _Scenes(canvas, time, Color(primary), Color(secondary), size.width / unit, size.height / unit);
@@ -470,7 +473,13 @@ void _paintGpt1(Canvas canvas, Size size, CardDecor decor, double time) {
 class _Scenes extends GptInk {
   _Scenes(super.canvas, super.t, super.a, super.b, this.w, this.h);
   final double w, h;
-  double get left => 57 - w;
+
+  /// How far the scenery goes to each side of the focal point.
+  double get right => 57;
+  double get left => right - w;
+
+  /// How many of something that goes all along the scenery, [n] of them on a card.
+  int some(int n) => n;
   double get beat => pow(.5 + .5 * cos(phase * 3), 5).toDouble();
   void paint(void Function(_Scenes) draw) {
     box(0, 0, w, h, ink);
@@ -522,7 +531,7 @@ class _Scenes extends GptInk {
   }
 
   void sky() {
-    for (int i = 0; i < 28; i++) {
+    for (int i = 0; i < some(28); i++) {
       final x = left + (i * .382 % 1) * w, y = -42.0 + i * 19 % 68;
       star(x, y, 1.4 + sin(i + phase), dim(gleam, .7));
     }
@@ -541,12 +550,12 @@ class _Scenes extends GptInk {
 
   void ridge(double y, Color c, double shift) {
     final p = Path()..moveTo(left, h);
-    for (int i = 0; i <= 24; i++) {
-      p.lineTo(left + i * w / 24, y + 9 * sin(i * 1.7 + shift) + 4 * cos(shift + i * 4));
+    for (int i = 0; i <= some(24); i++) {
+      p.lineTo(left + i * w / some(24), y + 9 * sin(i * 1.7 + shift) + 4 * cos(shift + i * 4));
     }
     path(
       p
-        ..lineTo(57, h)
+        ..lineTo(right, h)
         ..close(),
       c,
     );
@@ -652,8 +661,9 @@ class _Scenes extends GptInk {
       disc(0, 0, 6, gleam);
       disc(0, 0, 29, b, .65);
     });
-    for (int i = 0; i < 8; i++) {
-      final x = i == 0 ? 36.0 : -33.0 - 19 * (i - 1);
+    for (int i = 0; i < some(8); i++) {
+      // One beside the window, the rest in a row away from it (on a banner, away to both sides).
+      final x = i == 0 ? 36.0 : i > 7 && i.isEven ? 55.0 + 19 * (i - 8) / 2 : -33.0 - 19 * (i > 7 ? 7 + (i - 9) / 2 : i - 1);
       at(x, 15 + 9 * sin(i * 4), () {
         poly([-11, 110, -8, -19, -4, -25, 0, -57, 4, -25, 9, -19, 10, 110], ink);
         for (int j = -1; j < 2; j++) {
@@ -699,7 +709,7 @@ class _Scenes extends GptInk {
 
   void blackGuard() {
     moon(29);
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < some(4); i++) {
       final x = left + 12 + 24 * i;
       line(x, -40, x, 28, ink, 2);
       poly([x, -33, x + 17 + sway * 3, -29, x + 13, 5, x + 6, -5, x, 12], shade);
@@ -749,7 +759,7 @@ class _Scenes extends GptInk {
 
   void flashBoil() {
     speed();
-    for (int i = 0; i < 9; i++) {
+    for (int i = 0; i < some(9); i++) {
       final x = left + 25 * i + 12 * sway;
       at(
         x,
@@ -846,14 +856,14 @@ class _Scenes extends GptInk {
       disc(0, 0, 7 + 85 * f, dim(b, 1 - f), .5 + 5 * (1 - f));
     }
     flare(0, 0, 28 + 22 * beat);
-    line(left, 0, 57, 0, white, .7 + beat * 2);
+    line(left, 0, right, 0, white, .7 + beat * 2);
   }
 
   void clouds() {
     sky();
     for (int j = 0; j < 3; j++) {
       final p = Path()..moveTo(left - 26, 65);
-      for (int i = 0; i < 10; i++) {
+      for (int i = 0; i < some(10); i++) {
         final x = left - 26 + 26 * i + 5 * sway;
         final y = 31 + 7 * cos(i * 3.4 + j) + 13 * j;
         p.quadraticBezierTo(x + 13, y - 25, x + 26, y);
@@ -933,7 +943,7 @@ class _Scenes extends GptInk {
       b,
       1.3,
     );
-    for (int i = 0; i < 13; i++) {
+    for (int i = 0; i < some(13); i++) {
       final x = left + 15 * i;
       line(x, 10 + .0024 * pow(x + 51, 2), x, 24 + .0024 * pow(x + 51, 2), ink, 3);
     }
@@ -941,7 +951,7 @@ class _Scenes extends GptInk {
     for (int i = 0; i < 14; i++) {
       bloom(left + i * 8, -23 + 7 * sin(i * 4) - i, 6 + i % 5);
     }
-    for (int i = 0; i < 17; i++) {
+    for (int i = 0; i < some(17); i++) {
       petal(left + ((i * .618 + t) % 1) * w, ((i * .413 + t) % 1) * h - 44, 5, a, phase * 2 + i);
     }
   }
@@ -1012,10 +1022,10 @@ class _Scenes extends GptInk {
   }
 
   void grid() {
-    for (int i = 0; i < 16; i++) {
+    for (int i = 0; i < some(16); i++) {
       final x = left + 14 * i;
       line(x, -44, x, h, dim(a, .13), .5);
-      line(left, x, 57, x, dim(a, .2), .5);
+      line(left, x, right, x, dim(a, .2), .5);
     }
   }
 
@@ -1079,11 +1089,11 @@ class _Scenes extends GptInk {
     glow(0, 0, 24, a);
     disc(0, 0, 9 + beat * 4, b);
     disc(0, 0, 6, white);
-    line(left, 0, 57, 0, dim(b, .6));
+    line(left, 0, right, 0, dim(b, .6));
   }
 
   void ghostUnit() {
-    for (int i = 0; i < 16; i++) {
+    for (int i = 0; i < some(16); i++) {
       line(left + 18 * i, -45, left + 18 * i - 76, 58, shade, 9);
       line(left + 18 * i, -45, left + 18 * i - 76, 58, dim(ink, .55), 6);
     }
@@ -1100,7 +1110,7 @@ class _Scenes extends GptInk {
       box(i * 4 - 1, 15, 2, 9 - i.abs() * 2, a);
     }
     final y = 28 * sway;
-    line(left, y, 57, y, b, .6);
+    line(left, y, right, y, b, .6);
     glow(0, y, 17, dim(b, .53));
   }
 
@@ -1140,8 +1150,8 @@ class _Scenes extends GptInk {
     radial(4, (i) {
       for (int j = 0; j < 6; j++) {
         final x = -15.0 + j * 6;
-        poly([x, 15, x, 25, x * 2, 36, x * 2, 155], j.isEven ? a : b, 1.3);
-        final y = 36 + (t * 3 + j * .16) % 1 * 115;
+        poly([x, 15, x, 25, x * 2, 36, x * 2, 12 - left], j.isEven ? a : b, 1.3);
+        final y = 36 + (t * 3 + j * .16) % 1 * (-28 - left);
         line(x * 2, y, x * 2, y + 7, white, 2);
         disc(x, 25, 1.9, b);
       }
@@ -1195,13 +1205,13 @@ class _Scenes extends GptInk {
 
   void railShot() {
     at(3 * sway, -2, () {
-      for (int i = 0; i < 15; i++) {
+      for (int i = 0; i < some(15); i++) {
         final x = left + (i * .61 + t * 3) % 1 * w;
         final y = -38.0 + i * 5;
         line(x - 39, y, x, y, a, .7);
       }
-      poly([22, 0, -169, -12, -154, 12], a);
-      poly([25, 0, -160, -4, -160, 4], white);
+      poly([22, 0, left - 26, -12, left - 11, 12], a);
+      poly([25, 0, left - 17, -4, left - 17, 4], white);
       for (int i = 0; i < 6; i++) {
         final f = (i / 6 + t * 3) % 1;
         oval(16 - f * 150, 0, 4 + 12 * f, 6 + 43 * f, dim(b, 1 - f), 2);
@@ -1214,27 +1224,28 @@ class _Scenes extends GptInk {
 
   void wildFinish() {
     box(left, -44, w, h, a);
-    for (int i = 0; i < 14; i++) {
+    for (int i = 0; i < some(14); i++) {
       final x = left + i * 16 + 6 * sway;
       poly([x, -44, x + 9, -44, x - 7, -11, x + 1, -16, x - 27, 24 + 17 * cos(i), x - 14, 0, x - 19, 4], ink);
       line(x + 10, -44, x - 3, -13, b);
     }
     at(0, 12, () {
-      box(-157, -15, 240, 38, shade);
-      box(-157, -14, 240, 31, ink);
-      for (int i = 0; i < 12; i++) {
-        final x = -153 + (i * 19 + 38 * t) % 228;
+      final from = left - 14, reach = w + 40;
+      box(from, -15, reach, 38, shade);
+      box(from, -14, reach, 31, ink);
+      for (int i = 0; i < some(12); i++) {
+        final x = from + 4 + (i * 19 + 38 * t) % (19 * some(12));
         poly([x, -9, x + 12, -9, x + 3, 10, x - 9, 10], shade);
         line(x - 8, 10, x, -9, b, 1.5);
       }
-      line(-153, -15, 93, -15, gleam);
+      line(from + 4, -15, from + reach + 10, -15, gleam);
     }, angle: -.23);
   }
 
   void hotBore() {
     at(-20, 0, () {
-      box(-160, -11, 156, 22, ink);
-      box(-160, -9, 156, 5, shade);
+      box(left - 105, -11, 101 - left, 22, ink);
+      box(left - 105, -9, 101 - left, 5, shade);
       box(-46, -16, 48, 32, shade, 2);
       line(-46, -14, 1, -14, b, 1.6);
       for (int i = 0; i < 4; i++) {
@@ -1327,7 +1338,7 @@ class _Scenes extends GptInk {
   }
 
   void goldRush() {
-    for (int i = 0; i < 19; i++) {
+    for (int i = 0; i < some(19); i++) {
       final f = (i * .618 + t * 2) % 1;
       at(
         left + (i * .377 % 1) * w,
@@ -1370,7 +1381,7 @@ class _Scenes extends GptInk {
   }
 
   void city() {
-    for (int i = 0; i < 15; i++) {
+    for (int i = 0; i < some(15); i++) {
       final x = left + i * 14, y = -32 + 24 * sin(i * 7.1);
       box(x, y, 13, h, ink);
       box(x, y, 2, 47, i.isEven ? a : b);
@@ -1381,7 +1392,7 @@ class _Scenes extends GptInk {
   }
 
   void insertCoin() {
-    for (int i = 0; i < 32; i++) {
+    for (int i = 0; i < some(32); i++) {
       box(left + w * ((i * .618 - t + 1) % 1), -44 + i * 23 % 81, 2, 2, i.isEven ? a : b);
     }
     at(16 * sway, -11 + 4 * cos(phase * 2), () {
@@ -1449,7 +1460,7 @@ class _Scenes extends GptInk {
   }
 
   void rain() {
-    for (int i = 0; i < 46; i++) {
+    for (int i = 0; i < some(46); i++) {
       final f = (i * .382 + t * 3) % 1;
       final x = left + ((i * .741 - .16 * f + 1) % 1) * w;
       line(x, h * f - 44, x - 3, h * f - 33, dim(gleam, .4), .65);
@@ -1462,7 +1473,7 @@ class _Scenes extends GptInk {
       path(
         Path()
           ..moveTo(left, -39 + i * 5)
-          ..quadraticBezierTo(-30, 20, 57, -42 + i * 6),
+          ..quadraticBezierTo(right - 87, 20, right, -42 + i * 6),
         ink,
         1.6,
       );
@@ -1578,7 +1589,7 @@ class _Scenes extends GptInk {
   void sea() {
     for (int j = 0; j < 4; j++) {
       final p = Path()..moveTo(left - 24, 20.0 + j * 6);
-      for (int i = 0; i < 12; i++) {
+      for (int i = 0; i < some(12); i++) {
         final x = left + i * 22 + 5 * sin(phase + j);
         p.quadraticBezierTo(x - 9, 31 + j * 6, x, 18 + j * 6);
       }
@@ -1643,7 +1654,7 @@ class _Scenes extends GptInk {
   void graveShift() {
     moon(31);
     peaks();
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i < some(5); i++) {
       final x = left + 14 + i * 23;
       at(x, 12 + 9 * sin(i), () {
         box(-3, -13, 6, 36, ink);
@@ -1696,7 +1707,8 @@ class _Scenes extends GptInk {
   }
 
   void levels() {
-    for (int i = 0; i < 28; i++) {
+    if (right != 57) return; // Not all along a banner.
+    for (int i = 0; i < some(28); i++) {
       final x = left + i * 7.4;
       final n = 2 + 5 * (1 + sin(phase * 4 + i * .7)) * cos(i * .31).abs();
       for (int j = 0; j < n; j++) {
@@ -1741,7 +1753,7 @@ class _Scenes extends GptInk {
     at(-42, -17, () => moon(16));
     peaks();
     for (int j = 0; j < 2; j++) {
-      for (int i = 0; i < 11; i++) {
+      for (int i = 0; i < some(11); i++) {
         final x = left + 22 * i + 8 * j;
         at(
           x,

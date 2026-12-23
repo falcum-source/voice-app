@@ -70,7 +70,9 @@ test('detect hard-coded labels and ignore data-only interpolation', () => {
 
 const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });
 test('new Flutter labels use the translation catalogs', () => {
-  const base = process.env.TRANSLATION_BASE || 'HEAD';
+  // Without a base: everything since main, also what's committed already (as the build checks it).
+  const sinceMain = () => { try { return git('merge-base', 'HEAD', 'origin/main').trim(); } catch { return 'HEAD'; } };
+  const base = process.env.TRANSLATION_BASE || sinceMain();
   assert.match(base, /^(HEAD|[0-9a-f]{40})$/);
   const scope = ['--', 'app/lib'];
   const paths = [

@@ -905,52 +905,67 @@ class SharedScreens extends StatelessWidget {
             margin: const EdgeInsets.only(bottom: 10),
             padding: const EdgeInsets.fromLTRB(14, 6, 8, 6),
             decoration: BoxDecoration(color: cardColor, borderRadius: BorderRadius.circular(10)),
-            child: Row(
-              children: [
-                const LiveBadge(),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        VoiceController.choosesWhatToShare
-                            ? 'You’re live: ${voice.sharingFrom ?? 'your screen'} · '
-                                  '${voice.screenLoweredTo ?? voice.liveScreenQuality.label}'
-                                  '${switch (voice.screenOnGraphicsCard) {
-                                    true => ' · Graphics card',
-                                    false => ' · Processor',
-                                    null => '',
-                                  }}'
-                                  '${switch (voice.screenHeldBack) {
-                                    'upload' => ' · Held back by your upload',
-                                    'computer' => ' · Held back by your computer',
-                                    _ => '',
-                                  }}'
-                            : 'You’re live: your screen',
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontWeight: FontWeight.w600),
-                      ),
-                      // How your stream is doing (tap for the details).
-                      StreamHealthRow(voice),
-                    ],
+            child: LayoutBuilder(
+              builder: (context, box) {
+                final what = [
+                  const LiveBadge(),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          VoiceController.choosesWhatToShare
+                              ? 'You’re live: ${voice.sharingFrom ?? 'your screen'} · '
+                                    '${voice.screenLoweredTo ?? voice.liveScreenQuality.label}'
+                                    '${switch (voice.screenOnGraphicsCard) {
+                                      true => ' · Graphics card',
+                                      false => ' · Processor',
+                                      null => '',
+                                    }}'
+                                    '${switch (voice.screenHeldBack) {
+                                      'upload' => ' · Held back by your upload',
+                                      'computer' => ' · Held back by your computer',
+                                      _ => '',
+                                    }}'
+                              : 'You’re live: your screen',
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                        // How your stream is doing (tap for the details).
+                        StreamHealthRow(voice),
+                      ],
+                    ),
                   ),
-                ),
-                TextButton.icon(
-                  icon: MotionIcon(voice.watchingOwnScreen ? Icons.visibility_off_rounded : Icons.visibility_rounded, size: 18),
-                  label: Text(voice.watchingOwnScreen ? 'Hide' : 'Watch'),
-                  onPressed: () => voice.setWatchingOwnScreen(!voice.watchingOwnScreen),
-                ),
-                if (VoiceController.choosesWhatToShare) _LiveQualityButton(voice),
-                if (VoiceController.choosesWhatToShare)
+                ];
+                final buttons = [
                   TextButton.icon(
-                    icon: const Icon(Icons.tune_rounded, size: 18),
-                    label: const Text('Change'),
-                    onPressed: () => chooseAndShare(context, voice),
+                    icon: MotionIcon(voice.watchingOwnScreen ? Icons.visibility_off_rounded : Icons.visibility_rounded, size: 18),
+                    label: Text(voice.watchingOwnScreen ? 'Hide' : 'Watch'),
+                    onPressed: () => voice.setWatchingOwnScreen(!voice.watchingOwnScreen),
                   ),
-                TextButton(onPressed: () => voice.setScreenShare(false), child: const Text('Stop')),
-              ],
+                  if (VoiceController.choosesWhatToShare) _LiveQualityButton(voice),
+                  if (VoiceController.choosesWhatToShare)
+                    TextButton.icon(
+                      icon: const Icon(Icons.tune_rounded, size: 18),
+                      label: const Text('Change'),
+                      onPressed: () => chooseAndShare(context, voice),
+                    ),
+                  TextButton(onPressed: () => voice.setScreenShare(false), child: const Text('Stop')),
+                ];
+                // On a narrow window or phone the buttons go on their own line: next to the text, Stop would fall off.
+                final room = MediaQuery.textScalerOf(context).scale(VoiceController.choosesWhatToShare ? 520 : 300);
+                if (box.maxWidth >= room) return Row(children: [...what, ...buttons]);
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(children: what),
+                    Wrap(alignment: WrapAlignment.end, crossAxisAlignment: WrapCrossAlignment.center, children: buttons),
+                  ],
+                );
+              },
             ),
           ),
         if (shown.isNotEmpty)

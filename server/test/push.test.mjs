@@ -3,6 +3,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, verify } from 'node:crypto';
+import http2 from 'node:http2';
 import { createApp } from '../app.mjs';
 import { openDatabase } from '../db.mjs';
 import { apnsSender } from '../push.mjs';
@@ -209,6 +210,29 @@ test('the Apple sender signs its token with the key', async () => {
   assert.equal(apnsSender({ keyId: 'x' }), null);
 });
 
+test('a connection to Apple that stops answering is replaced for the next push', async t => {
+  const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const connections = [];
+  const apple = http2.createServer();
+  apple.on('session', s => { connections.push(s); s.on('error', () => {}); });
+  apple.on('stream', stream => {
+    stream.on('error', () => {});
+    if (stream.session === connections[0]) return; // died without a word: nothing comes back on it any more
+    stream.respond({ ':status': 200 });
+    stream.end();
+  });
+  await new Promise(resolve => apple.listen(0, '127.0.0.1', resolve));
+  const open = [];
+  t.after(() => { for (const s of open) s.destroy(); apple.close(); });
+  const sender = apnsSender({ keyId: 'KEY123', teamId: 'TEAM45', key: privateKey.export({ type: 'pkcs8', format: 'pem' }), timeoutMs: 100,
+    connect: () => { open.push(http2.connect(`http://127.0.0.1:${apple.address().port}`)); return open.at(-1); } });
+  // Without an answer it gives up after timeoutMs; 500 ms is plenty.
+  const push = () => Promise.race([sender.send('ab'.repeat(32), false, { aps: {} }), new Promise(resolve => setTimeout(resolve, 500, 'waiting'))]);
+  assert.equal((await push()).status, 0);
+  assert.equal((await push()).status, 200);
+  assert.equal(connections.length, 2);
+});
+
 test('silent pushes while in voice (an iPhone sound fix)', async () => {
   const [ana, ben] = [await person('quietana'), await person('quietben')];
   await befriend(ana, ben);
@@ -407,6 +431,41 @@ test('one mention reaches both devices, excludes similar handles and current non
   await say(owner, group.channels[0].id, '@PUSH_one. @push_one @pushout');
   await settle();
   assert.deepEqual(sent.map(s => s.token).sort(), [tokenFor(41), tokenFor(42)]);
+});
+
+test('replying to someone who left the server doesn\u2019t send them the reply', async () => {
+  const [owner, gone] = [await person('pushstay'), await person('pushgone')];
+  const group = (await api('POST', '/api/groups', { token: owner.token, body: { name: 'Push' } })).body.group;
+  await api('POST', '/api/groups/join', { token: gone.token, body: { code: group.inviteCode } });
+  await api('POST', '/api/me/push', { token: gone.token, body: { token: tokenFor(45) } });
+  const channelId = group.channels[0].id;
+  const old = (await say(gone, channelId, 'bye soon')).body.message;
+  sent.length = 0;
+  await say(owner, channelId, 'still here?', { replyTo: old.id });
+  await settle();
+  assert.deepEqual(sent.map(s => s.token), [tokenFor(45)]);
+  assert.equal((await api('POST', `/api/groups/${group.id}/leave`, { token: gone.token })).status, 200);
+  sent.length = 0;
+  await say(owner, channelId, 'only for members', { replyTo: old.id });
+  await settle();
+  assert.equal(sent.length, 0);
+});
+
+test('someone whose name ends in a dot is told of a mention, and so is who the name before it is', async () => {
+  const [owner, dotted, plain] = [await person('pushdots'), await person('dotty.'), await person('dotty')];
+  const group = (await api('POST', '/api/groups', { token: owner.token, body: { name: 'Push' } })).body.group;
+  for (const [p, n] of [[dotted, 46], [plain, 47]]) {
+    await api('POST', '/api/groups/join', { token: p.token, body: { code: group.inviteCode } });
+    await api('POST', '/api/me/push', { token: p.token, body: { token: tokenFor(n) } });
+  }
+  const told = async words => {
+    sent.length = 0;
+    await say(owner, group.channels[0].id, words);
+    await settle();
+    return sent.map(s => s.token).sort();
+  };
+  assert.deepEqual(await told('hi @dotty. and all'), [tokenFor(46), tokenFor(47)].sort());
+  assert.deepEqual(await told('hi @dotty and all'), [tokenFor(47)]);
 });
 
 test('expired sign-ins stop receiving notifications before the next login cleanup', async () => {

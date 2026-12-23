@@ -118,6 +118,29 @@ test('dashboard: member log, counts, messages and who may see it', async () => {
   await checkAccess(ben, 403); // A cached overview must still check access after demotion.
 });
 
+test('dashboard: someone whose account is deleted has left', async () => {
+  const own = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000, accountGraceMs: 0 }).listen(0);
+  await new Promise(resolve => own.once('listening', resolve));
+  const shared = base;
+  base = `http://127.0.0.1:${own.address().port}`;
+  try {
+    const [ana, ben] = [await person('delana'), await person('delben')];
+    const group = (await api('POST', '/api/groups', { token: ana.token, body: { name: 'Fewer' } })).body.group;
+    await api('POST', '/api/groups/join', { token: ben.token, body: { code: group.inviteCode } });
+    const theirs = (await api('POST', '/api/groups', { token: ben.token, body: { name: 'Goes with them' } })).body.group;
+    assert.equal((await api('DELETE', '/api/me', { token: ben.token, body: { password: 'password123' } })).status, 200);
+    assert.equal((await api('GET', `/api/groups/${theirs.id}`, { token: ana.token })).status, 404);
+    const { dashboard: d } = (await api('GET', `/api/groups/${group.id}/dashboard?range=7d`, { token: ana.token })).body;
+    assert.deepEqual([d.now.members, d.summary.now.joins, d.summary.now.leaves, d.summary.now.net], [1, 2, 1, 1]);
+    const { events } = (await api('GET', `/api/groups/${group.id}/dashboard/log`, { token: ana.token })).body;
+    assert.deepEqual(events.map(e => [e.kind, e.user.name]), [['leave', 'Deleted account'], ['join', 'Deleted account'], ['join', 'delana']]);
+  } finally {
+    base = shared;
+    own.closeAllConnections();
+    own.close();
+  }
+});
+
 test('dashboard: voice time and the most at once, per room and person', () => {
   const vdb = openDatabase(':memory:');
   let t = Date.UTC(2026, 11, 10, 12, 30);

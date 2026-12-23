@@ -94,4 +94,55 @@ void main() {
     expect(find.text('Copy report'), findsNothing);
     expect(api.attempts, 1);
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('a crash report that could not be sent goes at the next start', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    var reports = <Map<String, Object>>[
+      {'at': DateTime.now().millisecondsSinceEpoch, 'reason': 'CRASH', 'description': 'first'},
+    ];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('destinova/crashes'),
+      (call) async => {'device': 'Test phone', 'os': 'Android 13', 'reports': reports},
+    );
+    final api = _FlakyApi()..failure = ApiException.unreachable();
+    expect(await CrashReports.check(prefs, api), contains('first'));
+    await tester.pump();
+    expect(api.sent, isEmpty);
+
+    // The next start has nothing new, and a connection.
+    reports = [];
+    api.failure = null;
+    expect(await CrashReports.check(prefs, api), isNull);
+    await tester.pump();
+    expect(api.sent, ['first']);
+    await CrashReports.check(prefs, api);
+    await tester.pump();
+    expect(api.sent, ['first']); // once
+
+    // One the server refuses isn't kept.
+    reports = [
+      {'at': DateTime.now().millisecondsSinceEpoch, 'reason': 'CRASH', 'description': 'second'},
+    ];
+    api.failure = ApiException(400, 'No');
+    await CrashReports.check(prefs, api);
+    await tester.pump();
+    reports = [];
+    api.failure = null;
+    await CrashReports.check(prefs, api);
+    await tester.pump();
+    expect(api.sent, ['first']);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+}
+
+class _FlakyApi extends Api {
+  _FlakyApi() : super('https://test.invalid');
+  ApiException? failure;
+  final sent = <String>[];
+
+  @override
+  Future<void> sendCrashReports(Map<String, dynamic> body) async {
+    if (failure case final failure?) throw failure;
+    sent.addAll([for (final r in body['reports'] as List) (r as Map)['description'] as String]);
+  }
 }

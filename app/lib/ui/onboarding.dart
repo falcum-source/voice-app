@@ -2,6 +2,7 @@
 // accept, and questions whose answers give roles (and so open the channels those roles see). Until they've gone
 // through it they can read but not write. Server settings → Onboarding sets it all up, with a preview.
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
 
@@ -57,11 +58,16 @@ class _OnboardingFlow extends StatefulWidget {
 class _OnboardingFlowState extends State<_OnboardingFlow> {
   int page = 0;
   bool busy = false;
-  // Going through it again: the rules were already accepted and the answers are the ones picked before.
+  // Going through it again: the rules were already accepted and the answers are the ones picked before (those that
+  // are still there to pick).
   late bool agreed = !widget.preview && !widget.group.onboardingPending;
   late final picks = <String, Set<String>>{
     if (!widget.preview)
-      for (final e in widget.group.onboardingAnswers.entries) e.key: {...e.value},
+      for (final q in o.questions)
+        q.id: {
+          for (final id in widget.group.onboardingAnswers[q.id] ?? const <String>[])
+            if (q.options.any((option) => option.id == id)) id,
+        },
   };
 
   Onboarding get o => widget.onboarding;
@@ -589,13 +595,15 @@ class _OnboardingSettingsState extends State<OnboardingSettings> with UnsavedWor
 
   Future<void> _save({bool? on}) async {
     final state = _state!, id = _groupId!;
+    final sent = _draft(on: on);
+    final before = jsonEncode(sent.toJson());
     setState(() => busy = true);
     try {
-      state.setGroup(await state.api.saveOnboarding(id, _draft(on: on)));
+      state.setGroup(await state.api.saveOnboarding(id, sent));
       if (!mounted) return;
       setState(() {
         if (on != null) enabled = on;
-        dirty = false;
+        dirty = jsonEncode(_draft().toJson()) != before; // (changed again since it was sent)
       });
       showMessage(context, on == null ? 'Onboarding saved' : (on ? 'Onboarding is on' : 'Onboarding is off'));
     } catch (e) {
@@ -757,12 +765,16 @@ class _OnboardingSettingsState extends State<OnboardingSettings> with UnsavedWor
                   ? null
                   : () => _change(() => questions.insert(i + 1, questions.removeAt(i))),
             ),
-            const Spacer(),
-            TextButton.icon(
-              style: TextButton.styleFrom(foregroundColor: danger),
-              icon: const Icon(Icons.delete_outline),
-              label: const Text('Delete question'),
-              onPressed: () => _change(() => questions.removeAt(i).dispose()),
+            Expanded(
+              child: Align(
+                alignment: Alignment.centerRight,
+                child: TextButton.icon(
+                  style: TextButton.styleFrom(foregroundColor: danger),
+                  icon: const Icon(Icons.delete_outline),
+                  label: const Text('Delete question'),
+                  onPressed: () => _change(() => questions.removeAt(i).dispose()),
+                ),
+              ),
             ),
           ],
         ),

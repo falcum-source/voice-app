@@ -1,6 +1,6 @@
 part of 'card_styles.dart';
 
-/// What drifts past each of [newComBanners] (see [_comMotes]).
+/// What drifts past each of [newComBanners] and [moreComBanners] (see [_comMotes]).
 (_ComMote, int, int, bool)? bannerMotes(String id) => switch (id) {
   'clutch' => (_ComMote.shard, 0xffff3b47, 0xffffffff, false),
   'sigil' => (_ComMote.dust, 0xffffffff, 0xff9a9aa2, true),
@@ -8,7 +8,7 @@ part of 'card_styles.dart';
   'panels' => (_ComMote.leaf, 0xffff9db2, 0xffffc7d3, false),
   'jade-dragon' => (_ComMote.ember, 0xffffd879, 0xff8ff5c8, true),
   'last-train' => (_ComMote.ember, 0xffffe0a8, 0xffffc0a0, true),
-  _ => null,
+  _ => _moreMotes[id],
 };
 
 // The banners that don't belong to a card. Each has a style of its own: torn comic paper, ink, manga panels, a
@@ -36,6 +36,8 @@ extension _NewBanners on _BannerArt {
         _sitePlan();
       case 'jelly-drift':
         _jellyDrift();
+      default:
+        drawMore(id);
     }
   }
 
@@ -1083,7 +1085,7 @@ extension _NewBanners on _BannerArt {
         ..close();
       _breaker(shape, crest, 0xff235c86, pale);
       c.restore();
-    });
+    }, slide: 4);
     c.restore();
     for (int i = 0; i < 2; i++) {
       final wave = swell(136 + i * 8, phase + 1 + i * 1.7, 6);
@@ -1261,7 +1263,7 @@ extension _NewBanners on _BannerArt {
     disc(pearl.dx, pearl.dy, 11, gold, 1.2);
     for (int i = 0; i * 96 < end + 60; i++) {
       final x = i * 96.0 + 6 * sin(phase + i);
-      sprite(210 + i % 3, x, 144 + 6.0 * (i % 2), const Rect.fromLTRB(-62, -40, 62, 18), () {
+      sprite(210 + i % 6, x, 144 + 6.0 * (i % 2), const Rect.fromLTRB(-62, -40, 62, 18), () {
         _curlCloud(0, 0, const [1.15, .95, 1.05][i % 3], i.isEven ? 0xff0b3c34 : 0xff0f4d42, gold);
       });
     }
@@ -1433,6 +1435,10 @@ extension _NewBanners on _BannerArt {
     'n': 0xff7a4526,
     'N': 0xffb06a35,
     'c': 0xff6b4bb5,
+    'K': 0xff2a0f3c,
+    'R': 0xffff4fa3,
+    'D': 0xffc02a7a,
+    'W': 0xffffffff,
   };
   static const _type = <String, List<String>>{
     'A': ['.##.', '#..#', '####', '#..#', '#..#'],
@@ -1725,13 +1731,13 @@ extension _NewBanners on _BannerArt {
         box(from + 2, 114 + i * 5.6, end, 2 + i * .35, 0x99c75d7a);
       }
       box(from + 2, 112, end, 38, 0x55c75d7a);
-    });
+    }, slide: 4);
     still(202, () {
       _carriages(from, false);
       _carriages(from, true);
       poly(0x66fff0b8, [from + 3, 97, from - 130, 88, from - 130, 111, from + 3, 101]);
       glow(from + 4, 99, 22, 0xeefff4cf);
-    });
+    }, slide: 4);
     c.restore();
     still(203, () {
       box(0, 110, end, 2.4, 0xff2a1738);

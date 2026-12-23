@@ -5,9 +5,10 @@ import { createApp } from '../app.mjs';
 import { openDatabase, shownName } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
 
-let server, base;
+let server, base, db;
 before(async () => {
-  server = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000, messagesPer10s: 1000 }).listen(0);
+  db = openDatabase(':memory:');
+  server = createApp({ db, liveKit: liveKit({}), attemptsPerMinute: 1000, messagesPer10s: 1000 }).listen(0);
   await new Promise(resolve => server.once('listening', resolve));
   base = `http://127.0.0.1:${server.address().port}`;
 });
@@ -143,6 +144,23 @@ test('a new ticket lights the channel up for the others until they look at the l
   // Reading the (empty) messages of the channel doesn't undo it.
   await api('POST', `/api/channels/${channel}/read`, { token: ana.token, body: {} });
   assert.equal(await unread(ana), 0);
+});
+
+test('a ticket opened after the newest one was deleted is new to everyone too', async () => {
+  const [ana, ben] = [await person('dana'), await person('dben')];
+  const group = (await api('POST', '/api/groups', { token: ana.token, body: { name: 'Deleted tickets' } })).body.group;
+  await api('POST', '/api/groups/join', { token: ben.token, body: { code: group.inviteCode } });
+  const channel = (await api('POST', `/api/groups/${group.id}/channels`, { token: ana.token, body: { name: 'bugs', kind: 'tickets' } })).body.channel.id;
+  const open = async title => (await api('POST', `/api/channels/${channel}/tickets`, { token: ben.token, body: { kind: 'bug', title, body: 'Broken.' } })).body.ticket;
+  const list = async () => (await api('GET', `/api/channels/${channel}/tickets`, { token: ana.token })).body;
+  await open('First one');
+  const second = await open('Second one');
+  await list();
+  assert.equal((await api('DELETE', `/api/tickets/${second.id}`, { token: ben.token })).status, 200);
+  const third = await open('Third one');
+  const unread = (await api('GET', `/api/groups/${group.id}`, { token: ana.token })).body.group.channels.find(c => c.id === channel).unread;
+  assert.equal(unread, 1);
+  assert.ok(third.number > (await list()).seenUpTo);
 });
 
 const PNG = Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010806000000' + '1f15c4890000000d49444154789c6360000002000154a24f5d0000000049454e44ae426082', 'hex');
@@ -353,4 +371,19 @@ test('each server sets up its own tickets channel: types, private tickets, votes
   // A ticket of a type that was taken out shows as "Other".
   assert.equal((await list(ben)).body.tickets.find(t => t.id === mine.id).kindName, 'Other');
   assert.equal((await api('PUT', `/api/tickets/${mine.id}/vote`, { token: ben.token, body: { vote: true } })).status, 200);
+});
+
+test('a ticket with more replies than it shows has the newest ones', async () => {
+  const kim = await person('tkim');
+  const group = (await api('POST', '/api/groups', { token: kim.token, body: { name: 'Busy' } })).body.group;
+  const channel = (await api('POST', `/api/groups/${group.id}/channels`, { token: kim.token, body: { name: 'feedback', kind: 'tickets' } })).body.channel.id;
+  const { ticket } = (await api('POST', `/api/channels/${channel}/tickets`, { token: kim.token,
+    body: { kind: 'bug', title: 'A long one', body: 'It goes on.' } })).body;
+  const add = db.prepare('INSERT INTO ticket_replies (id, ticket_id, user_id, text, created_at) VALUES (?, ?, ?, ?, ?)');
+  const at = Date.now() - 5000;
+  for (let i = 0; i < 1001; i++) add.run(`busy-${i}`, ticket.id, kim.id, `old ${i}`, at + Math.floor(i / 2)); // two at a time
+  assert.equal((await api('POST', `/api/tickets/${ticket.id}/replies`, { token: kim.token, body: { text: 'the newest' } })).status, 200);
+  const { replies } = (await api('GET', `/api/tickets/${ticket.id}`, { token: kim.token })).body;
+  assert.equal(replies.length, 1000);
+  assert.deepEqual([replies[0].text, replies[1].text, replies.at(-2).text, replies.at(-1).text], ['old 2', 'old 3', 'old 1000', 'the newest']);
 });

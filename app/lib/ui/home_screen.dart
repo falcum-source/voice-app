@@ -367,11 +367,15 @@ class _WideLayout extends StatelessWidget {
                 color: panelColor,
                 boxShadow: over ? const [BoxShadow(color: Colors.black54, blurRadius: 16)] : null,
               ),
-              child: OverflowBox(
-                alignment: Alignment.centerLeft,
-                minWidth: membersWidth,
-                maxWidth: membersWidth,
-                child: _belowStatusBar(MembersView(state, group, showHeader: false, compact: true)),
+              // A Material of its own: the rows' hover and press would otherwise be drawn behind the panel's colour.
+              child: Material(
+                type: MaterialType.transparency,
+                child: OverflowBox(
+                  alignment: Alignment.centerLeft,
+                  minWidth: membersWidth,
+                  maxWidth: membersWidth,
+                  child: _belowStatusBar(MembersView(state, group, showHeader: false, compact: true)),
+                ),
               ),
             ),
           );
@@ -1183,8 +1187,11 @@ class _RailFolder extends StatelessWidget {
 }
 
 /// A folder's name, colour and picture, and taking the folder away (its servers stay).
-Future<void> showFolderSettings(BuildContext context, AppState state, ServerFolder folder) async {
-  final name = TextEditingController(text: folder.name);
+Future<void> showFolderSettings(BuildContext context, AppState state, ServerFolder opened) async {
+  // Your server list can arrive anew meanwhile (moved or opened on another device): always its folder as it is now.
+  ServerFolder folder() => state.serverLayout.folder(opened.id) ?? opened;
+  final named = opened.name;
+  final name = TextEditingController(text: named);
   var busy = false;
   final colors = [null, ...roleColors];
   final removed = await showAppDialog<bool>(
@@ -1198,7 +1205,8 @@ Future<void> showFolderSettings(BuildContext context, AppState state, ServerFold
             if (picked == null) return;
             setState(() => busy = true);
             try {
-              folder.picture = await state.api.setFolderPicture(folder.id, picked.$1, picked.$2);
+              final picture = await state.api.setFolderPicture(opened.id, picked.$1, picked.$2);
+              folder().picture = picture;
               state.serverFoldersChanged();
             } catch (e) {
               if (context.mounted) showError(context, e);
@@ -1209,8 +1217,8 @@ Future<void> showFolderSettings(BuildContext context, AppState state, ServerFold
           Future<void> removePicture() async {
             setState(() => busy = true);
             try {
-              await state.api.removeFolderPicture(folder.id);
-              folder.picture = null;
+              await state.api.removeFolderPicture(opened.id);
+              folder().picture = null;
               state.serverFoldersChanged();
             } catch (e) {
               if (context.mounted) showError(context, e);
@@ -1219,7 +1227,7 @@ Future<void> showFolderSettings(BuildContext context, AppState state, ServerFold
           }
 
           final servers = [
-            for (final id in folder.servers) ?state.groups.where((g) => g.id == id).firstOrNull,
+            for (final id in folder().servers) ?state.groups.where((g) => g.id == id).firstOrNull,
           ];
           return AlertDialog(
             title: const Text('Folder'),
@@ -1248,7 +1256,7 @@ Future<void> showFolderSettings(BuildContext context, AppState state, ServerFold
                           child: InkWell(
                             customBorder: const CircleBorder(),
                             onTap: () {
-                              setState(() => folder.color = c);
+                              setState(() => folder().color = c);
                               state.serverFoldersChanged();
                             },
                             child: Container(
@@ -1258,11 +1266,11 @@ Future<void> showFolderSettings(BuildContext context, AppState state, ServerFold
                                 color: c == null ? accent : roleColor(c),
                                 shape: BoxShape.circle,
                                 border: Border.all(
-                                  color: folder.color == c ? Colors.white : Colors.transparent,
+                                  color: folder().color == c ? Colors.white : Colors.transparent,
                                   width: 3,
                                 ),
                               ),
-                              child: folder.color == c ? const Icon(Icons.check, size: 18, color: Colors.white) : null,
+                              child: folder().color == c ? const Icon(Icons.check, size: 18, color: Colors.white) : null,
                             ),
                           ),
                         ),
@@ -1273,7 +1281,7 @@ Future<void> showFolderSettings(BuildContext context, AppState state, ServerFold
                   const SizedBox(height: 8),
                   Row(
                     children: [
-                      _FolderTile(folder, servers),
+                      _FolderTile(folder(), servers),
                       const SizedBox(width: 12),
                       Expanded(
                         child: Wrap(
@@ -1283,9 +1291,9 @@ Future<void> showFolderSettings(BuildContext context, AppState state, ServerFold
                             OutlinedButton.icon(
                               onPressed: busy ? null : upload,
                               icon: const Icon(Icons.upload_outlined, size: 18),
-                              label: Text(folder.picture == null ? 'Upload' : 'Change'),
+                              label: Text(folder().picture == null ? 'Upload' : 'Change'),
                             ),
-                            if (folder.picture != null)
+                            if (folder().picture != null)
                               TextButton(onPressed: busy ? null : removePicture, child: const Text('Remove')),
                           ],
                         ),
@@ -1309,9 +1317,9 @@ Future<void> showFolderSettings(BuildContext context, AppState state, ServerFold
   );
   final words = name.text.trim();
   if (removed == true) {
-    state.removeServerFolder(folder.id);
-  } else if (words != folder.name) {
-    folder.name = words;
+    state.removeServerFolder(opened.id);
+  } else if (words != named) {
+    folder().name = words;
     state.serverFoldersChanged();
   }
 }
@@ -2029,11 +2037,12 @@ class _ChannelTreeState extends State<_ChannelTree> {
         categories: [for (final h in next.whereType<_Header>()) h.category.id],
         items: items,
       );
-      widget.state.setGroup(saved);
+      // Something else moved meanwhile: that order shows, and the next move starts from it, until it's saved too.
+      if (identical(moved, next)) widget.state.setGroup(saved);
     } catch (e) {
       if (mounted) showError(context, e);
     } finally {
-      if (mounted) setState(() => moved = null);
+      if (mounted && identical(moved, next)) setState(() => moved = null);
     }
   }
 

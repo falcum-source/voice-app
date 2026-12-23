@@ -24,6 +24,9 @@ abstract class NoiseFilter implements TrackProcessor<AudioProcessorOptions> {
   /// True only for a running filter with its own startup protection.
   bool get guardsStart;
 
+  /// The browser closed the microphone being cleaned up (unplugged, or its permission taken back).
+  abstract void Function()? onMicEnded;
+
   /// Changes the strength and the sound chain straight away, while the microphone keeps going.
   void set({required int strength, required Map<String, Object> chain});
 }
@@ -40,6 +43,9 @@ class _WebNoiseFilter implements NoiseFilter {
   int _settingsVersion = 0;
   bool _browser = false;
   Future<bool>? _chime;
+
+  @override
+  void Function()? onMicEnded;
 
   @override
   void joining(Future<bool> chime) => _chime = chime;
@@ -63,6 +69,11 @@ class _WebNoiseFilter implements NoiseFilter {
     if (_generation != generation) return;
     final mic = options.track;
     if (mic is! MediaStreamTrackWeb) return;
+    // LiveKit only listens to the first microphone it opens, not to one reopened after a mute or a device change, and
+    // the clean-up goes on without a microphone, sending silence.
+    mic.onEnded = () {
+      if (_generation == generation) onMicEnded?.call();
+    };
     try {
       final noise = _noise!;
       final chime = _chime;

@@ -90,6 +90,24 @@ test('slow mode: a role with "Ignore slow mode" doesn\u2019t wait', async () => 
   for (const text of ['two', 'three', 'four']) assert.equal((await say(member, general, text)).status, 200);
 });
 
+test('slow mode: an app waiting on the channel hears of it, and someone removed meanwhile gets nothing', async () => {
+  const { owner, member, mod, group, general } = await server3('slowwait');
+  const page = (who, mark) => api('GET', `/api/channels/${general}/messages${mark ? `?mark=${mark}` : ''}`, { token: who.token });
+  const { mark } = (await page(member)).body;
+  const waiting = [page(member, mark), page(mod, mark)];
+  await new Promise(resolve => setTimeout(resolve, 100));
+  await api('PATCH', `/api/channels/${general}`, { token: owner.token, body: { slowMode: 30 } });
+  const [forMember, forMod] = (await Promise.all(waiting)).map(answer => answer.body);
+  assert.equal(forMember.channel.slowMode, 30);
+  assert.equal(forMod.channel.slowModeExempt, true);
+
+  const last = page(member, forMember.mark);
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.equal((await api('DELETE', `/api/groups/${group.id}/members/${member.id}`, { token: owner.token })).status, 200);
+  await say(owner, general, 'not for them');
+  assert.equal((await last).status, 404);
+});
+
 test('slow mode: longer waits read in minutes; only server channels have it', async () => {
   const { owner, member, general } = await server3('slow2');
   await api('PATCH', `/api/channels/${general}`, { token: owner.token, body: { slowMode: 900 } });
@@ -118,6 +136,10 @@ test('word filter: matching whole words and phrases, any case', () => {
   assert.equal(hasBlockedWord('fine words', list), false);
   assert.equal(hasBlockedWord('a.b (c)', ['a.b']), true);
   assert.equal(hasBlockedWord('axb', ['a.b']), false);
+  // Words saved in other letters that read the same: an accent as its own character (as macOS writes them), or full-width.
+  assert.equal(hasBlockedWord('no caf\u00e9 here', ['cafe\u0301']), true);
+  assert.equal(hasBlockedWord('no cafe\u0301 here', ['cafe\u0301']), true);
+  assert.equal(hasBlockedWord('oh darn', ['\uff44\uff41\uff52\uff4e']), true);
   assert.throws(() => tidyBlockedWords(['x'.repeat(61)], (status, message) => { throw new Error(message); }), /up to 60/);
 });
 

@@ -8,6 +8,7 @@ import { createApp } from '../app.mjs';
 import { openDatabase } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
 import { createCops } from '../cops.mjs';
+import { createCatalog } from '../card-catalog.mjs';
 import { comBanners } from '../com-banners.mjs';
 import { dailyMissions, divisionOf } from '../com-missions.mjs';
 import { performanceElo, readResult, teamGone } from '../com-host.mjs';
@@ -15,6 +16,11 @@ import { eloChanges, eloBoost, shortShare, winValue, withPerformance } from '../
 
 // Scope each app’s background sweeps to its test and advance host polling without real delays.
 beforeEach(t => t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: Date.now() }));
+
+// What a timer set off gets a few turns: on a busy computer its answer isn't always there after one.
+async function turns() {
+  for (let n = 0; n < 5; n++) await new Promise(resolve => setImmediate(resolve));
+}
 
 async function fixture(t, testSite = true, cops, directory = ':memory:', extra = {}) {
   const db = openDatabase(directory);
@@ -1207,9 +1213,9 @@ test('auto-host creates one private room, checks IDs, scores once without votes 
     players: [{ user_id: 202, team: 1, kills: 7, deaths: 13, assists: 0, damage_dealt: 600 }, { user_id: 101, team: 2, kills: 13, deaths: 7, assists: 0, damage_dealt: 1200 }] };
   // No client has to keep pulsing for the worker to finish.
   t.mock.timers.tick(5000);
-  await new Promise(resolve => setImmediate(resolve));
+  await turns();
   t.mock.timers.tick(5000);
-  await new Promise(resolve => setImmediate(resolve));
+  await turns();
   const result = await com(a);
   assert.equal(result.match, undefined);
   const { scoreboard, matchId, team, firstTeam, mode, performance, boost, ...summary } = result.result;
@@ -1567,7 +1573,7 @@ async function hostedGame(t) {
   const advance = async seconds => {
     for (let n = 0; n < seconds; n += 5) {
       t.mock.timers.tick(5000);
-      await new Promise(resolve => setImmediate(resolve));
+      await turns();
     }
   };
   return { ...f, host, cops, a, b, advance, join, closed };
@@ -1823,7 +1829,7 @@ test('COM 2v2 goes on when one player leaves, and only a whole team gone loses d
   const advance = async seconds => {
     for (let n = 0; n < seconds; n += 5) {
       t.mock.timers.tick(5000);
-      await new Promise(resolve => setImmediate(resolve));
+      await turns();
     }
   };
   await advance(together);
@@ -1882,7 +1888,7 @@ for (const wins of [true, false]) {
     const advance = async seconds => {
       for (let n = 0; n < seconds; n += 5) {
         t.mock.timers.tick(5000);
-        await new Promise(resolve => setImmediate(resolve));
+        await turns();
       }
     };
     const room = gone => { host.players = all.filter(id => !gone.includes(id)).map(row); };
@@ -2072,7 +2078,7 @@ test('2v2 releases both teams and penalises only the absent player, even after a
       assert.equal((await api(squad[3], chat)).messages[0].text, 'Ready');
     }
     t.mock.timers.tick(5000);
-    await new Promise(resolve => setImmediate(resolve));
+    await turns();
   }
   await api(squad[0], chat, null, 404);
   for (const [i, p] of squad.entries()) {
@@ -2112,7 +2118,7 @@ for (const size of [1, 2, 5]) test(`COM ${size}v${size} ${size > 1 ? 'makes one 
   await acceptAndVote(com, people);
   const tick = async () => {
     t.mock.timers.tick(5000);
-    await new Promise(resolve => setImmediate(resolve));
+    await turns();
   };
   await tick();
   assert.deepEqual(asked, []); // The room isn't open yet.
@@ -2164,7 +2170,7 @@ test('COM stops asking for a room owner Critical Ops keeps refusing, and the mat
   await acceptAndVote(com, people);
   for (let i = 0; i < 20; i++) {
     t.mock.timers.tick(5000);
-    await new Promise(resolve => setImmediate(resolve));
+    await turns();
   }
   assert.equal(asked, 20); // Ten times for each of the two.
   assert.equal((await com(people[0])).match.lobby, 'OWN');
@@ -2509,7 +2515,10 @@ test('COM bans can preserve ratings and revoke access even during a ready check'
   assert.equal((await apply(owner,other,ban)).games,0);
   const after = await com(mod);
   assert.equal(after.offer,undefined);
-  assert.deepEqual(after.queues[2],original);
+  // Only the banned player is out. Whoever they were matched with searches on.
+  assert.equal(after.queued,1);
+  await com(mod,{action:'leave'});
+  assert.deepEqual((await com(mod)).queues[2],original);
 });
 
 test('COM bulk reversal covers older games beyond the profile limit and preserves no-shows and independent changes', async t => {
@@ -2930,15 +2939,17 @@ test('a COM profile keeps the banner its owner picked', async t => {
     version = next;
   };
   assert.equal(await seen(), undefined);
-  for (const bad of ['ocean', 'COM-TIDE', '', 7, ['clutch'], undefined]) await put(bad, 400);
+  for (const bad of ['nowhere', 'claude2-clutch', 'COM-TIDE', '', 7, ['clutch'], undefined]) await put(bad, 400);
   await put('com-tide', 403);
   const outsider = await signup('stranger');
   await api(outsider, path+'/com/banner', { banner:'clutch' }, 404, 'PUT');
   assert.equal(await seen(), undefined);
 
-  for (const banner of comBanners) assert.deepEqual(await put(banner), { comBanner:banner });
-  assert.equal(await seen(), 'jelly-drift');
-  assert.equal(await seen(a), 'jelly-drift');
+  for (const banner of comBanners.filter((_, i) => i % 9 === 0 || i === comBanners.length - 1)) {
+    assert.deepEqual(await put(banner), { comBanner:banner });
+  }
+  assert.equal(await seen(), comBanners.at(-1));
+  assert.equal(await seen(a), comBanners.at(-1));
   await changed();
   // A card's own banner comes with the card, and goes with it.
   db.prepare(`INSERT INTO shop_items(user_id,kind,item,source,created_at,ref)
@@ -2953,9 +2964,39 @@ test('a COM profile keeps the banner its owner picked', async t => {
   assert.equal(await seen(), undefined);
 });
 
+test('the banner of a card style is for whoever may use the style', async t => {
+  const { db, api, fill, path } = await fixture(t, true, undefined, ':memory:',
+    { shop:{ enabled:true, everyone:true }, testersBefore:0 });
+  const [,a,b] = await fill(3);
+  createCatalog({ db, now:Date.now }).edit(data => {
+    data.styles.nova = { status:'hidden', batch:'next' };
+    data.styles['claude2-clutch'] = { status:'free', batch:'next' };
+  });
+  const put = (banner, status = 200) => api(a, path+'/com/banner', { banner }, status, 'PUT');
+  const seen = async () => (await api(b, 'users/'+a.user.id)).comBanner;
+  for (const banner of ['ocean', 'claude2-clutch', 'sakura']) {
+    assert.deepEqual(await put(banner), { comBanner:banner });
+    assert.equal(await seen(), banner);
+  }
+  await put('nova', 403);
+  assert.equal(await seen(), 'sakura');
+  // Bought cards only from here on: their first week is over.
+  t.mock.timers.setTime(Date.now() + 8 * 24 * 3600e3);
+  assert.equal(await seen(), undefined);
+  await put('sakura', 403);
+  await put('ocean');
+  assert.equal(await seen(), 'ocean');
+  db.prepare(`INSERT INTO shop_items(user_id,kind,item,source,created_at,ref)
+    VALUES (?,'style','sakura','test',1,'sakura')`).run(a.user.id);
+  assert.deepEqual(await put('sakura'), { comBanner:'sakura' });
+  assert.equal(await seen(), 'sakura');
+});
+
 test('the server and the app have the same COM banners', () => {
-  const app = readFileSync(new URL('../../app/lib/ui/com_banners.dart', import.meta.url), 'utf8');
-  assert.deepEqual([...app.matchAll(/^  ComBanner\('([^']+)'/gm)].map(m => m[1]), comBanners);
+  const app = ['com_banners', 'com_banners_more']
+    .map(name => readFileSync(new URL(`../../app/lib/ui/${name}.dart`, import.meta.url), 'utf8')).join('\n');
+  assert.deepEqual([...app.matchAll(/^ +ComBanner\('([^']+)'/gm)].map(m => m[1]), comBanners);
+  assert.equal(new Set(comBanners).size, comBanners.length);
 });
 
 test('COM rank cards need the Elo from a rated game and stay earned after a drop', async t => {

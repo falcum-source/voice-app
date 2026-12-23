@@ -12,13 +12,13 @@ void main() {
     final effects = CardParts.effectGroups.expand((g) => g.$2).toSet();
     const drafts = [...upcomingGpt1CardStyles, ...upcomingGpt2CardStyles];
     final privateEffects = CardDecor.values.where((d) => d.isPrivate).toSet();
-    // (The private effects of batch claude-1 are checked in card_upcoming_claude1_test.dart.)
+    // (The private effects of the claude batches are checked in card_upcoming_claude1_test.dart and card_upcoming_claude2_test.dart.)
     final gptEffects = privateEffects.where((d) => d.name.startsWith('gpt')).toSet();
     expect(gptEffects, drafts.map((s) => s.decor).toSet());
     expect(gptEffects.length, drafts.length);
     expect(
       privateEffects.difference(gptEffects),
-      [...upcomingClaude1CardStyles, ...upcomingComCardStyles].map((s) => s.decor).toSet(),
+      [...upcomingClaude1CardStyles, ...upcomingClaude2CardStyles, ...upcomingComCardStyles].map((s) => s.decor).toSet(),
     );
     expect(effects.intersection(privateEffects), isEmpty);
     for (final style in drafts) {

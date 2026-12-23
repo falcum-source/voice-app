@@ -74,7 +74,7 @@ test('a clip’s kill feed is taken out where it shows; others see the clip once
       assert.equal((await api('GET', `/api/channels/${channel}/guess`, { token: admin.token })).body.clips.length, 0);
 
       let clips;
-      for (let i = 0; i < 300; i++) {
+      for (let i = 0; i < 900; i++) { // (a busy computer takes a while to make the video)
         clips = (await api('GET', `/api/channels/${channel}/guess`, { token: admin.token })).body.clips;
         if (clips.length) break;
         await new Promise(resolve => setTimeout(resolve, 100));

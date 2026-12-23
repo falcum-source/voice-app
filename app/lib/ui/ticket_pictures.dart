@@ -71,6 +71,15 @@ class TicketPictureDraft extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Takes off the new ones that went with a reply.
+  void sent(List<OutgoingPicture> pictures) {
+    for (final p in pictures) {
+      added.remove(p);
+      _uploaded.remove(p);
+    }
+    notifyListeners();
+  }
+
   /// Picked, pasted or dropped pictures (big photos made smaller) and videos (as they are), made ready to send, up to
   /// [maxTicketPictures] pictures and [maxTicketVideos] videos.
   Future<void> add(BuildContext context, List<Future<Uint8List> Function()> pictures, {int others = 0}) async {
@@ -187,14 +196,24 @@ class TicketPictureDraft extends ChangeNotifier {
   }
 
   /// Uploads the new pictures and videos to the tickets channel; the ids of all of them, in order, to send with it:
-  /// the pictures' and the videos' apart.
-  Future<({List<String> pictures, List<String> videos})> upload(Api api, String channelId) async {
+  /// the pictures' and the videos' apart. One can be added or taken off while another uploads: what's there in the end
+  /// is sent, or of it only [only].
+  Future<({List<String> pictures, List<String> videos})> upload(
+    Api api,
+    String channelId, {
+    List<OutgoingPicture>? only,
+  }) async {
+    Iterable<OutgoingPicture> wanted() => added.where((p) => only == null || only.contains(p));
+    OutgoingPicture? next() => wanted().where((p) => !_uploaded.containsKey(p)).firstOrNull;
+    for (var p = next(); p != null; p = next()) {
+      _uploaded[p] = (await api.uploadPicture(channelId, p)).id;
+    }
     final pictures = <String>[], videos = <String>[];
     for (final p in kept) {
       (p.video ? videos : pictures).add(p.id);
     }
-    for (final p in added) {
-      (p.video ? videos : pictures).add(_uploaded[p] ??= (await api.uploadPicture(channelId, p)).id);
+    for (final p in wanted()) {
+      (p.video ? videos : pictures).add(_uploaded[p]!);
     }
     return (pictures: pictures, videos: videos);
   }

@@ -1767,7 +1767,9 @@ class _MyReportsState extends State<_MyReports> {
                           onPressed: () async {
                             final api = AppScope.of(context).api;
                             if (await appealRemoval(context, api, r.id) && mounted) {
-                              setState(() => reports = api.myReportsAndRemoved());
+                              setState(() {
+                                reports = api.myReportsAndRemoved();
+                              });
                             }
                           },
                           child: const Text('Appeal'),
@@ -1943,6 +1945,12 @@ class _ProfileState extends State<_Profile> {
   int? _savedColor;
   int _colorTaps = 0;
 
+  /// The same for the card's style (with whether its effect stays on the banner) and the badges.
+  (String?, bool) _savedStyle = (null, false);
+  int _styleTaps = 0;
+  List<String>? _savedBadges;
+  int _badgeTaps = 0;
+
   /// The badges you can show on your card (Destinova admin, app tester) and the ones you show; null while loading.
   ({List<String> available, List<String> shown})? badges;
   late bool _hadSupporter;
@@ -1956,7 +1964,9 @@ class _ProfileState extends State<_Profile> {
 
   void _refreshBadges() {
     _owner.api.myBadges().then((mine) {
-      if (mounted && _owner.api.token == _session) setState(() => badges = mine);
+      if (!mounted || _owner.api.token != _session) return;
+      _savedBadges = mine.shown;
+      setState(() => badges = mine);
     }, onError: (Object _) {});
   }
 
@@ -2002,6 +2012,7 @@ class _ProfileState extends State<_Profile> {
       _remember(loaded);
       setState(() => look = loaded);
       _savedColor = loaded.bannerColor;
+      _savedStyle = (loaded.cardStyle, loaded.keepBannerEffect);
       bio.text = loaded.bio;
       // The badges section only shows once this answers (a server from before badges has none to give).
       _refreshBadges();
@@ -2161,6 +2172,7 @@ class _ProfileState extends State<_Profile> {
     if (before == null) return;
     final keep = keepBannerEffect ?? before.keepBannerEffect;
     if (value == before.cardStyle && keep == before.keepBannerEffect) return;
+    final tap = ++_styleTaps;
     final api = AppScope.of(context).api;
     ProfileLook styled(ProfileLook l, String? s, bool persistent) =>
         ProfileLook(bio: l.bio, bannerColor: l.bannerColor, banner: l.banner, cardStyle: s, keepBannerEffect: persistent);
@@ -2168,12 +2180,13 @@ class _ProfileState extends State<_Profile> {
     try {
       final saved = await _inTurn(() => api.setCardStyle(value, keepBannerEffect: keep));
       _remember(saved);
-      if (mounted && look?.cardStyle == value && look?.keepBannerEffect == keep) {
+      _savedStyle = (saved.cardStyle, saved.keepBannerEffect);
+      if (mounted && tap == _styleTaps) {
         setState(() => look = styled(look!, saved.cardStyle, saved.keepBannerEffect));
       }
     } catch (e) {
-      if (mounted && look?.cardStyle == value && look?.keepBannerEffect == keep) {
-        setState(() => look = styled(look!, before.cardStyle, before.keepBannerEffect));
+      if (mounted && tap == _styleTaps) {
+        setState(() => look = styled(look!, _savedStyle.$1, _savedStyle.$2));
         showError(context, e);
       }
     }
@@ -2184,15 +2197,17 @@ class _ProfileState extends State<_Profile> {
     final before = badges;
     if (before == null) return;
     final shown = [for (final b in before.available) if (b == badge ? on : before.shown.contains(b)) b];
+    final tap = ++_badgeTaps;
     final api = AppScope.of(context).api;
     setState(() => badges = (available: before.available, shown: shown));
     try {
       final saved = await _inTurn(() => api.setBadges(shown));
+      _savedBadges = saved.shown;
       if (look != null) _remember(look!);
-      if (mounted) setState(() => badges = saved);
+      if (mounted && tap == _badgeTaps) setState(() => badges = saved);
     } catch (e) {
-      if (mounted) {
-        setState(() => badges = before);
+      if (mounted && tap == _badgeTaps) {
+        setState(() => badges = (available: before.available, shown: _savedBadges ?? before.shown));
         showError(context, e);
       }
     }
@@ -2214,8 +2229,8 @@ class _ProfileState extends State<_Profile> {
         return saved;
       });
       if (!mounted) return;
-      // The server tidies it (spaces at the ends, empty lines).
-      if (bio.text != saved.bio) bio.text = saved.bio;
+      // The server tidies it (spaces at the ends, empty lines). What's typed since the save stays.
+      if (bio.text == text && text != saved.bio) bio.text = saved.bio;
       showMessage(context, 'Bio saved.');
     } catch (e) {
       if (mounted) showError(context, e);
@@ -2353,6 +2368,8 @@ class _ProfileState extends State<_Profile> {
                 onUsed: (now) {
                   final before = this.look;
                   if (!mounted) return;
+                  _styleTaps++;
+                  _savedStyle = (now.cardStyle, now.keepBannerEffect);
                   setState(
                     () => this.look = ProfileLook(
                       bio: before?.bio ?? '',
@@ -2392,7 +2409,7 @@ class _ProfileState extends State<_Profile> {
                   ),
                 ],
               ),
-              if (cardStyleOf(look.cardStyle).decor.isCom)
+              if (cardStyleOf(look.cardStyle).decor.coversBanner)
                 ComBannerChoice(look, (cover) => _setCardStyle(look.cardStyle, keepBannerEffect: cover))
               else if (cardStyleOf(look.cardStyle).decor.scene)
                 SwitchListTile(
@@ -2637,10 +2654,12 @@ class _NameEditorState extends State<_NameEditor> {
     if (savingShown || !_shownChanged) return;
     setState(() => savingShown = true);
     try {
-      await state.setDisplayName(shown.text);
+      final text = shown.text;
+      await state.setDisplayName(text);
       if (!mounted) return;
-      shown.text = state.user?.displayName ?? '';
-      showMessage(context, shown.text.isEmpty ? 'Display name removed.' : 'Display name saved.');
+      final saved = state.user?.displayName ?? '';
+      if (shown.text == text) shown.text = saved; // (what's typed since stays)
+      showMessage(context, saved.isEmpty ? 'Display name removed.' : 'Display name saved.');
     } catch (e) {
       if (mounted) showError(context, e);
     } finally {
@@ -2652,11 +2671,13 @@ class _NameEditorState extends State<_NameEditor> {
     if (savingName || !_nameChanged) return;
     setState(() => savingName = true);
     try {
-      final number = tag.text.trim();
-      await state.setName(name.text, tag: number.isEmpty || number == _tagOf(state.user?.username ?? '') ? null : number);
+      final text = name.text, typedTag = tag.text;
+      final number = typedTag.trim();
+      await state.setName(text, tag: number.isEmpty || number == _tagOf(state.user?.username ?? '') ? null : number);
       if (!mounted) return;
-      name.text = state.user?.handle ?? name.text;
-      tag.text = _tagOf(state.user?.username ?? '');
+      // (what's typed since stays)
+      if (name.text == text) name.text = state.user?.handle ?? text;
+      if (tag.text == typedTag) tag.text = _tagOf(state.user?.username ?? '');
       showMessage(context, 'Username saved: ${state.user?.username}');
     } catch (e) {
       if (mounted) showError(context, e);
@@ -2778,6 +2799,7 @@ class _AppFontSettingsState extends State<_AppFontSettings> {
   late final installed = TextEditingController(text: look.appFontName);
   final installedFocus = FocusNode();
   late String choice = look.appFont; // what the dropdown shows: may be one still waiting for a name or a file
+  late String _inUse = look.appFont;
   bool picking = false;
   // The fonts on this computer, to fill a name in as it's typed (empty where they can't be listed: any name is tried).
   List<String> fonts = const [];
@@ -2786,6 +2808,7 @@ class _AppFontSettingsState extends State<_AppFontSettings> {
   @override
   void initState() {
     super.initState();
+    look.addListener(_lookChanged);
     if (canUseInstalledFonts) {
       unawaited(
         Desktop.installedFonts().then((found) {
@@ -2795,8 +2818,15 @@ class _AppFontSettingsState extends State<_AppFontSettings> {
     }
   }
 
+  // "Reset appearance", under this: the dropdown goes back with the font.
+  void _lookChanged() {
+    if (look.appFont == _inUse) return;
+    setState(() => choice = _inUse = look.appFont);
+  }
+
   @override
   void dispose() {
+    look.removeListener(_lookChanged);
     installed.dispose();
     installedFocus.dispose();
     super.dispose();
@@ -3152,6 +3182,8 @@ class _SavedLooksState extends State<_SavedLooks> {
   List<ProfileSave>? saves;
   int max = 12;
   int? cycle; // minutes between switching by itself; null: off
+  int? _savedCycle; // ...as the server has it
+  int _cycleTaps = 0;
   String? error;
   String? working; // the save being used or deleted; '+' while saving a new one
   final pictures = <String, Uint8List?>{}; // '<id>/avatar', '<id>/banner'
@@ -3171,7 +3203,7 @@ class _SavedLooksState extends State<_SavedLooks> {
       setState(() {
         saves = list;
         max = most;
-        cycle = every;
+        cycle = _savedCycle = every;
       });
       for (final save in list) {
         _fetch(save);
@@ -3261,20 +3293,21 @@ class _SavedLooksState extends State<_SavedLooks> {
   }
 
   Future<void> _setCycle(int? minutes) async {
-    final before = cycle;
-    if (minutes == before) return;
+    if (minutes == cycle) return;
+    final tap = ++_cycleTaps;
     setState(() => cycle = minutes);
     try {
       await AppScope.of(context).api.setLookCycle(minutes);
-      if (mounted) {
+      _savedCycle = minutes;
+      if (mounted && tap == _cycleTaps) {
         showMessage(
           context,
           minutes == null ? 'Your look stays as it is.' : 'Your look will switch ${_cycleLabel(minutes).toLowerCase()}.',
         );
       }
     } catch (e) {
-      if (mounted) {
-        setState(() => cycle = before);
+      if (mounted && tap == _cycleTaps) {
+        setState(() => cycle = _savedCycle);
         showError(context, e);
       }
     }
@@ -3874,6 +3907,20 @@ class _LiveChannelsState extends State<_LiveChannels> {
   }
 
   Future<void> _edit(String site) async {
+    // Both are saved together: not knowing the other one (they couldn't be loaded) would unlink it.
+    if (channels == null) {
+      setState(() => saving = site);
+      try {
+        final loaded = await widget.api.myChannels();
+        if (mounted) setState(() => channels = loaded);
+      } catch (e) {
+        if (mounted) showError(context, e);
+        return;
+      } finally {
+        if (mounted) setState(() => saving = null);
+      }
+      if (!mounted) return;
+    }
     final now = channels;
     final current = site == 'twitch' ? now?.twitch : now?.youtube;
     final typed = await _askChannel(context, site, current ?? '');
@@ -4001,6 +4048,7 @@ class _SpotifyLinkState extends State<_SpotifyLink> {
     try {
       final url = await widget.api.spotifyLinkUrl();
       await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+      if (!mounted) return;
       // Looked at every few seconds for a few minutes, until Spotify sent the browser back.
       _waitUntil = DateTime.now().add(const Duration(minutes: 5));
       _stopWaiting();

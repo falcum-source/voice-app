@@ -2102,6 +2102,14 @@ class VoiceController extends ChangeNotifier {
     final local = room.localParticipant;
     final publication = local?.getTrackPublicationBySource(TrackSource.microphone);
     final mic = publication?.track;
+    // Opening it again (a new device or setting) failed, or the browser closed it: nothing goes out, so there are no
+    // packets to judge either.
+    if (local != null && sending && !serverMuted && !reconnecting && _micGone(local)) {
+      _micPackets = null;
+      _micStuckChecks = 0;
+      unawaited(_reopenMic(room, onlyIfGone: true));
+      return;
+    }
     // Only while it should be live: not muted (a muted one may be closed), not reconnecting, not a phone's screen sound.
     if (local == null || mic == null || publication!.muted || !sending || reconnecting || _screenSoundOn) {
       _micPackets = null;
@@ -2137,20 +2145,36 @@ class VoiceController extends ChangeNotifier {
     unawaited(_reopenMic(room));
   }
 
-  /// Takes the microphone off and publishes it again, freshly opened (see [_checkMicGoesOut]).
-  Future<void> _reopenMic(Room room) => _micChange = _micChange.then((_) async {
+  /// Not published, or left closed by a failed restart.
+  static bool _micGone(LocalParticipant local) {
+    final publication = local.getTrackPublicationBySource(TrackSource.microphone);
+    return publication == null || (!publication.muted && publication.track?.isActive != true);
+  }
+
+  /// Takes the microphone off and publishes it again, freshly opened (see [_checkMicGoesOut]). When it can't be opened,
+  /// [_applyMicNow] shows it muted and says why.
+  Future<void> _reopenMic(Room room, {bool onlyIfGone = false}) => _micChange = _micChange.then((_) async {
     final local = room.localParticipant;
     if (_room != room || local == null || !sending || serverMuted) return;
+    // A change that was still going when this was asked for may have opened it.
+    if (onlyIfGone && !_micGone(local)) return;
     try {
       final old = local.getTrackPublicationBySource(TrackSource.microphone);
       if (old != null) await local.removePublishedTrack(old.sid);
-      if (_room != room || !sending) return;
-      await _publishMic(room, local);
-      _micStopped = false;
     } catch (e) {
       debugPrint('Microphone (opening again): $e');
     }
+    await _applyMicNow();
   });
+
+  /// The browser closed the open microphone itself (unplugged, or its permission taken back). Its clean-up goes on
+  /// sending silence, so the packets don't show it.
+  void _micEnded(Room room) {
+    if (_room != room) return;
+    debugPrint('Microphone: closed by the browser; opening it again');
+    _restartOnUnmute = true; // between push-to-talk presses: at the next one
+    unawaited(_reopenMic(room));
+  }
 
   set blocked(Set<String> ids) {
     _blocked = ids;
@@ -2421,7 +2445,8 @@ class VoiceController extends ChangeNotifier {
   void _checkStreams(Room room, {bool again = false}) {
     _liveCheck?.cancel();
     _liveCheck = Timer(Duration(milliseconds: again ? 2000 : 400), () {
-      if (_room != room || _live == null) return;
+      // Reconnecting can take everyone away for a moment: checked again once it's back.
+      if (_room != room || _live == null || reconnecting) return;
       final now = _liveNow(room);
       final started = now.difference(_live!).isNotEmpty;
       final here = {room.localParticipant?.identity, for (final p in room.remoteParticipants.values) p.identity};
@@ -2714,8 +2739,9 @@ class VoiceController extends ChangeNotifier {
         debugPrint('Chosen camera: $e');
         await local.setCameraEnabled(true, cameraCaptureOptions: _cameraOptions(chosen: false));
       }
-      // Left (or the call ended) while the camera was starting: it mustn't stay on.
-      if (_room?.localParticipant != local) await _stopCamera(local);
+      // Left (the call, or a phone's app: see below) while the camera was starting: it mustn't stay on.
+      final away = onPhone && WidgetsBinding.instance.lifecycleState == AppLifecycleState.paused;
+      if (away || _room?.localParticipant != local) await _stopCamera(local);
       // A phone can't film from the background (and it would be a surprise): the camera goes off when you leave the
       // app, and you turn it on again when you're back.
       if (onPhone) {
@@ -4386,7 +4412,7 @@ class VoiceController extends ChangeNotifier {
     );
     // A shared screen's sound goes out as stereo music (screen_sound_room.dart).
     final room = roomWithStereoScreenSound(roomOptions);
-    if (filter != null) _filters[room] = filter;
+    if (filter != null) _filters[room] = filter..onMicEnded = () => _micEnded(room);
     return room;
   }
 
@@ -4551,6 +4577,7 @@ class VoiceController extends ChangeNotifier {
           restore: () {
             // A full reconnect may have no ParticipantConnectedEvent.
             _forgetStoppedScreens();
+            _checkStreams(room);
             _syncScreenSound();
             _applyListening();
             _checkWatchedPlays();
@@ -4611,7 +4638,8 @@ class VoiceController extends ChangeNotifier {
           _lastLoud.remove(e.participant.identity);
           _checkScreenCodec();
           _checkStreams(room);
-          if (_room == room && !_blocked.contains(e.participant.identity)) Sounds.instance.otherLeft();
+          // A full reconnect lets go of everyone first; they didn't leave.
+          if (_room == room && !reconnecting && !_blocked.contains(e.participant.identity)) Sounds.instance.otherLeft();
           if (_room == room) _checkAlone();
           notifyListeners();
           unawaited(_applyScreenLimit());
@@ -4760,6 +4788,10 @@ class VoiceController extends ChangeNotifier {
         if (attempt != _joins) {
           await _closeDropped(room, roomId, dmCall: dmCall);
           return;
+        }
+        // Closed by the server meanwhile, which goes unheard until the room is ours (below).
+        if (room.connectionState == ConnectionState.disconnected) {
+          throw ConnectException('Closed while joining', reason: ConnectionErrorReason.InternalError);
         }
       }
       _room = room;

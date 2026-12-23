@@ -499,6 +499,12 @@ class _ChatActions extends StatelessWidget {
   );
 }
 
+/// Says why [chat] couldn't scroll to a message ([ChannelChat.focusOn] gave false).
+void showNotReached(BuildContext context, ChannelChat chat) => showMessage(
+  context,
+  chat.olderFailed || !chat.loaded ? 'Couldn’t load that message. Try again.' : 'That message is too far back to scroll to.',
+);
+
 /// The channel's pinned messages, newest pin first, with Unpin for whoever may.
 Future<void> showPins(BuildContext context, AppState state, ChannelChat chat) => showAppDialog<void>(
   context: context,
@@ -558,9 +564,7 @@ class _PinsDialogState extends State<_PinsDialog> {
     final chat = widget.chat;
     Navigator.pop(context);
     final reached = await chat.focusOn(m.id, m.seq);
-    if (!reached && outer.mounted && AppScope.of(outer).chat == chat) {
-      showMessage(outer, chat.olderFailed ? 'Couldn’t load that message. Try again.' : 'That message is too far back to scroll to.');
-    }
+    if (!reached && outer.mounted) showNotReached(outer, chat);
   }
 
   @override
@@ -1266,6 +1270,10 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
 
   KeyEventResult _key(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) return KeyEventResult.ignored;
+    // While a word is still being composed (Japanese, Chinese, Korean), the keys are the keyboard's own, as in the
+    // search: browsers send them here too, and the Enter that puts the word in sent the message.
+    final composing = input.value.composing;
+    if (!_touchDevice && composing.isValid && !composing.isCollapsed) return KeyEventResult.ignored;
     final key = event.logicalKey;
     // While @, # or : suggestions show: up and down pick one, Enter or Tab puts it in, Escape hides them.
     if (suggestions.isNotEmpty) {
@@ -1492,6 +1500,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     }
     // Slow mode: nothing new goes until the wait is over (the Send button says how long).
     if (chat.slowModeLeft > Duration.zero) return;
+    // The server counts an emoji as 2 characters or more, and a custom one as its whole code, where the box counts 1:
+    // too long there, the words stay here to be shortened instead of in a message that can never be sent.
+    if (chat.isServer && words.length > 2000) return showError(context, context.l10n.messageTooLong);
     final answering = replyTo;
     final ping = _replyPing;
     input.clear();
@@ -1951,7 +1962,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         : null;
     if (match == null) return false;
     final typed = match[1]!.toLowerCase();
-    final at = selection.baseOffset - typed.length - 1;
+    // By what's in the box: on the website a lower-case İ is a character longer.
+    final at = selection.baseOffset - match[1]!.length - 1;
     if (at != _mentionAt) picked = 0;
     _mentionAt = at;
     if (at == _dismissedAt) {
@@ -2804,7 +2816,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         if (_canPin(message)) message.pinned ? _HoldAction.unpin : _HoldAction.pin,
         // DMs and group chats: shows as unread in the DM list again, from this message on.
         if (!chat.isServer && !message.mine && message.seq > 0) _HoldAction.markUnread,
-        if (message.mine && !message.deleted) _HoldAction.edit,
+        if (_editable(message)) _HoldAction.edit,
         _HoldAction.delete,
         if (!message.mine && !message.deleted && message.kind == null) _HoldAction.report,
       ],
@@ -3018,7 +3030,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       return;
     }
     final reached = await chat.focusOn(id, null);
-    if (!reached && mounted) showMessage(context, 'That message is too far back to scroll to.');
+    if (!reached && mounted) showNotReached(context, chat);
   }
 
   /// The card of whoever a join, leave or mute line is about (their name in it was tapped).
@@ -3031,10 +3043,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
 
   /// Answers a join line: the message box replies to it, and the reply's ping (ON/OFF beside it) tags whoever joined.
   void _replyToNotice(ChatMessage m) {
-    setState(() {
-      editing = null;
-      replyTo = m;
-    });
+    if (_savingEdit) return;
+    _reply(m);
     focus.requestFocus();
   }
 
@@ -3455,8 +3465,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   /// These channels have their own view and don't accept message shortcuts.
   bool get _isTickets =>
       chat.isServer &&
-      widget.state.group?.channels.any((c) => c.id == chat.channelId && (c.kind == 'tickets' || c.kind == 'guess' || c.isCom)) ==
-          true;
+      widget.state.group?.channels.any((c) => c.id == chat.channelId && _takesNoMessages(c)) == true;
 
   // Only animate live arrivals at the bottom. Loading history, scrolling back
   // to a row or replacing a pending send with its receipt must not replay it.
@@ -4512,7 +4521,7 @@ const _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 
 String _when(DateTime t) {
   final now = DateTime.now();
   if (sameChatDay(t, now)) return 'Today ${_clock(t)}';
-  if (sameChatDay(t, now.subtract(const Duration(days: 1)))) return 'Yesterday ${_clock(t)}';
+  if (ChannelChat.wasYesterday(t, now)) return 'Yesterday ${_clock(t)}';
   if (now.difference(t).inDays < 6) return '${_weekdays[t.weekday - 1]} ${_clock(t)}';
   return '${t.day} ${_months[t.month - 1]}${t.year == now.year ? '' : ' ${t.year}'}, ${_clock(t)}';
 }
@@ -4521,7 +4530,7 @@ String _when(DateTime t) {
 String _sentWhen(DateTime t) {
   final now = DateTime.now();
   if (sameChatDay(t, now)) return 'today at ${_clock(t)}';
-  if (sameChatDay(t, now.subtract(const Duration(days: 1)))) return 'yesterday at ${_clock(t)}';
+  if (ChannelChat.wasYesterday(t, now)) return 'yesterday at ${_clock(t)}';
   final day = '${t.day} ${_months[t.month - 1]}';
   if (t.year != now.year) return '$day ${t.year} at ${_clock(t)}';
   return '${_weekdays[t.weekday - 1]} $day at ${_clock(t)}';
@@ -4531,7 +4540,7 @@ String _sentWhen(DateTime t) {
 String _edited(DateTime t) {
   final now = DateTime.now();
   if (sameChatDay(t, now)) return 'edited at ${_clock(t)}';
-  if (sameChatDay(t, now.subtract(const Duration(days: 1)))) return 'edited yesterday at ${_clock(t)}';
+  if (ChannelChat.wasYesterday(t, now)) return 'edited yesterday at ${_clock(t)}';
   return 'edited ${_when(t)}';
 }
 
@@ -6406,7 +6415,7 @@ class _ReplyQuote extends StatelessWidget {
 
   Future<void> _open(BuildContext context, ChannelChat chat, String id) async {
     final reached = await chat.focusOn(id, reply.seq);
-    if (!reached && context.mounted) showMessage(context, 'That message is too far back to scroll to.');
+    if (!reached && context.mounted) showNotReached(context, chat);
   }
 
   @override
@@ -6741,7 +6750,13 @@ class _LinkTextState extends State<_LinkText> {
               ),
             ),
           );
-          final rest = url.substring(channel.name.length + 1);
+          // The name ends sooner here than it's long when it has an İ: on the website (and the server, which keeps
+          // the name) a lower-case one is two characters.
+          var end = math.min(channel.name.length + 1, url.length);
+          while (end > 1 && url.substring(1, end - 1).toLowerCase().length >= channel.name.length) {
+            end--;
+          }
+          final rest = url.substring(end);
           if (rest.isNotEmpty) spans.addAll(_words(rest));
         }
         at = match.end;
@@ -7056,10 +7071,12 @@ class _HoldLayer extends StatelessWidget {
     final padding = MediaQuery.paddingOf(context);
     final top0 = padding.top + 12, bottom0 = screen.height - padding.bottom - 12;
     final barH = reactions == null ? 0.0 : _barHeight + _gap;
-    final menuH = actions.isEmpty
+    final fullMenuH = actions.isEmpty
         ? 0.0
         : actions.length * _itemHeight + (sent == null ? 0 : _sentHeight) + (seen == null ? 0 : _seenHeight + 9) + 12 + _gap;
     final h = rect.height;
+    // A short screen (a phone on its side, half a split screen) hasn't room for every action: they scroll there.
+    final menuH = math.min(fullMenuH, math.max(bottom0 - top0 - barH - math.min(h, 40), _itemHeight * 2));
 
     // As on an iPhone: the message stays where it was, with the reactions above and the menu below; near the bottom
     // the menu goes above instead. Only when neither fits does it move (shrinking a very tall one).
@@ -7073,9 +7090,9 @@ class _HoldLayer extends StatelessWidget {
       barTop = rect.top - barH;
       menuTop = barTop - menuH;
     } else {
-      scale = math.min(1, (bottom0 - top0 - barH - menuH) / h);
+      scale = math.max(.1, math.min(1, (bottom0 - top0 - barH - menuH) / h));
       final total = barH + h * scale + menuH;
-      barTop = math.min(math.max(rect.top - barH, top0), bottom0 - total);
+      barTop = math.max(math.min(rect.top - barH, bottom0 - total), top0);
       bubbleTop = barTop + barH;
       menuTop = bubbleTop + h * scale + _gap;
     }
@@ -7184,6 +7201,7 @@ class _HoldLayer extends StatelessWidget {
               left: side(_menuWidth),
               top: menuTop,
               width: _menuWidth,
+              height: menuH < fullMenuH ? menuH - _gap : null,
               child: ScaleTransition(
                 scale: springy,
                 alignment: Alignment(mine ? 1 : -1, menuAbove ? 1 : -1),
@@ -7193,9 +7211,11 @@ class _HoldLayer extends StatelessWidget {
                     blur: !android,
                     radius: 16,
                     padding: const EdgeInsets.symmetric(vertical: 6),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                    child: ListView(
+                      primary: false,
+                      shrinkWrap: true,
+                      padding: EdgeInsets.zero,
+                      addRepaintBoundaries: false,
                       children: [
                         if (sent != null)
                           SizedBox(
@@ -7982,6 +8002,10 @@ class _SmoothCirclePainter extends CustomPainter {
   bool shouldRepaint(_SmoothCirclePainter old) => old.fill != fill || old.ring != ring || old.ratio != ratio;
 }
 
+/// Channels with something else instead of messages (tickets, clips to guess, matchmaking): the server refuses messages
+/// there, whoever may post in them.
+bool _takesNoMessages(TextChannel c) => c.kind == 'tickets' || c.kind == 'guess' || c.isCom;
+
 /// Where to forward a message: your DMs and group chats, then the channels of each of your servers (those you can
 /// write in), with a search box to find one quickly.
 class _ForwardDialog extends StatefulWidget {
@@ -8038,7 +8062,7 @@ class _ForwardDialogState extends State<_ForwardDialog> {
     final newFriends = [
       for (final friend in widget.state.friends.friends)
         if (!widget.state.dms.any((d) => !d.isGroup && d.members.any((m) => m.id == friend.id)) &&
-            _matches(friend.username))
+            (_matches(friend.name) || _matches(friend.username)))
           friend,
     ];
     final places = <Widget>[
@@ -8057,7 +8081,11 @@ class _ForwardDialogState extends State<_ForwardDialog> {
           onTap: () async {
             try {
               final dm = await widget.state.api.startDm([friend.id]);
-              if (context.mounted) Navigator.pop(context, (dm.channelId, dm.title));
+              // Tapped twice, or something else picked while it started: this window is already closing, and a
+              // second pop would close the page under it.
+              if (context.mounted && (ModalRoute.of(context)?.isCurrent ?? true)) {
+                Navigator.pop(context, (dm.channelId, dm.title));
+              }
             } catch (e) {
               if (context.mounted) showError(context, e);
             }
@@ -8067,7 +8095,7 @@ class _ForwardDialogState extends State<_ForwardDialog> {
         ...() {
           final channels = [
             for (final c in server.channels)
-              if (c.id != widget.from && c.canSend && (_matches(c.name) || _matches(server.name))) c,
+              if (c.id != widget.from && c.canSend && !_takesNoMessages(c) && (_matches(c.name) || _matches(server.name))) c,
           ];
           return [
             if (channels.isNotEmpty) _ForwardHeading(server.name),
@@ -8445,7 +8473,9 @@ class _ReactionsSheetState extends State<_ReactionsSheet> {
     return ListenableBuilder(
       listenable: widget.chat,
       builder: (context, _) {
-        final reactions = [...widget.message.reactions.where((r) => r.users.isNotEmpty)]
+        // A refresh replaces the message: someone's new reaction is on the one the chat has now.
+        final message = widget.chat.messageById(widget.message.id, widget.message.seq) ?? widget.message;
+        final reactions = [...message.reactions.where((r) => r.users.isNotEmpty)]
           ..sort((a, b) => b.users.length.compareTo(a.users.length));
         if (only != null && !reactions.any((r) => r.emoji == only)) only = null;
         final total = reactions.fold(0, (n, r) => n + r.users.length);

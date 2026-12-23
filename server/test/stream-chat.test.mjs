@@ -24,6 +24,9 @@ test('combined chat, command filter, deduplication, count and expiry', () => {
   assert.equal(chat.visible({ ...options, count: 1 })[0].name, 'Kai');
   assert.equal(chat.visible({ ...options, commands: true }).length, 3);
   assert.deepEqual(chat.visible({ ...options, seconds: 10 }, Date.now() + 11000), []);
+  // Twitch's /me comes wrapped in a command of its own.
+  chat.twitch(tw('3', '\x01ACTION waves at you\x01'));
+  assert.equal(chat.visible({ ...options, count: 1 })[0].text, 'waves at you');
 });
 
 test('deletions, channel clears and bans are reflected in the next snapshot', () => {

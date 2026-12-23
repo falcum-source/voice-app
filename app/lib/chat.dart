@@ -29,6 +29,9 @@ class ChannelChat extends ChangeNotifier {
     this.kind = 'server',
     this.live,
   }) : _session = api.token, _server = api.baseUrl {
+    _open[_key] = this;
+    _unsent.removeWhere((key, _) => key.$1 != _server || key.$2 != _session);
+    final unsent = _unsent.remove(_key);
     // The messages kept from last time show at once; the server's newest replace them as soon as they arrive.
     final kept = ChatCache.read(channelId);
     if (kept != null) {
@@ -36,6 +39,12 @@ class ChannelChat extends ChangeNotifier {
         _apply(ChannelPage.fromJson(kept), fromCache: true);
       } catch (_) {
         ChatCache.forget(channelId);
+      }
+    }
+    if (unsent != null) {
+      messages = [...messages, ...unsent];
+      for (final m in unsent) {
+        if (m.sendTag case final tag?) _sending[tag] = m;
       }
     }
     if (live != null) {
@@ -49,6 +58,14 @@ class ChannelChat extends ChangeNotifier {
   final String? _session;
   final String _server;
   bool get _sameSession => api.token == _session && api.baseUrl == _server;
+
+  /// What wasn't sent yet when its chat was closed (a video still uploading, one that failed), by chat: opened again, it
+  /// shows it as before, so it can still be tried again. Kept for this sign-in, while the app runs.
+  static final _unsent = <(String, String?, String), List<ChatMessage>>{};
+
+  /// The chats open now, to show there how something sent before it was closed went.
+  static final _open = <(String, String?, String), ChannelChat>{};
+  (String, String?, String) get _key => (_server, _session, channelId);
 
   /// Whether this chat can still accept an action from a menu or dialog.
   bool get active => !_closed && !unavailable && _sameSession;
@@ -617,7 +634,8 @@ class ChannelChat extends ChangeNotifier {
   int _focusRequest = 0;
 
   /// Loads older pages until message [id] (sent as [seq]) is in, then sets [focusId] to it. Gives up after 40 pages
-  /// (2000 messages back), so a very old result doesn't load the whole channel; false when it wasn't reached.
+  /// (2000 messages back), so a very old result doesn't load the whole channel; false when it wasn't reached (not when
+  /// the chat closed or another message was asked for meanwhile: nobody waits for this one then).
   /// Without [seq] (a reply from an older server) it just pages back until it finds it, within the same limit.
   Future<bool> focusOn(String id, int? seq) async {
     final request = ++_focusRequest;
@@ -650,7 +668,7 @@ class ChannelChat extends ChangeNotifier {
       pages++;
       if (messages.length == before && _olderFailed != null) return false;
     }
-    return false;
+    return true;
   }
 
   /// Shows the message at once as "sending", then swaps in the saved one.
@@ -813,8 +831,8 @@ class ChannelChat extends ChangeNotifier {
       );
       // Live delivery can win the race with the POST response.
       if (!_sameSession || unavailable || !_sending.containsKey(tag)) return;
+      if (_closed) return _settled(temp, saved);
       _confirm(temp, saved);
-      if (_closed) return;
       _replacePending(temp, saved);
       // Slow mode: the wait starts now (the server's next page says the same).
       if (slowMode > 0 && !slowModeExempt) slowModeUntil = DateTime.now().add(Duration(seconds: slowMode));
@@ -829,11 +847,32 @@ class ChannelChat extends ChangeNotifier {
         ..failed = true
         ..failReason = e is ApiException && !e.connectionFailed && e.status < 500 && e.status != 401 ? e.message : null
         ..appealId = e is ApiException ? e.appeal : null;
+      if (_closed) return _settled(temp, null);
       if (e is ApiException && (e.connectionFailed || e.status == 408 || e.status >= 500)) _retrySends();
     } finally {
       if (!temp.failed) _sending.remove(tag);
     }
     notifyListeners();
+  }
+
+  /// A send that outlived this chat went through ([saved]) or failed (null): in the chat if it's open again, else for
+  /// when it is.
+  void _settled(ChatMessage temp, ChatMessage? saved) {
+    final open = _open[_key];
+    if (saved == null) {
+      open?._retrySends();
+      open?.notifyListeners();
+      return;
+    }
+    _unsent[_key]?.remove(temp);
+    if (open == null) {
+      _confirm(temp, saved);
+    } else if (open._sending.remove(temp.sendTag) != null) { // else its live page had it first
+      open
+        .._confirm(temp, saved)
+        .._replacePending(temp, saved)
+        ..notifyListeners();
+    }
   }
 
   void _replacePending(ChatMessage temp, ChatMessage saved) {
@@ -898,9 +937,13 @@ class ChannelChat extends ChangeNotifier {
     unawaited(api.setTyping(channelId, typingNow).catchError((Object _) {}));
   }
 
+  /// [message] as the chat has it now: a refresh while its menu, its reactions or an edit was open replaced it.
+  ChatMessage _shown(ChatMessage message) => messageById(message.id, message.seq) ?? message;
+
   /// Several reactions each: picking one you already have takes just that one off; your others stay.
   Future<void> react(ChatMessage message, String emoji) async {
     _lastPage = null; // the server's next answer is applied even if it looks the same as before
+    message = _shown(message);
     final before = message.reactions;
     final taking = message.myReactions.contains(emoji);
     final next = <Reaction>[];
@@ -928,6 +971,7 @@ class ChannelChat extends ChangeNotifier {
 
   Future<void> edit(ChatMessage message, String text) async {
     _lastPage = null; // the server's next answer is applied even if it looks the same as before
+    message = _shown(message);
     final before = (message.text, message.editedAt);
     final words = text.trim();
     // Only a message with a picture, video or file can be left without words (one with only words is deleted).
@@ -950,6 +994,7 @@ class ChannelChat extends ChangeNotifier {
   /// Pins or unpins [message]; shown at once, put back if it fails.
   Future<void> setPinned(ChatMessage message, bool pinned) async {
     _lastPage = null; // the server's next answer is applied even if it looks the same as before
+    message = _shown(message);
     message.pinned = pinned;
     notifyListeners();
     try {
@@ -1025,7 +1070,7 @@ class ChannelChat extends ChangeNotifier {
   Future<void> votePoll(ChatMessage message, int option) async {
     _lastPage = null; // the server's next answer is applied even if it looks the same as before
     final id = message.id;
-    final shown = messageById(id, message.seq) ?? message;
+    final shown = _shown(message);
     final poll = shown.poll;
     if (poll == null || poll.isOver) return;
     final mine = [for (final (i, o) in poll.options.indexed) if (o.mine) i];
@@ -1060,8 +1105,10 @@ class ChannelChat extends ChangeNotifier {
   /// Ends [message]'s poll now.
   Future<void> endPoll(ChatMessage message) async {
     _lastPage = null; // the server's next answer is applied even if it looks the same as before
-    message.poll = await api.endPoll(message.id) ?? message.poll;
-    if (!_closed) notifyListeners();
+    final ended = await api.endPoll(message.id);
+    if (_closed) return;
+    if (ended != null) _shown(message).poll = ended;
+    notifyListeners();
   }
 
   Future<void> delete(ChatMessage message, {required bool forEveryone}) async {
@@ -1103,6 +1150,13 @@ class ChannelChat extends ChangeNotifier {
     });
   }
 
+  /// Whether [at] was on the day before [now]'s. By the calendar, as a day is an hour longer or shorter when the clocks
+  /// change (24 hours back is then sometimes the same day, or two days before).
+  static bool wasYesterday(DateTime at, DateTime now) {
+    final day = DateTime(now.year, now.month, now.day - 1);
+    return at.year == day.year && at.month == day.month && at.day == day.day;
+  }
+
   /// "Read 22:15", "Read yesterday 22:15", "Read 3 Dec, 22:15" ("Read" without a time).
   static String readAtLabel(DateTime? at) {
     if (at == null) return 'Read';
@@ -1111,7 +1165,7 @@ class ChannelChat extends ChangeNotifier {
     final now = DateTime.now();
     bool sameDay(DateTime a, DateTime b) => a.year == b.year && a.month == b.month && a.day == b.day;
     if (sameDay(at, now)) return 'Read $clock';
-    if (sameDay(at, now.subtract(const Duration(days: 1)))) return 'Read yesterday $clock';
+    if (wasYesterday(at, now)) return 'Read yesterday $clock';
     const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
     return 'Read ${at.day} ${months[at.month - 1]}${at.year == now.year ? '' : ' ${at.year}'}, $clock';
   }
@@ -1126,6 +1180,9 @@ class ChannelChat extends ChangeNotifier {
   @override
   void dispose() {
     _closed = true;
+    if (identical(_open[_key], this)) _open.remove(_key);
+    final unsent = messages.sublist(_pendingStart);
+    if (unsent.isNotEmpty && _sameSession && !unavailable) (_unsent[_key] ??= []).addAll(unsent);
     _retry?.cancel();
     _sendRetry?.cancel();
     _focusTimer?.cancel();
@@ -1187,6 +1244,7 @@ class ChatCache {
     _timers.remove(channelId)?.cancel();
     _pending.remove(channelId);
     _recent.remove(channelId);
+    ChannelChat._unsent.removeWhere((key, _) => key.$3 == channelId);
     unawaited(prefs?.remove('chatCache.$channelId'));
   }
 
@@ -1229,6 +1287,7 @@ class ChatCache {
     _timers.clear();
     _pending.clear();
     _recent.clear();
+    ChannelChat._unsent.clear();
     final p = prefs;
     if (p == null) return;
     MessageOutbox.clear(p);

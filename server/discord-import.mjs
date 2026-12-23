@@ -6,8 +6,8 @@
 // Discord's permission bits that mean something here.
 const BIT = {
   kick: 1n << 1n, ban: 1n << 2n, admin: 1n << 3n, manageChannels: 1n << 4n, manageServer: 1n << 5n,
-  view: 1n << 10n, send: 1n << 11n, manageMessages: 1n << 13n, mentionEveryone: 1n << 17n, mute: 1n << 22n, move: 1n << 24n,
-  manageRoles: 1n << 28n, timeout: 1n << 40n, bypassSlowMode: 1n << 52n,
+  view: 1n << 10n, send: 1n << 11n, manageMessages: 1n << 13n, mentionEveryone: 1n << 17n, connect: 1n << 20n,
+  mute: 1n << 22n, move: 1n << 24n, manageRoles: 1n << 28n, timeout: 1n << 40n, bypassSlowMode: 1n << 52n,
 };
 const has = (bits, bit) => (bits & bit) === bit;
 const bigint = value => { try { return BigInt(value ?? 0); } catch { return 0n; } };
@@ -70,11 +70,14 @@ export function permissionsOf(bits) {
 /// What to make from a template: { name, roles, categories, channels, rooms, items, skipped }. Roles are highest first;
 /// categories (their names) in Discord's order; items are the channels and rooms together in Discord's order (those
 /// without a category first, then each category's), each with `category` (an index into categories, or null) and
-/// `room: true` for a voice room. channels and rooms are the same, apart. A channel's viewRoles / sendRoles are indexes
-/// into roles, or null for everyone. [limits]: { channels, rooms, roles, categories }, the most a server can have.
+/// `room: true` for a voice room. channels and rooms are the same, apart. A channel's viewRoles / sendRoles and a
+/// room's viewRoles / joinRoles are indexes into roles, or null for everyone. [limits]: { channels, rooms, roles,
+/// categories }, the most a server can have.
 export function planImport(template, limits) {
   const source = template?.serialized_source_guild ?? {};
-  const roles = (Array.isArray(source.roles) ? source.roles : []).filter(r => String(r.id) !== '0' && r.name !== '@everyone');
+  const allRoles = Array.isArray(source.roles) ? source.roles : [];
+  const everyoneRole = allRoles.find(r => String(r.id) === '0');
+  const roles = allRoles.filter(r => String(r.id) !== '0' && r.name !== '@everyone');
   // Discord lists them lowest first; here the first is the highest.
   const ordered = roles.slice().reverse().slice(0, limits.roles).map(r => ({
     id: String(r.id), name: String(r.name ?? 'role').trim().slice(0, 32) || 'role', color: Number(r.color) || null,
@@ -85,7 +88,7 @@ export function planImport(template, limits) {
     emoji: typeof r.unicode_emoji === 'string' && r.unicode_emoji ? r.unicode_emoji : null,
     iconHash: typeof r.icon === 'string' && /^(a_)?[0-9a-f]{32}$/.test(r.icon) ? r.icon : null,
   }));
-  const roleIndex = new Map(ordered.map((r, i) => [r.id, i]));
+  const roleBits = ordered.map(r => bigint(roles.find(role => String(role.id) === r.id).permissions));
 
   const all = Array.isArray(source.channels) ? source.channels : [];
   const byId = new Map(all.map(c => [String(c.id), c]));
@@ -107,16 +110,20 @@ export function planImport(template, limits) {
     sorted.push(...inCategory(String(cat.id)).sort((a, b) => position(a) - position(b)).map(channel => ({ channel, category: null })));
   }
 
-  // Who can see / write in a channel, from its own permission overwrites (or its category's when it has none):
-  // @everyone denied it, and the roles allowed it.
+  // Who can see / write in / join a channel (null: everyone), as Discord works it out: what @everyone and each role
+  // can do in the whole server, changed by the channel's own permission overwrites (or its category's when it has none).
   function limitedTo(channel, bit) {
     let overwrites = channel.permission_overwrites;
     if (!overwrites?.length && channel.parent_id != null) overwrites = byId.get(String(channel.parent_id))?.permission_overwrites;
-    if (!Array.isArray(overwrites)) return null;
-    const everyone = overwrites.find(o => String(o.id) === '0');
-    if (!everyone || !has(bigint(everyone.deny), bit)) return null;
-    return overwrites.filter(o => String(o.id) !== '0' && (o.type === 0 || o.type === '0' || o.type === 'role') && has(bigint(o.allow), bit))
-      .map(o => roleIndex.get(String(o.id))).filter(i => i != null);
+    if (!Array.isArray(overwrites)) overwrites = [];
+    const forRole = id => overwrites.find(o => String(o.id) === id && (id === '0' || o.type === 0 || o.type === '0' || o.type === 'role'));
+    const everyone = forRole('0');
+    const denied = has(bigint(everyone?.deny), bit);
+    if (has(bigint(everyone?.allow), bit) || (!denied && (everyoneRole?.permissions == null || has(bigint(everyoneRole.permissions), bit)))) return null;
+    return ordered.map((_, i) => i).filter(i => {
+      const own = forRole(ordered[i].id);
+      return has(bigint(own?.allow), bit) || (!denied && !has(bigint(own?.deny), bit) && has(roleBits[i], bit));
+    });
   }
   const kindOf = channel => {
     const name = String(channel.name ?? '').toLowerCase();
@@ -134,7 +141,7 @@ export function planImport(template, limits) {
     if (voice(c)) {
       if (rooms.length >= limits.rooms) { skipped.rooms++; continue; }
       rooms.push(name.slice(0, 32));
-      items.push({ room: true, name: name.slice(0, 32), category });
+      items.push({ room: true, name: name.slice(0, 32), category, viewRoles: limitedTo(c, BIT.view), joinRoles: limitedTo(c, BIT.connect) });
     } else if (c.type === 0 || c.type === 5 || c.type === 15 || c.type === 16) {
       if (channels.length >= limits.channels) { skipped.channels++; continue; }
       const channel = { name, kind: kindOf(c), viewRoles: limitedTo(c, BIT.view), sendRoles: limitedTo(c, BIT.send) };
@@ -145,7 +152,7 @@ export function planImport(template, limits) {
   return {
     name: String(source.name ?? template?.name ?? 'Imported server').trim().slice(0, 40) || 'Imported server',
     // Whether everyone can use @everyone, @here and mention every role (Discord's @everyone role has the permission).
-    everyoneMentions: has(bigint((Array.isArray(source.roles) ? source.roles : []).find(r => String(r.id) === '0')?.permissions), BIT.mentionEveryone),
+    everyoneMentions: has(bigint(everyoneRole?.permissions), BIT.mentionEveryone),
     roles: ordered, categories: kept.map(c => String(c.name ?? '').trim().slice(0, 40) || 'Category'), channels, rooms, items, skipped,
   };
 }

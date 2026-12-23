@@ -7,7 +7,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
 import '../state.dart';
-import 'chat_view.dart' show ChatScreen;
+import 'chat_view.dart' show ChatScreen, showNotReached;
 import 'custom_emoji.dart' show ServerAvatar;
 import 'swipe_back.dart';
 import 'theme.dart';
@@ -68,8 +68,10 @@ class _InboxDialogState extends State<_InboxDialog> {
       });
     } catch (e) {
       if (!mounted || ticket != _ticket) return;
+      // What's shown stays, with "Show older" to try again.
+      if (more) showError(context, e);
       setState(() {
-        error = e.toString();
+        if (!more) error = e.toString();
         loading = false;
       });
     }
@@ -106,7 +108,7 @@ class _InboxDialogState extends State<_InboxDialog> {
     if (target == null) return;
     if (!wide) unawaited(navigator.push(SwipeBackRoute<void>(builder: (_) => ChatScreen(state, target))));
     final reached = await target.focusOn(hit.message.id, hit.message.seq);
-    if (!reached && outer.mounted) showMessage(outer, 'That message is too far back to scroll to.');
+    if (!reached && outer.mounted) showNotReached(outer, target);
   }
 
   @override
@@ -189,7 +191,7 @@ class _InboxDialogState extends State<_InboxDialog> {
         }
         final hit = list[i];
         final m = hit.message;
-        final words = m.text.isNotEmpty ? m.text : (m.hasVideo ? '🎬 Video' : (m.hasPicture ? '📷 Photo' : ''));
+        final words = m.text.isNotEmpty ? m.text : m.attachmentPreview;
         return ListTile(
           contentPadding: EdgeInsets.zero,
           leading: Avatar(m.username, size: 32),

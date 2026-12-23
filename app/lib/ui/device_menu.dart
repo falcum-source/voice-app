@@ -70,7 +70,9 @@ class _DeviceMenuState extends State<DeviceMenu> {
 
     return MenuAnchor(
       controller: menu,
-      onOpen: () => setState(() => devices = voice.devices(input: input)),
+      onOpen: () => setState(() {
+        devices = voice.devices(input: input);
+      }),
       // Frosted, not see-through: the menu's own colour is clear in the see-through window, so the chat behind
       // showed through the device names. The panel blurs what's behind it under a dark tint instead.
       style: MenuStyle(

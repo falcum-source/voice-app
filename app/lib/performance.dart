@@ -346,6 +346,8 @@ class PerformanceRecorder extends ChangeNotifier {
     events.clear();
     _lastEncoder.clear();
     _lastDecoder.clear();
+    _lastCodec.clear();
+    _lastHeat = null;
     _lastArriving.clear();
     _lastWatchedCodec.clear();
     _lastLimit.clear();

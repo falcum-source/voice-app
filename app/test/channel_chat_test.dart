@@ -45,6 +45,14 @@ class _Api extends Api {
 
   @override
   Future<void> deleteMessage(String id, {bool forEveryone = true}) async => deleting?.future;
+  @override
+  Future<void> react(String messageId, String emoji) async {}
+  @override
+  Future<void> pin(String messageId, bool pinned) async {}
+  @override
+  Future<void> editMessage(String messageId, String text, {required String channelId}) async {}
+  @override
+  Future<Poll?> endPoll(String messageId) async => Poll(question: 'Which map?', options: [], ended: true);
 }
 
 class _Watch extends Fake implements LiveWatch {
@@ -160,5 +168,60 @@ void main() {
     api.deleting!.complete();
     await deletion;
     expect(shown(), [2, 3]);
+  });
+
+  test('a reaction, pin, edit or ended poll shows at once when a refresh replaced the displayed object', () async {
+    open();
+    api.latest = _page([1, 2]);
+    await live.refresh();
+    final held = chat.messages.first; // its menu is open
+    api.latest = _page([1, 2, 3]);
+    await live.refresh();
+    expect(chat.messages.first, isNot(same(held)));
+    unawaited(chat.react(held, '👍'));
+    unawaited(chat.setPinned(held, true));
+    unawaited(chat.edit(held, 'changed'));
+    await chat.endPoll(held);
+    final now = chat.messages.first;
+    expect([now.myReactions.single, now.pinned, now.text, now.poll?.isOver], ['👍', true, 'changed', true]);
+  });
+
+  test('only a message still waited for counts as not reached', () async {
+    open();
+    api.latest = _page([50, 51], more: true);
+    await live.refresh();
+    api.older = Completer();
+    final first = chat.focusOn('m1', 1), second = chat.focusOn('m2', 2);
+    api.older!.complete(_page([2, 3], more: true));
+    expect(await first, isTrue); // another was picked: no "too far back" for this one
+    expect(await second, isTrue);
+    expect(chat.focusId, 'm2');
+    // Offline, it says so.
+    api.offline = true;
+    expect(await chat.focusOn('m1', 1), isFalse);
+    expect(chat.olderFailed, isTrue);
+    // The channel left meanwhile.
+    api
+      ..offline = false
+      ..older = Completer();
+    final left = ChannelChat(api, 'other', channelName: 'other', myId: 'me', myName: 'Me', live: live);
+    await live.refresh();
+    final gone = left.focusOn('m1', 1);
+    left.dispose();
+    api.older!.complete(_page([2, 3], more: true));
+    expect(await gone, isTrue);
+  });
+
+  // Only different where the clocks change: run with TZ=Europe/Brussels to check that.
+  test('yesterday is the day before on the calendar, also when the clocks change', () {
+    for (var day = DateTime(2026); day.year == 2026; day = DateTime(day.year, day.month, day.day + 1)) {
+      final before = DateTime(day.year, day.month, day.day - 1);
+      for (final (hour, minute) in [(0, 30), (12, 0), (23, 30)]) {
+        final now = DateTime(day.year, day.month, day.day, hour, minute);
+        expect(ChannelChat.wasYesterday(DateTime(before.year, before.month, before.day, 13), now), isTrue, reason: '$now');
+        expect(ChannelChat.wasYesterday(DateTime(now.year, now.month, now.day, 0, 10), now), isFalse, reason: '$now');
+        expect(ChannelChat.wasYesterday(DateTime(now.year, now.month, now.day - 2, 13), now), isFalse, reason: '$now');
+      }
+    }
   });
 }

@@ -186,9 +186,10 @@ const _kinds = {'style': 'Card styles', 'bundle': 'Card packs', 'membership': 'S
 bool _cardItem(String key) => key.startsWith('style:') || key.startsWith('bundle:');
 
 String _eur(Object? cents) {
-  final v = ((cents as num?) ?? 0) / 100;
-  final whole = v.truncate().abs().toString().replaceAllMapped(RegExp(r'\B(?=(\d{3})+$)'), (_) => '.');
-  final rest = ((v.abs() * 100).round() % 100).toString().padLeft(2, '0');
+  // (whole cents first: an average can be anything between, and 199,7 cents is €2,00, not €1,00)
+  final v = ((cents as num?) ?? 0).round();
+  final whole = (v.abs() ~/ 100).toString().replaceAllMapped(RegExp(r'\B(?=(\d{3})+$)'), (_) => '.');
+  final rest = (v.abs() % 100).toString().padLeft(2, '0');
   return '${v < 0 ? '−' : ''}€$whole,$rest';
 }
 

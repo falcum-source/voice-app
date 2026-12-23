@@ -150,6 +150,7 @@ void main() {
   late _Watch watch;
   late ChannelChat chat;
   setUp(() {
+    ChatCache.clear(); // what the last test left unsent
     api = _Api();
     watch = _Watch(api);
     chat = ChannelChat(
@@ -692,6 +693,61 @@ void main() {
     api.messagePage = _page([]);
     await watch.refresh();
     expect(chat.messages, isEmpty);
+  });
+
+  ChannelChat openOther() => ChannelChat(api, 'other', channelName: 'Other', myId: 'me', myName: 'Me', live: _Watch(api));
+
+  test('a picture still uploading when its chat closes is there when it opens again', () async {
+    addTearDown(Pictures.instance.forget);
+    final before = openOther();
+    final send = before.send('look', picture: photo());
+    before.dispose();
+    final again = openOther();
+    addTearDown(again.dispose);
+    expect(again.messages.single.text, 'look');
+    expect(again.messages.single.pending, isTrue);
+    api.uploads.single.complete(ChatPicture('photo', 37, 21));
+    await pumpEventQueue();
+    api.posts.single.result.complete(saved(1, 'look', tag: api.posts.single.tag));
+    await send;
+    expect(again.messages.single.id, 'server-1');
+    expect(again.messages.single.pending, isFalse);
+  });
+
+  test('a picture that fails after its chat closed can be sent again when it opens', () async {
+    addTearDown(Pictures.instance.forget);
+    final before = openOther();
+    final send = before.send('look', picture: photo());
+    before.dispose();
+    api.uploads.single.completeError(ApiException(500, 'failure'));
+    await send;
+    final again = openOther();
+    addTearDown(again.dispose);
+    expect(again.messages.single.failed, isTrue);
+    final retry = again.retry(again.messages.single);
+    api.uploads.last.complete(ChatPicture('photo', 37, 21));
+    await pumpEventQueue();
+    api.posts.single.result.complete(saved(1, 'look', tag: api.posts.single.tag));
+    await retry;
+    expect(again.messages.single.id, 'server-1');
+  });
+
+  test('what was sent after its chat closed isn’t shown as unsent, nor what a deleted chat had', () async {
+    final before = openOther();
+    final send = before.send('hello');
+    before.dispose();
+    api.posts.single.result.complete(saved(1, 'hello', tag: api.posts.single.tag));
+    await send;
+    final again = openOther();
+    expect(again.messages, isEmpty);
+    final failing = again.send('no');
+    api.posts.last.result.completeError(ApiException(400, 'refused'));
+    await failing;
+    again.dispose();
+    ChatCache.forget('other');
+    final last = openOther();
+    addTearDown(last.dispose);
+    expect(last.messages, isEmpty);
   });
 
   test('a failed post can be retried in place', () async {

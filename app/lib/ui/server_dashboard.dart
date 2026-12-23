@@ -865,11 +865,11 @@ class _MemberLogState extends State<_MemberLog> {
     final ask = ++asked;
     setState(() {
       loading = true;
+      error = null;
       if (fresh) {
         events.clear();
         next = null;
         ended = false;
-        error = null;
       }
     });
     try {

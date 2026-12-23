@@ -11,6 +11,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
@@ -230,6 +231,11 @@ class StreamService : Service(), ConnectChecker {
         replay = null
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        bubble?.turned()
     }
 
     override fun onDestroy() {
@@ -460,7 +466,9 @@ class StreamService : Service(), ConnectChecker {
 
         /** Android's answer to "Start recording or casting?" (MainActivity.onActivityResult). */
         fun consent(context: Context, resultCode: Int, data: Intent?) {
-            if (resultCode != Activity.RESULT_OK || data == null) {
+            // No settings: Android closed the app while it asked, so nothing waits for the answer any more. (The service
+            // started without them would stop before it's in the foreground, which Android answers with a crash.)
+            if (resultCode != Activity.RESULT_OK || data == null || pending == null) {
                 pending = null
                 reply("declined")
                 return

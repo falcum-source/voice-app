@@ -250,6 +250,7 @@ class VoiceRecorder extends ChangeNotifier {
   AudioRecorder? _recorder;
   Future<bool>? _starting;
   int _attempt = 0;
+  bool _wanted = false;
   bool _disposed = false;
   StreamSubscription<Amplitude>? _levels;
   Timer? _ticker;
@@ -269,7 +270,18 @@ class VoiceRecorder extends ChangeNotifier {
   Future<bool> start() {
     if (_disposed) return Future.value(false);
     if (recording) return Future.value(true);
-    return _starting ??= _start(++_attempt).whenComplete(() => _starting = null);
+    _wanted = true;
+    return _starting ??= _startWanted().whenComplete(() => _starting = null);
+  }
+
+  /// Let go and held again while the microphone was still opening: the first try gives way, then the new one starts.
+  Future<bool> _startWanted() async {
+    while (_wanted) {
+      final attempt = ++_attempt;
+      if (await _start(attempt)) return true;
+      if (attempt == _attempt) return false;
+    }
+    return false;
   }
 
   Future<bool> _start(int attempt) async {
@@ -364,6 +376,7 @@ class VoiceRecorder extends ChangeNotifier {
   /// Stops without keeping anything.
   Future<void> cancel() async {
     _attempt++;
+    _wanted = false;
     final recorder = _recorder;
     if (recorder == null || !recording) return;
     _finish();
@@ -388,6 +401,7 @@ class VoiceRecorder extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _attempt++;
+    _wanted = false;
     _ticker?.cancel();
     unawaited(_levels?.cancel());
     final recorder = _recorder;

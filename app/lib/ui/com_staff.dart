@@ -83,6 +83,9 @@ class _ComStaffState extends State<_ComStaff> {
 
   Future<void> _loadLog({bool append = false}) async {
     final version = ++logVersion;
+    final wasPaged = paged;
+    // Not only once it's here: the next poll would load the first page in its place.
+    if (append) paged = true;
     try {
       final result = await widget.state.api.comStaffLog(
         widget.groupId,
@@ -101,7 +104,11 @@ class _ComStaffState extends State<_ComStaff> {
         logError = null;
       });
     } catch (e) {
-      if (mounted && version == logVersion) setState(() => logError = e);
+      if (!mounted || version != logVersion) return;
+      setState(() {
+        paged = wasPaged;
+        logError = e;
+      });
     }
   }
 

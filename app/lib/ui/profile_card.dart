@@ -866,9 +866,13 @@ class _ProfileCardState extends State<_ProfileCard> {
                     Text(person.name, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 15)),
                   if (person.username != title)
                     GestureDetector(
-                      onTap: () {
-                        Clipboard.setData(ClipboardData(text: person.username));
-                        showMessage(context, 'Copied ${person.username}');
+                      onTap: () async {
+                        try {
+                          await Clipboard.setData(ClipboardData(text: person.username));
+                          if (context.mounted) showMessage(context, 'Copied ${person.username}');
+                        } catch (_) {
+                          if (context.mounted) showMessage(context, context.l10n.copyFailed);
+                        }
                       },
                       child: Text(person.username, style: TextStyle(color: _muted, fontSize: 13)),
                     ),
@@ -1112,7 +1116,12 @@ class _ProfileCardState extends State<_ProfileCard> {
                           children: [
                             Icon(Icons.military_tech, size: 18, color: _accent),
                             const SizedBox(width: 6),
-                            Text('Level $level in ${widget.server!.name}', style: const TextStyle(fontWeight: FontWeight.w600)),
+                            Expanded(
+                              child: Text(
+                                'Level $level in ${widget.server!.name}',
+                                style: const TextStyle(fontWeight: FontWeight.w600),
+                              ),
+                            ),
                           ],
                         ),
                       ]),
@@ -1598,7 +1607,11 @@ class _ProfileCardState extends State<_ProfileCard> {
     width: double.infinity,
     padding: const EdgeInsets.all(14),
     decoration: BoxDecoration(color: _boxColor, borderRadius: BorderRadius.circular(12)),
-    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: children),
+    // (its own Material: without it, what shows a row is pointed at or pressed is drawn behind the box)
+    child: Material(
+      type: MaterialType.transparency,
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: children),
+    ),
   );
 
   Widget _buttons(Profile p) {

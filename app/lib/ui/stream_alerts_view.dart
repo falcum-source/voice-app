@@ -298,7 +298,7 @@ class _StreamAlertsScreenState extends State<StreamAlertsScreen> {
             ),
           ),
         ]),
-        SettingsSection('Colours', [const Padding(padding: EdgeInsets.all(12), child: SourceColours())]),
+        SettingsSection('Colours', [Padding(padding: const EdgeInsets.all(12), child: SourceColours(kind: event))]),
         SettingsSection('Image & placement', [
           Padding(
             padding: const EdgeInsets.all(16),

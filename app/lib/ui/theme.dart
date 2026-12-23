@@ -1577,6 +1577,10 @@ void showError(BuildContext context, Object error) => _showToast(context, error.
 /// Shows [message] in a small rounded pop-up at the bottom middle of the window for a few seconds.
 void showMessage(BuildContext context, String message) => _showToast(context, message);
 
+/// Where pop-ups asked for from beside the pages go (the incoming call banner, the small player): those have no overlay
+/// of their own above them. The app sets it (main.dart).
+OverlayState? Function()? pagesOverlay;
+
 OverlayEntry? _toast;
 
 void _dismissToast() {
@@ -1586,7 +1590,7 @@ void _dismissToast() {
 }
 
 void _showToast(BuildContext context, String message, {bool error = false}) {
-  final overlay = Overlay.maybeOf(context, rootOverlay: true);
+  final overlay = Overlay.maybeOf(context, rootOverlay: true) ?? pagesOverlay?.call();
   if (overlay == null) return;
   _dismissToast(); // one at a time: the newest replaces the last
   late final OverlayEntry entry;

@@ -85,7 +85,8 @@ class StreamScene(private val context: Context, private val gl: GlInterface, pri
             next.screen?.let { screen?.place(it, width, height) }
             image?.let { gl.removeFilter(it) }
         }
-        if (overlay != null) gl.addFilter(overlay)
+        // Right after the screen and the webcams: added at the end it would cover the live chat (StreamChat.kt).
+        if (overlay != null) gl.addFilter((if (screen != null) 1 else 0) + viewers.size, overlay)
         image = overlay
         current = next
         if (rebuild) onFiltersRebuilt?.invoke()

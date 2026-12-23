@@ -67,10 +67,29 @@ class _Api extends Api {
 
   @override
   Future<Uint8List?> attachment(String id, {String? chatId, int? enc}) async => Uint8List.fromList([7]);
+  Completer<void>? starting;
+  @override
+  Future<DmChat> startDm(List<String> userIds, {String? name, bool group = false}) async {
+    await starting?.future;
+    return DmChat(
+      id: 'dm',
+      isGroup: false,
+      title: 'Bea',
+      name: null,
+      ownerId: '',
+      isOwner: false,
+      members: const [],
+      channelId: 'dm chat',
+      unread: 0,
+    );
+  }
+
+  Group? server;
   int loads = 0;
   @override
   Future<(Group, String, String)> groupWhenChanged(String id, String mark) async {
     loads++;
+    if (server case final server?) return (server, '', '');
     throw ApiException(503, 'Server is offline.');
   }
 
@@ -875,6 +894,186 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pump();
     expect(view.api.uploads.map((pair) => pair.$2), files.take(10).map((file) => file.name));
+  });
+
+  check('every action of a held message can be reached with the phone on its side', phone: true, (tester, view) async {
+    tester.view.physicalSize = const Size(568, 320);
+    await tester.pumpAndSettle();
+    await tester.longPress(find.text('Original', findRichText: true));
+    await tester.pumpAndSettle();
+    // The message is still the right way up, under the reactions and over its actions.
+    final lifted = find.text('Original', findRichText: true).last;
+    expect(tester.getBottomLeft(lifted).dy, greaterThan(tester.getTopLeft(lifted).dy));
+    expect(tester.getTopLeft(find.byTooltip('More emoji')).dy, greaterThanOrEqualTo(0));
+    expect(find.text('Reply').hitTestable(), findsOneWidget);
+    expect(tester.getTopLeft(find.text('Reply')).dy, greaterThan(tester.getBottomLeft(lifted).dy));
+    await tester.drag(find.text('Reply'), const Offset(0, -600));
+    await tester.pumpAndSettle();
+    expect(tester.getBottomLeft(find.text('Delete')).dy, lessThan(320));
+    await tester.tap(find.text('Edit'));
+    await tester.pumpAndSettle();
+    expect(view.input, 'Original');
+  });
+
+  check('holding your own poll doesn’t offer Edit, which the server refuses', phone: true, (tester, view) async {
+    tester.view.physicalSize = const Size(600, 900);
+    view.state.chat!.messages = [
+      ChatMessage.fromJson({
+        'id': 'poll',
+        'seq': 2,
+        'userId': 'me',
+        'username': 'me#0001',
+        'mine': true,
+        'text': 'Which map?',
+        'at': DateTime.now().millisecondsSinceEpoch,
+        'poll': {
+          'question': 'Which map?',
+          'options': [
+            {'text': 'Port', 'votes': 0},
+            {'text': 'Canals', 'votes': 0},
+          ],
+        },
+      }),
+    ];
+    view.state.chat!.appealed(view.state.chat!.messages.single); // shows the change
+    await tester.pumpAndSettle();
+    await tester.longPress(find.text('Which map?', findRichText: true).last);
+    await tester.pumpAndSettle();
+    expect(find.text('Forward'), findsOneWidget);
+    expect(find.text('Edit'), findsNothing);
+  });
+
+  check('an open list of reactions takes in one that arrives', (tester, view) async {
+    final chat = view.state.chat!;
+    // As a refresh does: a new object for the same message.
+    void arrives(List<String> users) {
+      chat.messages = [
+        ChatMessage.fromJson({
+          'id': 'm',
+          'seq': 1,
+          'userId': 'me',
+          'username': 'me#0001',
+          'mine': true,
+          'text': 'Original',
+          'at': DateTime.now().millisecondsSinceEpoch,
+          'reactions': [
+            {'emoji': '👍', 'users': users},
+          ],
+        }),
+      ];
+      chat.appealed(chat.messages.single); // shows the change
+    }
+
+    arrives(['ana#1234']);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('👍').last, buttons: kSecondaryButton);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('ana', findRichText: true), findsOneWidget);
+    arrives(['ana#1234', 'ben#1234']);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('ben', findRichText: true), findsOneWidget);
+  });
+
+  check('picking a friend to forward to twice leaves the chat open', (tester, view) async {
+    view.state.friends = Friends([User('bea', 'bea#1234', displayName: 'Bea')], [], []);
+    view.api.starting = Completer();
+    await view.action('Forward');
+    await tester.tap(find.text('Bea'));
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tap(find.text('Bea'));
+    view.api.starting!.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('Forward to…'), findsNothing);
+    expect(find.byType(ChatView), findsOneWidget);
+    expect(view.api.sent.single, ('dm chat', 'Original'));
+  });
+
+  check('a friend to forward to is found by the name shown', (tester, view) async {
+    view.state.friends = Friends([User('bea', 'purple_fox#1234', displayName: 'Bea')], [], []);
+    await view.action('Forward');
+    final search = find.descendant(of: find.byType(AlertDialog), matching: find.byType(TextField));
+    for (final typed in ['bea', 'purple']) {
+      await tester.enterText(search, typed);
+      await tester.pump();
+      expect(find.widgetWithText(ListTile, 'Bea'), findsOneWidget, reason: typed);
+    }
+  });
+
+  check('channels that take no messages aren’t offered to forward to', (tester, view) async {
+    view.api.server = Group.fromJson({
+      'id': 's',
+      'name': 'Squad',
+      'inviteCode': 'abc',
+      'rooms': <Object>[],
+      'members': <Object>[],
+      'channels': [
+        for (final kind in ['text', 'announcement', 'tickets', 'guess', 'com', 'com-ticket', 'com-report'])
+          {'id': 'c-$kind', 'name': 'a-$kind', 'kind': kind, 'canSend': true},
+      ],
+    });
+    view.state.groups = [GroupSummary('s', 'Squad', true)];
+    await view.action('Forward');
+    final offered = [
+      for (final e in find.descendant(of: find.byType(ListTile), matching: find.textContaining('a-')).evaluate())
+        (e.widget as Text).data,
+    ];
+    expect(offered, ['a-text', 'a-announcement', 'a-com-report']);
+  });
+
+  check('Enter puts in the word being composed before it sends', (tester, view) async {
+    await tester.showKeyboard(view.field);
+    const words = TextEditingValue(text: 'にほん', selection: TextSelection.collapsed(offset: 3));
+    tester.testTextInput.updateEditingValue(words.copyWith(composing: const TextRange(start: 0, end: 3)));
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(view.api.sent, isEmpty);
+    tester.testTextInput.updateEditingValue(words);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(view.api.sent.single.$2, 'にほん');
+  });
+
+  check('words too long for the server stay in the box', (tester, view) async {
+    final words = '${'a' * 1000}${'😀' * 900}'; // 1900 as the box counts, 2800 as the server does
+    await tester.enterText(view.field, words);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(view.api.sent, isEmpty);
+    expect(view.input, words);
+    expect(find.text('Messages can be up to 2000 characters.'), findsOneWidget);
+    await tester.enterText(view.field, 'a' * 2000);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(view.api.sent, hasLength(1));
+  });
+
+  check('answering a join line stops an edit first', (tester, view) async {
+    await tester.enterText(view.field, 'Draft');
+    view.state.chat!.messages = [
+      ...view.state.chat!.messages,
+      ChatMessage.fromJson({
+        'id': 'joined',
+        'seq': 2,
+        'kind': 'join',
+        'userId': 'ana',
+        'username': 'ana#1234',
+        'text': 'ana joined the server.',
+        'at': DateTime.now().millisecondsSinceEpoch,
+      }),
+    ];
+    await view.action('Edit');
+    expect(view.input, 'Original');
+    await tester.tap(find.descendant(of: find.byType(IconButton), matching: find.byIcon(Icons.reply_rounded)).last);
+    await tester.pump();
+    // The draft is back, not the text of the message that was being edited.
+    expect(view.input, 'Draft');
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(view.api.edits, isEmpty);
+    expect(view.api.sent.single.$2, 'Draft');
+    expect(view.api.replyIds, ['joined']);
   });
 
   check('upload batch', (tester, view) async {
