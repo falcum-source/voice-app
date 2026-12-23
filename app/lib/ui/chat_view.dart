@@ -14,7 +14,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart'
     show RenderAbstractViewport, RenderMetaData, SliverMultiBoxAdaptorParentData;
-import 'package:flutter/scheduler.dart' show Ticker;
+import 'package:flutter/scheduler.dart' show SchedulerBinding, Ticker;
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:file_selector/file_selector.dart' show openFiles;
 import 'package:flutter/services.dart';
@@ -1092,6 +1092,8 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       _keepDraft(old.chat);
       _newestSeq = null;
       _lastPending = null;
+      _arrival = null;
+      _arrivedAt = null;
       _lit.clear();
       _pickBusy = false;
       _dragEnd();
@@ -3618,6 +3620,15 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   int? _newestSeq;
   String? _lastPending;
 
+  /// The newest message, when it takes its place bit by bit, and when the last one came in.
+  Arrival? _arrival;
+  Duration? _arrivedAt;
+
+  /// Whether [m]'s row stays as tall as it is at first: no GIF, card, story or picture of unknown size in it that
+  /// changes it once that has loaded.
+  bool _staysAsTall(ChatMessage m) =>
+      m.storyId == null && m.file?.picture?.width != 0 && !m.text.contains('://') && !isLoneAppLink(m.text, chat.api);
+
   bool get _isGuess =>
       chat.isServer && widget.state.group?.channels.any((c) => c.id == chat.channelId && c.kind == 'guess') == true;
 
@@ -3656,19 +3667,43 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       namesTurn,
       DateTime(today.year, today.month, today.day),
     );
+    // A notice ("Welcome sky", a call) is never part of someone's run, so their message after it shows their name.
+    bool joined(ChatMessage? a, ChatMessage? b) =>
+        a != null &&
+        b != null &&
+        a.kind == null &&
+        b.kind == null &&
+        a.userId == b.userId &&
+        b.at.difference(a.at) <= chatTimeGap &&
+        sameChatDay(a.at, b.at);
+    // Someone's message coming in at the end moves the ones above it up as it slides in. Not when more of them came at
+    // once or right after each other: those are there straight away.
+    if (_arrival != null && _arrival!.rowId != latest?.rowId) {
+      _arrival!.finish();
+      _arrival = null;
+    }
+    Arrival? arrival;
+    if (previous != null && _newestSeq! > previous) {
+      final now = SchedulerBinding.instance.currentFrameTimeStamp;
+      final since = now - (_arrivedAt ?? Duration.zero);
+      final before = messages.length > 1 ? messages[messages.length - 2] : null;
+      if (atBottom &&
+          !latest!.mine &&
+          latest.kind == null &&
+          latest.seq > previous &&
+          (before == null || before.seq <= previous) &&
+          !identical(latest, firstUnread) &&
+          (_arrivedAt == null || since > const Duration(milliseconds: 500)) &&
+          _staysAsTall(latest)) {
+        // One that joins the run above it takes over the room under that.
+        _arrival = arrival = Arrival(latest.rowId, from: joined(before, latest) ? _runEnd : 0);
+      }
+      _arrivedAt = now;
+    }
     Widget buildMessage(int i, Key key) {
       final m = messages[i];
       final prev = i > 0 ? messages[i - 1] : null;
       final next = i < messages.length - 1 ? messages[i + 1] : null;
-      // A notice ("Welcome sky", a call) is never part of someone's run, so their message after it shows their name.
-      bool joined(ChatMessage? a, ChatMessage? b) =>
-          a != null &&
-          b != null &&
-          a.kind == null &&
-          b.kind == null &&
-          a.userId == b.userId &&
-          b.at.difference(a.at) <= chatTimeGap &&
-          sameChatDay(a.at, b.at);
       final startsRun = !joined(prev, m);
       final endsRun = !joined(m, next);
       if (m.kind != null) {
@@ -3740,6 +3775,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
           chat: chat,
           state: widget.state,
           arriving: arriving,
+          arrival: arriving ? arrival : null,
           startsRun: startsRun,
           endsRun: endsRun,
           heldId: heldId,
@@ -3827,11 +3863,12 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
             divider: _NewMessagesLine(key: _newLine),
             typing: ValueListenableBuilder<List<String>>(
               valueListenable: chat.typingChanges,
-              builder: (_, names, _) => _TypingRow(names, nameOf: _nameOf),
+              builder: (_, names, _) => _TypingRow(names, nameOf: _nameOf, arriving: arrival != null),
             ),
             oldest: chat.more || chat.loadingOlder ? _OlderMessages(chat) : _ChannelStart(chat),
             messageBuilder: buildMessage,
-            timeBuilder: (at, key) => _TimeLine(at, key: key),
+            timeBuilder: (at, key) =>
+                _TimeLine(at, key: key, arrival: key == ValueKey('time:${arrival?.rowId}') ? arrival : null),
           ),
         ),
       ),
@@ -4781,20 +4818,36 @@ class _Focused extends StatelessWidget {
 }
 
 /// The time, centred between messages, where there was a long gap (as in iMessage).
-class _TimeLine extends StatelessWidget {
-  const _TimeLine(this.at, {super.key});
+class _TimeLine extends StatefulWidget {
+  const _TimeLine(this.at, {super.key, this.arrival});
   final DateTime at;
 
+  /// The message under it only just came in: they slide in together.
+  final Arrival? arrival;
+
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(top: 14, bottom: 6),
-    child: Center(
-      child: Text(
-        _when(at),
-        style: const TextStyle(fontSize: 12, color: mutedText, fontWeight: FontWeight.w600),
+  State<_TimeLine> createState() => _TimeLineState();
+}
+
+class _TimeLineState extends State<_TimeLine> {
+  late final _arrival = widget.arrival;
+
+  @override
+  Widget build(BuildContext context) {
+    final line = Padding(
+      padding: const EdgeInsets.only(top: 14, bottom: 6),
+      child: Center(
+        child: Text(
+          _when(widget.at),
+          style: const TextStyle(fontSize: 12, color: mutedText, fontWeight: FontWeight.w600),
+        ),
       ),
-    ),
-  );
+    );
+    return switch (_arrival) {
+      final arrival? => ArrivingRow(arrival, time: true, child: line),
+      _ => line,
+    };
+  }
 }
 
 /// Above the first message you hadn't read when the chat opened; stays while it's open, even once marked read.
@@ -5498,6 +5551,9 @@ class _ChannelStart extends StatelessWidget {
   }
 }
 
+/// The room under the last message of someone's run.
+const _runEnd = 2.0;
+
 /// One message with everything around it: the sender's name and picture, the bubble, its reactions, the hover bar
 /// (with a mouse), and "Seen by" under your newest one.
 class _MessageRow extends StatefulWidget {
@@ -5508,6 +5564,7 @@ class _MessageRow extends StatefulWidget {
     required this.chat,
     required this.state,
     required this.arriving,
+    this.arrival,
     required this.startsRun,
     required this.endsRun,
     required this.heldId,
@@ -5534,6 +5591,9 @@ class _MessageRow extends StatefulWidget {
   final ChannelChat chat;
   final AppState state;
   final bool arriving;
+
+  /// It takes its place bit by bit as it comes in.
+  final Arrival? arrival;
   final bool startsRun;
   final bool endsRun;
   final ValueListenable<String?> heldId;
@@ -5744,11 +5804,14 @@ class _MessageRowState extends State<_MessageRow> {
   @override
   Widget build(BuildContext context) {
     final row = _build(context);
-    return _animateEntry ? MotionIn(rise: widget.message.mine ? 0 : 8, child: row) : row;
+    if (!_animateEntry) return row;
+    if (_arrival case final arrival?) return ArrivingRow(arrival, child: MotionIn(rise: 0, child: row));
+    return MotionIn(rise: widget.message.mine ? 0 : 8, child: row);
   }
 
   // Keep the wrapper stable through rebuilds so playing media stays mounted.
   late final bool _animateEntry = widget.arriving;
+  late final _arrival = widget.arrival;
 
   Widget _build(BuildContext context) {
     final m = widget.message;
@@ -5991,7 +6054,7 @@ class _MessageRowState extends State<_MessageRow> {
         valueListenable: hovering,
         builder: (context, over, child) => GifsPlay(playing: over, child: child!),
         child: Padding(
-          padding: EdgeInsets.fromLTRB(10, widget.startsRun ? 8 : 2, 10, widget.endsRun ? 2 : 0),
+          padding: EdgeInsets.fromLTRB(10, widget.startsRun ? 8 : 2, 10, widget.endsRun ? _runEnd : 0),
           child: Column(
             crossAxisAlignment: mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
             children: [
@@ -7114,11 +7177,14 @@ void _openMentioned(BuildContext context, ChannelChat chat, User person) {
 
 /// "ana is typing" with three bouncing dots, at the bottom of the chat.
 class _TypingRow extends StatefulWidget {
-  const _TypingRow(this.names, {this.nameOf = shownName});
+  const _TypingRow(this.names, {this.nameOf = shownName, this.arriving = false});
   final List<String> names;
 
   /// How each shows: in a server, by the nickname they go by there.
   final String Function(String username) nameOf;
+
+  /// A message is sliding in from now on.
+  final bool arriving;
 
   @override
   State<_TypingRow> createState() => _TypingRowState();
@@ -7128,6 +7194,15 @@ class _TypingRowState extends State<_TypingRow> {
   // The bouncing dots: a slow clock shared by every chat (30 frames a second, only while they show), not one frame
   // per screen refresh, as each frame redraws the whole window.
   static final dots = SlowClock(const Duration(milliseconds: 1100));
+
+  // What they typed takes this row's place as it goes: the two move as one.
+  bool _makesPlace = false;
+
+  @override
+  void didUpdateWidget(_TypingRow old) {
+    super.didUpdateWidget(old);
+    if (widget.names.isEmpty != old.names.isEmpty) _makesPlace = widget.names.isEmpty && widget.arriving;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -7139,7 +7214,8 @@ class _TypingRowState extends State<_TypingRow> {
       _ => 'Several people are typing',
     };
     return MotionSize(
-      milliseconds: 200,
+      milliseconds: _makesPlace ? ArrivingRow.milliseconds : 200,
+      curve: _makesPlace ? ArrivingRow.curve : Motion.resize,
       alignment: Alignment.bottomLeft,
       child: names.isEmpty
           ? const SizedBox(width: double.infinity)

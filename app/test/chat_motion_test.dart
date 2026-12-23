@@ -132,7 +132,7 @@ class _Room {
 
   ScrollPosition get scroll => tester.widget<ListView>(find.byType(ListView)).controller!.position;
 
-  /// Scrolls to [pixels] above the newest message, by hand first: until then the chat goes back to where it was left.
+  /// Scrolls to [pixels] above the newest message, by hand first, as you would.
   Future<void> scrollTo(double pixels) async {
     await tester.drag(find.byType(ListView), const Offset(0, 40), kind: PointerDeviceKind.touch);
     scroll.jumpTo(pixels);
@@ -168,6 +168,8 @@ class _Room {
     return count;
   }
 }
+
+var _rooms = 0;
 
 void _roomTest(
   String name,
@@ -208,7 +210,7 @@ void _roomTest(
     final live = _Live(api);
     final chat = ChannelChat(
       api,
-      'room',
+      'room${_rooms++}', // of its own: the app remembers where each chat was left
       channelName: 'Room',
       myId: 'me',
       myName: 'me#0001',
@@ -891,6 +893,226 @@ void main() {
       expect(tester.getCenter(_row(14)).dy, closeTo(middle, 2));
       await stays(room, 14, () => room.arrive('hello again'));
       expect(tester.takeException(), isNull);
+    });
+  });
+
+  group('a message coming in slides the ones above it up', () {
+    // How far the biggest step of [tops] goes, and what they went in all.
+    (double, double) moves(double from, List<double> tops) {
+      var biggest = 0.0;
+      var at = from;
+      for (final top in tops) {
+        biggest = math.max(biggest, (top - at).abs());
+        at = top;
+      }
+      return (biggest, from - tops.last);
+    }
+
+    double under(WidgetTester tester, int i) =>
+        tester.getBottomLeft(find.byType(ListView)).dy - tester.getBottomLeft(_row(i)).dy;
+
+    for (final (platform, size) in [
+      (TargetPlatform.iOS, const Size(390, 844)),
+      (TargetPlatform.android, const Size(412, 915)),
+      (TargetPlatform.windows, const Size(1200, 800)),
+    ]) {
+      for (final (what, text, who, more) in <(String, String, String, Map<String, dynamic>)>[
+        ('one line in the run above it', 'hello', 'u1', {}),
+        ('someone else', 'hello', 'u2', {}),
+        ('five lines', 'a line\nanother\nand another\nand one\nthe last', 'u1', {}),
+        ('after a while, with the time above it', 'hello', 'u1', {'at': 1767225600000 + 30000 * 40 + 7200000}),
+        ('a picture', 'look', 'u1', {'picture': {'id': 'p', 'width': 800, 'height': 600}}),
+      ]) {
+        _roomTest('$what, ${platform.name}', platform: platform, size: size, (tester, room) async {
+          final from = room.top(40);
+          final gap = under(tester, 40);
+          await room.arrive(text, who: who, more: more);
+          await tester.pump();
+          expect((room.top(40) - from).abs(), lessThan(1), reason: 'it only starts to move');
+          final tops = <double>[];
+          final message = find.byWidgetPredicate((w) => '${w.runtimeType}' == '_MessageRow').evaluate().first.widget;
+          final rebuilt = await room.built(message.runtimeType, () async {
+            tops.addAll(await room.frames(40, () => room.top(40)));
+          });
+          expect(rebuilt, 0);
+          final (biggest, all) = moves(from, tops);
+          final heading = find.byKey(const ValueKey('time:m41'));
+          final came = tester.getSize(_row(41)).height +
+              (heading.evaluate().isEmpty ? 0 : tester.getSize(heading).height);
+          expect(all, closeTo(came, 3)); // the last of a run has 2 points under it
+          expect(biggest, lessThan(came * .2));
+          _expectStraight([from, ...tops]);
+          expect(tops[18], isNot(tops.last));
+          expect(tops[26], tops.last);
+          expect(under(tester, 41), gap);
+          expect(room.scroll.pixels, 0);
+          expect(tester.takeException(), isNull);
+        });
+      }
+
+      _roomTest('someone was typing it, ${platform.name}', platform: platform, size: size, (tester, room) async {
+        for (var i = 0; i < 2; i++) {
+          await room.type(['user1#0002']);
+          await tester.pump();
+          await tester.pump(_second);
+          final from = room.top(40 + i);
+          room.typing = [];
+          await room.arrive('hello');
+          // The row it was typed in is as tall as the message: nothing moves.
+          expect((await room.frames(40, () => room.top(40 + i))).every((top) => (top - from).abs() < 2.1), isTrue);
+          expect(find.textContaining('is typing'), findsNothing);
+          expect(under(tester, 41 + i), under(tester, 41 + i).roundToDouble());
+          expect(under(tester, 41 + i), lessThan(10));
+        }
+        // More lines than that row: only up.
+        await room.type(['user1#0002']);
+        await tester.pump();
+        await tester.pump(_second);
+        final from = room.top(42);
+        room.typing = [];
+        await room.arrive('a line\nanother\nand another\nand one\nthe last');
+        await tester.pump();
+        expect((room.top(42) - from).abs(), lessThan(1));
+        _expectStraight([from, ...await room.frames(40, () => room.top(42))]);
+      });
+    }
+
+    _roomTest('at sixty frames a second', platform: TargetPlatform.android, (tester, room) async {
+      final from = room.top(40);
+      await room.arrive('a line\nanother\nand another\nand one\nthe last');
+      await tester.pump();
+      final tops = <double>[from];
+      for (var i = 0; i < 20; i++) {
+        await tester.pump(const Duration(microseconds: 16667));
+        tops.add(room.top(40));
+      }
+      final (biggest, all) = moves(from, tops);
+      expect(biggest, lessThan(all * .25));
+      _expectStraight(tops);
+    });
+
+    // Each of these is where it belongs in its first frame.
+    Future<void> atOnce(WidgetTester tester, _Room room, int above, int last) async {
+      await tester.pump();
+      final at = room.top(above);
+      expect(under(tester, last), lessThan(10));
+      expect(await room.frames(40, () => room.top(above)), everyElement(at));
+      expect(tester.takeException(), isNull);
+    }
+
+    _roomTest('several at once are there at once', platform: TargetPlatform.iOS, (tester, room) async {
+      for (var n = 41; n <= 43; n++) {
+        room.rows[n] = _json(n, {'mine': false, 'userId': 'u1', 'username': 'user1#0002'});
+      }
+      await room.refresh();
+      await atOnce(tester, room, 40, 43);
+    });
+
+    _roomTest('of ten in a row, only the first slides', platform: TargetPlatform.iOS, (tester, room) async {
+      await room.arrive('hello');
+      await tester.pump();
+      await room.frames(6, () => 0);
+      expect(room.top(41), greaterThan(room.top(40)));
+      for (var n = 42; n <= 50; n++) {
+        await room.arrive('hello $n', who: n.isEven ? 'u1' : 'u2');
+        await tester.pump();
+        // The one that was still sliding in has its place now too.
+        expect(under(tester, n), lessThan(10));
+        final at = room.top(40);
+        expect(await room.frames(12, () => room.top(40)), everyElement(at));
+      }
+      await tester.pump(_second);
+      final from = room.top(50);
+      await room.arrive('and later');
+      await tester.pump();
+      expect((room.top(50) - from).abs(), lessThan(1));
+    });
+
+    for (final (what, more) in <(String, Map<String, dynamic>)>[
+      ('a link, whose card comes later', {'text': 'https://example.com/page'}),
+      ('a GIF', {'text': 'https://media.tenor.com/abc/cat.gif'}),
+      ('a picture of unknown size', {
+        'text': '',
+        'file': {'id': 'f', 'name': 'photo.png', 'type': 'image/png', 'size': 1000},
+      }),
+      ('a line about someone who joined', {'kind': 'join', 'text': ''}),
+    ]) {
+      _roomTest('$what is there at once', platform: TargetPlatform.iOS, (tester, room) async {
+        await room.arrive('hello', more: more);
+        await atOnce(tester, room, 40, 41);
+      });
+    }
+
+    _roomTest('without animations it is there at once', platform: TargetPlatform.iOS, still: true, (tester, room) async {
+      await room.arrive('hello');
+      await atOnce(tester, room, 40, 41);
+    });
+
+    final hidden = ValueNotifier(true);
+    _roomTest(
+      'in a chat behind another page it is there at once',
+      platform: TargetPlatform.iOS,
+      around: (chat) => ValueListenableBuilder(
+        valueListenable: hidden,
+        builder: (context, on, child) => TickerMode(enabled: on, child: child!),
+        child: chat,
+      ),
+      (tester, room) async {
+        hidden.value = false;
+        await room.arrive('hello');
+        await atOnce(tester, room, 40, 41);
+        hidden.value = true;
+        await atOnce(tester, room, 40, 41);
+        // One that is halfway as the chat goes away doesn't go on when it's back.
+        await room.arrive('hello');
+        await tester.pump();
+        await room.frames(6, () => 0);
+        hidden.value = false;
+        await atOnce(tester, room, 41, 42);
+      },
+    );
+
+    _roomTest('scrolling up while it slides in', platform: TargetPlatform.iOS, (tester, room) async {
+      await tester.pump(_second);
+      await room.scrollTo(0);
+      final from = room.top(38);
+      await room.arrive('a line\nanother\nand another\nand one\nthe last');
+      await tester.pump();
+      await room.frames(3, () => 0);
+      final finger = await tester.startGesture(tester.getCenter(find.byType(ListView)));
+      await finger.moveBy(const Offset(0, 30));
+      await tester.pump(const Duration(microseconds: 8333));
+      var at = room.top(38);
+      for (var i = 0; i < 30; i++) {
+        await finger.moveBy(const Offset(0, 6));
+        await tester.pump(const Duration(microseconds: 8333));
+        final next = room.top(38);
+        // Never further up again than the message still pushes, and nothing but the finger once it's out of the way.
+        expect(next - at, inInclusiveRange(-12, 6.1));
+        at = next;
+      }
+      expect(at, greaterThan(from - 113));
+      await finger.up();
+      await tester.pump(_second);
+      expect(tester.takeException(), isNull);
+      await room.scrollTo(0);
+      expect(under(tester, 41), lessThan(10));
+    });
+
+    _roomTest('it keeps what is in it once it is there', platform: TargetPlatform.iOS, (tester, room) async {
+      await room.arrive('hello', more: {'at': 1767225600000 + 30000 * 40 + 7200000});
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      final words = find.descendant(of: _row(41), matching: find.byType(RichText)).evaluate().last;
+      final time = find.descendant(of: find.byKey(const ValueKey('time:m41')), matching: find.byType(RichText));
+      final above = time.evaluate().single;
+      await tester.pump(_second);
+      await room.arrive('hello', more: {'at': 1767225600000 + 30000 * 41 + 7200000});
+      await tester.pump(_second);
+      await room.change(41, {'reactions': [{'emoji': '👍', 'users': ['u2']}]});
+      await tester.pump(_second);
+      expect(words.mounted, isTrue);
+      expect(above.mounted, isTrue);
     });
   });
 }

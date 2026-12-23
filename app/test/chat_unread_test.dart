@@ -1020,6 +1020,7 @@ void main() {
     ]);
     await watch.refresh();
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250)); // it has slid in
     final reply = tester.widgetList<MemberName>(find.byType(MemberName)).firstWhere((w) => w.fontOf == 'Alice#5678');
     expect(reply.userId, 'b');
     final rich = tester.widgetList<RichText>(find.byType(RichText)).firstWhere((w) => w.text.toPlainText() == text);

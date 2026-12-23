@@ -5,6 +5,7 @@ import 'package:flutter/widgets.dart';
 
 import '../api.dart';
 import '../message_history.dart';
+import 'motion.dart';
 
 const chatTimeGap = Duration(minutes: 30);
 
@@ -183,6 +184,158 @@ class _ReadingPosition extends ScrollPositionWithSingleContext {
       }
     }
     _seen = seen.isEmpty && below != null ? [below] : seen;
+  }
+}
+
+/// A message that came in at the end of the chat, and takes its place there bit by bit (see [ArrivingRow]).
+class Arrival extends ChangeNotifier {
+  Arrival(this.rowId, {this.from = 0});
+  final String rowId;
+
+  /// The height it has at once: what the row above it loses because it's there.
+  final double from;
+
+  // How tall it is, and the time above it when it has one.
+  double _row = 0;
+  double _time = 0;
+  bool _over = false;
+
+  /// It has its whole place from now on: something else came in below it.
+  void finish() {
+    if (_over) return;
+    _over = true;
+    notifyListeners();
+  }
+}
+
+/// The row of a message that came in, or the time above it ([time]): slides in from under the end of the chat, so the
+/// messages above it move up with it instead of jumping a row in one frame.
+class ArrivingRow extends StatefulWidget {
+  const ArrivingRow(this.arrival, {super.key, this.time = false, required this.child});
+  final Arrival arrival;
+  final bool time;
+  final Widget child;
+
+  /// As long as the fade it comes in with.
+  static const milliseconds = 210;
+  static const curve = Motion.enter;
+
+  @override
+  State<ArrivingRow> createState() => _ArrivingRowState();
+}
+
+class _ArrivingRowState extends State<ArrivingRow> with SingleTickerProviderStateMixin {
+  late final _controller = AnimationController(vsync: this);
+  late final _part = _controller.drive(CurveTween(curve: ArrivingRow.curve));
+  bool _started = false;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.arrival.addListener(_finish);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final time = Motion.time(context, ArrivingRow.milliseconds);
+    // In a chat that isn't on screen it has its place at once.
+    if (widget.arrival._over || time == Duration.zero || !TickerMode.valuesOf(context).enabled) {
+      _controller.value = 1;
+    } else if (!_started) {
+      _controller
+        ..duration = time
+        ..forward();
+    }
+    _started = true;
+  }
+
+  void _finish() => _controller.value = 1;
+
+  @override
+  void dispose() {
+    // Scrolled away and back, it's simply there. (Without telling: rows also go while the list is laid out.)
+    widget.arrival
+      ..removeListener(_finish)
+      .._over = true;
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => _ArrivingRoom(widget.arrival, _part, widget.time, child: widget.child);
+}
+
+class _ArrivingRoom extends SingleChildRenderObjectWidget {
+  const _ArrivingRoom(this.arrival, this.part, this.time, {required super.child});
+  final Arrival arrival;
+  final Animation<double> part;
+  final bool time;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) => _RenderArrivingRoom(arrival, part, time);
+
+  // They stay the same for as long as the row is there.
+  @override
+  void updateRenderObject(BuildContext context, RenderObject renderObject) {}
+}
+
+/// Lays the row out once, and gives it more of its height with every frame: only the list around it is measured again.
+class _RenderArrivingRoom extends RenderProxyBox {
+  _RenderArrivingRoom(this._arrival, this._part, this._time);
+  final Arrival _arrival;
+  final Animation<double> _part;
+  final bool _time;
+  final _clip = LayerHandle<ClipRectLayer>();
+
+  @override
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    _part.addListener(markNeedsLayout);
+  }
+
+  @override
+  void detach() {
+    _part.removeListener(markNeedsLayout);
+    super.detach();
+  }
+
+  @override
+  void performLayout() {
+    final child = this.child!..layout(constraints, parentUsesSize: true);
+    final whole = child.size.height;
+    // The time and the message come in as one: the time first, then the message under it.
+    if (_time) {
+      _arrival._time = whole;
+    } else {
+      _arrival._row = whole;
+    }
+    final part = _part.value;
+    final all = _arrival._time + _arrival._row;
+    final shown = _arrival.from + (all - _arrival.from) * part - (_time ? 0 : _arrival._time);
+    size = constraints.constrain(Size(child.size.width, part == 1 ? whole : shown.clamp(0, whole).toDouble()));
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    if (_part.value == 1) {
+      _clip.layer = null;
+      return super.paint(context, offset);
+    }
+    if (size.height == 0) return;
+    _clip.layer = context.pushClipRect(
+      needsCompositing,
+      offset,
+      Offset.zero & size,
+      super.paint,
+      oldLayer: _clip.layer,
+    );
+  }
+
+  @override
+  void dispose() {
+    _clip.layer = null;
+    super.dispose();
   }
 }
 
