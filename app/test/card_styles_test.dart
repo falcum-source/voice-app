@@ -12,6 +12,9 @@ import 'package:destinova/ui/card_styles.dart';
 import 'profile_scope.dart';
 
 void main() {
+  // Samples read paintings too: the next test starts without them.
+  tearDown(trimCardLayers);
+
   testWidgets('long card names fit on one line and keep the same tile height', (tester) async {
     double? height;
     for (final name in ['Magma', 'Thunderhead', 'Cursed blade', 'Necromancer']) {
@@ -435,6 +438,9 @@ void main() {
         );
       }
     }
+    // The paintings some of them are drawn with stay for a minute.
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 61));
   });
 
   testWidgets('a full scene plays over the banner once, then fades so the banner shows', (tester) async {
@@ -542,6 +548,9 @@ void main() {
         previous = pixels;
       }
     }
+    // The paintings some of them are drawn with stay for a minute.
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 61));
   });
 
   test('all decorative frames are listed separately from backgrounds', () {

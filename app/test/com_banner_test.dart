@@ -52,6 +52,13 @@ double _worstPatch(Uint8List a, Uint8List b, Size size) {
   return worst;
 }
 
+/// Takes what's on screen away. A minute later nothing of the paintings is left.
+Future<void> _gone(WidgetTester tester) async {
+  await tester.pumpWidget(const SizedBox());
+  await tester.pump(const Duration(seconds: 61));
+  expect(comPaintingBytes, 0);
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   tearDown(trimCardLayers);
@@ -107,9 +114,9 @@ void main() {
         final wrong = <String>[];
         for (int n = part; n < all.length; n += parts) {
           final banner = all[n];
-          await readComPaintings(banner);
           for (final size in [const Size(1020, 150), const Size(420, 140)]) {
             trimCardLayers();
+            await readComPaintings(banner);
             final drawn = await _draw(banner, size, 0);
             for (int i = 3; i < drawn.length; i += 4) {
               if (drawn[i] == 255) continue;
@@ -155,6 +162,7 @@ void main() {
     final growing = <String>[];
     for (final banner in all) {
       trimCardLayers();
+      await tester.runAsync(() => readComPaintings(banner));
       // Some pieces are only there for a part of the loop. After that, other moments have nothing of their own to keep.
       loop(banner, 0);
       final kept = loop(banner, .5), more = loop(banner, .23);
@@ -170,10 +178,9 @@ void main() {
     final painted = paintedComBanners;
     expect(painted, hasLength(9));
     expect(painted, containsAll(comBannersOf(ComBannerKind.christmas)));
-    // Whatever the tests before it read goes with the last banner on screen.
+    // Whatever the tests before it read goes a while after the last banner on screen.
     await tester.pumpWidget(ComBannerView(painted.first, still: true));
-    await tester.pumpWidget(const SizedBox());
-    expect(comPaintingBytes, 0);
+    await _gone(tester);
     await tester.runAsync(() async {
       for (final banner in painted) {
         // Nothing read yet: no hole, only its colours.
@@ -190,9 +197,67 @@ void main() {
     });
     // They stay as long as something's drawn with them.
     await tester.pumpWidget(ComBannerView(painted.first, still: true));
-    expect(comPaintingBytes, greaterThan(0));
+    await tester.pump(const Duration(minutes: 5));
+    expect(comPaintingBytes, greaterThan(40 << 20));
+    await _gone(tester);
+  });
+
+  testWidgets('a painted banner opened again shows its painting in the first frame', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    const size = Size(750, 150);
+    final key = GlobalKey();
+    Future<Uint8List> open(ComBanner banner) async {
+      await tester.pumpWidget(
+        Center(
+          child: RepaintBoundary(
+            key: key,
+            child: SizedBox.fromSize(size: size, child: ComBannerView(banner, still: true)),
+          ),
+        ),
+      );
+      return _shot(tester, key);
+    }
+
+    final painted = paintedComBanners, banner = painted.firstWhere((b) => b.id == 'rope-bridge');
+    await _gone(tester);
+    final waiting = await open(banner);
+    await tester.runAsync(() => readComPaintings(banner));
+    await tester.pump();
+    final there = await _shot(tester, key), read = comPaintingBytes;
+    expect(_worstPatch(waiting, there, size), greaterThan(60));
+
+    // Closed and opened again a little later, as often as you like: nothing is read again.
+    for (int i = 0; i < 3; i++) {
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(seconds: 40));
+      expect(comPaintingBytes, read);
+      expect(_worstPatch(there, await open(banner), size), lessThan(1));
+    }
+    // It doesn't go from under a banner on screen, also not when memory is short.
+    await tester.pump(const Duration(minutes: 2));
+    trimCardLayers();
+    expect(comPaintingBytes, read);
+    // Short of memory with none on screen, it goes at once.
     await tester.pumpWidget(const SizedBox());
+    trimCardLayers();
     expect(comPaintingBytes, 0);
+
+    // Of many banners only the last one's stay, and all of those.
+    for (final banner in painted) {
+      await open(banner);
+      await tester.runAsync(() => readComPaintings(banner));
+      await tester.pump();
+      await tester.pumpWidget(const SizedBox());
+      expect(comPaintingBytes, lessThanOrEqualTo(10 << 20), reason: banner.id);
+      final before = comPaintingBytes;
+      final again = await open(banner);
+      expect(comPaintingBytes, before, reason: banner.id);
+      await tester.runAsync(() => readComPaintings(banner));
+      await tester.pump();
+      expect(_worstPatch(again, await _shot(tester, key), size), lessThan(1), reason: banner.id);
+    }
+    await _gone(tester);
   });
 
   testWidgets('a still sample looks the same each time it comes into sight and keeps no pictures', (tester) async {
@@ -225,7 +290,7 @@ void main() {
     }
     expect(kept, isEmpty);
     expect(other, isEmpty);
-    await tester.pumpWidget(const SizedBox());
+    await _gone(tester);
   });
 
   testWidgets('on a phone a moving list shows its samples as pictures and paints none of them again', (tester) async {
@@ -313,8 +378,7 @@ void main() {
     try {
       final banner = paintedComBanners.first, key = GlobalKey();
       const size = Size(750, 150);
-      await tester.pumpWidget(const SizedBox());
-      expect(comPaintingBytes, 0);
+      await _gone(tester);
       await tester.pumpWidget(
         MaterialApp(
           home: ListView(
@@ -339,7 +403,7 @@ void main() {
       await tester.pump();
       expect(_worstPatch(waiting, await _shot(tester, key), size), greaterThan(60));
       await finger.up();
-      await tester.pumpWidget(const SizedBox());
+      await _gone(tester);
     } finally {
       debugDefaultTargetPlatformOverride = null;
     }
@@ -351,8 +415,7 @@ void main() {
     final style = cardStyleOf('claude2-christmas-village');
     final banner = comBannersOf(ComBannerKind.christmas).firstWhere((b) => b.id == 'christmas-village');
     final keys = [GlobalKey(), GlobalKey()];
-    await tester.pumpWidget(const SizedBox());
-    expect(comPaintingBytes, 0);
+    await _gone(tester);
     await tester.pumpWidget(
       MaterialApp(
         builder: (context, child) => MediaQuery(data: MediaQuery.of(context).copyWith(disableAnimations: true), child: child!),
@@ -409,7 +472,7 @@ void main() {
     for (final (i, (picture, size)) in there.indexed) {
       expect(_worstPatch(waiting[i].$1, picture, size), greaterThan(60), reason: i == 0 ? 'the card' : 'the sample');
     }
-    await tester.pumpWidget(const SizedBox());
+    await _gone(tester);
   });
 
   test('a profile shows the banner picked, else the one the server gives, else the plain one', () {
