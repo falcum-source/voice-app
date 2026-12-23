@@ -7,7 +7,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
-import '../avatars.dart' show isGif, squarePicture;
+import '../avatars.dart' show isGif, squareGif, squarePicture;
 import '../banners.dart';
 import '../main.dart';
 import '../state.dart';
@@ -149,9 +149,15 @@ class _ManagePage extends StatelessWidget {
   }
 }
 
-/// Picks a picture for the server (its icon, or an emoji): a GIF as it is (it stays animated), anything else made a
-/// [size] square PNG, up to [maxMb] MB. Null if none was picked, or it can't be used (said why).
-Future<(Uint8List, String, String)?> pickServerPicture(BuildContext context, {required int size, int maxMb = 1}) async {
+/// Picks a picture for the server or a folder (its icon): a GIF stays animated (see [squareGif]), anything else is made a
+/// [size] square PNG, up to [maxMb] MB. Null if none was picked, or it can't be used (said why). [picked]: called once
+/// there's one, which takes a moment to make ready when it's a big GIF.
+Future<(Uint8List, String, String)?> pickServerPicture(
+  BuildContext context, {
+  required int size,
+  int maxMb = 1,
+  VoidCallback? picked,
+}) async {
   XFile? file;
   try {
     file = await ImagePicker().pickImage(source: ImageSource.gallery);
@@ -160,11 +166,14 @@ Future<(Uint8List, String, String)?> pickServerPicture(BuildContext context, {re
     return null;
   }
   if (file == null) return null;
+  picked?.call();
   final bytes = await file.readAsBytes();
   try {
-    final (Uint8List out, String type) = isGif(bytes) ? (bytes, 'image/gif') : (await squarePicture(bytes, size: size), 'image/png');
-    if (out.length > maxMb * 1024 * 1024) throw 'That GIF is too big. It can be up to $maxMb MB.';
-    return (out, type, file.name);
+    if (isGif(bytes)) {
+      final tooBig = 'That GIF is too big. It can be up to $maxMb MB.';
+      return (await squareGif(bytes, size: size, maxMb: maxMb, tooBig: tooBig), 'image/gif', file.name);
+    }
+    return (await squarePicture(bytes, size: size), 'image/png', file.name);
   } catch (e) {
     if (context.mounted) showError(context, e is String ? e : 'That file isn’t a picture the app can read. Try a PNG, JPEG or GIF.');
     return null;
@@ -188,22 +197,7 @@ class _OverviewSettings extends StatelessWidget {
           trailing: const Icon(Icons.edit_outlined, color: mutedText),
           onTap: () => _rename(context, state, group),
         ),
-        ListTile(
-          leading: ServerAvatar(group.id, group.name, icon: group.icon, size: 40),
-          title: const Text('Server icon'),
-          subtitle: Text(
-            group.icon == null ? 'Shows in the server list instead of its initials' : 'Shows in the server list',
-            style: const TextStyle(color: mutedText),
-          ),
-          trailing: group.icon == null
-              ? const Icon(Icons.upload_outlined, color: mutedText)
-              : IconButton(
-                  tooltip: 'Remove icon',
-                  icon: const Icon(Icons.delete_outline),
-                  onPressed: () => _removeIcon(context, state, group),
-                ),
-          onTap: () => _uploadIcon(context, state, group),
-        ),
+        _IconSetting(state, group),
         _BannerSetting(state, group),
       ]),
       if (group.settings case final settings?)
@@ -212,24 +206,6 @@ class _OverviewSettings extends StatelessWidget {
         ]),
     ],
   );
-
-  Future<void> _uploadIcon(BuildContext context, AppState state, Group group) async {
-    final picked = await pickServerPicture(context, size: 256, maxMb: 5);
-    if (picked == null) return;
-    try {
-      state.setGroup(await state.api.setGroupIcon(group.id, picked.$1, picked.$2));
-    } catch (e) {
-      if (context.mounted) showError(context, e);
-    }
-  }
-
-  Future<void> _removeIcon(BuildContext context, AppState state, Group group) async {
-    try {
-      state.setGroup(await state.api.removeGroupIcon(group.id));
-    } catch (e) {
-      if (context.mounted) showError(context, e);
-    }
-  }
 
   Future<void> _rename(BuildContext context, AppState state, Group group) async {
     final name = await askText(context, title: 'Rename server', label: 'Server name', initial: group.name, action: 'Save');
@@ -241,6 +217,64 @@ class _OverviewSettings extends StatelessWidget {
     } catch (e) {
       if (context.mounted) showError(context, e);
     }
+  }
+}
+
+/// The server's icon: a small square or round picture in the server list and on its invites.
+class _IconSetting extends StatefulWidget {
+  const _IconSetting(this.state, this.group);
+  final AppState state;
+  final Group group;
+
+  @override
+  State<_IconSetting> createState() => _IconSettingState();
+}
+
+class _IconSettingState extends State<_IconSetting> {
+  bool busy = false;
+
+  Future<void> _change(Future<Group?> Function() change) async {
+    try {
+      if (await change() case final group?) widget.state.setGroup(group);
+    } catch (e) {
+      if (mounted) showError(context, e);
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  void _working() {
+    if (mounted) setState(() => busy = true);
+  }
+
+  Future<void> _upload() => _change(() async {
+    final server = widget.group.id; // (another one may be open by the time it's ready)
+    final picked = await pickServerPicture(context, size: 256, maxMb: 5, picked: _working);
+    return picked == null ? null : widget.state.api.setGroupIcon(server, picked.$1, picked.$2);
+  });
+
+  Future<void> _remove() => _change(() {
+    _working();
+    return widget.state.api.removeGroupIcon(widget.group.id);
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final group = widget.group;
+    return ListTile(
+      leading: ServerAvatar(group.id, group.name, icon: group.icon, size: 40),
+      title: const Text('Server icon'),
+      subtitle: Text(
+        group.icon == null ? 'Shows in the server list instead of its initials' : 'Shows in the server list',
+        style: const TextStyle(color: mutedText),
+      ),
+      trailing: busy
+          ? const SizedBox.square(dimension: 22, child: CircularProgressIndicator(strokeWidth: 2.4))
+          : group.icon == null
+          ? const Icon(Icons.upload_outlined, color: mutedText)
+          : IconButton(tooltip: 'Remove icon', icon: const Icon(Icons.delete_outline), onPressed: _remove),
+      onTap: busy ? null : _upload,
+    );
   }
 }
 
@@ -2020,6 +2054,7 @@ class _RolePageState extends State<_RolePage> {
 
   /// The icon as changed here; null while it's as it was.
   late RoleIconChoice? icon = _draft?.icon;
+  bool _preparing = false; // a picture was picked for it, and is being made ready
 
   /// The role as it will look, for the previews: with the icon as changed here.
   Role get _shown => Role(
@@ -2047,16 +2082,21 @@ class _RolePageState extends State<_RolePage> {
       if (mounted) showError(context, 'Couldn’t open your pictures. Check that the app is allowed to see them.');
       return;
     }
-    if (file == null) return;
-    final bytes = await file.readAsBytes();
+    if (file == null || !mounted) return;
+    setState(() => _preparing = true);
     try {
-      // GIFs stay as they are (animated); anything else is made a small square.
-      final (Uint8List out, String type) = isGif(bytes) ? (bytes, 'image/gif') : (await squarePicture(bytes, size: 128), 'image/png');
-      if (out.length > 1024 * 1024) throw 'That GIF is too big. Role icons can be up to 1 MB.';
+      final bytes = await file.readAsBytes();
+      // GIFs stay animated; anything is made a small square.
+      const tooBig = 'That GIF is too big. Role icons can be up to 1 MB.';
+      final (Uint8List out, String type) = isGif(bytes)
+          ? (await squareGif(bytes, size: 128, maxMb: 1, tooBig: tooBig), 'image/gif')
+          : (await squarePicture(bytes, size: 128), 'image/png');
       if (!mounted) return; // the page was closed while the picture was being made ready
       setState(() => icon = (emoji: null, bytes: out, type: type));
     } catch (e) {
       if (mounted) showError(context, e is String ? e : 'That file isn’t a picture the app can read. Try a PNG, JPEG or GIF.');
+    } finally {
+      if (mounted) setState(() => _preparing = false);
     }
   }
   late var auto = _draft?.auto ?? widget.role?.auto ?? false;
@@ -2077,7 +2117,7 @@ class _RolePageState extends State<_RolePage> {
 
   void _save() {
     final words = name.text.trim();
-    if (words.isEmpty) return;
+    if (words.isEmpty || _preparing) return;
     Navigator.pop(context, (
       name: words,
       color: color,
@@ -2135,7 +2175,7 @@ class _RolePageState extends State<_RolePage> {
     final group = widget.group;
     final custom = !roleColors.contains(color);
     final admin = perms.contains(ServerPermission.admin);
-    final ready = name.text.trim().isNotEmpty;
+    final ready = name.text.trim().isNotEmpty && !_preparing;
     final words = name.text.trim();
     return SettingsPage(
       title: _new ? 'Create a role' : 'Edit ${widget.role!.name}',
@@ -2308,7 +2348,9 @@ class _RolePageState extends State<_RolePage> {
                   height: 56,
                   alignment: Alignment.center,
                   decoration: BoxDecoration(color: Colors.white.withValues(alpha: .06), borderRadius: BorderRadius.circular(12)),
-                  child: _hasIcon
+                  child: _preparing
+                      ? const SizedBox.square(dimension: 22, child: CircularProgressIndicator(strokeWidth: 2.4))
+                      : _hasIcon
                       ? RoleIcon(_shown, size: 36, picture: icon?.bytes)
                       : const Icon(Icons.add_reaction_outlined, color: mutedText),
                 ),
@@ -2319,19 +2361,19 @@ class _RolePageState extends State<_RolePage> {
                     runSpacing: 8,
                     children: [
                       OutlinedButton.icon(
-                        onPressed: _pickIconEmoji,
+                        onPressed: _preparing ? null : _pickIconEmoji,
                         icon: const Icon(Icons.emoji_emotions_outlined),
                         label: const Text('Emoji'),
                       ),
                       OutlinedButton.icon(
-                        onPressed: _pickIconPicture,
+                        onPressed: _preparing ? null : _pickIconPicture,
                         icon: const Icon(Icons.image_outlined),
                         label: const Text('Picture'),
                       ),
                       if (_hasIcon)
                         TextButton.icon(
                           style: TextButton.styleFrom(foregroundColor: danger),
-                          onPressed: () => setState(() => icon = (emoji: null, bytes: null, type: null)),
+                          onPressed: _preparing ? null : () => setState(() => icon = (emoji: null, bytes: null, type: null)),
                           icon: const Icon(Icons.close),
                           label: const Text('Remove'),
                         ),

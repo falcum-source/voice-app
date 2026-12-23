@@ -13,6 +13,7 @@ import 'image_resources.dart';
 import 'core/core.dart';
 import 'moving_picture.dart';
 import 'picture_cache.dart';
+import 'pictures.dart' show pictureSizeOf;
 
 class Avatars {
   Avatars._();
@@ -424,6 +425,26 @@ Future<(Uint8List, String)> preparePicture(Uint8List bytes, {Rect? area}) async 
   } catch (_) {
     throw ApiException(0, 'That file isn’t a picture the app can read. Try a JPEG, PNG or GIF.');
   }
+}
+
+/// A picked GIF for a small square place it plays in all the time (the icon of a server, a folder or a role), up to [maxMb]
+/// MB: its middle square, every frame, at most [size] across. Those places never show more of it, and every device in
+/// the server would draw each whole frame. [tooBig] is said when it can't be made small enough.
+Future<Uint8List> squareGif(Uint8List bytes, {required int size, required int maxMb, required String tooBig}) async {
+  var gif = bytes;
+  final (width, height) = pictureSizeOf(bytes) ?? (0, 0);
+  final side = min(width, height), kept = min(side, size);
+  // Only where it saves something. The website would stand still meanwhile, and a phone may not have the memory for the
+  // frames of a very big one.
+  if (!kIsWeb && side > 0 && kept * kept <= width * height * .6 && bytes.length <= 20 << 20) {
+    try {
+      final middle = Rect.fromLTWH((width - side) / 2 / width, (height - side) / 2 / height, side / width, side / height);
+      final cropped = await cropMoving(bytes, middle, width: size, height: size);
+      if (cropped.length < bytes.length) gif = cropped;
+    } catch (_) {} // one the cropping can't read goes up as it is
+  }
+  if (gif.length > maxMb << 20) throw tooBig;
+  return gif;
 }
 
 /// Makes a picture a [size] pixels square PNG. [area]: the square to keep, as fractions of the picture's width and

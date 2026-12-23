@@ -3,6 +3,7 @@ import 'dart:math';
 import 'dart:typed_data';
 import 'dart:ui' show Rect;
 
+import 'package:destinova/avatars.dart' show squareGif;
 import 'package:destinova/core/core.dart';
 import 'package:destinova/core/gif.dart';
 import 'package:destinova/moving_picture.dart';
@@ -140,6 +141,27 @@ void main() {
     expect((corner.r, corner.b), (0, 255), reason: 'blue: the right half');
   });
 
+  test('a GIF with the same colours in every frame keeps how long each one shows', () async {
+    final palette = img.PaletteUint8(4, 3);
+    for (var i = 0; i < 4; i++) {
+      palette.setRgb(i, i * 80, 40, 200 - i * 60);
+    }
+    final gif = img.Image(width: 80, height: 40, numChannels: 1, palette: palette);
+    const times = [70, 60, 300, 40];
+    for (final (f, time) in times.indexed) {
+      final frame = f == 0 ? gif : gif.addFrame(img.Image(width: 80, height: 40, numChannels: 1, palette: palette));
+      for (final p in frame..frameDuration = time) {
+        p.index = (p.x ~/ 8 + p.y ~/ 8 + f) % 4;
+      }
+    }
+    final bytes = img.encodeGif(gif);
+    for (final size in [40, 20]) {
+      final out = img.decodeGif(await cropMoving(bytes, const Rect.fromLTWH(.25, 0, .5, 1), width: size, height: size))!;
+      expect(out.width, size);
+      expect([for (final f in out.frames) f.frameDuration], times);
+    }
+  });
+
   test('a moving WebP is cropped every frame into a GIF, anything else is refused', () async {
     // 3 frames, 128x64: white on the left; red, then green, then blue on the right.
     final webp = base64Decode(
@@ -158,17 +180,76 @@ void main() {
     await expectLater(cropMoving(still, const Rect.fromLTWH(0, 0, 1, 1), width: 8, height: 8), throwsA(isA<String>()));
   });
 
+  // Six 16x10 frames with local palettes. A temporary patch on blue uses
+  // restore-previous, followed by a 7x5 patch with restore-background.
+  final smallTables = base64Decode(
+    'R0lGODlhEAAKAIEAAAAA/wAAAAAAAAAAACH5BAQKAAAALAAAAAAQAAoAAAgXAAEIHEiwoMGDCBMqXMiwocOHECMeDAgAIfkE'
+    'DQwAAAAsAAAAABAACgCBAAAA/wAAAAAAAAAACB8AAQgcSLCgwYMGAygMgJDgQoYNBT6MSLGixYsYMQYEACH5BAkOAAAALAIA'
+    'AgAHAAUAgQAAAACAAAAAAAAAAAgSAAEIHEiwoMAACAMMTKjwYMKAACH5BAUQAAAALAAAAAAQAAoAgQAAAP//AAAAAAAAAAge'
+    'AAEIHEiwoMGDCBMqXMiwocOHBANIDMBwIsWFFgMCACH5BAUSAAAALAAAAAAQAAoAgQAAAIAAgAAAAAAAAAgfAAMIDACgoMGD'
+    'BQcSRMhQIcOHECNKnEixosWLGA0GBAAh+QQFFAAAACwAAAAACwAGAIEAAAD/wMsAAAAAAAAIFgABCBxIsKDBgwgJBlgY4CDD'
+    'hgYfBgQAOw==',
+  );
+
+  // [frames] frames of coloured grain, which doesn't get small, red at the left end and blue at the right.
+  Uint8List grain(int width, int height, int frames) {
+    final random = Random(5);
+    final gif = img.Image(width: width, height: height);
+    for (var f = 0; f < frames; f++) {
+      final frame = f == 0 ? gif : gif.addFrame(img.Image(width: width, height: height));
+      for (final p in frame..frameDuration = 60 + 20 * f) {
+        final x = p.x * 4 ~/ width;
+        p.setRgb(x == 0 ? 255 : random.nextInt(200), random.nextInt(x == 0 || x == 3 ? 40 : 256), x == 3 ? 255 : random.nextInt(200));
+      }
+    }
+    return img.encodeGif(gif, samplingFactor: 100);
+  }
+
+  Future<Uint8List> icon(Uint8List bytes, {int size = 256, int maxMb = 5}) =>
+      squareGif(bytes, size: size, maxMb: maxMb, tooBig: 'too big');
+
+  test('a wide GIF for a small square place goes as its middle square, every frame as long as it was', () async {
+    final bytes = grain(560, 300, 4);
+    final out = await icon(bytes);
+    expect(out.length, lessThan(bytes.length));
+    final gif = img.decodeGif(out)!;
+    expect((gif.width, gif.height), (256, 256));
+    expect([for (final f in gif.frames) f.frameDuration], [60, 80, 100, 120]);
+    // Its middle 300 of 560: 10 of the red end on the left, and as much of the blue one on the right.
+    final frame = gif.frames[1];
+    expect(frame.getPixel(2, 100).r, greaterThan(220));
+    expect(frame.getPixel(253, 100).b, greaterThan(220));
+    expect(frame.getPixel(30, 100).r, lessThan(220));
+    expect(frame.getPixel(225, 100).b, lessThan(220));
+    expect(img.decodeGif(await icon(bytes, size: 128, maxMb: 1))!.width, 128);
+    // A tall one likewise.
+    final tall = img.decodeGif(await icon(grain(200, 520, 2), size: 128))!;
+    expect((tall.width, tall.height, tall.numFrames), (128, 128, 2));
+  });
+
+  test('a GIF that wouldn’t get much smaller, or can’t be read, goes as it is', () async {
+    final small = grain(128, 128, 2), hardly = grain(300, 300, 2);
+    expect(await icon(small), same(small));
+    expect(await icon(small, size: 128), same(small));
+    expect(await icon(hardly), same(hardly)); // 73% of its pixels
+    // With all the colours a GIF can have this one would take more bytes than it does with its four.
+    expect(await icon(smallTables, size: 8), same(smallTables));
+    final broken = Uint8List(5000)..setAll(0, grain(400, 200, 2).sublist(0, 13));
+    expect(await icon(broken), same(broken));
+  });
+
+  test('only what a GIF goes up as counts for how big it may be', () async {
+    final bytes = grain(800, 420, 6);
+    expect(bytes.length, greaterThan(1 << 20));
+    expect((await icon(bytes, size: 128, maxMb: 1)).length, lessThan(1 << 20));
+    await expectLater(icon(grain(700, 700, 6), size: 700, maxMb: 1), throwsA('too big'));
+    // Too big to take apart on a phone: refused without trying.
+    final huge = Uint8List(21 << 20)..setAll(0, bytes);
+    await expectLater(icon(huge, size: 128, maxMb: 1), throwsA('too big'));
+  });
+
   test('cropping local palettes restores and clears just the visible part of each frame', () async {
-    // Six 16x10 frames with local palettes. A temporary patch on blue uses
-    // restore-previous, followed by a 7x5 patch with restore-background.
-    final input = base64Decode(
-      'R0lGODlhEAAKAIEAAAAA/wAAAAAAAAAAACH5BAQKAAAALAAAAAAQAAoAAAgXAAEIHEiwoMGDCBMqXMiwocOHECMeDAgAIfkE'
-      'DQwAAAAsAAAAABAACgCBAAAA/wAAAAAAAAAACB8AAQgcSLCgwYMGAygMgJDgQoYNBT6MSLGixYsYMQYEACH5BAkOAAAALAIA'
-      'AgAHAAUAgQAAAACAAAAAAAAAAAgSAAEIHEiwoMAACAMMTKjwYMKAACH5BAUQAAAALAAAAAAQAAoAgQAAAP//AAAAAAAAAAge'
-      'AAEIHEiwoMGDCBMqXMiwocOHBANIDMBwIsWFFgMCACH5BAUSAAAALAAAAAAQAAoAgQAAAIAAgAAAAAAAAAgfAAMIDACgoMGD'
-      'BQcSRMhQIcOHECNKnEixosWLGA0GBAAh+QQFFAAAACwAAAAACwAGAIEAAAD/wMsAAAAAAAAIFgABCBxIsKDBgwgJBlgY4CDD'
-      'hgYfBgQAOw==',
-    );
+    final input = smallTables;
     final bytes = await cropMoving(input, const Rect.fromLTWH(.25, .3, .5, .5), width: 16, height: 16);
     final gif = img.GifDecoder()..startDecode(bytes);
     expect(gif.numFrames(), 6);
