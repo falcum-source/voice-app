@@ -54,11 +54,13 @@ void main() {
   final log = <String>[];
   final rooms = <_Room>[];
   final announced = <String>[]; // what the others hear of your microphone
+  Completer<void>? opening; // the microphone takes until then to open
   late VoiceController voice;
 
   setUp(() {
     log.clear();
     rooms.clear();
+    opening = null;
     SharedPreferences.setMockInitialValues({});
     messenger.setMockMethodCallHandler(const MethodChannel('flutter.baseflow.com/permissions/methods'), (call) async {
       if (call.method == 'requestPermissions') return {for (final id in call.arguments as List) id: 1};
@@ -69,6 +71,7 @@ void main() {
         if (call.method == 'getSources') return {'sources': <Object>[]};
         if (call.method == 'getUserMedia') {
           log.add('microphone');
+          await opening?.future;
           throw PlatformException(code: 'test', message: 'no microphone here');
         }
         return null;
@@ -83,8 +86,7 @@ void main() {
   /// Lets everything that isn't waiting for something finish.
   Future<void> settle() => Future<void>.delayed(const Duration(milliseconds: 300));
 
-  /// In a call that closes slowly, and picking another room.
-  Future<({Future<void> join})> switching(TargetPlatform platform) async {
+  void start(TargetPlatform platform) {
     debugDefaultTargetPlatformOverride = platform;
     voice = VoiceController()
       ..makeRoom = (options) {
@@ -95,6 +97,11 @@ void main() {
     voice.onAnnounce = (id, {required micOff, required deafened}) => announced.add('$id ${micOff ? 'muted' : 'on'}');
     // Without the model that is downloaded first.
     voice.processing = voice.processing.copyWith(noiseEngine: 1);
+  }
+
+  /// In a call that closes slowly, and picking another room.
+  Future<({Future<void> join})> switching(TargetPlatform platform) async {
+    start(platform);
     await join('one');
     expect(voice.connected, isTrue);
     log.clear();
@@ -133,6 +140,30 @@ void main() {
       await hangUp();
     });
   }
+
+  test('a change that waited for the last call’s microphone doesn’t open the next one early', () async {
+    start(TargetPlatform.windows);
+    opening = Completer();
+    unawaited(join('one'));
+    await settle();
+    expect(log, ['connect', 'microphone']);
+    // Muting and unmuting wait for it to open.
+    unawaited(voice.toggleMic());
+    await settle();
+    unawaited(voice.toggleMic());
+    await settle();
+    final second = join('two');
+    await settle();
+    log.clear();
+    opening!.complete();
+    await settle();
+    expect(voice.connected, isTrue);
+    expect(log, isEmpty);
+    rooms.first.closed.complete();
+    await second;
+    expect(log, ['microphone']);
+    await hangUp();
+  });
 
   test('hanging up while the last call closes never opens the microphone', () async {
     final second = await switching(TargetPlatform.windows);
