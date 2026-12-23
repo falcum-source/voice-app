@@ -1,5 +1,7 @@
 // Cameras in voice rooms and calls: the button that turns yours on or off, someone's camera filling their tile, and
 // a bigger view (the same one shared screens use). Cameras start off; see VoiceController.setCamera.
+import 'dart:async';
+
 import 'package:livekit_client/livekit_client.dart'
     show AdaptiveStreamPixelDensity, VideoTrack, VideoTrackRenderer, VideoViewFit, VideoViewMirrorMode;
 import 'package:material_ui/material_ui.dart';
@@ -30,18 +32,44 @@ void openCamera(BuildContext context, VoiceController voice, VoiceMember member)
   );
 }
 
-/// A view of a camera, only there while it can be seen: not under another page (see ScreensOnView.hidden), or once a
-/// Windows window has been covered for a while. LiveKit has the voice server send a camera for as long as a view of it
-/// is there.
-class SeenCamera extends StatelessWidget {
+/// A view of a camera, only there while it can be seen: not once a page has covered it for a while on a phone (at once
+/// on Windows, see ScreensOnView.hidden), or a Windows window has been covered for a while. LiveKit has the voice server
+/// send a camera for as long as a view of it is there.
+class SeenCamera extends StatefulWidget {
   const SeenCamera(this.picture, {super.key});
   final Widget picture;
 
   @override
+  State<SeenCamera> createState() => _SeenCameraState();
+}
+
+class _SeenCameraState extends State<SeenCamera> {
+  // Phones: not on a quick look at another page, as with another app. A camera let go of comes back through the voice
+  // server and from the sender, so its tile was black while the page over it slid away.
+  Timer? _covered;
+  bool _gone = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!onPhone || TickerMode.valuesOf(context).enabled) {
+      _covered?.cancel();
+      _covered = null;
+      _gone = false;
+    } else {
+      _covered ??= Timer(const Duration(seconds: 20), () => setState(() => _gone = true));
+    }
+  }
+
+  @override
+  void dispose() {
+    _covered?.cancel();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) =>
-      ScreensOnView.hidden(context) || (onPhone && !TickerMode.valuesOf(context).enabled)
-      ? const SizedBox.expand()
-      : watchedVideo(picture);
+      _gone || ScreensOnView.hidden(context) ? const SizedBox.expand() : watchedVideo(widget.picture);
 }
 
 /// A camera's picture filling its space (cropped to fit). Your own has a switch-camera button on phones.

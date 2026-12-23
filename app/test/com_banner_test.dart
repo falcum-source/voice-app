@@ -222,7 +222,7 @@ void main() {
     final painted = paintedComBanners, banner = painted.firstWhere((b) => b.id == 'rope-bridge');
     await _gone(tester);
     final waiting = await open(banner);
-    await tester.runAsync(() => readComPaintings(banner));
+    await tester.runAsync(() => readComPaintings(banner, sample: true));
     await tester.pump();
     final there = await _shot(tester, key), read = comPaintingBytes;
     expect(_worstPatch(waiting, there, size), greaterThan(60));
@@ -246,14 +246,14 @@ void main() {
     // Of many banners only the last one's stay, and all of those.
     for (final banner in painted) {
       await open(banner);
-      await tester.runAsync(() => readComPaintings(banner));
+      await tester.runAsync(() => readComPaintings(banner, sample: true));
       await tester.pump();
       await tester.pumpWidget(const SizedBox());
       expect(comPaintingBytes, lessThanOrEqualTo(10 << 20), reason: banner.id);
       final before = comPaintingBytes;
       final again = await open(banner);
       expect(comPaintingBytes, before, reason: banner.id);
-      await tester.runAsync(() => readComPaintings(banner));
+      await tester.runAsync(() => readComPaintings(banner, sample: true));
       await tester.pump();
       expect(_worstPatch(again, await _shot(tester, key), size), lessThan(1), reason: banner.id);
     }
@@ -399,7 +399,7 @@ void main() {
       await finger.moveBy(const Offset(0, -30));
       await tester.pump();
       final waiting = await _shot(tester, key);
-      await tester.runAsync(() => readComPaintings(banner));
+      await tester.runAsync(() => readComPaintings(banner, sample: true));
       await tester.pump();
       expect(_worstPatch(waiting, await _shot(tester, key), size), greaterThan(60));
       await finger.up();
@@ -466,13 +466,45 @@ void main() {
       ],
     ))!;
     final waiting = await shots();
-    await tester.runAsync(() => readComPaintings(banner));
+    await tester.runAsync(() => Future.wait([readComPaintings(banner), readComPaintings(banner, sample: true)]));
     await tester.pump();
     final there = await shots();
     for (final (i, (picture, size)) in there.indexed) {
       expect(_worstPatch(waiting[i].$1, picture, size), greaterThan(60), reason: i == 0 ? 'the card' : 'the sample');
     }
     await _gone(tester);
+  });
+
+  testWidgets('small samples of painted cards read the paintings small, and let go of them when they close', (tester) async {
+    tester.view.devicePixelRatio = 3;
+    addTearDown(tester.view.reset);
+    await _gone(tester);
+    final painted = {for (final b in paintedComBanners) 'claude2-${b.id}'};
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Material(
+          child: Wrap(
+            children: [
+              for (final style in allCardStyles)
+                if (painted.contains(style.id))
+                  CardStyleSample(style: style, banner: Colors.indigo, selected: false, still: true, onTap: () {}),
+            ],
+          ),
+        ),
+      ),
+    );
+    expect(find.byType(CardStyleSample), findsNWidgets(painted.length));
+    for (int i = 0; i < 500 && comPaintingBytes < 19000000; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump();
+    }
+    // (All nine at their full size are 69 MB.)
+    expect(comPaintingBytes, inInclusiveRange(19000000, 20 << 20));
+    // Nothing else is drawn with them: they go with the samples, all of them a minute later.
+    await tester.pumpWidget(const SizedBox());
+    expect(comPaintingBytes, lessThanOrEqualTo(10 << 20));
+    await tester.pump(const Duration(seconds: 61));
+    expect(comPaintingBytes, 0);
   });
 
   test('a profile shows the banner picked, else the one the server gives, else the plain one', () {

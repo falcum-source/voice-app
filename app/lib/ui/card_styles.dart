@@ -5088,6 +5088,31 @@ class _StillFrame extends _Frame {
   void paint(Canvas canvas, Size size) => _Layers.directly(() => super.paint(canvas, size));
 }
 
+/// Something drawn with the paintings that isn't a card or a banner itself: they stay while it's there, and go after it.
+class _KeepsPaintings extends StatefulWidget {
+  const _KeepsPaintings({required this.child});
+  final Widget child;
+  @override
+  State<_KeepsPaintings> createState() => _KeepsPaintingsState();
+}
+
+class _KeepsPaintingsState extends State<_KeepsPaintings> {
+  @override
+  void initState() {
+    super.initState();
+    _Paintings.hold();
+  }
+
+  @override
+  void dispose() {
+    _Paintings.release();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
+}
+
 /// A small sample of a style, to pick it by.
 class CardStyleSample extends StatelessWidget {
   const CardStyleSample({
@@ -5117,7 +5142,7 @@ class CardStyleSample extends StatelessWidget {
       CardDecor.dragon => .43,
       _ => .12,
     };
-    return RepaintBoundary(
+    final sample = RepaintBoundary(
       child: CustomPaint(
         foregroundPainter: _StillFrame(
           style.frame,
@@ -5168,6 +5193,7 @@ class CardStyleSample extends StatelessWidget {
         ),
       ),
     );
+    return style.decor.isScene ? _KeepsPaintings(child: sample) : sample;
   }
 
   @override
