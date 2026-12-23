@@ -589,8 +589,16 @@ class ComReport {
       reporter = User(json['reporter']['id'] as String, json['reporter']['username'] as String),
       game = json['game'] as Map<String, dynamic>,
       live = json['live'] == true,
+      reason = json['reason'] as String?,
+      canCorrect = json['canCorrect'] == true,
       result = json['result'] == null ? null : ComResult.fromJson(json['result'] as Map<String, dynamic>);
   final User target, reporter;
+
+  /// What they were reported for. Null from an app that didn't ask yet.
+  final String? reason;
+
+  /// You're a COM admin who may change the game's result, or void it.
+  final bool canCorrect;
 
   /// The reported player's name in Critical Ops.
   final String? gameName;

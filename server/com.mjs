@@ -405,7 +405,7 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
       searchOn(me.match_id, 'restricted', id);
       dropMatch.run(me.match_id);
     } else if (banned) finish(match.get(me.match_id), closed, { cause: 'banned', cheater: reason === 'cheating' ? id : null });
-  }, onAction: (...a) => staff.action(...a) });
+  }, onAction: (...a) => staff.action(...a), onVoid: details => staff.write('revert', details) });
   const staff = createComStaff({ db, now });
   // A result waiting to be looked at, or a notice that the room failed, no longer says how the game ended.
   const results = createComResults({ db, fail, ranks, gameId: id => id && hosts.account(id)?.game_id,
@@ -826,7 +826,7 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     VALUES (?,?,?,?,'com-report','',?,?)`);
   const ticketChannel = db.prepare("SELECT category_id,position FROM channels WHERE group_id=? AND kind='com-ticket'");
   const reportOf = db.prepare('SELECT reporter,target FROM com_reports WHERE chat_id=? AND closed_by IS NULL');
-  const reportChat = db.prepare(`SELECT r.reporter,r.target,r.game,r.context,t.username,u.username reportedBy FROM com_reports r
+  const reportChat = db.prepare(`SELECT r.reporter,r.target,r.game,r.context,r.reason,t.username,u.username reportedBy FROM com_reports r
     JOIN users t ON t.id=r.target JOIN users u ON u.id=r.reporter WHERE r.chat_id=?`);
   const gameOf = db.prepare('SELECT match_id,ended,summary FROM com_history WHERE user_id=? AND match_id=?');
   function seesReport(chatId, id) {
@@ -998,11 +998,14 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
     app.get('/api/groups/:groupId/com/reports/:chatId', auth, limiter(60, 60e3, req => req.user.id), route(req => {
       const group = check(req), viewer = req.user.id, { chatId } = req.params;
       if (!seesReport(chatId, viewer)) fail(404, 'COM report unavailable.');
-      const r = reportChat.get(chatId), played = gameOf.get(r.target, r.game);
+      const r = reportChat.get(chatId), played = gameOf.get(r.target, r.game), live = Boolean(match.get(r.game));
       return { target: { id: r.target, username: r.username, gameName: hosts.account(r.target)?.name ?? null },
         reporter: { id: r.reporter, username: r.reportedBy }, game: JSON.parse(r.context),
         // Reported during the game: its stats come once it's over.
-        live: Boolean(match.get(r.game)),
+        live, reason: r.reason,
+        // COM admins change its result or void it from here.
+        canCorrect: !live && admin.role(group, viewer) === 'admin' && results.known(r.game)
+          && (group.owner_id === viewer || !results.playedIn(r.game, viewer)),
         result: played ? publicGame(played, viewer, group.id, r.target) : null };
     }));
     app.get('/api/groups/:groupId/com/opponents', auth, limiter(45, 60e3, req => req.user.id), route(req => {
@@ -1074,12 +1077,13 @@ export function createCom({ db, cops, ownerEmailHash, now, transaction, fail, te
         canCorrect: admin.role(group, req.user.id) === 'admin' };
     }));
     // The result of a game that's over. Only its id: the game as it stands. With a result: what that would change,
-    // then the same again with `confirm` to set it.
+    // then the same again with `confirm` to set it. With `void` instead of a result: nobody won or lost it.
     app.post('/api/groups/:groupId/com/staff/result', auth, limiter(45, 60e3, req => req.user.id), route(req => {
       const group = staffOnly(req), id = req.user.id, body = req.body ?? {};
       if (admin.role(group, id) !== 'admin') fail(403, 'Only COM admins can change a result.');
       return transaction(() => {
         if (group.owner_id !== id && results.playedIn(body.matchId, id)) fail(403, 'You can’t change a game you played in.');
+        if (body.void === true) return admin.voidGame(group, id, body);
         return body.winner === undefined ? results.read(body.matchId) : results.correct(group, id, body);
       });
     }));
