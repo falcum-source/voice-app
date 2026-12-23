@@ -533,12 +533,15 @@ String? displayNameOf(String username) => _displayNames[username];
 /// A username without its # and 4 numbers ("ana" for "ana#4821"): what @mentions use.
 String handleName(String username) => username.replaceAll(_tag, '');
 
-/// Display names by username, as the server last sent them.
-final _displayNames = <String, String>{};
+/// Display names by username, as the server last sent them; null for someone it says has none.
+final _displayNames = <String, String?>{};
 
 /// The font someone picked for their name (an id from font_choices.dart's nameFonts), as the server last sent it; null
 /// for the app's own font.
 String? nameFontOf(String username) => _nameFonts[username];
+
+/// Every font someone the app knows of picked for their name, by its id.
+Set<String> get nameFontsInUse => _nameFonts.values.toSet();
 
 /// Name fonts by username, as the server last sent them (only people who picked one).
 final _nameFonts = <String, String>{};
@@ -555,12 +558,9 @@ String? _learnName(Map json) {
     namesTurn++;
   }
   final shown = json['displayName'];
-  if (shown is String && shown.isNotEmpty) {
-    if (_displayNames[username] != shown) namesTurn++;
-    return _displayNames[username] = shown;
-  }
-  if (_displayNames.remove(username) != null) namesTurn++;
-  return null;
+  final name = shown is String && shown.isNotEmpty ? shown : null;
+  if (_displayNames[username] != name) namesTurn++;
+  return _displayNames[username] = name;
 }
 
 /// Goes up each time someone's display name or name font really changed: what shows names without listening for
@@ -568,15 +568,28 @@ String? _learnName(Map json) {
 int namesTurn = 0;
 
 /// Goes through an answer from the server for everyone it names (see _learnName).
-void learnNames(Object? json) {
+void learnNames(Object? json) => _eachPerson(json, _learnName);
+
+/// The same for a page kept on the device, but only for people the server hasn't named since the app started: what it
+/// says is newer. (Not that they have no name: the page doesn't say it everywhere.) [namesTurn] stays as it is, as
+/// nothing on screen shows someone the app had never heard of.
+void learnKeptNames(Object? json) => _eachPerson(json, (person) {
+  if (person['displayName'] == null && person['nameFont'] == null) return;
+  if (_displayNames.containsKey(person['username'])) return;
+  final turn = namesTurn;
+  _learnName(person);
+  namesTurn = turn;
+});
+
+void _eachPerson(Object? json, void Function(Map json) found) {
   if (json is Map) {
-    _learnName(json);
+    found(json);
     for (final value in json.values) {
-      if (value is Map || value is List) learnNames(value);
+      if (value is Map || value is List) _eachPerson(value, found);
     }
   } else if (json is List) {
     for (final value in json) {
-      if (value is Map || value is List) learnNames(value);
+      if (value is Map || value is List) _eachPerson(value, found);
     }
   }
 }
@@ -1680,7 +1693,13 @@ class Group {
   bool isStill(String text) => _answer == _key(text);
 
   /// Something in it was changed here, before the server said so: its next answer is then applied, whatever it is.
-  void changedHere() => lists = _answer = null;
+  void changedHere() {
+    lists = _answer = null;
+    changes++;
+  }
+
+  /// How often that happened.
+  int changes = 0;
 
   /// Whether this and [other] are the same server as the channel list shows it: its channels and rooms, who's in them,
   /// and how the members are called there.

@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'dart:math' show min;
 
 import 'package:destinova/api.dart';
+import 'package:destinova/calm.dart';
 import 'package:destinova/l10n/language.dart';
 import 'package:destinova/main.dart' show AppScope, DestinovaApp;
 import 'package:destinova/state.dart';
@@ -58,13 +59,22 @@ class HomeServer {
     {'id': 'team', 'name': 'Team', 'isOwner': false},
     {'id': 'other', 'name': 'Other', 'isOwner': false},
   ];
-  final int messages;
+  int messages;
 
   /// How far you have read, where that isn't all of it.
   int? readSeq;
 
   /// How long an answer takes, by path.
   final takes = <String, Duration Function()>{};
+
+  /// How long the answer is then on its way back, by path: it says how things were before that.
+  final back = <String, Duration>{};
+
+  /// What the app asked for, by path.
+  final asked = <String>[];
+
+  /// What a message has besides its words, by its id.
+  final withIt = <String, Json>{};
 
   /// What it answers to anything else, by path.
   final also = <String, Object Function()>{};
@@ -98,6 +108,13 @@ class HomeServer {
 
   Future<http.Response> _answer(http.Request request) async {
     final path = request.url.path;
+    asked.add(path);
+    final answer = await _now(request, path);
+    if (back[path] case final way?) await Future<void>.delayed(way);
+    return answer;
+  }
+
+  Future<http.Response> _now(http.Request request, String path) async {
     if (takes[path] case final wait?) await Future<void>.delayed(wait());
     if (path == '/api/live') {
       final marks = jsonDecode(request.url.queryParameters['w']!) as Json;
@@ -134,6 +151,7 @@ class HomeServer {
               'text': i == messages - 1 ? newest : 'message $i with a few more words in it',
               'at': 1700000000000 + i * 1000,
               'mine': false,
+              ...?withIt['m$i'],
             },
         ],
       });
@@ -190,6 +208,7 @@ Future<void> withHome(
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLanguage.names.keys,
         theme: buildTheme(),
+        navigatorObservers: [Calm()],
         home: const HomeScreen(),
       ),
     ));

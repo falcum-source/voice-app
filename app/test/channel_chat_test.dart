@@ -156,6 +156,33 @@ void main() {
     expect(chat.messages[3].text, 'opened');
   });
 
+  test('a chat kept on this device shows the names it was kept with, until the server says something newer', () async {
+    Map<String, dynamic> page(String? name) => {
+      ..._page([1, 2]).raw!,
+      'messages': [
+        for (final m in _page([1, 2]).raw!['messages'] as List)
+          {...m as Map, 'username': 'left#0001', 'displayName': ?name},
+      ],
+    };
+    SharedPreferences.setMockInitialValues({
+      'flutter.chatCache.general': jsonEncode(page('Someone who left')),
+    });
+    ChatCache.prefs = await SharedPreferences.getInstance();
+    expect(shownName('left#0001'), 'left', reason: 'in none of the lists the app has');
+    open();
+    expect(shownName('left#0001'), 'Someone who left');
+
+    // The answer says the same: no name on screen changes.
+    final turn = namesTurn;
+    learnNames(page('Someone who left'));
+    expect(namesTurn, turn);
+    learnNames(page('Someone else now'));
+    expect(namesTurn, turn + 1);
+    chat = ChannelChat(api, 'general', channelName: 'general', myId: 'me', myName: 'Me', live: live);
+    addTearDown(chat.dispose);
+    expect(shownName('left#0001'), 'Someone else now');
+  });
+
   test('overlapping pages preserve older history and a complete page removes deleted rows', () async {
     open();
     api.latest = _page([1, 3, 5]);

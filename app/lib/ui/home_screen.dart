@@ -29,6 +29,7 @@ import 'custom_status.dart';
 import 'dialogs.dart';
 import 'dms_view.dart';
 import 'friends_view.dart';
+import 'group_turn.dart';
 import 'inbox_view.dart';
 import 'font_choices.dart' show nameStyleOf;
 import 'levels_view.dart';
@@ -305,11 +306,7 @@ class _HeldChat extends StatefulWidget {
 class _HeldChatState extends State<_HeldChat> {
   Widget? _kept;
   List<Object?> _from = const [];
-  final _settled = _Settled();
-
-  // Channels whose messages are all there is: who's online, in a room or what's unread elsewhere isn't in them. The
-  // others (COM, its reports and chats, tickets, guess the rank) look things up again whenever the server changed.
-  static const _messagesOnly = {'text', 'announcement', 'rules', 'updates', 'audit'};
+  final _settled = GroupTurn();
 
   @override
   Widget build(BuildContext context) {
@@ -321,7 +318,7 @@ class _HeldChatState extends State<_HeldChat> {
     final kind = group?.channels.where((c) => c.id == chat.channelId).firstOrNull?.kind;
     final from = <Object?>[
       chat,
-      _messagesOnly.contains(kind) ? settled : group,
+      messagesOnly.contains(kind) ? settled : group,
       // Shown by the clock: that you're muted, and which messages are from today.
       group?.memberById(chat.myId)?.muted,
       DateUtils.dateOnly(DateTime.now()),
@@ -337,24 +334,6 @@ class _HeldChatState extends State<_HeldChat> {
     if (kept != null && listEquals(from, _from)) return kept;
     _from = from;
     return _kept = ChatView(s, chat, key: ValueKey(chat.channelId));
-  }
-}
-
-/// For a part that shows nothing of what comes and goes in the open server ([Group.sameInChat], or for the channel list
-/// [Group.sameInList]): a number that stays the same for as long as only that changes.
-class _Settled {
-  _Settled([this._same = _sameInChat]);
-  final bool Function(Group, Group) _same;
-  static bool _sameInChat(Group a, Group b) => a.sameInChat(b);
-  Group? _last;
-  int _turn = 0;
-
-  int of(Group? now) {
-    final last = _last;
-    // (compared with the one before it, not with the first of them: that one may have been changed in place since)
-    if (!identical(now, last) && (now == null || last == null || !_same(now, last))) _turn++;
-    _last = now;
-    return _turn;
   }
 }
 
@@ -2016,7 +1995,7 @@ class _HeldTree extends StatefulWidget {
 }
 
 class _HeldTreeState extends State<_HeldTree> {
-  final _settled = _Settled((a, b) => a.sameInList(b));
+  final _settled = GroupTurn((a, b) => a.sameInList(b));
 
   // Someone you just moved, and a room you just left, show as they will be for a few seconds. Then the server's word
   // counts again, also when nothing else happens.
@@ -4353,7 +4332,7 @@ class _MembersViewState extends State<MembersView> {
   // big server builds their row again, not every row on screen. Anything else that changed starts over.
   final _rows = <String, (String, Widget)>{};
   List<Object?> _from = const [];
-  final _settled = _Settled();
+  final _settled = GroupTurn();
 
   Widget _row(User m) {
     final custom = m.id == state.user?.id ? state.customStatusOf(m) : m.customStatus;
