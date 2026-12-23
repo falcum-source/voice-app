@@ -58,6 +58,8 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription:
 Type: filesandordirs; Name: "{app}\webrtc-trial"
 Type: filesandordirs; Name: "{app}\webrtc-trial-*"
 Type: files; Name: "{app}\webrtc-usual-test.txt"
+; The FFmpeg DLL the small build (native/ffmpeg) does without; a build that still has it puts it back.
+Type: files; Name: "{app}\swresample-*.dll"
 
 [Files]
 Source: "..\build\windows\x64\runner\Release\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
