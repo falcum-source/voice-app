@@ -3,7 +3,7 @@
 // emoji" beside the message box.
 import 'dart:async';
 
-import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
 import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
@@ -139,7 +139,13 @@ Future<String?> _showPicker(BuildContext context, Group? group, bool custom) => 
   barrierLabel: 'Close',
   barrierColor: Colors.black38,
   transitionDuration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : const Duration(milliseconds: 190),
-  transitionBuilder: (context, animation, _, child) => surfaceMotion(animation, child),
+  // Phones never give back the memory for emojis kept at the sizes in between (up to 128 MB). The panel is nearly
+  // solid, so on the iPhone it doesn't show that the blur behind it comes a moment later.
+  transitionBuilder: (context, animation, _, child) => surfaceMotion(
+    animation,
+    child,
+    filterQuality: !kIsWeb && _EmojiPickerState._touch ? FilterQuality.medium : null,
+  ),
   pageBuilder: (context, _, _) => _EmojiPicker(group, custom: custom),
 );
 

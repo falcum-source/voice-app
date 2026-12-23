@@ -35,16 +35,24 @@ AnimationStyle sheetMotion(BuildContext context) => MediaQuery.disableAnimations
 
 /// Animate paint only. The dialog keeps its final dimensions and hit testing
 /// follows the transform. Material dialogs already supply their own fade.
+///
+/// With [filterQuality] the panel is drawn at its own size and that picture is
+/// scaled while it moves. Phones keep a copy of every letter and emoji for each
+/// size it is drawn at, so a panel full of them would otherwise store them all
+/// again for every step. It takes a layer as large as all the panel paints and
+/// a live blur in it can't see what's behind. At rest it isn't used.
 Widget surfaceMotion(
   Animation<double> animation,
   Widget child, {
   double rise = 10,
   Alignment alignment = Alignment.center,
   bool fade = true,
+  FilterQuality? filterQuality,
 }) {
   final panel = MatrixTransition(
     animation: animation.drive(CurveTween(curve: surfaceCurve)),
     alignment: alignment,
+    filterQuality: filterQuality,
     onTransform: (progress) {
       final remaining = 1 - progress;
       final scale = 1 - .035 * remaining;
