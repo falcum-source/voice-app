@@ -39,7 +39,8 @@ std::wstring ExePath(DWORD process_id) {
 // The program's own name for itself (its version info's FileDescription: "Spotify", "Google Chrome"); "" if it has none.
 // Kept per path: the same apps are asked about every 15 seconds.
 std::wstring FileDescription(const std::wstring& path) {
-  static std::map<std::wstring, std::wstring> known;
+  // Never freed: another thread than the closing app's may still be looking.
+  static std::map<std::wstring, std::wstring>& known = *new std::map<std::wstring, std::wstring>();
   auto found = known.find(path);
   if (found != known.end()) return found->second;
   std::wstring name;
@@ -234,13 +235,14 @@ namespace {
 // For SpotifyTitle: the first title of the Spotify app's that names a song.
 BOOL CALLBACK EachWindowForSpotify(HWND window, LPARAM param) {
   if (GetWindow(window, GW_OWNER) != nullptr) return TRUE;
+  // Not the app's own, first: Windows asks those for their title on their own thread, and the window's could be busy.
+  DWORD process_id = 0;
+  GetWindowThreadProcessId(window, &process_id);
+  if (process_id == 0 || process_id == GetCurrentProcessId()) return TRUE;
   wchar_t title[512] = L"";
   if (GetWindowTextW(window, title, static_cast<int>(std::size(title))) <= 0) return TRUE;
   const std::wstring text = title;
   if (text.find(L" - ") == std::wstring::npos) return TRUE;  // "Spotify", "Spotify Free": nothing playing
-  DWORD process_id = 0;
-  GetWindowThreadProcessId(window, &process_id);
-  if (process_id == 0) return TRUE;
   const std::wstring path = Lower(ExePath(process_id));
   const std::wstring exe = L"\\spotify.exe";
   if (path.size() < exe.size() || path.compare(path.size() - exe.size(), exe.size(), exe) != 0) return TRUE;

@@ -381,7 +381,7 @@ std::string ThreadLabel(HANDLE thread) {
 
 const double kMb = 1024.0 * 1024.0;
 
-// Only used from the window's thread (the "usageDetail" call).
+// Only used from the thread that answers "usageDetail" (flutter_window.cpp).
 class DetailReader {
  public:
   UsageDetail Read() {
@@ -507,7 +507,23 @@ class DetailReader {
     detail.big_blocks_mb = static_cast<double>(big) / kMb;
     detail.big_blocks = big_count;
 
-    // Windows' heaps (what native code's new and malloc use).
+    // Adding up Windows' heaps goes through every block in them, and meanwhile no other thread gets memory from the heap
+    // it's at: every 2 seconds, that held up the window. So only when the app's own memory has changed by 50 MB since
+    // (the report explains jumps of 150 MB), or after a minute; the last numbers in between.
+    const auto now = std::chrono::steady_clock::now();
+    const uint64_t changed = own > heaps_at_own_ ? own - heaps_at_own_ : heaps_at_own_ - own;
+    if (!have_heaps_ || changed >= 50ull * 1024 * 1024 || now - heaps_time_ >= std::chrono::minutes(1)) {
+      ReadHeaps();
+      have_heaps_ = true;
+      heaps_at_own_ = own;
+      heaps_time_ = now;
+    }
+    detail.heaps_mb = heaps_mb_;
+    detail.heaps_used_mb = heaps_used_mb_;
+  }
+
+  // Windows' heaps (what native code's new and malloc use).
+  void ReadHeaps() {
     struct Summary {
       DWORD cb;
       SIZE_T allocated;
@@ -530,14 +546,20 @@ class DetailReader {
           allocated += static_cast<uint64_t>(summary.allocated);
         }
       }
-      detail.heaps_mb = static_cast<double>(committed) / kMb;
-      detail.heaps_used_mb = static_cast<double>(allocated) / kMb;
+      heaps_mb_ = static_cast<double>(committed) / kMb;
+      heaps_used_mb_ = static_cast<double>(allocated) / kMb;
     }
   }
 
   bool have_last_ = false;
   std::chrono::steady_clock::time_point last_time_;
   std::map<DWORD, uint64_t> ticks_;
+  // The heaps' numbers, with when and at how much memory of the app's own they were read.
+  bool have_heaps_ = false;
+  double heaps_mb_ = -1;
+  double heaps_used_mb_ = -1;
+  uint64_t heaps_at_own_ = 0;
+  std::chrono::steady_clock::time_point heaps_time_;
 };
 
 }  // namespace

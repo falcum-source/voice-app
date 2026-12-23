@@ -31,6 +31,7 @@
 #include "tray.h"
 #include "utils.h"
 #include "voice_plugins.h"
+#include "worker.h"
 
 namespace phone_video {
 int64_t Open(FlutterDesktopPluginRegistrarRef plugin, bool hardware);
@@ -156,6 +157,55 @@ std::wstring WideArgument(const flutter::EncodableMap& args, const char* name) {
   return wide;
 }
 
+// Goes through the sound devices' sessions, which can take long to open (Bluetooth headsets especially). What it keeps
+// of them (desktop::DontDuckOtherSounds) stays on this thread.
+worker::Thread& SoundThread() {
+  static worker::Thread* const thread = new worker::Thread(L"sound devices", COINIT_MULTITHREADED);
+  return *thread;
+}
+
+// The apps that are open, their icons, the song Spotify plays and the fonts. Finding them reads other programs' files
+// and can wait for another program's window. Only here: what games.cpp keeps between looks isn't shared between threads.
+worker::Thread& AppsThread() {
+  static worker::Thread* const thread = new worker::Thread(L"open apps", COINIT_APARTMENTTHREADED);
+  return *thread;
+}
+
+// A picture's size and pixels (blue, green, red, alpha), without copying them: they can be megabytes.
+flutter::EncodableValue PixelsAnswer(int width, int height, std::vector<uint8_t> pixels) {
+  flutter::EncodableMap picture{
+      {flutter::EncodableValue("width"), flutter::EncodableValue(width)},
+      {flutter::EncodableValue("height"), flutter::EncodableValue(height)},
+  };
+  picture[flutter::EncodableValue("pixels")] = std::move(pixels);
+  flutter::EncodableValue answer;
+  answer = std::move(picture);
+  return answer;
+}
+
+flutter::EncodableValue UsageDetailAnswer(const desktop::UsageDetail& detail) {
+  flutter::EncodableList threads;
+  for (const desktop::ThreadUse& thread : detail.threads) {
+    threads.push_back(flutter::EncodableValue(flutter::EncodableMap{
+        {flutter::EncodableValue("name"), flutter::EncodableValue(thread.name)},
+        {flutter::EncodableValue("percent"), flutter::EncodableValue(thread.percent)},
+    }));
+  }
+  return flutter::EncodableValue(flutter::EncodableMap{
+      {flutter::EncodableValue("threads"), flutter::EncodableValue(threads)},
+      {flutter::EncodableValue("threadCount"), flutter::EncodableValue(detail.thread_count)},
+      {flutter::EncodableValue("workingSetMb"), flutter::EncodableValue(detail.working_set_mb)},
+      {flutter::EncodableValue("privateMb"), flutter::EncodableValue(detail.private_mb)},
+      {flutter::EncodableValue("heapsMb"), flutter::EncodableValue(detail.heaps_mb)},
+      {flutter::EncodableValue("heapsUsedMb"), flutter::EncodableValue(detail.heaps_used_mb)},
+      {flutter::EncodableValue("bigBlocksMb"), flutter::EncodableValue(detail.big_blocks_mb)},
+      {flutter::EncodableValue("bigBlocks"), flutter::EncodableValue(detail.big_blocks)},
+      {flutter::EncodableValue("bigBlocksDetail"), flutter::EncodableValue(detail.big_blocks_detail)},
+      {flutter::EncodableValue("imageMb"), flutter::EncodableValue(detail.image_mb)},
+      {flutter::EncodableValue("mappedMb"), flutter::EncodableValue(detail.mapped_mb)},
+  });
+}
+
 const UINT kTaskbarButtonCreated = RegisterWindowMessageW(L"TaskbarButtonCreated");
 
 // The files in a WM_DROPFILES drop, as UTF-8 paths (no length limit). The drop is let go of here.
@@ -183,7 +233,10 @@ flutter::EncodableList DroppedPaths(HDROP drop) {
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
 
-FlutterWindow::~FlutterWindow() {}
+FlutterWindow::~FlutterWindow() {
+  // Quitting may only end the message loop, without OnDestroy.
+  worker::Stop();
+}
 
 bool FlutterWindow::OnCreate() {
   if (!Win32Window::OnCreate()) {
@@ -388,8 +441,11 @@ bool FlutterWindow::OnCreate() {
         } else if (method == "micLevel") {
           result->Success(flutter::EncodableValue(desktop::MicLevel(WideArgument(args, "name"))));
         } else if (method == "dontDuck") {
-          desktop::DontDuckOtherSounds();
-          result->Success();
+          // The app opens the call's sound once this is answered, so only when it's done.
+          SoundThread().Ask(std::move(result), [] {
+            desktop::DontDuckOtherSounds();
+            return flutter::EncodableValue();
+          });
         } else if (method == "defaultDeviceId") {
           const bool input = IntArgument(args, "input") != 0;
           result->Success(flutter::EncodableValue(Utf8FromUtf16(desktop::DefaultDeviceId(input).c_str())));
@@ -437,7 +493,9 @@ bool FlutterWindow::OnCreate() {
         } else if (method == "setRunAsAdmin") {
           result->Success(flutter::EncodableValue(admin::SetWanted(BoolArgument(args, "on"))));
         } else if (method == "soundSessions") {
-          result->Success(flutter::EncodableValue(Utf8FromUtf16(desktop::SoundSessions().c_str())));
+          SoundThread().Ask(std::move(result), [] {
+            return flutter::EncodableValue(Utf8FromUtf16(desktop::SoundSessions().c_str()));
+          });
         } else if (method == "soundLog") {
           flutter::EncodableList lines;
           for (const std::wstring& line : desktop::TakeSoundLog()) {
@@ -479,27 +537,10 @@ bool FlutterWindow::OnCreate() {
               {flutter::EncodableValue("gpu"), flutter::EncodableValue(gpu)},
           }));
         } else if (method == "usageDetail") {
-          const desktop::UsageDetail detail = desktop::ReadUsageDetail();
-          flutter::EncodableList threads;
-          for (const desktop::ThreadUse& thread : detail.threads) {
-            threads.push_back(flutter::EncodableValue(flutter::EncodableMap{
-                {flutter::EncodableValue("name"), flutter::EncodableValue(thread.name)},
-                {flutter::EncodableValue("percent"), flutter::EncodableValue(thread.percent)},
-            }));
-          }
-          result->Success(flutter::EncodableValue(flutter::EncodableMap{
-              {flutter::EncodableValue("threads"), flutter::EncodableValue(threads)},
-              {flutter::EncodableValue("threadCount"), flutter::EncodableValue(detail.thread_count)},
-              {flutter::EncodableValue("workingSetMb"), flutter::EncodableValue(detail.working_set_mb)},
-              {flutter::EncodableValue("privateMb"), flutter::EncodableValue(detail.private_mb)},
-              {flutter::EncodableValue("heapsMb"), flutter::EncodableValue(detail.heaps_mb)},
-              {flutter::EncodableValue("heapsUsedMb"), flutter::EncodableValue(detail.heaps_used_mb)},
-              {flutter::EncodableValue("bigBlocksMb"), flutter::EncodableValue(detail.big_blocks_mb)},
-              {flutter::EncodableValue("bigBlocks"), flutter::EncodableValue(detail.big_blocks)},
-              {flutter::EncodableValue("bigBlocksDetail"), flutter::EncodableValue(detail.big_blocks_detail)},
-              {flutter::EncodableValue("imageMb"), flutter::EncodableValue(detail.image_mb)},
-              {flutter::EncodableValue("mappedMb"), flutter::EncodableValue(detail.mapped_mb)},
-          }));
+          // Tens of milliseconds, and more the more memory the app uses. All on this one thread: each reading goes on
+          // from the one before.
+          static worker::Thread* const thread = new worker::Thread(L"performance report", COINIT_MULTITHREADED);
+          thread->Ask(std::move(result), [] { return UsageDetailAnswer(desktop::ReadUsageDetail()); });
         } else if (method == "perfGraphOpen") {
           perf_graph::Open([this]() {
             if (desktop_channel_) desktop_channel_->InvokeMethod("perfGraphClosed", nullptr);
@@ -670,33 +711,34 @@ bool FlutterWindow::OnCreate() {
           result->Success();
         } else if (method == "videoFrame") {
           // A video's first frame (lib/video_poster_io.dart), for one sent to an encrypted chat: its pixels, or null.
-          int width = 0, height = 0;
-          std::vector<uint8_t> pixels;
-          if (desktop::VideoFrame(WideArgument(args, "path"), static_cast<int>(IntArgument(args, "size")), &width,
-                                  &height, &pixels)) {
-            result->Success(flutter::EncodableValue(flutter::EncodableMap{
-                {flutter::EncodableValue("width"), flutter::EncodableValue(width)},
-                {flutter::EncodableValue("height"), flutter::EncodableValue(height)},
-                {flutter::EncodableValue("pixels"), flutter::EncodableValue(std::move(pixels))},
-            }));
-          } else {
-            result->Success();
-          }
+          // Windows reads the video for it, which can take long: on a thread nothing else waits for.
+          static worker::Thread* const thread = new worker::Thread(L"video pictures", COINIT_APARTMENTTHREADED);
+          thread->Ask(std::move(result),
+                      [path = WideArgument(args, "path"), size = static_cast<int>(IntArgument(args, "size"))] {
+                        int width = 0, height = 0;
+                        std::vector<uint8_t> pixels;
+                        if (!desktop::VideoFrame(path, size, &width, &height, &pixels)) return flutter::EncodableValue();
+                        return PixelsAnswer(width, height, std::move(pixels));
+                      });
         } else if (method == "runningApps") {
-          flutter::EncodableList apps;
-          for (const desktop::RunningApp& app : desktop::RunningApps()) {
-            apps.push_back(flutter::EncodableValue(flutter::EncodableMap{
-                {flutter::EncodableValue("path"), flutter::EncodableValue(Utf8FromUtf16(app.path.c_str()))},
-                {flutter::EncodableValue("title"), flutter::EncodableValue(Utf8FromUtf16(app.title.c_str()))},
-                {flutter::EncodableValue("foreground"), flutter::EncodableValue(app.foreground)},
-                {flutter::EncodableValue("fullscreen"), flutter::EncodableValue(app.fullscreen)},
-                {flutter::EncodableValue("name"), flutter::EncodableValue(Utf8FromUtf16(app.name.c_str()))},
-                {flutter::EncodableValue("game"), flutter::EncodableValue(app.game)},
-            }));
-          }
-          result->Success(flutter::EncodableValue(apps));
+          AppsThread().Ask(std::move(result), [] {
+            flutter::EncodableList apps;
+            for (const desktop::RunningApp& app : desktop::RunningApps()) {
+              apps.push_back(flutter::EncodableValue(flutter::EncodableMap{
+                  {flutter::EncodableValue("path"), flutter::EncodableValue(Utf8FromUtf16(app.path.c_str()))},
+                  {flutter::EncodableValue("title"), flutter::EncodableValue(Utf8FromUtf16(app.title.c_str()))},
+                  {flutter::EncodableValue("foreground"), flutter::EncodableValue(app.foreground)},
+                  {flutter::EncodableValue("fullscreen"), flutter::EncodableValue(app.fullscreen)},
+                  {flutter::EncodableValue("name"), flutter::EncodableValue(Utf8FromUtf16(app.name.c_str()))},
+                  {flutter::EncodableValue("game"), flutter::EncodableValue(app.game)},
+              }));
+            }
+            return flutter::EncodableValue(apps);
+          });
         } else if (method == "spotifyTitle") {
-          result->Success(flutter::EncodableValue(Utf8FromUtf16(desktop::SpotifyTitle().c_str())));
+          AppsThread().Ask(std::move(result), [] {
+            return flutter::EncodableValue(Utf8FromUtf16(desktop::SpotifyTitle().c_str()));
+          });
         } else if (method == "quietMoment") {
           const quiet::Moment moment = quiet::Read();
           result->Success(flutter::EncodableValue(flutter::EncodableMap{
@@ -705,24 +747,22 @@ bool FlutterWindow::OnCreate() {
               {flutter::EncodableValue("metered"), flutter::EncodableValue(moment.metered)},
           }));
         } else if (method == "installedFonts") {
-          flutter::EncodableList fonts;
-          for (const std::wstring& font : desktop::InstalledFonts()) {
-            fonts.push_back(flutter::EncodableValue(Utf8FromUtf16(font.c_str())));
-          }
-          result->Success(flutter::EncodableValue(fonts));
+          AppsThread().Ask(std::move(result), [] {
+            flutter::EncodableList fonts;
+            for (const std::wstring& font : desktop::InstalledFonts()) {
+              fonts.push_back(flutter::EncodableValue(Utf8FromUtf16(font.c_str())));
+            }
+            return flutter::EncodableValue(fonts);
+          });
         } else if (method == "appIcon") {
-          int width = 0, height = 0;
-          std::vector<uint8_t> pixels;
-          if (desktop::AppIcon(WideArgument(args, "path"), static_cast<int>(IntArgument(args, "size")),
-                               BoolArgument(args, "window"), &width, &height, &pixels)) {
-            result->Success(flutter::EncodableValue(flutter::EncodableMap{
-                {flutter::EncodableValue("width"), flutter::EncodableValue(width)},
-                {flutter::EncodableValue("height"), flutter::EncodableValue(height)},
-                {flutter::EncodableValue("pixels"), flutter::EncodableValue(std::move(pixels))},
-            }));
-          } else {
-            result->Success();
-          }
+          AppsThread().Ask(std::move(result), [path = WideArgument(args, "path"),
+                                               size = static_cast<int>(IntArgument(args, "size")),
+                                               window = BoolArgument(args, "window")] {
+            int width = 0, height = 0;
+            std::vector<uint8_t> pixels;
+            if (!desktop::AppIcon(path, size, window, &width, &height, &pixels)) return flutter::EncodableValue();
+            return PixelsAnswer(width, height, std::move(pixels));
+          });
         } else if (method == "windowSize") {
           // The size in pixels of a window that can be shared (its source id is its handle), so the Go live dialog
           // offers no quality bigger than it. Only reads; nothing about any window changes.
@@ -874,6 +914,7 @@ void FlutterWindow::OnDestroy() {
   links::Stop();
   crash::Stop();
   phone_video::Close();
+  worker::Stop();
   if (GetHandle()) RemovePropW(GetHandle(), L"NonRudeHWND");
   desktop_channel_ = nullptr;
   glass_channel_ = nullptr;

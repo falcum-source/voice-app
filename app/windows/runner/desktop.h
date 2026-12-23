@@ -55,7 +55,8 @@ bool SetMicLevel(const std::wstring& name, double level);
 
 // Keeps Windows from turning other apps' sound down while the app is in a call (Windows' "Communications" setting,
 // 80% quieter by default, starts when a voice stream opens). Set on the app's sound on every sound device; called
-// at startup and again before joining a voice channel (a device may have been plugged in since).
+// at startup and again before joining a voice channel (a device may have been plugged in since). Always from the same
+// thread, one that stays: opening each device's sessions can take long, so not the window's (flutter_window.cpp).
 void DontDuckOtherSounds();
 // [keep] false: set, but not held (from a thread whose COM ends with it).
 void DontDuckOtherSounds(bool keep);
@@ -66,7 +67,8 @@ void DontDuckOtherSounds(bool keep);
 int WindowsDucking();
 
 // For the performance report: what's playing on each sound output now, with each program's own volume ("Speakers:
-// Spotify.exe 100%, destinova.exe 100%"; "" for nothing). Programs that turn others down show here.
+// Spotify.exe 100%, destinova.exe 100%"; "" for nothing). Programs that turn others down show here. Asks every device
+// too, so on that same thread.
 std::wstring SoundSessions();
 // Each time Windows turned other sounds down for a call (and back up) since last asked, with the program whose
 // stream made it do so. Watched from startup (DontDuckOtherSoundsSoon).
@@ -131,7 +133,8 @@ struct ReceiverUsage {
 Usage ReadUsage(DWORD receiver_pid, ReceiverUsage& receiver);
 
 // Where the app's processor time and memory go, for the performance report while it records (dearer than ReadUsage:
-// it looks at every thread and at all of the app's memory, a few milliseconds).
+// it looks at every thread and at all of the app's memory, tens of milliseconds). Always from the same thread, and not
+// the window's (flutter_window.cpp).
 struct ThreadUse {
   std::string name;  // the thread's own name if it has one, and the program file it runs from ("libwebrtc.dll")
   double percent;    // of one core, since the reading before; threads with the same name are added up
@@ -141,8 +144,8 @@ struct UsageDetail {
   int thread_count = 0;
   double working_set_mb = -1;   // in the computer's memory right now
   double private_mb = -1;       // the app's own memory in use (what "memory" counts), by walking through it
-  double heaps_mb = -1;         // of that, in Windows' heaps: native code's own (WebRTC, the engine, drivers)
-  double heaps_used_mb = -1;    // of the heaps, handed out (the rest is kept free in them)
+  double heaps_mb = -1;         // of that, in Windows' heaps: native code's own (WebRTC, the engine, drivers); this
+  double heaps_used_mb = -1;    //   and what's handed out of them (the rest is kept free) up to a minute old
   double big_blocks_mb = -1;    // of the private memory, in blocks of 16 MB or more (picture and video buffers,
   int big_blocks = 0;           //   Dart's memory), and how many
   std::string big_blocks_detail;  // each of them: "17 MB of 64 reserved (graphics), 16 MB, …"

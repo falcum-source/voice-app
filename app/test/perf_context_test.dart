@@ -16,6 +16,12 @@ class SettingsScreen extends StatelessWidget {
   );
 }
 
+class _RankPicker<T> extends StatelessWidget {
+  const _RankPicker();
+  @override
+  Widget build(BuildContext context) => const SizedBox();
+}
+
 class _HiddenPicker extends StatelessWidget {
   const _HiddenPicker();
   @override
@@ -39,6 +45,21 @@ void main() {
     expect(c.requests, 1);
     expect(c.slowestRequest!.path, '/api/channels/…/messages');
     expect(c.elements, greaterThan(10));
+  });
+
+  testWidgets('every reading names the screens the same way', (tester) async {
+    final collector = PerfContextCollector.instance;
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: SettingsScreen())));
+    final first = collector.take().onScreen;
+    expect(collector.take().onScreen, first);
+    await tester.pumpWidget(
+      const MaterialApp(home: Scaffold(body: Column(children: [_RankPicker<int>(), _RankPicker<String>()]))),
+    );
+    for (var i = 0; i < 2; i++) {
+      final now = collector.take().onScreen;
+      expect(now.where((name) => name == 'RankPicker'), hasLength(1));
+      expect(now, isNot(contains('SettingsScreen')));
+    }
   });
 
   test('a request the server holds until there is news is counted, but is not the slow one', () {

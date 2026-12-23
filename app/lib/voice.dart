@@ -1694,12 +1694,29 @@ class VoiceController extends ChangeNotifier {
     try {
       final id = outputId;
       final room = _room;
+      if (Desktop.available) {
+        // Only the id counts, and the voice engine finds it by itself (an error if it isn't there). Its list to look
+        // it up in goes through every microphone, speaker and camera, all on the window's thread.
+        final want = id ?? await Desktop.defaultDeviceId(input: false);
+        if (want == null || want.isEmpty || _room != room || id != outputId) return;
+        final hardware = Hardware.instance;
+        final before = hardware.selectedAudioOutput;
+        final device = MediaDevice(want, '', 'audiooutput', null);
+        try {
+          await hardware.selectAudioOutput(device);
+        } catch (_) {
+          // LiveKit takes it as the one in use before asking.
+          if (identical(hardware.selectedAudioOutput, device)) hardware.selectedAudioOutput = before;
+          return;
+        }
+        if (_room == room && id == outputId) _windowsOutput = want;
+        return;
+      }
       final device = id == null
           ? await _defaultOutput()
           : (await Hardware.instance.audioOutputs()).where((d) => d.deviceId == id).firstOrNull;
       if (device == null || _room != room || id != outputId) return;
       await Hardware.instance.selectAudioOutput(device);
-      if (Desktop.available && _room == room && id == outputId) _windowsOutput = device.deviceId;
     } catch (_) {}
   }
 

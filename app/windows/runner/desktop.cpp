@@ -654,8 +654,9 @@ namespace {
 // The app's sessions whose ducking preference is set, kept for the app's life. Released, a session with no stream
 // open yet could be dropped by Windows and made anew (without the preference) when the call's streams open: then
 // joining turned other apps' sound down after all, for some people and not others.
+// The list itself is never freed: another thread than the closing app's may still be filling it.
 std::mutex kept_sessions_lock;
-std::vector<IAudioSessionControl2*> kept_sessions;
+std::vector<IAudioSessionControl2*>& kept_sessions = *new std::vector<IAudioSessionControl2*>();
 
 // Opts [session] out if it's one of the app's own.
 void DontDuck(IAudioSessionControl* session) {
@@ -889,8 +890,8 @@ void WatchNewSessions() {
 void DontDuckOtherSounds() { DontDuckOtherSounds(true); }
 
 void DontDuckOtherSounds(bool keep) {
-  // Only keep=true runs on the Flutter window thread. Never transfer COM
-  // objects from the temporary startup thread to the window.
+  // keep=true is always asked from the same thread, one that stays (SoundThread in flutter_window.cpp): the kept
+  // sessions are made, swapped and let go of there. Never hand it COM objects from the temporary startup thread.
   static unsigned last_generation = 0;
   static ULONGLONG last_scan = 0;
   const unsigned generation = audio_generation.load();
@@ -1171,7 +1172,7 @@ void DontDuckOtherSoundsSoon() {
   std::thread([] {
     const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     CallsDontDuckOtherSounds();  // first: before the voice engine opens its streams
-    DontDuckOtherSounds(false);  // kept by the call made on the window's thread before joining, not this one's
+    DontDuckOtherSounds(false);  // kept by the call made before joining, on a thread that stays, not this one's
     if (SUCCEEDED(com)) CoUninitialize();
   }).detach();
   // And the sessions the app opens later, as they open (see WatchNewSessions).
