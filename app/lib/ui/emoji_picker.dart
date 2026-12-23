@@ -117,7 +117,7 @@ class Glass extends StatelessWidget {
     return DecoratedBox(
       decoration: BoxDecoration(
         borderRadius: shape,
-        boxShadow: blur
+        boxShadow: blur || defaultTargetPlatform != TargetPlatform.android
             ? const [BoxShadow(color: Color(0x66000000), blurRadius: 24, offset: Offset(0, 8))]
             : const [BoxShadow(color: Color(0x66000000), blurRadius: 8, offset: Offset(0, 3))],
       ),
@@ -142,8 +142,7 @@ Future<String?> _showPicker(BuildContext context, Group? group, bool custom) => 
   barrierLabel: 'Close',
   barrierColor: Colors.black38,
   transitionDuration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : const Duration(milliseconds: 190),
-  // Phones never give back the memory for emojis kept at the sizes in between (up to 128 MB). The panel is nearly
-  // solid, so on the iPhone it doesn't show that the blur behind it comes a moment later.
+  // Phones never give back the memory for emojis kept at the sizes in between (up to 128 MB).
   transitionBuilder: (context, animation, _, child) => surfaceMotion(
     animation,
     child,
@@ -478,7 +477,8 @@ class _EmojiPickerState extends State<_EmojiPicker> {
           height: screen.height < 560 ? screen.height - 48 : 480,
           child: Glass(
             radius: 20,
-            blur: defaultTargetPlatform != TargetPlatform.android,
+            // Phones do without the blur, which had to be drawn at every frame while the emojis scroll.
+            blur: !_touch,
             // Nearly solid: the chat behind mustn't show through the emojis.
             child: DecoratedBox(
               decoration: BoxDecoration(color: const Color(0xE6111216), borderRadius: BorderRadius.circular(20)),
