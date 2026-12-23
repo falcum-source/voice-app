@@ -335,9 +335,13 @@ class _Api extends Api {
     ]),
   ];
 
+  /// How long someone's COM profile takes.
+  Duration? profileWait;
+
   @override
   Future<ComMemberStats> comProfile(String groupId, String id) async {
     viewed = id;
+    if (profileWait case final wait?) await Future<void>.delayed(wait);
     return ComMemberStats.fromJson({
       if (result != null)
         'encounters': [
@@ -4004,6 +4008,33 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     }
   });
+
+  testWidgets('A COM profile that slides in on a phone moves its banner only once it is there', (tester) async {
+    final api = _Api()..profileWait = const Duration(milliseconds: 60);
+    await _open(tester, api, const Size(360, 740), kind: 'com-report', phoneRoute: true);
+    await tester.tap(find.text('Echo  ·  EchoGame'));
+    final banner = find.byType(ComBannerView);
+    bool moves(Finder f) => TickerMode.valuesOf(tester.element(f)).enabled;
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 10));
+    expect(moves(find.byType(CircularProgressIndicator)), isTrue);
+    for (var ms = 40; ms <= 250; ms += 30) {
+      await tester.pump(const Duration(milliseconds: 30));
+      if (ms >= 100) expect(moves(banner), isFalse, reason: 'at $ms ms');
+    }
+    await tester.pump(const Duration(milliseconds: 30));
+    await tester.pump();
+    expect(moves(banner), isTrue);
+
+    // Away again: still while the finger or the button takes it out.
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(moves(banner), isFalse);
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
 
   testWidgets('Staff see who reported the player, and the stats come once the game is over', (tester) async {
     final api = _Api();
