@@ -22,14 +22,24 @@ test('deleting a message, picture or channel never reads every message or pictur
   db.close();
 });
 
-test('a server\'s list of sounds is read without their audio', async () => {
+// The plan of the one query the server prepares that matches [words].
+function serverPlan(words) {
   const db = openDatabase(':memory:');
-  const lists = [];
+  const found = [];
   const prepare = db.prepare.bind(db);
-  db.prepare = sql => { if (/^SELECT id, name, emoji, key.* FROM group_sounds WHERE group_id/.test(sql)) lists.push(sql); return prepare(sql); };
+  db.prepare = sql => { if (words.test(sql)) found.push(sql); return prepare(sql); };
   createApp({ db, liveKit: liveKit({}) });
-  assert.equal(lists.length, 1);
-  assert.deepEqual(plan({ prepare }, lists[0]), ['SEARCH group_sounds USING COVERING INDEX sounds_by_group (group_id=?)']);
+  assert.equal(found.length, 1);
+  return plan({ prepare }, found[0]);
+}
+
+test('a server’s list of sounds is read without their audio', () => {
+  assert.deepEqual(serverPlan(/^SELECT id, name, emoji, key.* FROM group_sounds WHERE group_id/),
+    ['SEARCH group_sounds USING COVERING INDEX sounds_by_group (group_id=?)']);
+});
+
+test('a server that starts finds the calls still open without reading every message', () => {
+  assert.match(serverPlan(/WHERE m.kind = 'call' AND m.text = 'started a call'/)[0], /USING INDEX messages_open_calls/);
 });
 
 test('a reply and a message keep standing when what they point to is deleted', () => {

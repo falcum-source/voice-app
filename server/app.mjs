@@ -5776,6 +5776,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     if (!calls.size) { clearInterval(callCheck); callCheck = null; }
   }
   // Calls still going when the server last stopped (a deploy restarts it) are picked up again, so they end properly.
+  // The words are written as in the messages_open_calls index (db.mjs), so this doesn't read every message there is.
   for (const row of db.prepare(`SELECT m.id, m.created_at, c.group_id FROM messages m JOIN channels c ON c.id = m.channel_id
       WHERE m.kind = 'call' AND m.text = 'started a call' ORDER BY m.created_at`).all()) {
     if (calls.has(row.group_id)) callEnded(row.group_id);
