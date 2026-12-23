@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart' show PointerScrollEvent;
 import 'package:flutter/rendering.dart' show RendererBinding;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -16,6 +17,7 @@ import 'motion.dart';
 import 'picture_pace.dart' show PicturePaceBinding;
 import 'steady_starts.dart' show SteadyStarts;
 import 'theme.dart' show Appearance, mutedText;
+import 'wheel_glide.dart';
 
 part 'cursor_art.dart';
 
@@ -678,8 +680,45 @@ mixin CursorStyleBinding on ServicesBinding {
 }
 
 /// The website's binding: Flutter's own, with the cursor sets, moving pictures drawing one frame for each of theirs
-/// (picture_pace.dart) and animations that start from their beginning (steady_starts.dart).
-class CursorBinding extends WidgetsFlutterBinding with CursorStyleBinding, PicturePaceBinding, SteadyStarts {}
+/// (picture_pace.dart), animations that start from their beginning (steady_starts.dart) and a mouse wheel that glides
+/// (wheel_glide.dart).
+class CursorBinding extends WidgetsFlutterBinding with CursorStyleBinding, PicturePaceBinding, SteadyStarts, WheelGlide {
+  CursorBinding() : wheelTime = Stopwatch()..start();
+
+  @visibleForTesting
+  CursorBinding.timedBy(this.wheelTime);
+
+  @override
+  final Stopwatch wheelTime;
+
+  // What the browser says about one turn: 100 pixels for a notch in Chrome and Edge on Windows. A wheel without notches
+  // turns in smaller steps, which are smooth already. On a Mac the system makes the steps of a wheel larger and smaller
+  // by itself.
+  static const _notch = 40;
+
+  // Firefox calls a touchpad a mouse as well. Its steps come close together and differ, where a wheel's are all the
+  // same, or a few of them in one. Gliding, a quick swipe would trail far behind the fingers.
+  static const _together = Duration(milliseconds: 100);
+  bool _swiping = false;
+  Duration? _turnedAt;
+  double _size = 0;
+
+  @override
+  bool glides(PointerScrollEvent event) {
+    if (defaultTargetPlatform != TargetPlatform.windows && defaultTargetPlatform != TargetPlatform.linux) return false;
+    final ratio = platformDispatcher.view(id: event.viewId)?.devicePixelRatio ?? 1;
+    final size = event.scrollDelta.distance * ratio, before = _size, last = _turnedAt, now = wheelTime.elapsed;
+    _size = size;
+    _turnedAt = now;
+    _swiping = size < _notch || last != null && now - last < _together && (_swiping || !_sameNotch(size, before));
+    return !_swiping && super.glides(event);
+  }
+
+  static bool _sameNotch(double a, double b) {
+    final times = a > b ? a / b : b / a;
+    return (times - times.round()).abs() < .02;
+  }
+}
 
 /// Draws one cursor of a set, as in the picker, in [color] (0xRRGGBB; null for the set's own); a moving one moves
 /// (when moving cursors are on).

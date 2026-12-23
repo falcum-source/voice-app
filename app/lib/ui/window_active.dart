@@ -16,6 +16,7 @@ import 'cursors.dart';
 import 'picture_pace.dart';
 import 'steady_starts.dart';
 import 'theme.dart' show Appearance;
+import 'wheel_glide.dart';
 
 /// True while the app is in front with the keyboard (on a phone: open); false behind another window or minimized.
 final windowActive = ValueNotifier<bool>(true);
@@ -280,9 +281,10 @@ class EffectBudget {
   }
 }
 
-/// A shared clock for slow, endless animations (sliding role names), from 0 to 1 every [period]. It ticks a set
+/// A shared clock for slow, endless animations (sliding role names), from 0 to 1 every [period]. It ticks about a set
 /// number of times a second rather than on every screen refresh (144 a second on gaming monitors), only while
-/// something shows it and the app is the window you're using, so all of them move together for little CPU.
+/// something shows it and the app is the window you're using, so all of them move together for little CPU. All clocks
+/// tick by one [_Beat].
 ///
 /// An [effect] (sliding role names, moving profile cards) only stops behind other windows while "Only move while
 /// you're in the app" is on (Settings → Appearance → Effects); turned off, it keeps moving until the app is hidden or
@@ -293,19 +295,20 @@ class SlowClock extends ChangeNotifier {
   final int fps;
   final bool effect;
 
-  /// Use the display timestamp for continuous animation. All painters see
-  /// the same phase even when the frame takes a while to draw.
+  /// As smooth as the screen: a tick at each of its refreshes, in the Android app on a fast screen at every second or
+  /// third (90 → 45, 120 → 60, 144 → 48).
   final bool displaySync;
   Ticker? _ticker;
+  // By the frames' own time, not when they were drawn: all painters see the same phase, and each step is as long as the
+  // frame before it was on screen.
   Duration _elapsed = Duration.zero;
-  Duration? _interval;
-  Timer? _timer;
-  final _watch = Stopwatch();
+  int? _rate; // ticks a second by the beat, while it does
+  int _least = 1; // and never closer together than this many refreshes
+  Duration? _seen; // the beat's last frame
   int _users = 0;
 
   double get value {
-    final micros = displaySync ? _elapsed.inMicroseconds : _watch.elapsedMicroseconds;
-    final t = (micros % period.inMicroseconds) / period.inMicroseconds;
+    final t = (_elapsed.inMicroseconds % period.inMicroseconds) / period.inMicroseconds;
     // Keep a continuous velocity at the loop seam, with a gentle acceleration
     // through the middle of a rotating frame or sliding gradient.
     return effect ? t - .05 * math.sin(2 * math.pi * t) : t;
@@ -359,17 +362,6 @@ class SlowClock extends ChangeNotifier {
         !inSystemPlayer.value;
   }
 
-  // Keep display sync at 60 Hz. On faster Android screens use a timer at
-  // a whole divisor of the refresh rate (90 → 45, 120 → 60, 144 → 48).
-  // A ticker skipping paints would still wake the engine on every refresh.
-  int? get _androidRate {
-    if (!displaySync || defaultTargetPlatform != TargetPlatform.android) return null;
-    final views = SchedulerBinding.instance.platformDispatcher.views;
-    if (views.isEmpty) return null;
-    final hz = views.first.display.refreshRate.round();
-    return hz > 60 ? hz ~/ (hz / 60).ceil() : null;
-  }
-
   void _sync() {
     final moving = windowActive.value || (effect && !Appearance.instance.effectsOnlyInFront && _shown);
     // Include the display-synchronised avatar decorations, but leave
@@ -379,38 +371,120 @@ class SlowClock extends ChangeNotifier {
     final run = _users > 0 && moving &&
         !(effect && (DeviceHeat.pauseEffects || (_mobile && chatScrolling.value))) &&
         !(inCall && (DeviceHeat.call.idle || DeviceHeat.call.value >= 2));
-    final reduced = effect && (DeviceHeat.state.value >= 1 || EffectBudget.shared.reduced.value);
-    final capped = run && !reduced && !inCall ? _androidRate : null;
-    final tick = run && displaySync && capped == null && !reduced && !inCall;
-    final rate = inCall
-        ? math.min(fps, DeviceHeat.call.warm ? 10 : 15)
-        : reduced ? math.min(fps, DeviceHeat.hot ? 10 : 20) : capped ?? fps;
-    final interval = Duration(microseconds: 1000000 ~/ rate);
-    if (!tick) {
+    final warm = effect && DeviceHeat.state.value >= 1, slow = effect && EffectBudget.shared.reduced.value;
+    final reduced = warm || slow;
+    final full = displaySync && !reduced && !inCall;
+    final android = defaultTargetPlatform == TargetPlatform.android && !kIsWeb;
+    if (!run || !full || android) {
       _ticker?.dispose();
       _ticker = null;
-    }
-    if (!run || tick || _interval != interval) {
-      _watch.stop();
-      _timer?.cancel();
-      _timer = null;
-    }
-    if (tick && _ticker == null) {
+    } else if (_ticker == null) {
       final start = _elapsed;
       _ticker = Ticker((elapsed) {
         _elapsed = start + elapsed;
         notifyListeners();
       })..start();
-    } else if (run && !tick && _timer == null) {
-      _interval = interval;
-      final start = _elapsed;
-      if (displaySync) _watch.reset();
-      _watch.start();
-      _timer = Timer.periodic(interval, (_) {
-        if (displaySync) _elapsed = start + _watch.elapsed;
-        notifyListeners();
-      });
     }
+    final rate = !run || _ticker != null
+        ? null
+        : inCall
+        ? math.min(fps, DeviceHeat.call.warm ? 10 : 15)
+        : warm && DeviceHeat.hot
+        ? math.min(fps, 10)
+        : slow
+        ? math.min(fps, _mobile ? 30 : 20)
+        : displaySync
+        ? 60
+        : fps;
+    // A warm phone moves a card at every second refresh: 60 a second on a screen of 120, 30 on one of 60. Fewer save
+    // more, but are seen as jumps: at 20 a second a light that goes around a card takes some 20 points at a time.
+    final least = warm ? 2 : 1;
+    if (rate == _rate && least == _least) return;
+    _rate = rate;
+    _least = least;
+    if (rate == null) {
+      _seen = null;
+      _Beat.shared.drop(this);
+    } else {
+      _Beat.shared.take(this);
+    }
+  }
+
+  /// How many refreshes of a screen that has [hz] a second there are from one tick to the next.
+  int _every(double hz) => math.max(_least, (hz / _rate! - .05).ceil());
+
+  void _frame(Duration now, {required bool due}) {
+    _elapsed += now - (_seen ?? now);
+    _seen = now;
+    if (due) notifyListeners();
+  }
+}
+
+/// What the [SlowClock]s tick by: the screen's refreshes, counted by the frames' own time. Each ticks at every so many of
+/// them, so its steps are even, and those with the same rate tick in the same frames: names, typing dots and a spinner on
+/// screen together draw 30 frames a second, where each with a timer of its own they drew 60.
+///
+/// (A Dart timer of 60 a second goes off every 16 ms, as it only counts whole ones, where two refreshes at 120 Hz take
+/// 16.7. So it crept ahead of the screen, and five times a second a step of two refreshes was shown for one.)
+class _Beat {
+  static final shared = _Beat();
+
+  final _clocks = <SlowClock>{};
+  int _at = 0; // how many refreshes so far
+  Duration? _counted; // the frame up to which they are counted
+  int? _asked; // the frame it asked for
+  Timer? _wait;
+
+  void take(SlowClock clock) {
+    _clocks.add(clock);
+    SteadyStarts.goesOn = true;
+    _ask(); // begins with it, or finds out when it's due now
+  }
+
+  void drop(SlowClock clock) {
+    _clocks.remove(clock);
+    if (_clocks.isNotEmpty) return;
+    SteadyStarts.goesOn = false;
+    _wait?.cancel();
+    if (_asked case final asked?) SchedulerBinding.instance.cancelFrameCallbackWithId(asked);
+    _asked = _counted = null;
+  }
+
+  double get _hz {
+    try {
+      final rate = SchedulerBinding.instance.platformDispatcher.views.first.display.refreshRate;
+      return rate < 20 ? 60 : rate; // some phones say 0 or 1
+    } catch (_) {
+      return 60; // no window, or its screen was just unplugged
+    }
+  }
+
+  void _ask() {
+    _wait?.cancel();
+    _asked ??= SchedulerBinding.instance.scheduleFrameCallback(_frame);
+  }
+
+  void _frame(Duration now) {
+    _asked = null;
+    final hz = _hz, before = _at;
+    // More frames than that may come: a browser says 60 a second whatever the screen does.
+    final passed = ((now - (_counted ?? now)).inMicroseconds * hz / Duration.microsecondsPerSecond + .4).floor();
+    _at += passed;
+    if (passed > 0 || _counted == null) _counted = now;
+    for (final clock in _clocks.toList()) {
+      if (clock._rate == null) continue; // dropped by one before it
+      final every = clock._every(hz);
+      clock._frame(now, due: _at ~/ every > before ~/ every);
+    }
+    if (_clocks.isEmpty) return;
+    final left = _clocks.map((clock) => clock._every(hz)).map((every) => every - _at % every).reduce(math.min);
+    if (left == 1 && !kIsWeb) return _ask();
+    // Asked for in time for that refresh and not for the one before, also by a timer that's a little early or late. In a
+    // browser the screen may be up to four times as fast as it says, so that one is much closer.
+    final refresh = Duration.microsecondsPerSecond / hz;
+    final wait = kIsWeb ? left * refresh - 4000 : (left - 1) * refresh + math.max(1050, refresh / 4);
+    _wait?.cancel();
+    _wait = Timer(Duration(microseconds: wait.round()), _ask);
   }
 }
 
@@ -522,18 +596,19 @@ class FrameAsks {
 
 /// The Windows app's frames. Flutter draws a new frame whenever something moves, as often as the screen refreshes:
 /// 144 or 240 times a second on gaming monitors, and each frame redraws the whole window. Hover and
-/// scrolling are paced on fast displays. Clicks, drags and keys use full speed. Otherwise frames
+/// scrolling are paced on the fastest displays. Clicks, drags and keys use full speed. Otherwise frames
 /// the app asks for by itself (a loading spinner, a GIF, a toast sliding in, someone typing) come at most
-/// [calmFps] times a second, which looks just as smooth for those and uses a fraction of the processor. Behind a game
-/// that covers the whole window they come about twice a second. What a click opens starts from its beginning
-/// (steady_starts.dart).
-class PacedBinding extends WidgetsFlutterBinding with CursorStyleBinding, PicturePaceBinding, SteadyStarts {
+/// [calmFps] times a second, which looks just as smooth for those and uses a fraction of the processor: in even steps
+/// for an animation in the window you're using. Behind a game that covers the whole window they come about twice a
+/// second. What a click opens starts from its beginning (steady_starts.dart).
+class PacedBinding extends WidgetsFlutterBinding with CursorStyleBinding, PicturePaceBinding, SteadyStarts, WheelGlide {
   /// Frames a second when nothing is being touched.
   static const calmFps = 60;
 
-  /// Frames a second at most while a list scrolls, on screens faster than this (240 Hz): a list scrolling at 120
-  /// still looks smooth, and drawing every one of 240 frames took a whole extra processor core (a DM full of GIFs
-  /// with the mini player open). Screens at 144 Hz or below aren't held back.
+  /// About how many frames a second while a list scrolls: a list scrolling at 120 still looks smooth, and drawing
+  /// every one of 240 frames took a whole extra processor core (a DM full of GIFs with the mini player open). It's
+  /// always a frame every so many refreshes of the screen, the number that comes closest: every one up to 179 Hz (144
+  /// and 165 aren't held back), every second at 180 and 240, every third at 360.
   static const scrollFps = 120;
 
   /// How long after the last mouse move, scroll or key frames keep coming at full rate.
@@ -542,9 +617,6 @@ class PacedBinding extends WidgetsFlutterBinding with CursorStyleBinding, Pictur
   /// After a scroll, longer: a list flung with the touchpad glides on for a while, and should glide at full rate.
   static const _scrollGrace = Duration(milliseconds: 2500);
   static const _calmGap = Duration(microseconds: 1000000 ~/ calmFps);
-  // A little under a 120th of a second: the timer that lets the next frame through fires before the second screen
-  // refresh after a frame, so frames come every other refresh rather than every third when the timer runs late.
-  static const _scrollGap = Duration(microseconds: 1000000 ~/ scrollFps - 1500);
 
   /// While other windows hide all of this one ([Desktop.covered]) nobody sees the frames, and a game needs the
   /// machine. A few still come, for a program that captures the window (OBS) and for Windows' own small previews of it.
@@ -588,8 +660,25 @@ class PacedBinding extends WidgetsFlutterBinding with CursorStyleBinding, Pictur
     }
   }
 
-  /// Whether that is faster than [scrollFps].
-  bool get _fastScreen => _refreshRate > scrollFps + 5;
+  /// How long to hold a frame back for one every [refreshes] refreshes of the screen: until just after the last
+  /// refresh it isn't for. A timer goes off up to a millisecond early or late, and whichever it is, the next refresh
+  /// after it is the right one. (Held for a fixed time, frames came now one and now two refreshes apart at 144 Hz.)
+  static Duration _every(int refreshes, double rate) => refreshes <= 1
+      ? Duration.zero
+      : Duration(microseconds: (refreshes - 1) * Duration.microsecondsPerSecond ~/ rate + 1050);
+
+  Duration get _scrollGap {
+    final rate = _refreshRate;
+    return _every((rate / scrollFps).round(), rate);
+  }
+
+  /// For an animation when nothing is touched: a frame at every refresh on a 60 or 75 Hz screen, every second at 120,
+  /// every third at 144 and 165, every fourth at 240. [_calmGap] ends just when the next refresh of a 60 Hz screen is
+  /// due, so most frames missed it and came two apart, and a moving card juddered at 30 to 40 uneven frames a second.
+  Duration get _animationGap {
+    final rate = _refreshRate;
+    return _every(rate <= 76 ? 1 : (rate / (calmFps + .5)).ceil(), rate);
+  }
 
   // Asked for straight after a picture's frame, the next frame of the window comes at the first refresh after
   // [_calmGap] and the timer's own millisecond: 33 ms on a 60 Hz screen, 21 on a 144 Hz one. A picture that's due by
@@ -635,7 +724,10 @@ class PacedBinding extends WidgetsFlutterBinding with CursorStyleBinding, Pictur
   @override
   void handlePointerEvent(PointerEvent event) {
     final scrolling =
-        event is PointerSignalEvent || event is PointerPanZoomUpdateEvent || event is PointerPanZoomEndEvent;
+        event is PointerSignalEvent ||
+        event is PointerPanZoomStartEvent ||
+        event is PointerPanZoomUpdateEvent ||
+        event is PointerPanZoomEndEvent;
     if (FrameAsks.on && !windowActive.value && FrameAsks._due) {
       FrameAsks._input('mouse over the app while it\'s behind another window (${event.runtimeType})');
     }
@@ -654,104 +746,31 @@ class PacedBinding extends WidgetsFlutterBinding with CursorStyleBinding, Pictur
     } else if (windowActive.value || (event is! PointerHoverEvent && event is! PointerAddedEvent)) {
       _touched(grace: scrolling ? _scrollGrace : _inputGrace, scrolling: scrolling);
     }
-    if (event is PointerScrollEvent && _smoothWheel(event)) return;
     super.handlePointerEvent(event);
   }
 
-  // Smooth mouse wheel. Flutter moves a list a whole notch (about 60 pixels) in one frame, which looks jumpy. Here a
-  // notch glides instead: each frame passes on part of what's left (quickly at first, then easing out, about a fifth
-  // of a second in all), and notches that come while it glides add to it, so spinning the wheel fast goes further.
-  // Touchpads already glide (Windows sends them as pan/zoom, not wheel notches). With Ctrl held the wheel zooms, so
-  // it's left as it is.
-  //
-  // Spinning the wheel fast comes as flicks: a few notches at once, then a pause while the finger goes back up. With
-  // a short glide the list stopped in each pause and shot off again at the next flick (stop-start stutter). So while
-  // notches keep coming the glide grows longer, up to [_wheelEaseFast], carrying the list on through the pauses at
-  // an even speed; a single notch still glides quickly, and stopping the wheel stops the list soon after.
-  static const _wheelEase = 0.055; // seconds: how quickly a notch is used up (the time to go ~63% of the way)
-  static const _wheelEaseFast = 0.16; // the longest, while spinning fast
-  static const _wheelEaseStep = 0.025; // added for each notch that comes soon after the one before
-  static const _wheelStreak = Duration(milliseconds: 280); // notches this close together are one spin
+  @override
+  Stopwatch get wheelTime => _clock;
 
-  final _wheels = <int, _Wheel>{};
-  bool _wheelFrame = false;
+  @override
+  void willGlide() => _touched(grace: _scrollGrace, scrolling: true);
 
-  /// Drops what's left of any wheel glide, so it can't move a list on after this (e.g. sending a message brings the
-  /// chat to the bottom, and the rest of a glide would stop it on the way).
+  /// Drops what's left of any wheel glide (wheel_glide.dart), so it can't move a list on after this (e.g. sending a
+  /// message brings the chat to the bottom, and the rest of a glide would stop it on the way). On the website too.
   static void stopWheels() {
-    final binding = WidgetsBinding.instance;
-    if (binding is! PacedBinding) return;
-    for (final wheel in binding._wheels.values) {
-      wheel.left = Offset.zero;
-    }
+    if (WidgetsBinding.instance case final WheelGlide binding) binding.stopGliding();
   }
 
-  /// Takes a mouse wheel notch to glide; false to pass the event on as it is.
-  bool _smoothWheel(PointerScrollEvent event) {
-    if (event.kind != PointerDeviceKind.mouse || HardwareKeyboard.instance.isControlPressed) return false;
-    final wheel = _wheels.putIfAbsent(event.device, _Wheel.new);
-    final left = wheel.left;
-    // The other way, or over somewhere else: start again from this notch.
-    final turned = left.dx * event.scrollDelta.dx < 0 || left.dy * event.scrollDelta.dy < 0;
-    final moved = wheel.event != null && (wheel.event!.position - event.position).distance > 40;
-    final now = _clock.elapsed;
-    final before = wheel.event?.scrollDelta ?? Offset.zero; // the last notch, even once its glide is over
-    final back = before.dx * event.scrollDelta.dx < 0 || before.dy * event.scrollDelta.dy < 0;
-    final spinning = !turned && !back && !moved && wheel.last != null && now - wheel.last! < _wheelStreak;
-    wheel.ease = spinning ? math.min(_wheelEaseFast, wheel.ease + _wheelEaseStep) : _wheelEase;
-    wheel.last = now;
-    wheel.left = turned || moved ? event.scrollDelta : left + event.scrollDelta;
-    wheel.event = event;
-    if (!_wheelFrame) {
-      _wheelFrame = true;
-      _lastWheelFrame = null;
-      SchedulerBinding.instance.scheduleFrameCallback(_glide);
-    }
-    return true;
-  }
-
-  Duration? _lastWheelFrame;
-
-  void _glide(Duration now) {
-    // The first frame after a notch moves by one 144th of a second's share, so it starts at once.
-    final dt = _lastWheelFrame == null ? 1 / 144 : (now - _lastWheelFrame!).inMicroseconds / 1e6;
-    _lastWheelFrame = now;
-    var gliding = false;
-    for (final wheel in _wheels.values.toList()) {
-      if (wheel.left == Offset.zero) continue;
-      final share = 1 - math.exp(-dt.clamp(0, 0.1) / wheel.ease);
-      var step = wheel.left * share;
-      if ((wheel.left - step).distance < 0.5) step = wheel.left; // the last bit
-      wheel.left -= step;
-      final from = wheel.event!;
-      if (wheel.left != Offset.zero) gliding = true;
-      if (step == Offset.zero) continue;
-      _touched(grace: _scrollGrace, scrolling: true);
-      super.handlePointerEvent(
-        PointerScrollEvent(
-          viewId: from.viewId,
-          timeStamp: from.timeStamp,
-          kind: from.kind,
-          device: from.device,
-          position: from.position,
-          scrollDelta: step,
-          embedderId: from.embedderId,
-        ),
-      );
-    }
-    if (!gliding) {
-      _wheelFrame = false;
-    } else {
-      SchedulerBinding.instance.scheduleFrameCallback(_glide);
-    }
-  }
-
-  /// Something you did: a frame held back comes at once, and frames come at full rate for a moment.
+  /// Something you did: a frame held back comes at once, and frames come at full rate for a moment ([scrolling]: at
+  /// [scrollFps]).
   void _touched({Duration grace = _inputGrace, bool scrolling = false}) {
     // A short grace doesn't cut a longer one still running (moving the mouse while a list glides).
     final until = _clock.elapsed + grace;
-    if (until > _fullUntil) _fullUntil = until;
-    if (scrolling && until > _scrollUntil) _scrollUntil = until;
+    if (scrolling) {
+      if (until > _scrollUntil) _scrollUntil = until;
+    } else if (until > _fullUntil) {
+      _fullUntil = until;
+    }
     _releaseHeld();
   }
 
@@ -763,13 +782,15 @@ class PacedBinding extends WidgetsFlutterBinding with CursorStyleBinding, Pictur
     }
   }
 
-  /// How long after the last frame the next may start: none while you use the app, a 120th of a second while a list
-  /// scrolls on a fast screen, a 60th when nothing is touched, half a second while the window is fully covered.
+  /// How long after the last frame the next may start: none while you use the app (also when what you click opens
+  /// while a list still glides), what [scrollFps] says while a list scrolls or the mouse moves, a 60th of a second when
+  /// nothing is touched ([_animationGap] for an animation in the window you're using; GIFs, clocks and all that moves
+  /// behind another window don't gain by more frames), half a second while the window is fully covered.
   Duration _gap(Duration now) {
     if (_covered) return _coveredGap;
-    if (now < _scrollUntil && _fastScreen) return _scrollGap;
     if (now < _fullUntil) return Duration.zero;
-    if (now < _hoverUntil) return _fastScreen ? _scrollGap : Duration.zero;
+    if (now < _scrollUntil || now < _hoverUntil) return _scrollGap;
+    if (_animating && windowActive.value) return _animationGap;
     return _calmGap;
   }
 
@@ -790,11 +811,15 @@ class PacedBinding extends WidgetsFlutterBinding with CursorStyleBinding, Pictur
   @override
   void handleBeginFrame(Duration? rawTimeStamp) {
     _lastFrame = _clock.elapsed;
+    _animating = false;
     super.handleBeginFrame(rawTimeStamp);
   }
 
   // An animation asking for its next frame: counted by what started it (FrameAsks), not as a frame asked for below.
   bool _animationAsking = false;
+
+  // An animation wants the next frame: a Ticker, which all of them run on, starts or goes on.
+  bool _animating = false;
 
   @override
   int scheduleFrameCallback(FrameCallback callback, {bool rescheduling = false, bool scheduleNewFrame = true}) {
@@ -804,6 +829,11 @@ class PacedBinding extends WidgetsFlutterBinding with CursorStyleBinding, Pictur
       return super.scheduleFrameCallback(callback, rescheduling: rescheduling, scheduleNewFrame: scheduleNewFrame);
     } finally {
       _animationAsking = false;
+      // A Ticker asks for its frame first and only then comes here, so that one was held back as any other.
+      if (!scheduleNewFrame && !_animating) {
+        _animating = true;
+        _releaseHeld();
+      }
     }
   }
 
@@ -865,13 +895,4 @@ class PhoneBinding extends WidgetsFlutterBinding with PicturePaceBinding, Steady
         TickerMode.getValuesNotifier(box.context).value.enabled &&
         !box.renderEditable.floatingCursorOn;
   }
-}
-
-/// A mouse wheel's notches still to glide through: what's left to scroll, the last notch (where it was, and when),
-/// and how long the glide is now (longer while the wheel spins fast).
-class _Wheel {
-  Offset left = Offset.zero;
-  PointerScrollEvent? event;
-  Duration? last;
-  double ease = PacedBinding._wheelEase;
 }

@@ -27,6 +27,14 @@ internal fun snowCovered(shields: FloatArray, density: Float, w: Float, h: Float
 }
 
 /**
+ * How many milliseconds to wait before asking for the next frame at medium quality, 30 a second, when this one was drawn
+ * [late] ms after the refresh of the screen it is for. The wait counts from the drawing, and the frame comes at the first
+ * refresh after it: 33 ms on, that was just past the one it was meant for, so a screen of 60 Hz got 20 a second. It now
+ * ends 29 ms after the refresh: past the ones at 25 (120 Hz) and 27.8 ms (144 Hz), before the ones at 33.3 and 34.7.
+ */
+internal fun snowWait(late: Long) = (29 - late).coerceIn(16, 29)
+
+/**
  * The falling snow on phones and tablets, drawn by Android itself in a see-through view over the app
  * (lib/ui/snowfall.dart sets it through the "destinova/snow" channel). Drawn by Flutter, every snow frame redrew the
  * whole screen (with its blurs): that is what made the snow dear on a phone. Here a frame only draws the flakes.
@@ -64,6 +72,10 @@ class SnowView(context: Context) : View(context) {
     private var shields = FloatArray(0) // left, top, right, bottom for each, in dp
     private var last = 0L
     private var time = 0f
+
+    // Asks for the next frame. Only one is ever waited for: new settings (a phone left alone, a call) draw at once, and
+    // that frame would else go on asking for its own next ones beside those of the last, for two or three times as many.
+    private val next = Runnable { invalidate() }
 
     /** New settings (from Dart). [shields]: where no snow is drawn (shared screens), four numbers each, in dp. */
     fun set(amount: Float, size: Float, speed: Float, quality: String, falling: Boolean, shields: FloatArray) {
@@ -158,12 +170,14 @@ class SnowView(context: Context) : View(context) {
             paint.alpha = (layer.opacity * 255f).roundToInt()
             canvas.drawPoints(pts, 0, n * 2, paint)
         }
-        // The next frame: every screen refresh at high quality, else 30 or 20 a second; none once every flake is down.
+        // The next frame: every screen refresh at high quality, else 30 or at most 20 a second (low is also what a call
+        // gets, to keep the phone cool); none once every flake is down.
+        removeCallbacks(next)
         if (moving > 0) {
             when (quality) {
                 "high" -> postInvalidateOnAnimation()
-                "low" -> postInvalidateDelayed(50)
-                else -> postInvalidateDelayed(33)
+                "low" -> postDelayed(next, 50)
+                else -> postDelayed(next, snowWait(SystemClock.uptimeMillis() - drawingTime))
             }
         } else {
             last = 0L

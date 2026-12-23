@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
@@ -241,6 +242,161 @@ void main() {
         expect(now, closeTo(100 - left, .1), reason: '$slow ms a frame, $seconds s');
       }
       _screen.pass(const Duration(seconds: 5));
+    }
+  });
+
+  test('with animations turned off on the computer a turn of the wheel goes at once', () {
+    state(AppLifecycleState.resumed);
+    final steps = <double>[];
+    void wheel(PointerEvent event) {
+      if (event is PointerScrollEvent) steps.add(event.scrollDelta.dy);
+    }
+
+    _screen.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
+    addTearDown(_screen.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    binding.pointerRouter.addGlobalRoute(wheel);
+    addTearDown(() => binding.pointerRouter.removeGlobalRoute(wheel));
+    _screen.run(() => binding.handlePointerEvent(const PointerScrollEvent(scrollDelta: Offset(0, 100))));
+    expect(steps, [100]);
+    _screen.pass(_second);
+    expect(steps, [100]);
+  });
+
+  // As on a real computer: frames begin a little after each refresh, and timers go off up to a millisecond early or late.
+  void real({required int hz}) {
+    addTearDown(() => _screen
+      ..hz = 144
+      ..late = Duration.zero
+      ..wholeMilliseconds = false);
+    _screen
+      ..hz = hz
+      ..late = const Duration(microseconds: 700)
+      ..wholeMilliseconds = true;
+  }
+
+  test('a list that scrolls and what moves under the mouse take even steps, on every screen', () {
+    state(AppLifecycleState.resumed);
+    // A frame at every one of the screen's refreshes, or every second or third.
+    for (final (hz, step) in [(60, 1), (120, 1), (144, 1), (165, 1), (180, 2), (240, 2), (360, 3)]) {
+      real(hz: hz);
+      Timer every(int ms, PointerEvent event) => _screen.run(
+        () => Timer.periodic(Duration(milliseconds: ms), (_) => binding.handlePointerEvent(event)),
+      );
+      final wheel = every(100, const PointerScrollEvent(scrollDelta: Offset(0, 100)));
+      _screen.pass(_second);
+      _screen.pass(const Duration(seconds: 5));
+      expect(_screen.steps.keys, [step], reason: 'the wheel at $hz Hz: ${_screen.steps}');
+      wheel.cancel();
+      _screen.pass(const Duration(seconds: 5));
+
+      final mouse = every(1, const PointerHoverEvent(kind: PointerDeviceKind.mouse));
+      _screen.pass(_second);
+      expect(_screen.pass(_second), 0, reason: 'nothing moves under it');
+      moving(true);
+      _screen.pass(_second);
+      _screen.pass(const Duration(seconds: 5));
+      expect(_screen.steps.keys, [step], reason: 'the mouse at $hz Hz: ${_screen.steps}');
+      mouse.cancel();
+      moving(false);
+      _screen.pass(const Duration(seconds: 5));
+    }
+  });
+
+  test('what a click opens while a list still glides moves at full rate', () {
+    state(AppLifecycleState.resumed);
+    for (final hz in [144, 165, 240]) {
+      real(hz: hz);
+      _screen.run(() => binding.handlePointerEvent(const PointerScrollEvent(scrollDelta: Offset(0, 100))));
+      _screen.pass(_second);
+      _screen.run(() {
+        binding.handlePointerEvent(const PointerDownEvent());
+        binding.handlePointerEvent(const PointerUpEvent());
+      });
+      moving(true);
+      _screen.pass(const Duration(milliseconds: 500));
+      expect(_screen.steps.keys, [1], reason: '$hz Hz: ${_screen.steps}');
+      moving(false);
+      _screen.pass(const Duration(seconds: 5));
+    }
+  });
+
+  test('an animation takes even steps when nothing is touched, on every screen', () {
+    state(AppLifecycleState.resumed);
+    addTearDown(() => windowActive.value = true);
+    for (final (hz, step) in [(60, 1), (75, 1), (100, 2), (120, 2), (144, 3), (165, 3), (180, 3), (240, 4)]) {
+      real(hz: hz);
+      _screen.pass(_second);
+      moving(true);
+      // From its first frame on.
+      expect(_screen.pass(const Duration(seconds: 10)), closeTo(10 * hz / step, 2), reason: '$hz Hz');
+      expect(_screen.steps.keys, [step], reason: '$hz Hz: ${_screen.steps}');
+
+      // Behind another window, where a game may be running, no more frames than ever.
+      windowActive.value = false;
+      _screen.pass(_second);
+      expect(_screen.pass(const Duration(seconds: 10)), lessThan(560), reason: '$hz Hz');
+      if (hz == 60) expect(_screen.drawn.length, lessThan(420));
+      windowActive.value = true;
+      moving(false);
+      _screen.pass(const Duration(seconds: 5));
+    }
+  });
+
+  test('something that opens by itself moves evenly from its beginning on a 60 Hz screen', () {
+    state(AppLifecycleState.resumed);
+    real(hz: 60);
+    for (final ms in [0, 45]) {
+      expect(open(build: ms, clicked: false).take(6), [0, 8, 17, 25, 33, 42], reason: '$ms ms to build');
+    }
+  });
+
+  test('clocks and GIFs draw no more frames for that', () {
+    state(AppLifecycleState.resumed);
+    real(hz: 60);
+    final timers = <Timer>[];
+    for (final ms in [3, 11, 20]) {
+      _screen.pass(Duration(milliseconds: ms));
+      timers.add(_screen.run(() => Timer.periodic(const Duration(milliseconds: 33), (_) => binding.scheduleFrame())));
+    }
+    final pictures = [
+      for (final ms in [33, 50, 100])
+        () {
+          final picture = MovingPicture([Duration(milliseconds: ms)]);
+          return ShownPicture(_screen, picture, DueFrames(picture, binding));
+        }(),
+    ];
+    _screen.pass(_second);
+    expect(_screen.pass(const Duration(seconds: 10)), inInclusiveRange(300, 330));
+    for (final picture in pictures) {
+      picture.close();
+    }
+    for (final timer in timers) {
+      timer.cancel();
+    }
+  });
+
+  test('names that slide, typing dots and a spinner share their frames, on every screen', () {
+    state(AppLifecycleState.resumed);
+    for (final (hz, step) in [(60, 2), (120, 4), (144, 5), (165, 6), (240, 8)]) {
+      real(hz: hz);
+      void paint() => binding.ensureVisualUpdate();
+      final clocks = [
+        SlowClock(const Duration(seconds: 4), effect: true),
+        SlowClock(const Duration(milliseconds: 1100)),
+        SlowClock(const Duration(milliseconds: 1800)),
+      ];
+      for (final clock in clocks) {
+        _screen.pass(const Duration(milliseconds: 11));
+        _screen.run(() => clock.addListener(paint));
+      }
+      _screen.pass(_second);
+      expect(_screen.pass(const Duration(seconds: 10)), closeTo(10 * hz / step, 1), reason: '$hz Hz');
+      expect(_screen.steps.keys, [step], reason: '$hz Hz');
+      for (final clock in clocks) {
+        _screen.run(() => clock.removeListener(paint));
+      }
+      _screen.pass(_second);
+      expect(_screen.pass(_second), 0, reason: 'nothing left to move');
     }
   });
 

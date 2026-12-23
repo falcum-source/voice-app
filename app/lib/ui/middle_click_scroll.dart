@@ -23,7 +23,7 @@ class MiddleClickScroll extends StatefulWidget {
 }
 
 class _MiddleClickScrollState extends State<MiddleClickScroll> with SingleTickerProviderStateMixin {
-  // Not a real mouse, so the app's smooth wheel (PacedBinding) passes these on at once.
+  // Not a real mouse, so the app's smooth wheel (wheel_glide.dart) passes these on at once.
   static const _device = 0x4d43534c;
   static const _still = 15.0; // pixels around the click where nothing moves (Chrome's)
 

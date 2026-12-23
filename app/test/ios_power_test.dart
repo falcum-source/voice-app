@@ -5,6 +5,8 @@ import 'package:destinova/visible_timer.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'screen_refreshes.dart';
+
 void main() {
   test('Android heat backs off at severe and recovers when the device cools', () {
     expect([0, 1, 2, 3, 4, 5, 6, 2, 0].map(DeviceHeat.androidLevel), [0, 1, 1, 2, 3, 3, 3, 1, 0]);
@@ -83,14 +85,16 @@ void main() {
       DeviceHeat.state.value = 0;
     });
     DeviceHeat.state.value = 2;
-    await tester.pump(const Duration(seconds: 1));
-    expect(frames, 10);
+    await tester.pump();
+    await tester.refresh(const Duration(seconds: 1));
+    expect(frames, closeTo(10, 1));
     DeviceHeat.state.value = 3;
-    await tester.pump(const Duration(seconds: 1));
-    expect(frames, 10);
+    final before = frames;
+    await tester.refresh(const Duration(seconds: 1));
+    expect(frames, before);
     DeviceHeat.state.value = 0;
-    await tester.pump(const Duration(milliseconds: 100));
-    expect(frames, greaterThan(10));
+    await tester.refresh(const Duration(milliseconds: 100));
+    expect(frames, greaterThan(before));
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   testWidgets('serious heat pauses decorative clocks until the phone cools', (
@@ -104,16 +108,16 @@ void main() {
       clock.removeListener(frame);
       DeviceHeat.state.value = 0;
     });
-    await tester.pump(const Duration(milliseconds: 100));
+    await tester.refresh(const Duration(milliseconds: 100));
     expect(frames, greaterThan(0));
     final before = frames;
     DeviceHeat.state.value = 2;
-    await tester.pump(const Duration(seconds: 1));
+    await tester.refresh(const Duration(seconds: 1));
     DeviceHeat.state.value = 3;
-    await tester.pump(const Duration(seconds: 1));
+    await tester.refresh(const Duration(seconds: 1));
     expect(frames, before);
     DeviceHeat.state.value = 1;
-    await tester.pump(const Duration(milliseconds: 100));
+    await tester.refresh(const Duration(milliseconds: 100));
     expect(frames, greaterThan(before));
   });
 }

@@ -51,6 +51,11 @@ class FakeScreen {
         final at = Duration(milliseconds: now.inMilliseconds + 1 + wait.inMilliseconds);
         return parent.createTimer(zone, at - now, work);
       },
+      createPeriodicTimer: (_, parent, zone, every, work) => parent.createPeriodicTimer(
+        zone,
+        wholeMilliseconds ? Duration(milliseconds: every.inMilliseconds) : every,
+        work,
+      ),
     ),
   ));
 
@@ -63,6 +68,16 @@ class FakeScreen {
     return drawn.length;
   }
 
+  /// How many refreshes there were from each frame to the next since the last [pass] began, and how often.
+  Map<int, int> get steps {
+    final steps = <int, int>{};
+    for (var i = 1; i < drawn.length; i++) {
+      final step = ((drawn[i] - drawn[i - 1]).inMicroseconds * hz / Duration.microsecondsPerSecond).round();
+      steps[step] = (steps[step] ?? 0) + 1;
+    }
+    return steps;
+  }
+
   bool _asked = false;
 
   /// How many windows the app has: with the in-game chat open, two.
@@ -72,6 +87,14 @@ class FakeScreen {
     _windows = count;
     run(() => platformDispatcher.onMetricsChanged?.call());
   }
+
+  /// The engine doesn't know the screen the window is on: on Windows for a moment, when one is unplugged or turned off.
+  bool unknown = false;
+}
+
+class _Nowhere extends Fake implements TestFlutterView {
+  @override
+  TestDisplay get display => throw StateError('no such display');
 }
 
 class _Engine extends TestPlatformDispatcher {
@@ -85,7 +108,7 @@ class _Engine extends TestPlatformDispatcher {
   ui.FrameData get frameData => _FrameData(_frame);
 
   @override
-  Iterable<TestFlutterView> get views => List.filled(screen.windows, implicitView!);
+  Iterable<TestFlutterView> get views => List.filled(screen.windows, screen.unknown ? _Nowhere() : implicitView!);
 
   @override
   void scheduleFrame() {
