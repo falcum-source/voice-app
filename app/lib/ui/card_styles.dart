@@ -1700,7 +1700,7 @@ class _EffectArea {
   final key = GlobalKey();
   int _overlays = 0;
   Picture? _picture;
-  (Size, _Effect, double, double, Rect?, bool)? _last;
+  (Size, _Effect, double, double, Rect?, bool, int)? _last;
 
   /// Where the person's banner is on the card, once its [CardEffectOver] has drawn. The batches' scenes
   /// ([CardDecor.isPrivate]) are laid out for a short banner, as in the pickers: on a card with a taller one (a
@@ -1769,7 +1769,7 @@ class _EffectArea {
   }
 
   void draw(Canvas canvas, Size size, _Effect decor, double radius, double time) {
-    final next = (size, decor, radius, time, decor.$1._usesBanner ? banner : null, bannerClear);
+    final next = (size, decor, radius, time, decor.$1._usesBanner ? banner : null, bannerClear, _Paintings.changes.value);
     if (_last != next) {
       final frame = _Frame(null, 0, glow: false, radius: radius, decor: decor.$1, tint: decor.$2, time: time, banner: next.$5, bannerClear: next.$6);
       // A card without a banner, or one whose scene has faded, has no second consumer of the picture.
@@ -1792,7 +1792,7 @@ class _EffectArea {
 
 class _BehindPainter extends CustomPainter {
   _BehindPainter(this.area, this.decor, this.radius, this.light, Listenable? clock)
-      : super(repaint: Listenable.merge([clock, area.bannerChanges]));
+      : super(repaint: Listenable.merge([clock, area.bannerChanges, if (decor.$1.isScene) _Paintings.changes]));
   final _EffectArea area;
   final _Effect decor;
   final double radius;
@@ -2104,6 +2104,7 @@ class _RenderEffectOver extends RenderBox {
     _area._overlays++;
     _clock?.addListener(markNeedsPaint);
     _scroll?.addListener(markNeedsPaint);
+    _Paintings.changes.addListener(markNeedsPaint);
   }
 
   @override
@@ -2111,6 +2112,7 @@ class _RenderEffectOver extends RenderBox {
     _area.removeOverlay();
     _clock?.removeListener(markNeedsPaint);
     _scroll?.removeListener(markNeedsPaint);
+    _Paintings.changes.removeListener(markNeedsPaint);
     super.detach();
   }
 
@@ -2175,6 +2177,7 @@ class _Frame extends CustomPainter {
     this.layer = _Layer.behind,
     this.banner,
     this.bannerClear = false,
+    super.repaint,
   });
   final bool bannerClear;
   final List<Color>? colors;
@@ -5077,7 +5080,7 @@ class _StillFrame extends _Frame {
     super.tint,
     super.time,
     super.face,
-  }) : super(layer: _Layer.both);
+  }) : super(layer: _Layer.both, repaint: decor.isScene ? _Paintings.changes : null);
 
   @override
   void paint(Canvas canvas, Size size) => _Layers.directly(() => super.paint(canvas, size));
