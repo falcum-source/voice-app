@@ -766,7 +766,10 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
   /// The panel's own search box is being typed in (the keyboard is up under it): the panel is shorter meanwhile.
   bool _panelSearching = false;
   bool _panelExpanded = false;
-  double? _panelDragHeight;
+
+  /// How tall the panel is while its handle is being dragged (else null). Only the panel's own box follows it: the
+  /// messages and the emojis aren't built again for each move of the finger.
+  final _panelDrag = ValueNotifier<double?>(null);
 
   ChannelChat get chat => widget.chat;
 
@@ -1148,6 +1151,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     focus.dispose();
     heldId.dispose();
     _keyboardNow.dispose();
+    _panelDrag.dispose();
     recorder.dispose();
     super.dispose();
   }
@@ -1170,7 +1174,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       _panel = which;
       _panelExpanded = false;
       _panelSearching = false;
-      _panelDragHeight = null;
+      _panelDrag.value = null;
     });
     focus.unfocus();
   }
@@ -3787,11 +3791,11 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     final compact = math.min(maximum, _keyboardHeight.clamp(220, math.max(220, screen * .55)).toDouble());
     final height = _panelSearching
         ? math.min(230.0, maximum)
-        : (_panelDragHeight ?? (_panelExpanded ? maximum : compact)).clamp(compact, maximum).toDouble();
+        : (_panelExpanded ? maximum : compact);
 
     void snap(bool expanded) => setState(() {
       _panelExpanded = expanded;
-      _panelDragHeight = null;
+      _panelDrag.value = null;
     });
 
     Widget tab(String value, String label, IconData icon) => Padding(
@@ -3815,8 +3819,12 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
         canRequestFocus: false,
         skipTraversal: true,
         onFocusChange: (searching) => setState(() => _panelSearching = searching),
-        child: SizedBox(
-          height: height,
+        child: ValueListenableBuilder<double?>(
+          valueListenable: _panelDrag,
+          builder: (context, drag, child) => SizedBox(
+            height: _panelSearching ? height : drag?.clamp(compact, maximum) ?? height,
+            child: child,
+          ),
           child: Column(
             children: [
               const Divider(height: 1, color: _theirBorder),
@@ -3827,16 +3835,14 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                   child: GestureDetector(
                     behavior: HitTestBehavior.opaque,
                     onTap: () => snap(!_panelExpanded),
-                    onVerticalDragUpdate: (details) => setState(() {
-                      _panelDragHeight = ((_panelDragHeight ?? height) - details.delta.dy)
-                          .clamp(compact, maximum).toDouble();
-                    }),
+                    onVerticalDragUpdate: (details) => _panelDrag.value =
+                        ((_panelDrag.value ?? height) - details.delta.dy).clamp(compact, maximum).toDouble(),
                     onVerticalDragCancel: () => snap(_panelExpanded),
                     onVerticalDragEnd: (details) {
                       final velocity = details.primaryVelocity ?? 0;
                       snap(velocity.abs() > 350
                           ? velocity < 0
-                          : (_panelDragHeight ?? height) > (compact + maximum) / 2);
+                          : (_panelDrag.value ?? height) > (compact + maximum) / 2);
                     },
                     child: SizedBox(
                       width: double.infinity,
@@ -4536,9 +4542,10 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                 ),
               ),
             ),
-            MotionSize(
-              alignment: Alignment.bottomCenter,
-              enabled: _panelDragHeight == null,
+            ValueListenableBuilder<double?>(
+              valueListenable: _panelDrag,
+              builder: (context, drag, child) =>
+                  MotionSize(alignment: Alignment.bottomCenter, enabled: drag == null, child: child),
               child: _panel != null && panel != null && !recording ? _keyboardPanel(panel) : null,
             ),
           ],

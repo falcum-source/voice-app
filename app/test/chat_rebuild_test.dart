@@ -9,6 +9,7 @@ import 'package:destinova/pictures.dart';
 import 'package:destinova/state.dart';
 import 'package:destinova/ui/chat_preview.dart';
 import 'package:destinova/ui/chat_view.dart';
+import 'package:destinova/ui/emoji_picker.dart';
 import 'package:destinova/ui/theme.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -265,5 +266,35 @@ void main() {
     await tester.pump();
     expect(_row(41), findsOneWidget);
     expect(easing, findsNothing);
+  });
+
+  _roomTest('dragging the picker taller or smaller builds no message and no emoji again', platform: TargetPlatform.android,
+      size: const Size(390, 844), (tester, room) async {
+    await tester.tap(find.bySemanticsLabel('Pictures, files, emojis and GIFs'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Emoji'));
+    await tester.pumpAndSettle();
+    final handle = find.bySemanticsLabel('Expand picker');
+    final emojis = tester.widget(find.byType(EmojiPanel));
+    final compact = tester.getSize(find.byType(EmojiPanel)).height;
+    final finger = await tester.startGesture(tester.getCenter(handle));
+    await finger.moveBy(const Offset(0, -30));
+    await tester.pump();
+    final from = tester.getCenter(handle).dy;
+    final built = await room.rebuilt(() async {
+      for (var i = 0; i < 10; i++) {
+        await finger.moveBy(const Offset(0, -8));
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+    });
+    expect(tester.getCenter(handle).dy, closeTo(from - 80, .01), reason: 'it follows the finger at once');
+    expect(tester.getSize(find.byType(EmojiPanel)).height, greaterThan(compact + 70));
+    expect(tester.widget(find.byType(EmojiPanel)), same(emojis));
+    expect(built, isEmpty);
+    await finger.moveBy(const Offset(0, -400));
+    await finger.up();
+    await tester.pumpAndSettle();
+    expect(find.bySemanticsLabel('Collapse picker'), findsOneWidget);
+    expect(tester.getSize(find.byType(EmojiPanel)).height, greaterThan(compact + 100));
   });
 }
