@@ -108,6 +108,9 @@ concurrency:
 
 env:
   FLUTTER_VERSION: 3.50.2
+  # The Flutter SDK is kept between runs without what we never use (the small-sdk step after each flutter-action), under
+  # a name of its own so nobody gets, or saves, a whole one. The colons are flutter-action's. As in ios-check.yml.
+  FLUTTER_SDK_KEY: 'flutter-:os:-:channel:-:version:-:arch:-:hash:-small'
   # Treat a stalled cache segment as a miss and let the job rebuild.
   SEGMENT_DOWNLOAD_TIMEOUT_MINS: 3
   # Versions: each release to the live site is the next 1.0.x (1.0.2, 1.0.3, …; 0.1.0 to 0.1.41 before Dec 2026),
@@ -225,7 +228,16 @@ jobs:
         with: { node-version: 24 }
       - run: rustup toolchain install 1.90.0 --profile minimal
       - uses: subosito/flutter-action@v2
-        with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true }
+        with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true, cache-key: '${{ env.FLUTTER_SDK_KEY }}' }
+      # Android's engine nine times over, 669 MB that no build or test opens (Gradle gets its own from Maven). Taken
+      # out here, before the SDK is saved for the next runs: all our caches together have to fit in GitHub's 10 GB, or
+      # they push each other out and the next build starts cold. Every job does this, as they share the saved SDK.
+      - &small-sdk
+        name: Leave Android's engine copies out of the kept SDK
+        shell: bash
+        run: |
+          cd "$FLUTTER_ROOT"
+          rm -fv bin/cache/artifacts/engine/android-*/flutter.jar
       - run: flutter pub get
       - if: startsWith(matrix.part, '1/')
         run: flutter analyze --no-pub
@@ -253,7 +265,8 @@ jobs:
           echo "BUILD_NAME=$base" >> "$GITHUB_ENV"
           echo "Version $v (build ${{ github.run_number }})"
       - uses: subosito/flutter-action@v2
-        with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true }
+        with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true, cache-key: '${{ env.FLUTTER_SDK_KEY }}' }
+      - *small-sdk
       - run: flutter pub get
       # --wasm: browsers that can run it (current Chrome, Edge, Firefox, Safari 18.2+ on iPhone and Mac) get the
       # WebAssembly build, which is much smoother, especially on iPhones; the rest get the JavaScript one.
@@ -630,7 +643,8 @@ jobs:
         # Keeps Gradle's downloads between runs.
         with: { distribution: temurin, java-version: 21, cache: gradle }
       - uses: subosito/flutter-action@v2
-        with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true }
+        with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true, cache-key: '${{ env.FLUTTER_SDK_KEY }}' }
+      - *small-sdk
       # The test app's purple icon (and title-bar logo), so it's easy to tell apart from the normal one.
       - name: Make it the test app
         if: env.TEST_APP == 'true'
@@ -763,7 +777,8 @@ jobs:
           echo "Version $v (build ${{ github.run_number }})"
       # This revision falls back to Windows tar.exe when unzip is missing.
       - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
-        with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true }
+        with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true, cache-key: '${{ env.FLUTTER_SDK_KEY }}' }
+      - *small-sdk
       - name: Check account connections with Dart and WinHTTP
         if: hashFiles('app/test/account_client_io_test.dart') != ''
         run: flutter test test/account_client_io_test.dart test/account_connection_test.dart
@@ -1041,7 +1056,8 @@ jobs:
           echo "Version $v (build ${{ github.run_number }})"
       # This revision falls back to Windows tar.exe when unzip is missing.
       - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
-        with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true }
+        with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true, cache-key: '${{ env.FLUTTER_SDK_KEY }}' }
+      - *small-sdk
       - name: WebRTC with hardware H.264
         shell: pwsh
         env: { GH_TOKEN: '${{ github.token }}' }
@@ -1195,7 +1211,8 @@ jobs:
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 21, cache: gradle }
       - uses: subosito/flutter-action@v2
-        with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true }
+        with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true, cache-key: '${{ env.FLUTTER_SDK_KEY }}' }
+      - *small-sdk
       # The upload key: the same permanent key as the site's APK (see the android job).
       - name: Signing key
         env:
@@ -1487,7 +1504,10 @@ jobs:
           key: ${{ steps.ios-audio.outputs.cache-primary-key }}
       - uses: subosito/flutter-action@v2
         if: steps.claim.outputs.won == 'true'
-        with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true }
+        with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true, cache-key: '${{ env.FLUTTER_SDK_KEY }}' }
+      - name: Leave Android's engine copies out of the kept SDK
+        if: steps.claim.outputs.won == 'true'
+        run: rm -fv "$FLUTTER_ROOT"/bin/cache/artifacts/engine/android-*/flutter.jar
       # CocoaPods: Swift Package Manager hung for 20+ minutes resolving the add-ons on GitHub's Macs.
       - name: Use CocoaPods for the add-ons
         if: ${{ steps.claim.outputs.won == 'true' && (!inputs.swift_packages) }}
@@ -1505,15 +1525,15 @@ jobs:
       # build shows where it is (in the run's page on GitHub: click the job, then the step).
       # Archive builds create fresh products. Keep dependencies and compiler
       # modules, without copying the entire DerivedData tree for each run.
+      # Not CocoaPods' own store of downloads too: it holds what's in Pods once more.
       - uses: actions/cache@v4
         if: ${{ steps.claim.outputs.won == 'true' && (env.ASC_KEY_ID != '') }}
         with:
           path: |
-            ~/Library/Caches/CocoaPods
             app/ios/Pods
             app/build/ios/SourcePackages
             ~/ios-build/ModuleCache.noindex
-          key: ios-deps-v1-${{ runner.arch }}-${{ steps.ios-native.outputs.toolchain }}-${{ env.FLUTTER_VERSION }}-${{ inputs.swift_packages }}-${{ hashFiles('app/pubspec.lock', 'app/ios/Podfile', 'app/ios/Podfile.lock', 'app/ios/**/Package.resolved', 'app/native/dfn/*.podspec') }}
+          key: ios-deps-v2-${{ runner.arch }}-${{ steps.ios-native.outputs.toolchain }}-${{ env.FLUTTER_VERSION }}-${{ inputs.swift_packages }}-${{ hashFiles('app/pubspec.lock', 'app/ios/Podfile', 'app/ios/Podfile.lock', 'app/ios/**/Package.resolved', 'app/native/dfn/*.podspec') }}
       - name: Prepare the iPhone project
         if: ${{ steps.claim.outputs.won == 'true' && (env.ASC_KEY_ID != '') }}
         timeout-minutes: 20

@@ -163,3 +163,22 @@ test('the app tests run in parts on GitHub and all of them without arguments', t
   // The same address each time, so Flutter's compiled app can be used again.
   assert.deepEqual([first.core, second.core], [all.core, all.core]);
 });
+
+test('every job that keeps the Flutter SDK takes the unused Android engines out first, under the same name', () => {
+  const check = readFileSync('.github/workflows/ios-check.yml', 'utf8');
+  const key = file => file.match(/^  FLUTTER_SDK_KEY: ('[^']+')/m)[1];
+  assert.equal(key(check), key(workflow));
+  assert.match(key(workflow), /:os:.*:version:.*:arch:.*:hash:-small/);
+  const trim = /^      - (\*small-sdk|&small-sdk\n        name: .+|name: Leave Android's engine copies out of the kept SDK.*)\n/;
+  for (const [file, jobs] of [[workflow, 7], [check, 1]]) {
+    const steps = file.split(/^      - uses: subosito\/flutter-action@.+\n/m).slice(1);
+    assert.equal(steps.length, jobs);
+    for (const step of steps) {
+      const [, own, next] = step.match(/^((?: {8}.+\n)+)([\s\S]*)$/);
+      assert.ok(own.includes("cache: true, cache-key: '${{ env.FLUTTER_SDK_KEY }}'"), own);
+      assert.match(next.replace(/^( {6}#.*\n)+/, ''), trim);
+    }
+    // Only the jars: the folders next to them hold the compilers for Android.
+    for (const line of file.match(/^.*rm .*artifacts\/engine.*$/gm)) assert.match(line, /artifacts\/engine\/android-\*\/flutter\.jar$/);
+  }
+});
