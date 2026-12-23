@@ -284,7 +284,9 @@ set -euo pipefail
 site="$1"; dir="/srv/destinova/$site"
 branch=$([ "$site" = live ] && echo deploy || echo deploy-test)
 cd "$dir"
-git fetch -q --depth 1 origin "$branch"
+# The app downloads are compressed already: kept as they come (unpackLimit: in one pack, not as loose files that gc
+# then packs again), instead of squeezing over 100 MB twice for nothing with every new app.
+git -c fetch.unpackLimit=1 -c core.bigFileThreshold=1m fetch -q --depth 1 origin "$branch"
 [ "$(git rev-parse HEAD)" = "$(git rev-parse FETCH_HEAD)" ] && [ -d node_modules ] && exit 0
 changed="$(git diff --name-only HEAD FETCH_HEAD || echo all)"
 git reset -q --hard FETCH_HEAD
@@ -292,7 +294,7 @@ if [ ! -d node_modules ] || echo "$changed" | grep -qE '^(all|package(-lock)?\.j
   npm install --omit=dev --no-audit --no-fund --loglevel=error
 fi
 # Old copies of the site add up: keep only this one.
-git reflog expire --expire=now --all && git -c pack.threads=1 gc -q --prune=now || true
+git reflog expire --expire=now --all && git -c pack.threads=1 -c core.bigFileThreshold=1m gc -q --prune=now || true
 if echo "$changed" | grep -qE '^(all|.*\.mjs|package(-lock)?\.json)$' || ! systemctl is-active --quiet "destinova@$site"; then
   # Tells the apps a server update is starting ("Updating Destinova…"), only if the running server says it handles
   # SIGUSR2 (an older one would die of it; see vps/README.md).

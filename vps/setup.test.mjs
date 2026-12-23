@@ -2,6 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -65,22 +66,88 @@ echo "qdisc fq 8001: root refcnt 3 limit 10000p flow_limit 1000p" > "$QDISC"
   assert.match(written('/etc/systemd/system/destinova-update.service'), /\nExecStartPre=-\/usr\/local\/bin\/destinova-network\nExecStart=/);
 });
 
-test('the lines to paste on an existing server put the same script there, or nothing when the download fails', t => {
+test('a site is brought up to date with its branch, and the app downloads in it are not packed twice', t => {
+  const dir = folder(t), work = join(dir, 'work'), site = join(dir, 'sites/test'), trace = join(dir, 'trace'), done = join(dir, 'done');
+  const env = { ...process.env, PATH: join(dir, 'fake') + ':' + process.env.PATH, HOME: dir, GIT_CONFIG_NOSYSTEM: '1',
+    GIT_AUTHOR_NAME: 'x', GIT_AUTHOR_EMAIL: 'x@x', GIT_COMMITTER_NAME: 'x', GIT_COMMITTER_EMAIL: 'x@x' };
+  const run = (command, args, options = {}) => {
+    const result = spawnSync(command, args, { encoding: 'utf8', env, ...options });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout;
+  };
+  const git = (cwd, ...args) => run('git', args, { cwd });
+  mkdirSync(join(dir, 'fake'));
+  // systemctl is-active says no: the site has to be started.
+  for (const [name, text] of [['npm', 'mkdir -p node_modules'], ['curl', 'exit 7'], ['systemctl', '[ "$1" != is-active ]']])
+    writeFileSync(join(dir, 'fake', name), `#!/bin/sh\necho "${name} $*" >> '${done}'\n${text}\n`, { mode: 0o755 });
+  const publish = version => {
+    writeFileSync(join(work, 'server.mjs'), `// ${version}\n`);
+    writeFileSync(join(work, 'DestinovaSetup.exe.part1'), randomBytes(2 << 20));
+    git(work, 'add', '-A');
+    git(work, 'commit', '-qm', version);
+    git(work, 'push', '-qf', 'origin', 'HEAD:deploy-test');
+  };
+  git(dir, 'init', '-q', '--bare', 'origin.git');
+  git(dir, 'init', '-q', 'work');
+  git(work, 'remote', 'add', 'origin', join(dir, 'origin.git'));
+  writeFileSync(join(work, '.gitignore'), 'node_modules\n');
+  publish('one');
+  git(dir, 'clone', '-q', '--depth', '1', '-b', 'deploy-test', 'file://' + join(dir, 'origin.git'), site);
+  publish('two');
+
+  writeFileSync(join(dir, 'destinova-update'), written('/usr/local/bin/destinova-update').replaceAll('/srv/destinova/', join(dir, 'sites/')));
+  const update = () => {
+    writeFileSync(done, '');
+    writeFileSync(trace, '');
+    run('bash', [join(dir, 'destinova-update'), 'test'], { env: { ...env, GIT_TRACE: trace } });
+    return readFileSync(done, 'utf8');
+  };
+  assert.match(update(), /^npm install [^]*\nsystemctl restart destinova@test\n$/);
+  // Straight into a pack: unpacking squeezed the installer once more, and gc then did it again.
+  assert.doesNotMatch(readFileSync(trace, 'utf8'), /unpack-objects/);
+  assert.equal(git(site, 'rev-parse', 'HEAD'), git(work, 'rev-parse', 'HEAD'));
+  assert.equal(git(site, 'status', '--porcelain'), '');
+  assert.ok(readFileSync(join(site, 'DestinovaSetup.exe.part1')).equals(readFileSync(join(work, 'DestinovaSetup.exe.part1'))));
+  // The old installer is gone, and nothing is broken.
+  git(site, 'fsck', '--full', '--strict');
+  const kept = git(site, 'count-objects', '-v');
+  assert.match(kept, /^count: 0$/m);
+  assert.match(kept, /^packs: 1$/m);
+  assert.ok(+kept.match(/^size-pack: (\d+)$/m)[1] < 3 << 10, kept);
+  assert.equal(update(), '');
+});
+
+test('the lines to paste on an existing server bring it the same scripts, and stop when something is not right', t => {
   const paste = readFileSync(join(import.meta.dirname, 'README.md'), 'utf8').split('## Sending more at once\n')[1].split('```sh\n')[1].split('```')[0];
-  for (const [download, works] of [[`cat '${join(import.meta.dirname, 'setup.sh')}'`, true], ['exit 22', false], ['echo "404: Not Found"', false]]) {
+  const code = text => text.replace(/^ *#(?!!).*\n/gm, '');
+  const network = written('/usr/local/bin/destinova-network'), updater = written('/usr/local/bin/destinova-update');
+  // The updater as it is on the server now.
+  const before = code(updater).replace('git -c fetch.unpackLimit=1 -c core.bigFileThreshold=1m fetch', 'git fetch').replace(' -c core.bigFileThreshold=1m gc', ' gc');
+  assert.doesNotMatch(before, /bigFile|unpackLimit/);
+  const good = `cat '${join(import.meta.dirname, 'setup.sh')}'`;
+  for (const { download = good, old = before, works = true, updated = code(updater) } of [{}, { old: updater, updated: updater },
+    { download: 'exit 22', works: false, updated: before }, { download: 'echo "404: Not Found"', works: false, updated: before },
+    { old: before.replace('git fetch', 'git  fetch'), works: null, updated: before.replace('git fetch', 'git  fetch') }]) {
     const dir = folder(t), bin = join(dir, 'usr/local/bin'), unit = join(dir, 'etc/systemd/system/destinova-update.service.d/70-network.conf');
     for (const name of [bin, join(dir, 'fake')]) mkdirSync(name, { recursive: true });
+    writeFileSync(join(bin, 'destinova-update'), old, { mode: 0o755 });
     writeFileSync(join(dir, 'fake/curl'), `#!/bin/sh\n${download}\n`, { mode: 0o755 });
     writeFileSync(join(dir, 'fake/systemctl'), `#!/bin/sh\necho "$*" >> '${dir}/systemctl'\n`, { mode: 0o755 });
-    const result = spawnSync('bash', [], { encoding: 'utf8', input: paste.replaceAll(/\/(usr\/local\/bin|etc\/systemd)/g, dir + '$&'),
-      env: { ...process.env, PATH: join(dir, 'fake') + ':' + process.env.PATH } });
-    assert.equal(result.stdout.endsWith('Done\n'), works, result.stderr);
-    assert.equal(existsSync(join(bin, 'destinova-network')), works);
-    assert.equal(existsSync(unit), works);
-    if (!works) continue;
-    assert.equal(readFileSync(join(bin, 'destinova-network'), 'utf8'), written('/usr/local/bin/destinova-network'));
+    // Twice: pasting it again must change nothing.
+    for (let i = 0; i < 2; i++) {
+      const result = spawnSync('bash', [], { encoding: 'utf8', input: paste.replaceAll(/\/(usr\/local\/bin|etc\/systemd)/g, dir + '$&'),
+        env: { ...process.env, PATH: join(dir, 'fake') + ':' + process.env.PATH } });
+      assert.equal(result.stdout.endsWith('Done\n'), works === true, result.stderr);
+      assert.equal(readFileSync(join(bin, 'destinova-update'), 'utf8'), updated);
+      assert.equal(statSync(join(bin, 'destinova-update')).mode & 0o777, 0o755);
+      assert.equal(existsSync(join(bin, 'destinova-network')), works !== false);
+      assert.equal(existsSync(unit), works !== false);
+    }
+    if (works === false) continue;
+    assert.equal(readFileSync(join(bin, 'destinova-network'), 'utf8'), network);
     assert.equal(statSync(join(bin, 'destinova-network')).mode & 0o777, 0o755);
     assert.equal(readFileSync(unit, 'utf8').replaceAll(dir, ''), '[Service]\nExecStartPre=-/usr/local/bin/destinova-network\n');
-    assert.equal(readFileSync(join(dir, 'systemctl'), 'utf8'), 'daemon-reload\n');
+    assert.match(readFileSync(join(dir, 'systemctl'), 'utf8'), /^(daemon-reload\n){2}$/);
+    if (old === before) assert.equal(readFileSync(join(bin, 'destinova-update.before'), 'utf8'), before);
   }
 });
