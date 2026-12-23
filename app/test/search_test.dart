@@ -5,6 +5,7 @@ import 'dart:math';
 
 import 'package:destinova/api.dart';
 import 'package:destinova/chat.dart';
+import 'package:destinova/graphics_cache.dart';
 import 'package:destinova/main.dart';
 import 'package:destinova/ui/chat_view.dart';
 import 'package:destinova/ui/emoji_picker.dart' show Glass;
@@ -293,6 +294,20 @@ void main() {
     expect(state.copsEnabled, isFalse);
     await _frames(tester, 14);
   });
+
+  testWidgets('Skia may keep more while the search blurs what is behind it', (tester) async {
+    final (state, context) = await _app(tester);
+    GraphicsCache.start();
+    final normal = GraphicsCache.limit!;
+    unawaited(showMessageSearch(context, state, null));
+    await _frames(tester);
+    expect(tester.widgetList<BackdropFilter>(find.byType(BackdropFilter)).where((f) => f.enabled), isNotEmpty);
+    expect(GraphicsCache.limit, greaterThan(normal));
+    Navigator.pop(context);
+    await _frames(tester, 7);
+    expect(find.byType(TextField), findsNothing);
+    expect(GraphicsCache.limit, normal);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
   testWidgets('two thumbs open search without live blur on Android', (tester) async {
     final (state, context) = await _app(tester);

@@ -13,6 +13,7 @@ import '../api.dart' show shownName;
 import '../avatars.dart';
 import '../desktop.dart';
 import '../font_file.dart';
+import '../graphics_cache.dart' show LargeBlur;
 import '../save_soon.dart';
 import '../sounds.dart';
 import 'font_choices.dart';
@@ -766,7 +767,7 @@ Future<T?> showAppDialog<T>({
   barrierColor: barrierColor ??
       (Appearance.instance.glassy ? Colors.black.withValues(alpha: _blurBehind(context) ? .24 : .35) : null),
   builder: (context) => _blurBehind(context)
-      ? BackdropFilter(filter: popupBlur(context), child: builder(context))
+      ? LargeBlur(child: BackdropFilter(filter: popupBlur(context), child: builder(context)))
       : builder(context),
   );
 }

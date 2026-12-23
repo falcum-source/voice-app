@@ -21,6 +21,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../api.dart';
 import '../chat.dart';
 import '../e2ee.dart';
+import '../graphics_cache.dart' show LargeBlur;
 import '../message_matches.dart';
 import '../state.dart';
 import '../voice.dart' show ToggleKey;
@@ -1308,7 +1309,7 @@ class _SearchState extends State<_Search> {
       ),
       child: ClipRRect(
         borderRadius: radius,
-        child: BackdropFilter(
+        child: LargeBlur(child: BackdropFilter(
           enabled: blur,
           filter: popupBlur(context, mobileSigma: 40),
           child: Material(
@@ -1349,7 +1350,7 @@ class _SearchState extends State<_Search> {
               ],
             ),
           ),
-        ),
+        )),
       ),
     );
     if (inBar != null) return _fromBar(box, inBar, radius.topLeft.x, keyboard, safe, screen, wide);

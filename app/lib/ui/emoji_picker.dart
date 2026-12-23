@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
 import '../emoji_names.dart';
+import '../graphics_cache.dart' show LargeBlur;
 import '../main.dart' show AppScope;
 import 'custom_emoji.dart';
 import 'theme.dart';
@@ -120,7 +121,7 @@ class Glass extends StatelessWidget {
       ),
       child: ClipRRect(
         borderRadius: shape,
-        child: blur ? BackdropFilter(filter: popupBlur(context, mobileSigma: 22), child: panel) : panel,
+        child: blur ? LargeBlur(child: BackdropFilter(filter: popupBlur(context, mobileSigma: 22), child: panel)) : panel,
       ),
     );
   }

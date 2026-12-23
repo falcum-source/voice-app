@@ -32,6 +32,7 @@ import '../browser_pictures.dart';
 import '../chat.dart';
 import '../chat_places.dart';
 import '../e2ee.dart';
+import '../graphics_cache.dart' show LargeBlur;
 import '../translate.dart';
 import '../main.dart';
 import '../picked_files.dart';
@@ -7254,7 +7255,7 @@ class _HoldLayer extends StatelessWidget {
                   ? FadeTransition(opacity: pop, child: const ColoredBox(color: Colors.black54))
                   : AnimatedBuilder(
                     animation: pop,
-                    builder: (context, _) => BackdropFilter(
+                    builder: (context, _) => LargeBlur(child: BackdropFilter(
                       filter: ImageFilter.compose(
                         outer: saturate(1 + .6 * pop.value),
                         inner: ImageFilter.blur(
@@ -7264,7 +7265,7 @@ class _HoldLayer extends StatelessWidget {
                         ),
                       ),
                       child: ColoredBox(color: Colors.black.withValues(alpha: .2 * pop.value)),
-                    ),
+                    )),
                   ),
             ),
           ),
