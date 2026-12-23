@@ -206,6 +206,7 @@ RUSTUP_TOOLCHAIN=1.90.0 bash app/native/build-core.sh
   Flutter and Node 24. This exercises the native bridge, Dart compiled to JavaScript and
   WebAssembly, 20,000 Markdown comparisons and Flutter integration tests. Run `flutter test`
   separately for the Dart fallback on Linux.
+  On GitHub four machines share the work: `core.sh 2/4` runs the second machine's part.
 
 - Run `bash app/native/test/cleanup_rs.sh` and `bash app/native/test/run_rs.sh` on Linux with
   Rust, C and C++ compilers to compare native samples without downloading the DeepFilterNet models.
@@ -223,6 +224,7 @@ RUSTUP_TOOLCHAIN=1.90.0 bash app/native/build-core.sh
 - `cd server && npm test`: the API (sign-up, servers, invites, bans, blocks, reports, account deletion, voice passes,
   text channels and messages, DMs, group chats and profiles).
   It also checks that LiveKit accepts the server's passes when a local LiveKit dev server is running.
+  Four test files run at a time. The few that a busy machine can upset (named in `server/package.json`) run after them, one by one.
 - `node tests/voice-e2e.cjs`: two real browsers sign up, meet in a voice room and must actually hear each other.
   It also checks deafen and leave. It needs the server (with the web build) on port 8090 and LiveKit reachable.
 

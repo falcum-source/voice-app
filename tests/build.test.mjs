@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { appTestParts } from '../.github/app-test-parts.mjs';
 
 const workflow = readFileSync('.github/workflows/build.yml', 'utf8');
 const job = name => workflow.split('\n  ' + name + ':\n')[1].split(/\n  [\w-]+:\n/)[0];
@@ -91,4 +92,183 @@ test('only transient LiveKit downloads retry and repeated errors still fail', ()
   check('Failed to download ' + url + ': HTTP 404', 'no', 7, 1);
   check('Checksum mismatch for ' + url, 'no', 7, 1);
   check('Expected one matching widget', 'no', 7, 1);
+});
+
+test('every server test file runs once, those a busy machine can upset one at a time', () => {
+  const script = JSON.parse(readFileSync('server/package.json', 'utf8')).scripts.test;
+  const runs = [...script.matchAll(/node --test --test-concurrency=(\d+) "([^"]+)"/g)]
+    .map(([, atOnce, files]) => ({ atOnce, files: globSync(files, { cwd: 'server' }) }));
+  assert.deepEqual(runs.map(run => run.atOnce), ['4', '1']);
+  assert.deepEqual(runs.flatMap(run => run.files).sort(), globSync('test/*.test.mjs', { cwd: 'server' }).sort());
+  // Every name set apart is a real file (a renamed one would go back among the others unseen).
+  assert.equal(runs[1].files.length, script.match(/@\(([^)]+)\)/)[1].split('|').length);
+});
+
+test('every app test file runs in exactly one of the parts', t => {
+  const parts = [...job('app-tests').match(/matrix: \{ part: \[(.+)\] \}/)[1].matchAll(/'([^']+)'/g)].map(m => m[1]);
+  assert.ok(parts.length > 1);
+  assert.deepEqual(parts, parts.map((_, i) => `${i + 1}/${parts.length}`));
+  assert.ok(job('app-tests').includes('run: bash native/test/core.sh ${{ matrix.part }}'));
+  const list = part => spawnSync('node', ['.github/app-test-parts.mjs', part, 'app'], { encoding: 'utf8' });
+  const given = parts.map(part => list(part).stdout.trim().split('\n'));
+  assert.deepEqual(given.flat().sort(), globSync('test/**/*_test.dart', { cwd: 'app' }).sort());
+  // About even, going by the times known: no part has more than a slow file extra.
+  const seconds = appTestParts(parts.length).map(part => part.seconds);
+  assert.ok(Math.max(...seconds) - Math.min(...seconds) < 20, seconds.join(' '));
+  for (const wrong of ['', '0/4', '5/4', '4']) {
+    assert.equal(list(wrong).status, 1);
+    assert.equal(list(wrong).stdout, '');
+  }
+  // A new file needs nothing else to be run.
+  const dir = mkdtempSync(join(tmpdir(), 'app-tests-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, 'test/more'), { recursive: true });
+  for (const file of ['a_test.dart', 'b_test.dart', 'more/c_test.dart', 'bench.dart']) writeFileSync(join(dir, 'test', file), '');
+  assert.deepEqual(appTestParts(2, dir).flatMap(part => part.files).sort(), ['test/a_test.dart', 'test/b_test.dart', 'test/more/c_test.dart']);
+});
+
+test('the app tests run in parts on GitHub and all of them without arguments', t => {
+  const bin = mkdtempSync(join(tmpdir(), 'core-sh-'));
+  t.after(() => rmSync(bin, { recursive: true, force: true }));
+  // Stand-ins that write down how they were called, on a copy of the folders the script needs.
+  const stub = (name, body) => writeFileSync(join(bin, name), '#!/bin/bash\n' + body, { mode: 0o755 });
+  stub('flutter', 'echo "flutter $*"\n');
+  stub('dart', 'echo "dart $*" >> "$CALLS"\n');
+  stub('rustc', 'while [[ $# -gt 0 ]]; do [[ $1 == -o ]] && : > "$2"; shift; done\n');
+  stub('node', `[[ $1 == *core.cjs ]] || exec '${process.execPath}' "$@"\n`);
+  for (const dir of ['app/native/test', 'app/test', '.github']) mkdirSync(join(bin, 'repo', dir), { recursive: true });
+  for (const file of ['app/native/test/core.sh', '.github/app-test-parts.mjs', '.github/flutter-test.sh']) copyFileSync(file, join(bin, 'repo', file));
+  for (const file of globSync('test/*_test.dart', { cwd: 'app' })) writeFileSync(join(bin, 'repo/app', file), '');
+  const run = (...args) => {
+    const calls = join(bin, 'calls');
+    writeFileSync(calls, '');
+    const result = spawnSync('bash', [join(bin, 'repo/app/native/test/core.sh'), ...args],
+      { encoding: 'utf8', env: { ...process.env, PATH: bin + ':' + process.env.PATH, CALLS: calls, GITHUB_EVENT_NAME: '' } });
+    assert.equal(result.status, 0, result.stderr);
+    const core = result.stdout.match(/DESTINOVA_CORE=(\S+)/)[1];
+    return { core, dart: readFileSync(calls, 'utf8').includes('markdown_parity.dart'),
+      flutter: result.stdout.replaceAll(core, 'CORE').match(/^flutter .+$/gm) };
+  };
+  const suite = 'flutter test --no-pub --dart-define=DESTINOVA_CORE=CORE';
+  const memory = 'flutter test --no-pub --enable-vmservice -r expanded test/history_bench.dart';
+  const all = run();
+  assert.deepEqual(all.flutter, [suite, memory]);
+  assert.ok(all.dart);
+  const files = appTestParts(4).map(part => suite + ' ' + part.files.join(' '));
+  const [first, second] = [run('1/4'), run('2/4')];
+  assert.deepEqual(first.flutter, [files[0], memory]);
+  assert.ok(first.dart);
+  assert.deepEqual(second.flutter, [files[1]]);
+  assert.ok(!second.dart);
+  // The same address each time, so Flutter's compiled app can be used again.
+  assert.deepEqual([first.core, second.core], [all.core, all.core]);
+});
+
+test('every job that keeps the Flutter SDK takes the unused Android engines out first, under the same name', () => {
+  const check = readFileSync('.github/workflows/ios-check.yml', 'utf8');
+  const key = file => file.match(/^  FLUTTER_SDK_KEY: ('[^']+')/m)[1];
+  assert.equal(key(check), key(workflow));
+  assert.match(key(workflow), /:os:.*:version:.*:arch:.*:hash:-small/);
+  const trim = /^      - (\*small-sdk|&small-sdk\n        name: .+|name: Leave Android's engine copies out of the kept SDK.*)\n/;
+  for (const [file, jobs] of [[workflow, 8], [check, 1]]) {
+    const steps = file.split(/^      - (?=uses: subosito|&windows-flutter\n|\*windows-flutter\n)/m).slice(1);
+    assert.equal(steps.length, jobs);
+    for (const step of steps) {
+      const [, own, next] = step.match(/^(.+\n(?: {8}.+\n)*)([\s\S]*)$/);
+      if (own !== '*windows-flutter\n') assert.match(own, /cache: true,?\s+cache-key: '\$\{\{ env\.FLUTTER_SDK_KEY \}\}'/);
+      assert.match(next.replace(/^( {6}#.*\n)+/, ''), trim);
+    }
+    // Only the jars: the folders next to them hold the compilers for Android.
+    for (const line of file.match(/^.*rm .*artifacts\/engine.*$/gm)) assert.match(line, /artifacts\/engine\/android-\*\/flutter\.jar$/);
+  }
+});
+
+test('every Windows job keeps the SDK and the add-ons in the same folders, off the slow drive', () => {
+  const windowsJobs = workflow.split(/\n(?=  [\w-]+:\n)/).filter(body => body.includes('runs-on: windows-latest') && body.includes('flutter'));
+  assert.ok(windowsJobs.length >= 2);
+  for (const body of windowsJobs) assert.match(body, /^      - [&*]windows-flutter$/m);
+  const step = job('windows').split('- &windows-flutter\n')[1].split('\n      - ')[0];
+  assert.ok(step.includes("cache-path: '${{ runner.temp }}/flutter-sdk'"));
+  assert.ok(step.includes("pub-cache-path: '${{ runner.temp }}/pub-cache'"));
+  // The C++ build remembers those folders: nothing from before they moved may come back.
+  for (const name of workflow.match(/windows-build-.*/g)) assert.ok(name.startsWith('windows-build-v2-'), name);
+});
+
+test('the Store package takes the kept C++ build, but nothing of the app it was kept from', () => {
+  const kept = body => body.match(/^ {10}path: app\/build\/windows\n(?: {10}#.*\n)*( {10}key: windows-build-.+\n {10}restore-keys: .+\n)/m)[1];
+  const store = job('store');
+  assert.equal(kept(store), kept(job('windows')));
+  const [before, after] = store.split('path: app/build/windows\n');
+  assert.ok(before.endsWith('      - uses: actions/cache/restore@v4\n        with:\n          '));
+  assert.match(after.split('run: flutter build windows')[0], /\$dir = 'build\\windows\\x64\\runner\\Release'\n +if \(Test-Path \$dir\) \{ Remove-Item -Recurse -Force \$dir \}\n/);
+});
+
+test('the iPhone signing tools install behind the other steps, and signing waits for them or fails with them', t => {
+  const ios = job('ios');
+  const step = name => ios.split('      - name: ' + name + '\n')[1].split('\n      - ')[0];
+  const script = name => step(name).split('        run: |\n')[1].replace(/\n {6}#[^]*$/, '').replace(/^ {10}/gm, '');
+  const [start, wait] = ['Start installing the App Store tools in the background', 'Install App Store tools'];
+  const order = ['name: Newest Xcode', 'uses: actions/setup-python@', 'name: ' + start, 'id: ios-native', 'name: ' + wait, 'name: Get App Store signing files'];
+  assert.deepEqual(order.map(name => ios.indexOf(name)).sort((a, b) => a - b), order.map(name => ios.indexOf(name)));
+  for (const name of [start, wait]) assert.match(step(name), /^ +if: \$\{\{ steps\.claim\.outputs\.won == 'true' && \(env\.ASC_KEY_ID != ''\) \}\}$/m);
+  // Both for real, with a pip that isn't done until told (or after 20 s) and then works or not.
+  for (const code of [0, 3]) {
+    const dir = mkdtempSync(join(tmpdir(), 'ios-tools-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const [home, bin, work] = ['home', 'bin', 'app'].map(name => { mkdirSync(join(dir, name)); return join(dir, name); });
+    const pip = `#!/bin/bash\necho "pip $*"; for _ in {1..200}; do if [ -e "$RUNNER_TEMP/go" ]; then break; fi; sleep .1; done; exit ${code}\n`;
+    writeFileSync(join(bin, 'python3'), `#!/bin/bash\nmkdir -p "$3/bin"; cat > "$3/bin/python" <<'PIP'\n${pip}PIP\nchmod +x "$3/bin/python"\n`, { mode: 0o755 });
+    const env = { ...process.env, HOME: home, PATH: bin + ':' + process.env.PATH, RUNNER_TEMP: dir, GITHUB_PATH: join(dir, 'path') };
+    writeFileSync(env.GITHUB_PATH, '');
+    const run = text => spawnSync('bash', ['-e', '-c', text], { cwd: work, env, encoding: 'utf8' });
+    const first = run(script(start));
+    assert.equal(first.status, 0, first.stderr);
+    assert.ok(!existsSync(join(dir, 'ios-tools.exit')), 'the first step must not wait for pip');
+    writeFileSync(join(dir, 'go'), '');
+    const second = run(script(wait));
+    assert.equal(second.status, code, second.stderr);
+    assert.match(second.stdout, /pip -m pip install .*-r \.\.\/\.github\/ios-requirements\.txt/);
+    assert.equal(readFileSync(env.GITHUB_PATH, 'utf8'), code ? '' : join(home, 'codemagic/bin') + '\n');
+  }
+});
+
+test('publishing the apps skips git compression in its own clone only, and still checks the split installer', () => {
+  const apps = job('deploy-apps');
+  const clone = apps.indexOf('clone -q --depth 1 -b "$DEPLOY_BRANCH" "$repo" out');
+  const settings = apps.indexOf('git -C out config core.compression 0\n            git -C out config core.bigFileThreshold 1m\n');
+  assert.ok(clone > 0 && settings > clone && settings < apps.indexOf('git add -A'));
+  assert.doesNotMatch(workflow, /config --global core\.|-c core\.(compression|bigFileThreshold)/);
+  assert.equal(workflow.split('core.compression').length, 2);
+  assert.match(apps, /split -b 80M -d -a 3 DestinovaSetup\.exe DestinovaSetup\.exe\.part\n +cat DestinovaSetup\.exe\.part\?\?\? \| cmp - DestinovaSetup\.exe\n/);
+});
+
+test('the Windows account check runs next to the build, and nothing is published without it', () => {
+  const [windows, check, apps] = ['windows', 'windows-account-check', 'deploy-apps'].map(job);
+  const when = body => body.split('    runs-on:')[0].split('    needs:')[1];
+  assert.ok(when(windows).includes('needs.changes.outputs.app'));
+  assert.equal(when(check).trimEnd(), when(windows).trimEnd());
+  assert.match(check, /if: hashFiles\('app\/test\/account_client_io_test\.dart'\) != ''\n +run: flutter test test\/account_client_io_test\.dart test\/account_connection_test\.dart/);
+  assert.doesNotMatch(check, /continue-on-error/);
+  assert.ok(check.includes('- *windows-app-code\n'));
+  assert.ok(!windows.includes('flutter test'));
+  // The scripts that patch the add-ons read where they are from what this first one's pub get writes.
+  assert.match(readFileSync('.github/use-webrtc-h264.ps1', 'utf8').split('package_config.json')[0], /^flutter pub get$/m);
+  assert.match(apps, /^    needs: \[.*windows-account-check.*\]$/m);
+  // Tried for every result: it goes out only with a passed check, or without a Windows app.
+  const condition = apps.split('    if: >-\n')[1].split('    needs:')[0].replace(/\.([\w-]+)/g, '["$1"]');
+  const publishes = new Function('needs', 'inputs', 'github', 'always', 'return ' + condition.trim());
+  const run = (event_name, windowsInput, results) => Boolean(publishes(
+    Object.fromEntries(['deploy-site', 'android', 'windows', 'windows-account-check'].map((name, i) => [name, { result: results[i] }])),
+    event_name === 'push' ? {} : { apps: true, windows: windowsInput, android: results[1] !== 'skipped' },
+    { event_name, ref: 'refs/heads/main' }, () => true));
+  const [ok, no, skip] = ['success', 'failure', 'skipped'];
+  assert.ok(run('push', null, [ok, skip, ok, ok]));
+  assert.ok(run('workflow_dispatch', true, [ok, ok, ok, ok]));
+  assert.ok(run('workflow_dispatch', false, [ok, ok, skip, skip]));
+  for (const bad of [no, 'cancelled']) {
+    assert.ok(!run('push', null, [ok, skip, ok, bad]));
+    assert.ok(!run('workflow_dispatch', true, [ok, ok, ok, bad]));
+  }
+  assert.ok(!run('workflow_dispatch', true, [ok, ok, ok, skip]));
+  assert.ok(!run('push', null, [ok, skip, no, ok]));
 });

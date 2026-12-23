@@ -108,6 +108,9 @@ concurrency:
 
 env:
   FLUTTER_VERSION: 3.50.2
+  # The Flutter SDK is kept between runs without what we never use (the small-sdk step after each flutter-action), under
+  # a name of its own so nobody gets, or saves, a whole one. The colons are flutter-action's. As in ios-check.yml.
+  FLUTTER_SDK_KEY: 'flutter-:os:-:channel:-:version:-:arch:-:hash:-small'
   # Treat a stalled cache segment as a miss and let the job rebuild.
   SEGMENT_DOWNLOAD_TIMEOUT_MINS: 3
   # Versions: each release to the live site is the next 1.0.x (1.0.2, 1.0.3, …; 0.1.0 to 0.1.41 before Dec 2026),
@@ -208,9 +211,14 @@ jobs:
         run: node test/server-load.mjs
         working-directory: server
 
+  # The app's tests on several machines at once: each part takes its share of the test files, and the first also what
+  # can't be split (.github/app-test-parts.mjs). The site waits for all of them.
   app-tests:
     needs: phone-policy
     if: inputs.phone_check != true
+    strategy:
+      fail-fast: false
+      matrix: { part: ['1/4', '2/4', '3/4', '4/4'] }
     runs-on: ubuntu-latest
     permissions: { contents: read }
     defaults: { run: { working-directory: app } }
@@ -220,13 +228,24 @@ jobs:
         with: { node-version: 24 }
       - run: rustup toolchain install 1.90.0 --profile minimal
       - uses: subosito/flutter-action@v2
-        with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true }
+        with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true, cache-key: '${{ env.FLUTTER_SDK_KEY }}' }
+      # Android's engine nine times over, 669 MB that no build or test opens (Gradle gets its own from Maven). Taken
+      # out here, before the SDK is saved for the next runs: all our caches together have to fit in GitHub's 10 GB, or
+      # they push each other out and the next build starts cold. Every job does this, as they share the saved SDK.
+      - &small-sdk
+        name: Leave Android's engine copies out of the kept SDK
+        shell: bash
+        run: |
+          cd "$FLUTTER_ROOT"
+          rm -fv bin/cache/artifacts/engine/android-*/flutter.jar
+          df -h . # the room left on this drive (Windows' D: is a small one)
       - run: flutter pub get
-      # Share the first verified LiveKit download with the rest of the Flutter tests.
-      - run: bash ../.github/flutter-test.sh --no-pub test/language_test.dart
-      - run: bash native/test/run_gif.sh
-      - name: Test the app core on native and web
-        run: bash native/test/core.sh
+      - if: startsWith(matrix.part, '1/')
+        run: flutter analyze --no-pub
+      - if: startsWith(matrix.part, '1/')
+        run: bash native/test/run_gif.sh
+      - name: Test the app and its core on native and web
+        run: bash native/test/core.sh ${{ matrix.part }}
         env:
           RUSTUP_TOOLCHAIN: 1.90.0
 
@@ -247,9 +266,9 @@ jobs:
           echo "BUILD_NAME=$base" >> "$GITHUB_ENV"
           echo "Version $v (build ${{ github.run_number }})"
       - uses: subosito/flutter-action@v2
-        with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true }
+        with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true, cache-key: '${{ env.FLUTTER_SDK_KEY }}' }
+      - *small-sdk
       - run: flutter pub get
-      - run: flutter analyze --no-pub
       # --wasm: browsers that can run it (current Chrome, Edge, Firefox, Safari 18.2+ on iPhone and Mac) get the
       # WebAssembly build, which is much smoother, especially on iPhones; the rest get the JavaScript one.
       # APP_VERSION: the website says which version it is (Settings), like the apps.
@@ -425,8 +444,9 @@ jobs:
       ((github.event_name == 'workflow_dispatch' && inputs.apps) || (github.event_name == 'push' && needs.windows.result == 'success')) &&
       (needs.deploy-site.result == 'success' || (github.event_name == 'workflow_dispatch' && (needs.deploy-site.result == 'cancelled' || (needs.deploy-site.result == 'skipped' && inputs.app_tag)))) &&
       (needs.windows.result == 'success' || (needs.windows.result == 'skipped' && !inputs.windows)) &&
+      (needs.windows-account-check.result == 'success' || (needs.windows-account-check.result == 'skipped' && !inputs.windows)) &&
       (needs.android.result == 'success' || (needs.android.result == 'skipped' && !inputs.android))
-    needs: [deploy-site, android, windows]
+    needs: [deploy-site, android, windows, windows-account-check]
     runs-on: ubuntu-latest
     permissions: { contents: write }
     # Its own group, not deploy-site's: GitHub keeps one waiting job per group and cancels it when another queues, so
@@ -516,6 +536,9 @@ jobs:
               sleep $((attempt * 5))
               continue
             fi
+            # The installers are compressed already: git trying it again was most of this step. What's published is the same.
+            git -C out config core.compression 0
+            git -C out config core.bigFileThreshold 1m
             mkdir -p out/web/downloads
             if [ "$HELD" = "true" ]; then
               # Only the files that aren't the apps (Android's signing key fingerprint).
@@ -625,7 +648,8 @@ jobs:
         # Keeps Gradle's downloads between runs.
         with: { distribution: temurin, java-version: 21, cache: gradle }
       - uses: subosito/flutter-action@v2
-        with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true }
+        with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true, cache-key: '${{ env.FLUTTER_SDK_KEY }}' }
+      - *small-sdk
       # The test app's purple icon (and title-bar logo), so it's easy to tell apart from the normal one.
       - name: Make it the test app
         if: env.TEST_APP == 'true'
@@ -735,7 +759,8 @@ jobs:
       SIGN: ${{ github.event_name != 'pull_request' && secrets.AZURE_SIGNING_ENDPOINT != '' && 'true' || 'false' }}
     steps:
       - uses: actions/checkout@v4
-      - name: Older release's app code
+      - &windows-app-code
+        name: Older release's app code
         if: env.APP_TAG != ''
         shell: bash
         working-directory: .
@@ -757,11 +782,19 @@ jobs:
           echo "BUILD_NAME=$base" >> "$GITHUB_ENV"
           echo "Version $v (build ${{ github.run_number }})"
       # This revision falls back to Windows tar.exe when unzip is missing.
-      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
-        with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true }
-      - name: Check account connections with Dart and WinHTTP
-        if: hashFiles('app/test/account_client_io_test.dart') != ''
-        run: flutter test test/account_client_io_test.dart test/account_connection_test.dart
+      # The SDK and the add-ons go next to the checkout (runner.temp, on D:) and not to their usual places on C:, a much
+      # slower drive: unpacking them there was most of this step. If an image has no D:, runner.temp is on C: by itself.
+      # Every Windows job takes this very step: what's kept can only be found again for the same folders.
+      - &windows-flutter
+        uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
+        with:
+          flutter-version: '${{ env.FLUTTER_VERSION }}'
+          cache: true
+          cache-key: '${{ env.FLUTTER_SDK_KEY }}'
+          cache-path: '${{ runner.temp }}/flutter-sdk'
+          pub-cache-key: 'flutter-pub-:os:-:channel:-:version:-:arch:-:hash:-temp'
+          pub-cache-path: '${{ runner.temp }}/pub-cache'
+      - *small-sdk
       # The test app is named "Destinova Test", which also gives it its own settings folder (and sign-in), and has a
       # purple icon, so it's easy to tell apart in the taskbar.
       - name: Make it the test app
@@ -800,8 +833,9 @@ jobs:
           path: app/build/windows
           # CMake and Flutter still rebuild. Avoid saving another ~195 MB
           # copy of the same native build tree on every Dart-only push.
-          key: windows-build-${{ env.FLUTTER_VERSION }}-${{ hashFiles('app/pubspec.lock') }}-${{ hashFiles('app/windows/runner/**', 'app/windows/*.txt', 'app/windows/flutter/*.txt', 'native/flutter_webrtc/**', '.github/*.ps1') }}
-          restore-keys: windows-build-${{ env.FLUTTER_VERSION }}-${{ hashFiles('app/pubspec.lock') }}-
+          # v2: the tree has the SDK's and add-ons' folders written in it, so one from before they moved is no use.
+          key: windows-build-v2-${{ env.FLUTTER_VERSION }}-${{ hashFiles('app/pubspec.lock') }}-${{ hashFiles('app/windows/runner/**', 'app/windows/*.txt', 'app/windows/flutter/*.txt', 'native/flutter_webrtc/**', '.github/*.ps1') }}
+          restore-keys: windows-build-v2-${{ env.FLUTTER_VERSION }}-${{ hashFiles('app/pubspec.lock') }}-
       # Reuse the two final Rust outputs only on automatic TEST pushes.
       # A miss still benefits from the existing dependency cache. Release
       # and older-tag builds continue to run their own build-apps.sh.
@@ -989,6 +1023,26 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: destinova-windows-installer, path: app/build/installer/DestinovaSetup.exe, compression-level: 0, if-no-files-found: error }
 
+  # Signing in over Dart's own connections and over Windows' (WinHTTP), on a machine of its own so the installer isn't
+  # held up by it. Runs whenever the windows job does, and deploy-apps publishes nothing if it fails.
+  windows-account-check:
+    needs: [changes]
+    if: >-
+      !cancelled() && !inputs.phone_check && (github.event_name == 'pull_request' ||
+      (github.event_name == 'workflow_dispatch' && inputs.apps && inputs.windows) ||
+      (github.event_name == 'push' && needs.changes.outputs.app == 'true'))
+    runs-on: windows-latest
+    permissions: { contents: read }
+    defaults: { run: { working-directory: app } }
+    steps:
+      - uses: actions/checkout@v4
+      - *windows-app-code
+      - *windows-flutter
+      - *small-sdk
+      - name: Check account connections with Dart and WinHTTP
+        if: hashFiles('app/test/account_client_io_test.dart') != ''
+        run: flutter test test/account_client_io_test.dart test/account_connection_test.dart
+
   # The Microsoft Store package (Destinova.msix): the normal app for the live server, which the Store signs and
   # updates (STORE_APP turns the app's own updater off). With a release it's that release's code; without, the newest
   # release's app code (what's live now). Only built here: it's uploaded by hand in Partner Center (Destinova →
@@ -1034,9 +1088,8 @@ jobs:
           echo "APP_VERSION=$v" >> "$GITHUB_ENV"
           echo "BUILD_NAME=$base" >> "$GITHUB_ENV"
           echo "Version $v (build ${{ github.run_number }})"
-      # This revision falls back to Windows tar.exe when unzip is missing.
-      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
-        with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true }
+      - *windows-flutter
+      - *small-sdk
       - name: WebRTC with hardware H.264
         shell: pwsh
         env: { GH_TOKEN: '${{ github.token }}' }
@@ -1058,6 +1111,19 @@ jobs:
       - name: Whole game shares
         shell: pwsh
         run: ../.github/whole-game-share.ps1
+      # The Windows job's kept C++ build (never saved from here). It comes with the app folder of the build it was kept
+      # from, a test one too: the AirPlay receiver, trial libraries and older FFmpeg files in there would end up in the
+      # package, so that folder goes and the build below fills it again.
+      - uses: actions/cache/restore@v4
+        with:
+          path: app/build/windows
+          key: windows-build-v2-${{ env.FLUTTER_VERSION }}-${{ hashFiles('app/pubspec.lock') }}-${{ hashFiles('app/windows/runner/**', 'app/windows/*.txt', 'app/windows/flutter/*.txt', 'native/flutter_webrtc/**', '.github/*.ps1') }}
+          restore-keys: windows-build-v2-${{ env.FLUTTER_VERSION }}-${{ hashFiles('app/pubspec.lock') }}-
+      - name: Start with an empty app folder
+        shell: pwsh
+        run: |
+          $dir = 'build\windows\x64\runner\Release'
+          if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
       # DeepFilterNet (the microphone's noise removal, app/native/dfn), a Rust library the app links. Skipped for an
       # older release's app code from before it.
       - uses: actions/cache@v4
@@ -1190,7 +1256,8 @@ jobs:
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 21, cache: gradle }
       - uses: subosito/flutter-action@v2
-        with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true }
+        with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true, cache-key: '${{ env.FLUTTER_SDK_KEY }}' }
+      - *small-sdk
       # The upload key: the same permanent key as the site's APK (see the android job).
       - name: Signing key
         env:
@@ -1432,6 +1499,27 @@ jobs:
           defaults write com.apple.dt.Xcode IDEPackageSupportUseBuiltinSCM -bool YES
           defaults write com.apple.dt.Xcode IDESkipPackagePluginFingerprintValidatation -bool YES
           defaults write com.apple.dt.Xcode IDESkipMacroFingerprintValidation -bool YES
+      # Use a Python with broad wheel support on Intel and Apple Silicon.
+      # Only pip's downloads and wheels are cached, never the signing files.
+      - uses: actions/setup-python@v6
+        if: ${{ steps.claim.outputs.won == 'true' && (env.ASC_KEY_ID != '') }}
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: .github/ios-requirements.txt
+      # The signing tools are only needed near the end, but on an Intel Mac pip compiles a part of them, which took 100 to
+      # 257 s with nothing else going on. So it starts here (Xcode, whose compiler it uses, is set by now) and goes on
+      # behind the next steps; "Install App Store tools" waits for it and says how it went.
+      - name: Start installing the App Store tools in the background
+        if: ${{ steps.claim.outputs.won == 'true' && (env.ASC_KEY_ID != '') }}
+        run: |
+          set -euo pipefail
+          # Rust's downloads in a folder of its own: the next steps put back and use the one in the home folder.
+          CARGO_HOME="$RUNNER_TEMP/ios-tools-cargo" nohup bash -c '
+            python3 -m venv ~/codemagic &&
+              ~/codemagic/bin/python -m pip install --disable-pip-version-check -r ../.github/ios-requirements.txt
+            echo $? > "$RUNNER_TEMP/ios-tools.exit"
+          ' > "$RUNNER_TEMP/ios-tools.log" 2>&1 < /dev/null &
       # Only reuse the unsigned static libraries for identical sources,
       # locked dependencies, Rust, Xcode and device SDK. Never prefix-match.
       - id: ios-native
@@ -1482,7 +1570,10 @@ jobs:
           key: ${{ steps.ios-audio.outputs.cache-primary-key }}
       - uses: subosito/flutter-action@v2
         if: steps.claim.outputs.won == 'true'
-        with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true }
+        with: { flutter-version: '${{ env.FLUTTER_VERSION }}', cache: true, cache-key: '${{ env.FLUTTER_SDK_KEY }}' }
+      - name: Leave Android's engine copies out of the kept SDK
+        if: steps.claim.outputs.won == 'true'
+        run: rm -fv "$FLUTTER_ROOT"/bin/cache/artifacts/engine/android-*/flutter.jar
       # CocoaPods: Swift Package Manager hung for 20+ minutes resolving the add-ons on GitHub's Macs.
       - name: Use CocoaPods for the add-ons
         if: ${{ steps.claim.outputs.won == 'true' && (!inputs.swift_packages) }}
@@ -1500,15 +1591,15 @@ jobs:
       # build shows where it is (in the run's page on GitHub: click the job, then the step).
       # Archive builds create fresh products. Keep dependencies and compiler
       # modules, without copying the entire DerivedData tree for each run.
+      # Not CocoaPods' own store of downloads too: it holds what's in Pods once more.
       - uses: actions/cache@v4
         if: ${{ steps.claim.outputs.won == 'true' && (env.ASC_KEY_ID != '') }}
         with:
           path: |
-            ~/Library/Caches/CocoaPods
             app/ios/Pods
             app/build/ios/SourcePackages
             ~/ios-build/ModuleCache.noindex
-          key: ios-deps-v1-${{ runner.arch }}-${{ steps.ios-native.outputs.toolchain }}-${{ env.FLUTTER_VERSION }}-${{ inputs.swift_packages }}-${{ hashFiles('app/pubspec.lock', 'app/ios/Podfile', 'app/ios/Podfile.lock', 'app/ios/**/Package.resolved', 'app/native/dfn/*.podspec') }}
+          key: ios-deps-v2-${{ runner.arch }}-${{ steps.ios-native.outputs.toolchain }}-${{ env.FLUTTER_VERSION }}-${{ inputs.swift_packages }}-${{ hashFiles('app/pubspec.lock', 'app/ios/Podfile', 'app/ios/Podfile.lock', 'app/ios/**/Package.resolved', 'app/native/dfn/*.podspec') }}
       - name: Prepare the iPhone project
         if: ${{ steps.claim.outputs.won == 'true' && (env.ASC_KEY_ID != '') }}
         timeout-minutes: 20
@@ -1520,21 +1611,19 @@ jobs:
           flutter build ios --release --config-only --no-codesign --no-pub -v --build-name=${{ env.BUILD_NAME }} --build-number=${{ github.run_number }} \
             --dart-define=API_URL=${{ env.API_URL }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }} \
             --dart-define=TEST_APP=${{ env.TEST_APP }}
-      # Use a Python with broad wheel support on Intel and Apple Silicon.
-      # Only pip's downloads and wheels are cached, never the signing files.
-      - uses: actions/setup-python@v6
-        if: ${{ steps.claim.outputs.won == 'true' && (env.ASC_KEY_ID != '') }}
-        with:
-          python-version: '3.12'
-          cache: pip
-          cache-dependency-path: .github/ios-requirements.txt
       - name: Install App Store tools
         if: ${{ steps.claim.outputs.won == 'true' && (env.ASC_KEY_ID != '') }}
         timeout-minutes: 10
         run: |
           set -euo pipefail
-          python3 -m venv ~/codemagic
-          ~/codemagic/bin/python -m pip install --disable-pip-version-check -r ../.github/ios-requirements.txt
+          # Started near the beginning; this gives up just before the step's own time is over, to show what it did.
+          for ((s = 0; s < 570; s++)); do if [ -s "$RUNNER_TEMP/ios-tools.exit" ]; then break; fi; sleep 1; done
+          cat "$RUNNER_TEMP/ios-tools.log"
+          code=$(cat "$RUNNER_TEMP/ios-tools.exit" 2>/dev/null || true)
+          if [ "$code" != 0 ]; then
+            echo "::error::The App Store tools aren't installed (${code:-pip is still busy})."
+            exit "${code:-1}"
+          fi
           echo "$HOME/codemagic/bin" >> "$GITHUB_PATH"
       # Signing for the App Store, without a Mac of our own: Codemagic's free command-line tools (they only talk to
       # Apple, with the API key) make a fresh signing key, get an App Store certificate and profile for it, and set the

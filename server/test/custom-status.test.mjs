@@ -395,6 +395,7 @@ test('a linked Twitch or YouTube channel shows to everyone while it’s live', a
 test('a stream the app stopped saying is over after a while', async () => {
   const second = createApp({ db: openDatabase(':memory:'), liveKit: liveKit({}), attemptsPerMinute: 1000, streamMs: 60 }).listen(0);
   await new Promise(resolve => second.once('listening', resolve));
+  after(() => { second.closeAllConnections(); second.close(); });
   const at = `http://127.0.0.1:${second.address().port}`;
   const [ana, ben] = [await person('lapseana', at), await person('lapseben', at)];
   const group = (await api('POST', '/api/groups', { at, token: ana.token, body: { name: 'Lapse' } })).body.group;
@@ -406,7 +407,6 @@ test('a stream the app stopped saying is over after a while', async () => {
   // Saying it again after that is a new stream.
   const again = (await api('PUT', '/api/me/streaming', { at, token: ben.token, body: { room: group.rooms[0].id } })).body.streaming;
   assert.ok(again.since > first.since);
-  second.closeAllConnections(); second.close();
 });
 
 test('game history is opt-in, groups games within rolling windows and clears on opt-out', async () => {
