@@ -666,7 +666,8 @@ class AppBackground extends StatelessWidget {
                 : Stack(
                     children: [
                       Positioned.fill(child: ColoredBox(color: base)),
-                      for (final (at, color, radius) in glows)
+                      // (fully transparent ones would still be blended over the whole window every frame)
+                      if (glow0 > 0) for (final (at, color, radius) in glows)
                         Positioned.fill(
                           child: DecoratedBox(
                             decoration: BoxDecoration(
