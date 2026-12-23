@@ -1159,6 +1159,8 @@ export function openDatabase(dataDir) {
   db.exec('CREATE INDEX IF NOT EXISTS messages_by_picture ON messages(picture_id) WHERE picture_id IS NOT NULL');
   db.exec('CREATE INDEX IF NOT EXISTS hidden_by_message ON hidden_messages(message_id)');
   db.exec('CREATE INDEX IF NOT EXISTS pictures_by_channel ON pictures(channel_id)');
+  // Someone's sign-ins: looked up for each person a message notifies, and when one is trimmed or signed out.
+  db.exec('CREATE INDEX IF NOT EXISTS sessions_by_user ON sessions(user_id, used_at)');
   db.exec(`PRAGMA busy_timeout = ${wait}`);
   return db;
 }
