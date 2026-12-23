@@ -76,10 +76,15 @@ export function createComResults({ db, fail, ranks, gameId, person, log, settled
 
   function read(matchId) {
     const game = find(matchId);
+    const outcomes = history.all(matchId).map(r => JSON.parse(r.summary).outcome);
     return { id: matchId, size: game.size, map: game.map, mode: game.mode, winner: game.winner ?? null,
       left: Boolean(game.left), scores: sides(game),
+      // Whether there's anything to void, and whether that was done already (com-admin.mjs).
+      rated: outcomes.some(o => o === 'win' || o === 'loss'), voided: outcomes.includes('reverted'),
       players: game.players.map(p => ({ id: null, username: null, ...person(p.id), team: p.team, ...statsOf(p) })) };
   }
+  /// Whether the log still knows the game, so its result can be set.
+  const known = matchId => Boolean(latest.get(matchId));
   const playedIn = (matchId, id) => find(matchId).players.some(p => p.id === id);
 
   function count(value, max) {
@@ -162,5 +167,5 @@ export function createComResults({ db, fail, ranks, gameId, person, log, settled
       players: people.map(p => ({ id: p.id ?? null, team: p.team, party: p.party, boost: p.boost, short: p.short, leaver: p.leaver, rating: p.rating, delta: p.delta, ...statsOf(p) })) });
     return { applied: true };
   }
-  return { read, playedIn, correct };
+  return { read, known, playedIn, correct };
 }

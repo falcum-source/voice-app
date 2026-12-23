@@ -332,7 +332,7 @@ class _ComTicketsState extends State<_ComTickets> {
 }
 
 /// Over a report's conversation: who it's about (a tap opens their COM profile) and how the game went for them (a tap
-/// opens its scoreboard).
+/// opens its scoreboard). COM admins change that game's result or void it here.
 class ComReportBar extends StatefulWidget {
   const ComReportBar(this.state, this.channelId, {required this.keyboard, super.key});
   final AppState state;
@@ -381,6 +381,35 @@ class _ComReportBarState extends State<ComReportBar> {
     } finally {
       loading = false;
     }
+  }
+
+  Future<void> _change(ComReport r, {bool voiding = false}) async {
+    final matchId = r.game['id'] as String;
+    if (!await _changeResult(context, widget.state, group, matchId, voiding: voiding, reason: r.reason)) return;
+    if (!mounted) return;
+    showMessage(context, context.l10n.comApplied);
+    await _load();
+  }
+
+  Widget _actions(ComReport r) {
+    final s = context.l10n;
+    return Wrap(
+      spacing: 4,
+      children: [
+        TextButton.icon(
+          onPressed: () => _change(r),
+          icon: const Icon(Icons.edit_outlined, size: 18),
+          label: Text(s.comResultChange),
+        ),
+        if (const ['win', 'loss'].contains(r.result?.outcome))
+          TextButton.icon(
+            style: TextButton.styleFrom(foregroundColor: danger),
+            onPressed: () => _change(r, voiding: true),
+            icon: const Icon(Icons.block_rounded, size: 18),
+            label: Text(s.comVoidGame),
+          ),
+      ],
+    );
   }
 
   Widget _player(ComReport r) {
@@ -458,6 +487,8 @@ class _ComReportBarState extends State<ComReportBar> {
                           )
                         : r.live
                         ? s.comReportLive
+                        : result?.outcome == 'reverted'
+                        ? s.comVoidedInfo
                         : s.comStatsMissing,
                     style: _ComViewState._hint,
                   ),
@@ -484,18 +515,29 @@ class _ComReportBarState extends State<ComReportBar> {
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
         child: LayoutBuilder(
           builder: (_, space) => space.maxWidth >= 720
-              ? Row(
+              ? Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Expanded(flex: 2, child: Align(alignment: AlignmentDirectional.centerStart, child: _player(r))),
-                    const SizedBox(width: 12),
-                    Expanded(flex: 3, child: _game(r)),
+                    Row(
+                      children: [
+                        Expanded(flex: 2, child: Align(alignment: AlignmentDirectional.centerStart, child: _player(r))),
+                        const SizedBox(width: 12),
+                        Expanded(flex: 3, child: _game(r)),
+                        if (r.canCorrect && space.maxWidth >= 1100) ...[const SizedBox(width: 12), _actions(r)],
+                      ],
+                    ),
+                    if (r.canCorrect && space.maxWidth < 1100)
+                      Align(alignment: AlignmentDirectional.centerEnd, child: _actions(r)),
                   ],
                 )
               : ValueListenableBuilder(
                   valueListenable: widget.keyboard,
                   builder: (_, height, _) => Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [_player(r), if (height == 0) _game(r)],
+                    children: [
+                      _player(r),
+                      if (height == 0) ...[_game(r), if (r.canCorrect) _actions(r)],
+                    ],
                   ),
                 ),
         ),

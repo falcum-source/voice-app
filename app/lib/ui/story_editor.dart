@@ -142,13 +142,45 @@ Future<void> openStoryLink(BuildContext context, String value) async {
 /// A story's picture on its 9:16 canvas: the whole picture in the middle, and the space around it filled with a
 /// blurred, darkened copy of it (never flat black). The same in the editor and the viewer, so what you make is what
 /// your friends see.
-class StoryPicture extends StatelessWidget {
-  const StoryPicture(this.bytes, {super.key, this.onDisplayed, this.cacheWidth});
+class StoryPicture extends StatefulWidget {
+  const StoryPicture(this.bytes, {super.key, this.onDisplayed, this.cacheWidth, this.keep = false});
   final Uint8List bytes;
 
-  /// How wide to decode it, for a small copy; its full size when null.
+  /// How wide to decode it, where it's shown small; its full size when null.
   final int? cacheWidth;
+
+  /// Leaves it in Flutter's picture cache when it goes, for one shown again from the same [bytes] later. Any other would
+  /// only push out pictures that can still show: a story is fetched again each time it's watched.
+  final bool keep;
   final VoidCallback? onDisplayed;
+
+  @override
+  State<StoryPicture> createState() => _StoryPictureState();
+}
+
+class _StoryPictureState extends State<StoryPicture> {
+  static const _blurred = 48;
+
+  void _forget(StoryPicture old) {
+    if (old.keep) return;
+    for (final width in [_blurred, old.cacheWidth]) {
+      ResizeImage.resizeIfNeeded(width, null, MemoryImage(old.bytes))
+          .obtainKey(ImageConfiguration.empty)
+          .then((key) => PaintingBinding.instance.imageCache.evict(key, includeLive: false));
+    }
+  }
+
+  @override
+  void didUpdateWidget(StoryPicture old) {
+    super.didUpdateWidget(old);
+    if (old.bytes != widget.bytes || old.cacheWidth != widget.cacheWidth) _forget(old);
+  }
+
+  @override
+  void dispose() {
+    _forget(widget);
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) => ColoredBox(
@@ -160,24 +192,24 @@ class StoryPicture extends StatelessWidget {
         ImageFiltered(
           imageFilter: ImageFilter.blur(sigmaX: 14, sigmaY: 14, tileMode: TileMode.clamp),
           child: Image.memory(
-            bytes,
+            widget.bytes,
             fit: BoxFit.cover,
-            cacheWidth: 48,
+            cacheWidth: _blurred,
             gaplessPlayback: true,
             errorBuilder: (_, _, _) => const SizedBox.shrink(),
           ),
         ),
         const ColoredBox(color: Color(0x73000000)),
         Image.memory(
-          bytes,
+          widget.bytes,
           fit: BoxFit.contain,
-          cacheWidth: cacheWidth,
+          cacheWidth: widget.cacheWidth,
           gaplessPlayback: true,
           errorBuilder: (_, _, _) => const Center(
             child: Text('Story unavailable', style: TextStyle(color: Colors.white)),
           ),
           frameBuilder: (_, child, frame, _) {
-            if (frame != null) onDisplayed?.call();
+            if (frame != null) widget.onDisplayed?.call();
             return child;
           },
         ),
@@ -189,9 +221,12 @@ class StoryPicture extends StatelessWidget {
 /// A story's video on the same canvas: whole, in the middle, on a blurred copy of its first frame ([poster]), which
 /// also shows until the video is ready ([player]) and where it can't be played.
 class StoryVideo extends StatelessWidget {
-  const StoryVideo(this.player, {super.key, this.poster, this.onDisplayed});
+  const StoryVideo(this.player, {super.key, this.poster, this.cacheWidth, this.onDisplayed});
   final VideoPlayerController? player;
   final Uint8List? poster;
+
+  /// As [StoryPicture]'s, for the [poster].
+  final int? cacheWidth;
 
   /// The first frame is there.
   final VoidCallback? onDisplayed;
@@ -205,7 +240,7 @@ class StoryVideo extends StatelessWidget {
       child: Stack(
         fit: StackFit.expand,
         children: [
-          if (poster != null) StoryPicture(poster, onDisplayed: onDisplayed),
+          if (poster != null) StoryPicture(poster, cacheWidth: cacheWidth, onDisplayed: onDisplayed),
           // Taps and swipes are the story's, not the video's (a browser's own video would take them).
           if (ready)
             IgnorePointer(
@@ -918,7 +953,7 @@ class _StoryEditorState extends State<StoryEditor> with UnsavedWork {
                     TextButton.icon(
                       onPressed: shareOfficial,
                       style: TextButton.styleFrom(foregroundColor: Colors.white),
-                      icon: Image.asset('assets/icon/icon_rounded.png', width: 24, height: 24),
+                      icon: Image.asset('assets/icon/icon_rounded.png', width: 24, height: 24, cacheWidth: 512),
                       label: const Text('Share as Destinova'),
                     ),
                   bottom,

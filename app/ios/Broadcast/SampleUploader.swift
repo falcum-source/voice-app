@@ -20,15 +20,23 @@ class SampleUploader {
     private static let imageContext = CIContext(options: [.cacheIntermediates: false])
     private static let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)
     
+    // ReplayKit's samples, the app's word on who is watching and the end of
+    // each packet come from different threads. Decide and prepare on this one.
+    private let queue = DispatchQueue(label: "com.destinovacall.app.broadcast.upload")
     // Hold one encoded frame if ReplayKit starts before WebRTC opens its
     // socket. A static screen may not produce another sample on connection.
-    @Atomic private var isReady = true
+    private var isReady = true
     private let connection: SocketConnection
   
+    // The socket's, on the main thread.
     private var dataToSend: ScreenPacket?
     private var byteIndex = 0
     private var cadence = ScreenShareCadence()
     private var thermals = ScreenShareThermals()
+    private var viewers = ScreenShareViewers()
+    // Only while nobody watches and for two seconds after (see ScreenShareViewers).
+    private var newest: CMSampleBuffer?
+    private var newestWaits = false
 
     init(connection: SocketConnection) {
         self.connection = connection
@@ -37,6 +45,33 @@ class SampleUploader {
     }
   
     @discardableResult func send(sample buffer: CMSampleBuffer) -> Bool {
+        queue.sync {
+            newest = viewers.keepsNewest(at: CACurrentMediaTime()) ? buffer : nil
+            return upload(buffer)
+        }
+    }
+
+    /// Whether anybody watches this screen (SampleHandler.listenForViewers).
+    func watched(_ on: Bool) {
+        queue.async { [weak self] in
+            guard let self else { return }
+            let now = CACurrentMediaTime()
+            guard on else { return self.viewers.nobody(at: now) }
+            self.viewers.somebody(at: now)
+            self.sendNewest()
+        }
+    }
+
+    func close() {
+        queue.async { [weak self] in
+            self?.newest = nil
+        }
+    }
+}
+
+private extension SampleUploader {
+
+    func upload(_ buffer: CMSampleBuffer) -> Bool {
         guard isReady else {
             return false
         }
@@ -44,7 +79,8 @@ class SampleUploader {
         // across the socket and decoding it in the app. Use a monotonic clock
         // so a ReplayKit timestamp reset can't suppress subsequent frames.
         let now = CACurrentMediaTime()
-        let fps = thermals.limit(at: now) { ProcessInfo.processInfo.thermalState.rawValue }
+        let limit = thermals.limit(at: now) { ProcessInfo.processInfo.thermalState.rawValue }
+        let fps = viewers.limit(limit, at: now)
         // Only commit the slot after successful preparation. The next
         // sample could be the last one shown on a static screen.
         var candidate = cadence
@@ -56,6 +92,7 @@ class SampleUploader {
             return false
         }
         cadence = candidate
+        viewers.sent(at: now)
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.dataToSend = message
@@ -65,9 +102,21 @@ class SampleUploader {
         
         return true
     }
-}
 
-private extension SampleUploader {
+    /// The picture a viewer who just came would otherwise wait for until something moves on the screen.
+    func sendNewest() {
+        guard let newest, viewers.wantsNewest(at: CACurrentMediaTime()) else { return }
+        // A packet still on its way: right after it.
+        newestWaits = !isReady
+        if isReady { _ = upload(newest) }
+    }
+
+    func packetSent() {
+        isReady = true
+        guard newestWaits else { return }
+        newestWaits = false
+        sendNewest()
+    }
     
     func setupConnection() {
         connection.didOpen = { [weak self] in
@@ -97,8 +146,9 @@ private extension SampleUploader {
         }
         self.dataToSend = nil
         byteIndex = 0
-        isReady = true
-      
+        queue.async { [weak self] in
+            self?.packetSent()
+        }
     }
     
     func prepare(sample buffer: CMSampleBuffer) -> ScreenPacket? {

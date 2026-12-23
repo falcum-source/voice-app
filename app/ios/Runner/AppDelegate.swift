@@ -830,6 +830,14 @@ enum StreamOutBridge {
         CFNotificationCenterPostNotification(
           CFNotificationCenterGetDarwinNotifyCenter(), CFNotificationName(rawValue: "com.destinovacall.app.streamAlertTest" as CFString), nil, nil, true)
         result(nil)
+      case "screenWatched":
+        // Whether anybody sees your shared screen in the call (lib/screen_viewers.dart), for the extension
+        // (SampleHandler.listenForViewers).
+        let watched = call.arguments as? Bool ?? true
+        let name = watched ? "com.destinovacall.app.screenWatched" : "com.destinovacall.app.screenUnwatched"
+        CFNotificationCenterPostNotification(
+          CFNotificationCenterGetDarwinNotifyCenter(), CFNotificationName(rawValue: name as CFString), nil, nil, true)
+        result(nil)
       case "disarm":
         ReplayExport.disarm()
         if let config = file("stream_out.json") { try? FileManager.default.removeItem(at: config) }

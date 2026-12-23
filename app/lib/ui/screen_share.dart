@@ -241,6 +241,7 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
   bool _canH265 = false;
   _ShareKind _kind = _ShareKind.screen;
   final _sources = <String, DesktopCapturerSource>{};
+  final _previews = <String, Uint8List>{}; // the preview of each as last drawn
   List<MediaDevice>? _cameras;
   String? _selected; // a source id or a camera id, depending on [_kind]
   final _subscriptions = <StreamSubscription<DesktopCapturerSource>>[];
@@ -255,6 +256,7 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
     super.initState();
     if (!kIsWeb) {
       void changed(DesktopCapturerSource source) {
+        _dropOldPreviews();
         if (mounted) setState(() {});
       }
 
@@ -308,7 +310,23 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
     for (final s in _subscriptions) {
       unawaited(s.cancel());
     }
+    _sources.clear();
+    _dropOldPreviews();
     super.dispose();
+  }
+
+  /// Each new preview is another picture to Flutter's cache. The ones they replace are never shown again, but stayed
+  /// in it (after the dialog closed too) and pushed out the pictures of the chats. Those of windows scrolled out of
+  /// view stay, so they're there at once on the way back.
+  void _dropOldPreviews() {
+    _previews.removeWhere((id, old) {
+      if (identical(_sources[id]?.thumbnail, old)) return false;
+      unawaited(ResizeImage(MemoryImage(old), width: _previewWidth).evict());
+      return true;
+    });
+    for (final s in _sources.values) {
+      if (s.thumbnail case final now?) _previews[s.id] = now;
+    }
   }
 
   SourceType get _sourceType => _kind == _ShareKind.window ? SourceType.Window : SourceType.Screen;
@@ -333,6 +351,7 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
         // while changing a live stream's settings.
         if (_kind == _ShareKind.screen && _selected == null && _sources.length == 1) _selected = _sources.keys.first;
       });
+      _dropOldPreviews();
       _refresh = VisibleTimer(windowShown, const Duration(seconds: 3), () async {
         if (_updatingSources || !mounted || request != _sourceRequest) return;
         _updatingSources = true;
@@ -384,6 +403,7 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
       _selected = null;
       _window = null;
     });
+    _dropOldPreviews();
     if (_kind == _ShareKind.camera) {
       unawaited(_loadCameras());
     } else if (!kIsWeb) {
@@ -764,6 +784,8 @@ class _GoLiveDialogState extends State<GoLiveDialog> {
   }
 }
 
+const _previewWidth = 480;
+
 /// A screen or window to pick, with its preview and name.
 class _SourceTile extends StatelessWidget {
   const _SourceTile({required this.source, required this.selected, required this.onTap, required this.onDoubleTap});
@@ -796,7 +818,7 @@ class _SourceTile extends StatelessWidget {
                       thumbnail,
                       gaplessPlayback: true,
                       fit: BoxFit.contain,
-                      cacheWidth: 480,
+                      cacheWidth: _previewWidth,
                       filterQuality: FilterQuality.medium,
                     )
                   : const Center(child: Icon(Icons.desktop_windows_rounded, color: mutedText)),

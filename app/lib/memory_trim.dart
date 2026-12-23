@@ -1,5 +1,6 @@
 // Trim unused media after prolonged backgrounding or a memory warning.
-// On Windows a fully covered window counts as hidden, but losing focus alone does not.
+// On Windows a fully covered window counts as hidden, but losing focus alone does not. The website does less, once its
+// tab has been out of view for a while.
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
@@ -14,6 +15,7 @@ import 'voice_messages.dart';
 import 'ui/card_styles.dart' show trimCardLayers;
 import 'ui/custom_emoji.dart' show iconPictures;
 import 'ui/link_card.dart';
+import 'ui/small_picture.dart' show trimHiddenPreviews;
 import 'ui/window_active.dart' show windowShown;
 
 class MemoryTrim with WidgetsBindingObserver {
@@ -45,10 +47,19 @@ class MemoryTrim with WidgetsBindingObserver {
     }
     cache.maximumSizeBytes = (_background.value ? 8 : constrained ? 20 : normalMiB) << 20;
     Pictures.instance.setConstrained(constrained);
+    trimHiddenPreviews();
   }
 
+  /// How many bytes of moving previews out of view may stay decoded (see small_picture.dart).
+  static int get hiddenPreviews => (_WebsiteTrim.away ? 0 : constrained ? 4 : 16) << 20;
+
   static void start() {
-    if (kIsWeb || _started) return;
+    if (_started) return;
+    if (kIsWeb) {
+      _started = true;
+      startWebsite();
+      return;
+    }
     if (!_windows && defaultTargetPlatform != TargetPlatform.iOS && defaultTargetPlatform != TargetPlatform.android) return;
     _started = true;
     WidgetsBinding.instance.addObserver(_instance);
@@ -59,6 +70,14 @@ class MemoryTrim with WidgetsBindingObserver {
       DeviceHeat.state.addListener(_budget);
     }
     _budget();
+  }
+
+  /// The website's own part (see [_WebsiteTrim]).
+  @visibleForTesting
+  static WidgetsBindingObserver startWebsite() {
+    final trim = _WebsiteTrim();
+    WidgetsBinding.instance.addObserver(trim);
+    return trim;
   }
 
   static void _visibilityChanged() => _instance._setAway(!windowShown.value);
@@ -119,5 +138,36 @@ class MemoryTrim with WidgetsBindingObserver {
     Pictures.instance.forget();
     iconPictures.clear();
     LinkCards.instance.forgetPictures();
+  }
+}
+
+/// The website's tab out of view for a while: only what costs no new download is let go, as a browser keeps none of the
+/// app's pictures on the device. Not [MemoryTrim.constrained], which also holds back fetching ahead.
+class _WebsiteTrim with WidgetsBindingObserver {
+  static bool away = false;
+  Timer? _soon;
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.hidden || state == AppLifecycleState.paused) {
+      if (!away) _soon ??= Timer(const Duration(seconds: 20), () => _set(true));
+    } else {
+      _soon?.cancel();
+      _soon = null;
+      if (away) _set(false);
+    }
+  }
+
+  void _set(bool hidden) {
+    _soon = null;
+    away = hidden;
+    // The ones on screen are the newest, so they stay and nothing flashes or starts over on coming back.
+    PaintingBinding.instance.imageCache.maximumSizeBytes = (hidden ? 8 : 40) << 20;
+    trimHiddenPreviews();
+    if (!hidden) return;
+    trimCardLayers();
+    ChatCache.trimMemory();
+    // The cache only frees what it let go after the next frame, and a hidden tab doesn't draw one by itself.
+    WidgetsBinding.instance.scheduleWarmUpFrame();
   }
 }

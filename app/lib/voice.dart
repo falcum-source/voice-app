@@ -44,6 +44,7 @@ import 'screen_adaptation.dart';
 import 'screen_playback.dart';
 import 'screen_sender_stats.dart';
 import 'screen_sound_room.dart';
+import 'screen_viewers.dart';
 import 'shared_window.dart';
 import 'sounds.dart';
 import 'track_volume.dart';
@@ -1280,10 +1281,14 @@ class VoiceController extends ChangeNotifier {
     // A broadcast can still be reading the phone's mic while a previous
     // track change is pending. Silence it immediately on key release or mute.
     if (!sending) unawaited(setVoiceGoesOut(false));
-    return _micWaiting ??= _micChange = _micChange.then((_) {
+    if (_micWaiting case final waiting?) return waiting;
+    late final Future<void> change;
+    change = _micChange.then((_) {
+      if (_micWaiting != change) return null; // for a call you have switched from since (see [join])
       _micWaiting = null;
       return _applyMicNow();
     });
+    return _micWaiting = _micChange = change;
   }
 
   Future<void> _applyMicNow() async {
@@ -1722,6 +1727,10 @@ class VoiceController extends ChangeNotifier {
 
   Room? _room;
   EventsListener<RoomEvent>? _events;
+
+  /// The iPhone: whether anybody sees your shared screen, for its screen extension.
+  final _screenViewers = ScreenViewers();
+  EventsListener? _screenAsked;
   String? roomId;
   String? roomName;
   String? groupId;
@@ -2249,7 +2258,8 @@ class VoiceController extends ChangeNotifier {
           .catchError((Object e) => debugPrint('Voice state: $e')),
     );
     final id = roomId;
-    if (id != null && !again && micChanged) onAnnounce?.call(id, micOff: micOff, deafened: deafened);
+    // Also when it's told again: someone may come in between a mute and its turn here (see [_applyMic]).
+    if (id != null && micChanged) onAnnounce?.call(id, micOff: micOff, deafened: deafened);
   }
 
   /// Tells the room whose screens you watch now (see [_announce]).
@@ -2456,6 +2466,8 @@ class VoiceController extends ChangeNotifier {
       );
       // Someone started or stopped watching your stream: a light tick (not for people you blocked).
       final watchingNow = me != null && now.watching.contains(me);
+      // Usually a moment before the voice server asks for the picture.
+      if (sharingScreen && watchingNow && !wasWatching) _screenViewers.somebody();
       if (sharingScreen && watchingNow != wasWatching && !_blocked.contains(id)) {
         if (watchingNow) {
           Sounds.instance.viewerJoined();
@@ -3801,8 +3813,15 @@ class VoiceController extends ChangeNotifier {
         scale: top.scaleResolutionDownBy ?? 1,
         smallerRates: [for (var i = 0; i < encodings.length - 1; i++) encodings[i].maxBitrate],
       );
+      _screenViewers.somebody();
       // Checked every few seconds while live: the screen's real size is learned from what's sent (below).
       _limitTimer = Timer.periodic(const Duration(seconds: 5), (_) => unawaited(_applyScreenLimit()));
+    }
+    final paused = !encodings.any((e) => e.active);
+    if (paused && !watchingOwnScreen && !ScreenViewers.wanted(track)) {
+      _screenViewers.nobody();
+    } else {
+      _screenViewers.somebody();
     }
     final shared = _sharedAt;
     final base = _senderBase!;
@@ -3810,7 +3829,7 @@ class VoiceController extends ChangeNotifier {
     // once the last change has settled; the most seen is kept, as the encoder also sends smaller while it's short of
     // upload or processor. Sides are short and long, so a phone turned on its side stays the same. Until it's known:
     // Android's screen (it captures the whole screen as it is), the iPhone's 1080p-sized frames, else the chosen height.
-    if (!encodings.any((e) => e.active)) {
+    if (paused) {
       // Dynacast has suspended every layer. Keep checking for a restart,
       // but skip building a full WebRTC report while nobody receives it.
       _healthBytes.clear();
@@ -3903,6 +3922,7 @@ class VoiceController extends ChangeNotifier {
   }
 
   void _forgetScreenLimit() {
+    _screenViewers.forget();
     _limitTimer?.cancel();
     _limitTimer = null;
     _limitedTransceiver = null;
@@ -3925,6 +3945,7 @@ class VoiceController extends ChangeNotifier {
   void setWatchingOwnScreen(bool on) {
     if (watchingOwnScreen == on) return;
     watchingOwnScreen = on;
+    if (on) _screenViewers.somebody();
     notifyListeners();
   }
 
@@ -4539,7 +4560,10 @@ class VoiceController extends ChangeNotifier {
     });
     // A computer connects to the new room meanwhile (closing the old connection takes about half a second, or 5 when
     // the network is gone). Only the microphone waits, whoever asks for it: the old call may still be recording.
-    if (!onPhone) _micChange = _micChange.then((_) => left);
+    if (!onPhone) {
+      _micChange = _micChange.then((_) => left);
+      _micWaiting = null; // a change the old call still had waiting is ahead of that wait
+    }
     // Room passes can overlap phone disconnect and engine startup. DM calls
     // still wait for setup before requesting their pass.
     final overlap = !dmCall && loadPass == null;
@@ -4662,6 +4686,8 @@ class VoiceController extends ChangeNotifier {
             _checkUnseen(room);
             final local = room.localParticipant;
             if (local != null) _announce(local, again: true);
+            // Someone may have started watching while we heard nothing.
+            if (sharingScreen) _screenViewers.somebody();
             unawaited(_applyScreenLimit());
             _limitCamera();
             unawaited(_applyMic());
@@ -4813,6 +4839,9 @@ class VoiceController extends ChangeNotifier {
           // LiveKit has taken the camera off for the others; stop filming too (see setCamera).
           if (serverMuted) unawaited(_stopCamera(e.participant as LocalParticipant).then((_) => notifyListeners()));
         });
+      _screenAsked = _screenViewers.follow(room, (sid) {
+        return _room == room && room.localParticipant?.trackPublications[sid]?.source == TrackSource.screenShareVideo;
+      });
       // The microphone opens once in (by _applyMic, below), protected by MicStartup.
       unawaited(_readPlays());
       opened = true;
@@ -4922,8 +4951,7 @@ class VoiceController extends ChangeNotifier {
         _lossEvery,
         (_) => unawaited(_measureLoss().catchError((Object e) => debugPrint('Voice loss: $e'))),
       );
-      // The others hear now whether you're muted, not when the microphone's turn comes. A microphone change asked for
-      // before this join may be ahead of the wait for the old call (see [_micWaiting]).
+      // The others hear now whether you're muted, not when the microphone's turn comes.
       if (participant != null) _announce(participant);
       await left;
       if (_room != room || attempt != _joins) return;
@@ -5097,6 +5125,8 @@ class VoiceController extends ChangeNotifier {
     _energy.clear();
     _events?.dispose();
     _events = null;
+    _screenAsked?.dispose();
+    _screenAsked = null;
     _room?.dispose();
     _room = null;
     roomId = null;

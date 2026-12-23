@@ -14,6 +14,7 @@ import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:image/image.dart' as img;
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:video_player/video_player.dart';
@@ -71,12 +72,13 @@ class _Clip extends VideoPlayerController {
 class _Api extends Api {
   _Api() : super('http://test', token: 'first');
   Uint8List? poster = _picture;
+  Uint8List Function()? photo;
   final views = <String>[];
   final posted = <(OutgoingPicture, String?, bool)>[];
   @override
   Future<Uint8List?> storyImage(String id, {void Function(String?)? readLayers}) async {
     readLayers?.call(StoryLayer.encode([StoryLayer('text', 'On top')]));
-    return poster;
+    return photo?.call() ?? poster;
   }
 
   @override
@@ -337,10 +339,13 @@ void main() {
   });
 
   testWidgets('a picture’s time stands still while the app is in the background', (tester) async {
-    final (state, _) = await row(tester, [story(friend, 'one', video: false), story(friend, 'two', video: false)]);
+    final (state, api) = await row(tester, [story(friend, 'one', video: false), story(friend, 'two', video: false)]);
     addTearDown(() => windowShown.value = true);
-    await tester.runAsync(() => precacheImage(MemoryImage(_picture), tester.element(find.byType(StoryRow))));
     await watch(tester, []);
+    for (var i = 0; i < 100 && api.views.isEmpty; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump();
+    }
     await tester.pump();
     await tester.pump(const Duration(seconds: 2));
     final before = bar(tester);
@@ -388,6 +393,44 @@ void main() {
     expect(first.disposed, isTrue);
     await tester.tap(find.byTooltip('Close'));
     await tester.pumpAndSettle();
+    await close(tester, state);
+  });
+
+  testWidgets('a big story picture is decoded for the window, and gone once you’ve moved on', (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final cache = PaintingBinding.instance.imageCache;
+    final (state, api) = await row(tester, [for (final id in ['one', 'two']) story(friend, id, video: false)]);
+    // As from the server: other bytes each time it's asked.
+    final photo = img.encodeJpg(img.Image(width: 2048, height: 1536));
+    api.photo = () => Uint8List.fromList(photo);
+    Future<void> shown() async {
+      for (var i = 0; i < 100 && (i < 3 || cache.pendingImageCount > 0); i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+        await tester.pump();
+      }
+    }
+
+    cache.clear();
+    final before = cache.currentSize;
+    await watch(tester, []);
+    await shown();
+    expect(api.views, ['one']);
+    // Twice the 450 pixels the canvas can be wide, and its blurred copy.
+    final picture = tester.widgetList<RawImage>(find.descendant(of: find.byType(StoryPicture), matching: find.byType(RawImage))).last;
+    expect((picture.image!.width, picture.image!.height), (960, 720));
+    expect(cache.currentSize, before + 2);
+    expect(cache.currentSizeBytes, lessThan(3 << 20));
+    await tester.tapAt(const Offset(900, 400));
+    await tester.pump();
+    await shown();
+    expect(api.views, ['one', 'two']);
+    expect(cache.currentSize, before + 2);
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+    expect(find.byType(StoryPicture), findsNothing);
+    expect(cache.currentSize, before);
     await close(tester, state);
   });
 

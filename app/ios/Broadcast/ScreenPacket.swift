@@ -48,6 +48,35 @@ struct ScreenShareCadence {
     }
 }
 
+/// Whether anybody sees the shared screen, as the app says it (lib/screen_viewers.dart). WebRTC throws every picture
+/// away while nobody does, so none is made then. Not a slow few either: WebRTC takes its frame rate from the last
+/// second's pictures, and after two a second it gave each of the next ones far too many bits, just as someone comes.
+/// "Nobody" is said again every five seconds and stops counting after twelve: a lost message or a reconnect brings the
+/// full rate back by itself.
+struct ScreenShareViewers {
+    private var nobodyUntil = -TimeInterval.infinity
+    private var newestUntil = -TimeInterval.infinity
+    private var lastSent = -TimeInterval.infinity
+
+    mutating func nobody(at now: TimeInterval) { nobodyUntil = now + 12 }
+
+    mutating func somebody(at now: TimeInterval) {
+        guard nobodyUntil > -.infinity else { return }
+        nobodyUntil = -.infinity
+        newestUntil = now + 2
+    }
+
+    func limit(_ fps: Int, at now: TimeInterval) -> Int { now < nobodyUntil ? 0 : fps }
+
+    /// Keep the newest picture meanwhile, and shortly after: it can be the last one of a still screen.
+    func keepsNewest(at now: TimeInterval) -> Bool { now < max(nobodyUntil, newestUntil) }
+
+    /// Whether the picture kept goes out when somebody is (still) watching. A screen that moves sends its own.
+    func wantsNewest(at now: TimeInterval) -> Bool { now < newestUntil && now - lastSent >= 0.1 }
+
+    mutating func sent(at now: TimeInterval) { lastSent = now }
+}
+
 /// FlutterSocketConnectionFrameReader accepts an HTTP response split into
 /// 10 KiB socket writes. Pack only the first chunk and borrow the remaining
 /// JPEG bytes directly from Core Image's Data.

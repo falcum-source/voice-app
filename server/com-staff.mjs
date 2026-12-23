@@ -63,6 +63,8 @@ export function createComStaff({ db, now }) {
     AND (@search IS NULL OR match_id LIKE @prefix ESCAPE '\\' OR id IN (SELECT p.log_id FROM com_log_people p JOIN users u ON u.id=p.user_id
       LEFT JOIN com_accounts a ON a.user_id=u.id WHERE u.username LIKE @search ESCAPE '\\' OR a.name LIKE @search ESCAPE '\\'))
     ORDER BY id DESC LIMIT 51`);
+  // A game someone took back (com-admin.mjs): its result in the log no longer counts.
+  const voided = db.prepare("SELECT 1 FROM com_history WHERE match_id=? AND json_extract(summary,'$.outcome')='reverted'");
   function read(viewer, { before, topic, search, match }) {
     const like = search && search.replace(/[\\%_]/g, '\\$&');
     const rows = page.all({ before: before ?? Number.MAX_SAFE_INTEGER, topic: topic ?? 'all', viewer, match: match ?? null,
@@ -78,6 +80,7 @@ export function createComStaff({ db, now }) {
       const { players, changes, waiting, ...details } = JSON.parse(r.details);
       return { ...details, id: r.id, at: r.at, kind: r.kind, matchId: r.match_id, size: r.size,
         actor: person(r.actor), target: person(r.target), ...(players && { players: named(players) }),
+        ...(details.winner && r.match_id && voided.get(r.match_id) && { voided: true }),
         ...(changes && { changes: named(changes.slice(0, 20)) }),
         ...(waiting && { waiting: waiting.map(person).filter(Boolean) }) };
     }) };

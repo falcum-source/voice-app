@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
 import '../main.dart' show AppScope;
+import '../memory_trim.dart';
 import 'dialogs.dart' show askText, confirm;
 import 'link_card.dart' show LinkPicture;
 import 'theme.dart';
@@ -278,6 +279,65 @@ class GifPanel extends StatelessWidget {
   Widget build(BuildContext context) => _GifPicker(api, server: server, onPick: onPick);
 }
 
+/// A GIF of GIPHY's in the grid, straight from GIPHY.
+///
+/// Flutter's cache counts one small frame of it, not its file or its decoder, so it kept every GIF scrolled past, also
+/// after the picker closed. Only the last ones out of view are kept, and what the picker opens with next time.
+class _GiphyPreview extends StatefulWidget {
+  _GiphyPreview(this.url) : super(key: ValueKey(url));
+  final String url;
+
+  // The first page of trending ones: always kept.
+  static Set<String> _trending = {};
+  // The others out of view, longest ago first.
+  static final _hidden = <String>{};
+
+  static void trendingAre(Set<String> urls) {
+    _forget(_trending.difference(urls));
+    _trending = urls;
+  }
+
+  /// The picker closed: only [next], what else it opens with, is still of use.
+  static void closed(Set<String> next) => _forget(_hidden.difference(next));
+
+  static void _forget(Iterable<String> urls) {
+    for (final url in urls) {
+      _hidden.remove(url);
+      // One still shown somewhere stays there. With animations off, Flutter can count one that isn't as in use: that
+      // goes too.
+      PaintingBinding.instance.imageCache.evict(NetworkImage(url));
+    }
+  }
+
+  @override
+  State<_GiphyPreview> createState() => _GiphyPreviewState();
+}
+
+class _GiphyPreviewState extends State<_GiphyPreview> {
+  @override
+  void initState() {
+    super.initState();
+    _GiphyPreview._hidden.remove(widget.url);
+  }
+
+  @override
+  void dispose() {
+    if (!_GiphyPreview._trending.contains(widget.url)) {
+      final hidden = _GiphyPreview._hidden..add(widget.url);
+      final most = MemoryTrim.constrained ? 24 : 48; // one or two pages
+      if (hidden.length > most) _GiphyPreview._forget(hidden.take(hidden.length - most).toList());
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Image.network(
+    widget.url,
+    fit: BoxFit.cover,
+    errorBuilder: (_, _, _) => const Icon(Icons.broken_image_outlined, color: mutedText),
+  );
+}
+
 class _GifPicker extends StatefulWidget {
   const _GifPicker(this.api, {this.server, this.onPick});
   final Api api;
@@ -323,6 +383,11 @@ class _GifPickerState extends State<_GifPicker> {
     _typing?.cancel();
     search.dispose();
     scroll.dispose();
+    // It opens on this tab again (GIPHY's: with the trending ones).
+    _GiphyPreview.closed({
+      if (!onGiphy)
+        for (final g in favourites.gifs.where((g) => tab!.isEmpty || g.folder == tab).take(24)) g.preview,
+    });
     super.dispose();
   }
 
@@ -388,6 +453,9 @@ class _GifPickerState extends State<_GifPicker> {
     try {
       final (found, after) = await widget.api.gifs(search.text, offset: offset);
       if (!mounted || asked != _asked) return;
+      if (offset == 0 && _searched.isEmpty) {
+        _GiphyPreview.trendingAre({for (final g in found) if (!g.preview.startsWith('/')) g.preview});
+      }
       setState(() {
         gifs = [...gifs, ...found];
         next = after;
@@ -674,13 +742,7 @@ class _GifPickerState extends State<_GifPicker> {
                                       ? LinkPicture(api: widget.api, path: gif.preview)
                                       // Moves only while the app is the window in use: a picker left open kept the
                                       // app drawing behind another window.
-                                      : WhileActive(
-                                          child: Image.network(
-                                            gif.preview,
-                                            fit: BoxFit.cover,
-                                            errorBuilder: (_, _, _) => const Icon(Icons.broken_image_outlined, color: mutedText),
-                                          ),
-                                        ),
+                                      : WhileActive(child: _GiphyPreview(gif.preview)),
                                 ),
                                 Positioned(
                                   top: 2,

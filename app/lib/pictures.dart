@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 
 import 'core/core.dart';
 import 'api.dart';
+import 'moving_picture.dart' show jpegOf;
 import 'ui/settled.dart';
 
 /// The pictures loaded lately, by id (the newest [_keep] of them, and no more than [_keepBytes] in all).
@@ -229,7 +230,7 @@ const _maxBytes = 20 * 1024 * 1024; // what the server takes
 const _keepAsIs = 2 * 1024 * 1024;
 
 /// Gets a picture ready to send. Small enough ones (and GIFs, so they stay animated) are sent as they are; bigger
-/// ones are drawn again at most 1600 pixels across.
+/// ones are drawn again: photos as a JPEG at most 2048 pixels across, the rest as a PNG of at most 1600.
 ///
 /// Other kinds the app can open (a BMP, which is how Windows' clipboard hands over a screenshot) are turned into a PNG.
 Future<OutgoingPicture> preparePicture(Uint8List bytes) async {
@@ -242,26 +243,45 @@ Future<OutgoingPicture> preparePicture(Uint8List bytes) async {
     if (bytes.length > _maxBytes) throw ApiException(413, 'That picture is too big (20 MB at most).');
     return OutgoingPicture(bytes, type, width, height);
   }
-  for (final side in [if (type == null) 2560, 1600, 1280, 1024]) {
+  (int, int) within(int side) {
     final scale = min(1.0, side / max(width, height));
-    final w = max(1, (width * scale).round());
-    final h = max(1, (height * scale).round());
-    final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
-    final codec = await ui.instantiateImageCodecWithSize(
-      buffer,
-      getTargetSize: (_, _) => ui.TargetImageSize(width: w, height: h),
-    );
-    ui.Image? image;
+    return (max(1, (width * scale).round()), max(1, (height * scale).round()));
+  }
+
+  // A photo is a few times smaller as a JPEG than as a PNG, even with more pixels. One of 1600 pixels or less keeps
+  // the PNG, which loses nothing. So does the website: the JPEG would be made on the page's own thread there.
+  if (type == 'image/jpeg' && !kIsWeb && max(width, height) > 1600) {
     try {
-      image = (await codec.getNextFrame()).image;
-      final png = (await image.toByteData(format: ui.ImageByteFormat.png))!.buffer.asUint8List();
-      if (png.length <= _maxBytes) return OutgoingPicture(png, 'image/png', w, h);
-    } finally {
-      image?.dispose();
-      codec.dispose();
+      final (w, h) = within(2048);
+      final jpeg = await jpegOf(await _drawn(bytes, w, h, ui.ImageByteFormat.rawRgba), w, h, quality: 92);
+      if (jpeg.length <= _maxBytes) return OutgoingPicture(jpeg, 'image/jpeg', w, h);
+    } catch (_) {
+      // As a PNG, then.
     }
   }
+  for (final side in [if (type == null) 2560, 1600, 1280, 1024]) {
+    final (w, h) = within(side);
+    final png = await _drawn(bytes, w, h, ui.ImageByteFormat.png);
+    if (png.length <= _maxBytes) return OutgoingPicture(png, 'image/png', w, h);
+  }
   throw ApiException(413, 'That picture is too big (20 MB at most).');
+}
+
+/// [bytes] (a picture) drawn at [width] x [height]: a PNG or its plain pixels, as [format] says.
+Future<Uint8List> _drawn(Uint8List bytes, int width, int height, ui.ImageByteFormat format) async {
+  final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+  final codec = await ui.instantiateImageCodecWithSize(
+    buffer,
+    getTargetSize: (_, _) => ui.TargetImageSize(width: width, height: height),
+  );
+  ui.Image? image;
+  try {
+    image = (await codec.getNextFrame()).image;
+    return (await image.toByteData(format: format))!.buffer.asUint8List();
+  } finally {
+    image?.dispose();
+    codec.dispose();
+  }
 }
 
 /// A 32-bit BMP (a screenshot from Windows' clipboard) with its unused fourth byte made opaque: Windows leaves it 0,
