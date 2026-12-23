@@ -46,12 +46,13 @@ test('a ping of many people is noted in one write, also when it breaks off halfw
   }
   // Counts the writes to push_shown (each one waits for the disk).
   let writes = 0;
+  let locked = false;
   const prepare = db.prepare.bind(db);
   db.prepare = sql => {
     const statement = prepare(sql);
     if (/INTO push_shown/.test(sql)) {
       const run = statement.run.bind(statement);
-      statement.run = (...args) => { writes++; return run(...args); };
+      statement.run = (...args) => { writes++; if (locked) throw new Error('database is locked'); return run(...args); };
     }
     return statement;
   };
@@ -74,6 +75,13 @@ test('a ping of many people is noted in one write, also when it breaks off halfw
   breaksAt = 'iphone-bob';
   assert.throws(() => ping('group:two'), /broken/);
   assert.deepEqual(shown('group:two'), ['ann', 'bob']);
+  // Sent but not noted (another process is writing): the message that pinged them hasn't failed, and admins can see why.
+  breaksAt = null;
+  locked = true;
+  ping('group:three');
+  assert.deepEqual(shown('group:three'), []);
+  const [newest] = push.report().recent;
+  assert.deepEqual([newest.event, newest.kind, newest.reason], ['error', 'shown', 'database is locked']);
   db.close();
 });
 
