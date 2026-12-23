@@ -31,7 +31,6 @@ import 'game_overlay.dart' show GameChat;
 import 'home_screen.dart' show openChannel, showInvite;
 import 'profile_banner.dart';
 import 'profile_card.dart' show showProfile;
-import 'shop_view.dart' show shopAllows;
 import 'swipe_back.dart' show SwipeBackRoute;
 import 'theme.dart';
 import 'unsaved_work.dart';

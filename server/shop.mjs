@@ -303,6 +303,13 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
       memberUntil, supporterUntil: supporter, packStyles, owned, claimed, bundles };
   }
 
+  /** The styles that are really theirs (ids): free for everyone, bought, claimed or earned. Not those that are only open
+   * to them for now: before the launch, as a tester, in a trial or as a Supporter. COM's banners go by it (com.mjs). */
+  function ownedStyles(user) {
+    const v = catalog.view(), { owned, claimed } = holdings(user);
+    return new Set([...v.ids.filter(v.free), ...owned, ...claimed]);
+  }
+
   const inTrial = s => s.trialUntil > now();
   /** Whether everything (every style, 1440p) is open to them now. */
   const allOpen = s => !s || s.tester || inTrial(s);
@@ -808,5 +815,5 @@ export function createShop({ db, now, fail, isAdmin, isOwner = isAdmin, isTester
   // a beta tester claimed before it's out shows on their card too ([wearerId]: whose card it is).
   const cardStyleVisibleTo = (viewer, style, wearerId = null) => hiddenAllowed(viewer, style, { beta: false, wearerId });
 
-  return { routes, launch, catalog, earnings, isMember, supporterUntil, shown, standing, seesAll, cardStyleAllowed, cardStyleVisibleTo, cards, shape, beta, noWatermark, mayStream1440: user => { const s = standing(user); return allOpen(s) || Boolean(s.memberUntil); } };
+  return { routes, launch, catalog, earnings, isMember, supporterUntil, shown, standing, seesAll, ownedStyles, cardStyleAllowed, cardStyleVisibleTo, cards, shape, beta, noWatermark, mayStream1440: user => { const s = standing(user); return allOpen(s) || Boolean(s.memberUntil); } };
 }
