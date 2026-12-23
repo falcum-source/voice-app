@@ -1,0 +1,7 @@
+name: livekit_ffi
+description: Takes the place of LiveKit's native data-stream library, which the app has no use for.
+version: 0.16.0
+publish_to: none
+
+environment:
+  sdk: ^3.10.0

@@ -158,4 +158,28 @@ void main() {
     expect(voice.actions, ['back true', 'start game listen', 'back false', 'stop game']);
     expect(voice.calls, isEmpty);
   });
+
+  testWidgets('the phone hears the room and whether you can talk, and a start it refused is tried again', (tester) async {
+    final asked = <Object?>[];
+    var refuse = true;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(_channel, (call) async {
+      if (call.method == 'inVoice') return null;
+      asked.add(call.arguments ?? call.method);
+      if (refuse) throw PlatformException(code: 'ForegroundServiceStartNotAllowedException');
+      return null;
+    });
+    final session = AndroidVoiceSession(onEnd: () async {});
+    await session.start(name: 'team', gameAudio: true, microphone: true);
+    refuse = false;
+    await session.resume();
+    await session.resume();
+    await session.stop();
+    await session.start(name: null, gameAudio: true, microphone: false);
+    expect(asked, [
+      {'title': 'In voice: team', 'microphone': true},
+      {'title': 'In voice: team', 'microphone': true},
+      'stopService',
+      {'title': 'In voice', 'microphone': false},
+    ]);
+  });
 }

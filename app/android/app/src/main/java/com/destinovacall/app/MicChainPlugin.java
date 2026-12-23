@@ -140,8 +140,7 @@ public final class MicChainPlugin implements AudioProcessingAdapter.ExternalAudi
 
   /** Joins the voice engine's microphone processing (again, if the engine was started anew); false before it runs. */
   private boolean attach() {
-    final FlutterWebRTCPlugin webrtc = FlutterWebRTCPlugin.sharedSingleton;
-    final AudioProcessingController controller = webrtc == null ? null : webrtc.getAudioProcessingController();
+    final AudioProcessingController controller = controller(VoiceEngine.getPlugin());
     if (controller == null) return false;
     if (controller != attachedTo) {
       if (attachedTo != null) attachedTo.capturePostProcessing.removeProcessor(this);
@@ -149,6 +148,14 @@ public final class MicChainPlugin implements AudioProcessingAdapter.ExternalAudi
       attachedTo = controller;
     }
     return true;
+  }
+
+  private static AudioProcessingController controller(FlutterWebRTCPlugin webrtc) {
+    try {
+      return webrtc == null ? null : webrtc.getAudioProcessingController();
+    } catch (NullPointerException e) {
+      return null; // its Flutter engine has gone
+    }
   }
 
   // On a fresh capture device the native guard recognizes speech during

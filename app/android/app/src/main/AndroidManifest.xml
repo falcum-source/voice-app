@@ -38,9 +38,9 @@
         android:label="${appLabel}"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
-        <meta-data android:name="destinova.notificationIcon" android:resource="@drawable/ic_notification" />
+        <!-- The "In voice" notification, which keeps a call going in the background (VoiceService.kt). -->
         <service
-            android:name="com.pravera.flutter_foreground_task.service.ForegroundService"
+            android:name=".VoiceService"
             android:foregroundServiceType="microphone|mediaPlayback"
             android:stopWithTask="true"
             android:exported="false" />

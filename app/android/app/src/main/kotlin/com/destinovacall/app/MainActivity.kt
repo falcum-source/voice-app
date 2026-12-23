@@ -148,6 +148,7 @@ class MainActivity : FlutterActivity() {
         playerChannel?.setMethodCallHandler(null)
         playerChannel = null
         MicChainPlugin.stop()
+        VoiceEngine.detach(flutterEngine)
         mobileDisplay?.close()
         mobileDisplay = null
         super.cleanUpFlutterEngine(flutterEngine)
@@ -169,6 +170,7 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        VoiceEngine.attach(flutterEngine)
         AndroidPush.attach(this, MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "destinova/push"))
         playerChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "destinova/screenPlayer").also { channel ->
             channel.setMethodCallHandler { call, result ->
@@ -215,6 +217,14 @@ class MainActivity : FlutterActivity() {
                 )
                 "endCall" -> {
                     VoiceCall.end()
+                    result.success(null)
+                }
+                // The "In voice" notification, which keeps the call going in the background (VoiceService.kt).
+                "startService" -> VoiceService.start(
+                    applicationContext, call.argument<String>("title") ?: "In voice", call.argument<Boolean>("microphone") == true, result,
+                )
+                "stopService" -> {
+                    VoiceService.stop(applicationContext)
                     result.success(null)
                 }
                 // Whether Android limits the app in the background, so voice stops when you leave it.

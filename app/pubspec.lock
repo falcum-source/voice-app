@@ -382,14 +382,6 @@ packages:
     description: flutter
     source: sdk
     version: "0.0.0"
-  flutter_foreground_task:
-    dependency: "direct main"
-    description:
-      name: flutter_foreground_task
-      sha256: fe0e8c88fbdeb703161e20c54ffd10593fb112ccfa068c989ad2a93d28e4b976
-      url: "https://pub.dev"
-    source: hosted
-    version: "11.0.3"
   flutter_launcher_icons:
     dependency: "direct dev"
     description:
@@ -758,12 +750,11 @@ packages:
     source: hosted
     version: "2.15.0"
   livekit_ffi:
-    dependency: transitive
+    dependency: "direct overridden"
     description:
-      name: livekit_ffi
-      sha256: "7493220fa57b5bbee86084db666b0d90c0f1881b419368d6d5dfbdf4c899a1ec"
-      url: "https://pub.dev"
-    source: hosted
+      path: "packages/livekit_ffi"
+      relative: true
+    source: path
     version: "0.16.0"
   logger:
     dependency: transitive

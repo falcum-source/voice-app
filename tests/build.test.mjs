@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { appTestParts } from '../.github/app-test-parts.mjs';
 
@@ -38,6 +38,31 @@ test('Windows native cache covers the shared core and the standalone audio objec
 test('only TEST trades installer size for faster compression', () => {
   const installer = readFileSync('app/windows/installer.iss', 'utf8');
   assert.match(installer, /#ifdef TestApp\s+Compression=lzma2\/fast\s+#else\s+Compression=lzma2\s+#endif/);
+});
+
+test('the Windows packages leave out what only the linker needs, and updates remove it', () => {
+  const installer = readFileSync('app/windows/installer.iss', 'utf8');
+  const files = installer.split('[Files]')[1].split('[Registry]')[0];
+  assert.match(files, /^Source: "[^"]*\\Release\\\*"; Excludes: "\*\.lib,\*\.exp"; DestDir: "\{app\}"/m);
+  const removed = installer.split('[InstallDelete]')[1].split('[Files]')[0];
+  for (const file of ['rnnoise.lib', 'glass_pane.lib', 'destinova.lib', 'destinova.exp']) {
+    assert.ok(removed.includes('Type: files; Name: "{app}\\' + file + '"'));
+  }
+  assert.match(job('store'), /Remove-Item [^\n]*Release\\\*\.lib, [^\n]*Release\\\*\.exp\s+flutter pub add --dev msix/);
+});
+
+test('both Windows packages patch flutter_webrtc after fetching it and before building', () => {
+  for (const name of ['windows', 'store']) {
+    const steps = job(name);
+    const order = ['use-webrtc-h264.ps1', 'lighter-video-drawing.ps1', 'lighter-replies.ps1'].map(file => {
+      assert.equal(steps.split('run: ../.github/' + file).length, 2, name + ' ' + file);
+      return steps.indexOf('run: ../.github/' + file);
+    });
+    order.push(steps.indexOf('flutter build windows'));
+    assert.deepEqual(order, order.toSorted((a, b) => a - b));
+    // An older release's build brings its own scripts, and may have none for this.
+    assert.match(steps, /if: hashFiles\('.github\/lighter-replies.ps1'\) != ''\s+shell: pwsh\s+run: ..\/.github\/lighter-replies.ps1/);
+  }
 });
 
 test('iOS reuses only matching audio outputs and keeps the Swift check on cache hits', () => {
@@ -271,4 +296,99 @@ test('the Windows account check runs next to the build, and nothing is published
   }
   assert.ok(!run('workflow_dispatch', true, [ok, ok, ok, skip]));
   assert.ok(!run('push', null, [ok, skip, no, ok]));
+});
+
+test('phone packages come without LiveKit\'s native data-stream library, and a build with it is refused', t => {
+  assert.match(readFileSync('app/pubspec.yaml', 'utf8'), /dependency_overrides:\s+livekit_ffi:\s+path: packages\/livekit_ffi\s/);
+  // An older release's build still brings its own patch script.
+  for (const name of ['android', 'play']) {
+    assert.match(job(name), /flutter pub get\s+if \[ -f android\/livekit_arm.py \]; then python3 android\/livekit_arm.py; fi/);
+    assert.match(job(name), /if: hashFiles\('app\/android\/verify_livekit_arm.py'\) != ''/);
+  }
+  const dir = mkdtempSync(join(tmpdir(), 'phone-package-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const check = (name, files) => {
+    const path = join(dir, name);
+    const made = spawnSync('python3', ['-c', 'import json, sys, zipfile\n'
+      + 'with zipfile.ZipFile(sys.argv[1], "w") as z:\n  for name, text in json.loads(sys.argv[2]).items(): z.writestr(name, text)',
+      path, JSON.stringify(files)], { encoding: 'utf8' });
+    assert.equal(made.status, 0, made.stderr);
+    return spawnSync('python3', ['app/android/verify_livekit_arm.py', path], { encoding: 'utf8' });
+  };
+  for (const [name, prefix] of [['app.apk', ''], ['app.aab', 'base/']]) {
+    const code = { [prefix + 'lib/armeabi-v7a/libapp.so']: 'dart', [prefix + 'lib/arm64-v8a/libapp.so']: 'dart' };
+    const good = check(name, code);
+    assert.equal(good.status, 0, good.stderr);
+    const library = check(name, { ...code, [prefix + 'lib/arm64-v8a/liblivekit_ffi.so']: 'elf' });
+    assert.notEqual(library.status, 0);
+    assert.match(library.stderr, /Unexpected LiveKit library: .*arm64-v8a\/liblivekit_ffi.so/);
+    const bindings = check(name, { ...code, [prefix + 'lib/arm64-v8a/libapp.so']: 'x uniffi_livekit_ffi_fn y' });
+    assert.notEqual(bindings.status, 0);
+    assert.match(bindings.stderr, /bindings in arm64-v8a/);
+    assert.notEqual(check(name, {}).status, 0);
+  }
+});
+
+test('iPhone screen frames are decoded the lighter way only where the Mac found the same picture', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'frame-reader-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  // Runs the real script as on a Mac, with stand-ins for the compiler (it makes the two checks) and the plugin.
+  const bin = join(dir, 'bin');
+  const root = join(dir, 'webrtc');
+  const reader = join(root, 'ios/flutter_webrtc/Sources/flutter_webrtc/Broadcast/FlutterSocketConnectionFrameReader.m');
+  for (const path of [bin, join(dir, 'app/ios'), join(dir, 'app/.dart_tool'), join(reader, '..')]) mkdirSync(path, { recursive: true });
+  cpSync('app/ios/BroadcastSupport', join(dir, 'app/ios/BroadcastSupport'), { recursive: true });
+  writeFileSync(join(dir, 'app/.dart_tool/package_config.json'),
+    JSON.stringify({ packages: [{ name: 'flutter_webrtc', rootUri: 'file://' + root }] }));
+  writeFileSync(join(bin, 'uname'), '#!/bin/sh\necho Darwin\n', { mode: 0o755 });
+  writeFileSync(join(bin, 'xcrun'), '#!/bin/bash\nout="${@: -1}"\ncode=0\n[[ "$out" == */image-test ]] && code=$IMAGE_TEST\n'
+    + '[ "$code" = compile ] && exit 1\nprintf "#!/bin/sh\\nexit $code\\n" > "$out"; chmod +x "$out"\n', { mode: 0o755 });
+  // The parts of flutter_webrtc 1.7.0's file that the patch goes by.
+  const original = `#import <ReplayKit/ReplayKit.h>
+#import "FlutterSocketConnectionFrameReader.h"
+@interface Message : NSObject
+@property(nonatomic, copy, nullable) void (^didComplete)(BOOL succes, Message* message);
+@end
+@interface FlutterSocketConnectionFrameReader () <NSStreamDelegate>
+@end
+@implementation FlutterSocketConnectionFrameReader {
+  NSInteger _readLength;
+}
+- (instancetype)initWithDelegate:(__weak id<RTCVideoCapturerDelegate>)delegate {
+}
+- (void)readBytesFromStream:(NSInputStream*)stream {
+  uint8_t buffer[_readLength];
+}
+- (void)didCaptureVideoFrame:(CVPixelBufferRef)pixelBuffer
+  RTCVideoFrame* videoFrame = [[RTCVideoFrame alloc] initWithBuffer:[rtcPixelBuffer toI420]
+}
+@end
+`;
+  const patch = imageTest => {
+    const run = spawnSync('bash', [resolve('.github/ios-webrtc-detach-fix.sh')], {
+      cwd: join(dir, 'app'), encoding: 'utf8', env: { ...process.env, PATH: bin + ':' + process.env.PATH, IMAGE_TEST: imageTest },
+    });
+    return { run, warned: run.stdout.includes('::warning::iPhone screen sharing'), source: readFileSync(reader, 'utf8') };
+  };
+  writeFileSync(reader, original);
+  const good = patch('0');
+  assert.equal(good.run.status, 0, good.run.stderr);
+  assert.equal(good.warned, false);
+  assert.match(good.source, /kLightScreenFrames = YES;/);
+  assert.equal(patch('0').source, good.source);
+  // The package cache may still hold the last build's file.
+  for (const result of ['1', 'compile']) {
+    const usual = patch(result);
+    assert.equal(usual.run.status, 0, usual.run.stderr);
+    assert.equal(usual.warned, true);
+    assert.equal(usual.source, good.source.replace('kLightScreenFrames = YES;', 'kLightScreenFrames = NO;'));
+  }
+  // A new flutter_webrtc whose reader works differently stops the build.
+  for (const changed of [original.replace('[rtcPixelBuffer toI420]', 'rtcPixelBuffer'),
+    original.replace('@implementation FlutterSocketConnectionFrameReader {', '@implementation FlutterSocketConnectionFrameReader')]) {
+    writeFileSync(reader, changed);
+    const review = patch('0');
+    assert.notEqual(review.run.status, 0);
+    assert.equal(review.source, changed);
+  }
 });

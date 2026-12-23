@@ -20,7 +20,7 @@ import io.flutter.plugin.common.MethodChannel
 /// Sharing your screen in a call (lib/voice.dart, setScreenShare). Android only lets an app capture its screen while
 /// it runs a foreground service of the "media projection" kind, started after the person has said yes to Android's
 /// "Start recording or casting?" prompt. This is that service: a notification "Sharing your screen" with a Stop
-/// button, which tells the app to stop. The voice call's own service (flutter_foreground_task) is separate.
+/// button, which tells the app to stop. The voice call's own service (VoiceService.kt) is separate.
 class ScreenShareService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 

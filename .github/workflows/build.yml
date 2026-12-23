@@ -702,7 +702,8 @@ jobs:
           native/dfn/build-apps.sh android
           echo "DESTINOVA_REQUIRE_DFN=1" >> "$GITHUB_ENV"
       # Phones only (ARM). The deploy branch keeps a copy of the APK even when there's also a GitHub release.
-      - name: Use Dart data streams on 32-bit Android
+      # An older release brings its own patch of LiveKit for 32-bit phones; since then app/packages/livekit_ffi does it.
+      - name: Packages
         run: |
           flutter pub get
           if [ -f android/livekit_arm.py ]; then python3 android/livekit_arm.py; fi
@@ -823,6 +824,11 @@ jobs:
         if: hashFiles('.github/lighter-video-drawing.ps1') != ''
         shell: pwsh
         run: ../.github/lighter-video-drawing.ps1
+      # The voice engine's statistics reach the app without being copied over and over (see the script).
+      - name: Lighter replies from the voice engine
+        if: hashFiles('.github/lighter-replies.ps1') != ''
+        shell: pwsh
+        run: ../.github/lighter-replies.ps1
       # Fast games on the graphics card keep their sharpness and frame rate (see the script).
       - name: Whole game shares
         shell: pwsh
@@ -1107,6 +1113,11 @@ jobs:
         if: hashFiles('.github/lighter-video-drawing.ps1') != ''
         shell: pwsh
         run: ../.github/lighter-video-drawing.ps1
+      # The voice engine's statistics reach the app without being copied over and over (see the script).
+      - name: Lighter replies from the voice engine
+        if: hashFiles('.github/lighter-replies.ps1') != ''
+        shell: pwsh
+        run: ../.github/lighter-replies.ps1
       # Fast games on the graphics card keep their sharpness and frame rate (see the script).
       - name: Whole game shares
         shell: pwsh
@@ -1186,6 +1197,8 @@ jobs:
       - name: Make the Store package
         shell: pwsh
         run: |
+          # Files only the linker needs, as installer.iss leaves them out too.
+          Remove-Item build\windows\x64\runner\Release\*.lib, build\windows\x64\runner\Release\*.exp
           flutter pub add --dev msix
           dart run msix:create --store true --build-windows false `
             --display-name "Destinova" --publisher-display-name "Destinova" `
@@ -1288,7 +1301,8 @@ jobs:
         run: |
           native/dfn/build-apps.sh android
           echo "DESTINOVA_REQUIRE_DFN=1" >> "$GITHUB_ENV"
-      - name: Use Dart data streams on 32-bit Android
+      # An older release brings its own patch of LiveKit for 32-bit phones; since then app/packages/livekit_ffi does it.
+      - name: Packages
         run: |
           flutter pub get
           if [ -f android/livekit_arm.py ]; then python3 android/livekit_arm.py; fi

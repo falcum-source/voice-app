@@ -4359,6 +4359,8 @@ class VoiceController extends ChangeNotifier {
   );
 
   static final _connectOptions = ConnectOptions(
+    // Not v2, whose data streams need the native library the app leaves out (packages/livekit_ffi).
+    clientProtocolVersion: ClientProtocolVersion.v1,
     rtcConfiguration: const RTCConfiguration(isDscpEnabled: true),
     timeouts: _timeouts(),
   );
@@ -4382,6 +4384,9 @@ class VoiceController extends ChangeNotifier {
     singlePeerConnection: true,
     timeouts: _timeouts(debounceMs: 5),
   );
+
+  @visibleForTesting
+  Room Function(RoomOptions options) makeRoom = roomWithStereoScreenSound;
 
   Room _newRoom() {
     final filter = newNoiseFilter(strength: processing.noiseStrength, chain: processing.chain);
@@ -4411,7 +4416,7 @@ class VoiceController extends ChangeNotifier {
           : VideoPublishOptions(screenShareEncoding: _phoneScreen.encoding),
     );
     // A shared screen's sound goes out as stereo music (screen_sound_room.dart).
-    final room = roomWithStereoScreenSound(roomOptions);
+    final room = makeRoom(roomOptions);
     if (filter != null) _filters[room] = filter..onMicEnded = () => _micEnded(room);
     return room;
   }
@@ -4455,11 +4460,22 @@ class VoiceController extends ChangeNotifier {
     // Switching rooms: the old call is let go of at once (leave takes you out of it before its first wait) and
     // closes while this one gets ready, instead of first. Phones still wait for it: closing a call can reset the
     // phone's audio session, which the steps below set up for the new one.
+    final switching = _room != null;
     final leaving = leave(switching: true);
     // This join's number: hanging up or picking another room while it's still connecting takes over from it (see
     // _joins), and it then closes what it opened instead of putting you in two rooms.
     final attempt = ++_joins;
     final session = (api.baseUrl, api.token, api.device);
+    final left = leaving.then<Object?>((_) {
+      if (switching) timing.mark('previous call closed');
+      return null;
+    }, onError: (Object e) {
+      debugPrint('Leaving the old room: $e');
+      return null;
+    });
+    // A computer connects to the new room meanwhile (closing the old connection takes about half a second, or 5 when
+    // the network is gone). Only the microphone waits, whoever asks for it: the old call may still be recording.
+    if (!onPhone) _micChange = _micChange.then((_) => left);
     // Room passes can overlap phone disconnect and engine startup. DM calls
     // still wait for setup before requesting their pass.
     final overlap = !dmCall && loadPass == null;
@@ -4525,10 +4541,7 @@ class VoiceController extends ChangeNotifier {
           if (windows) timing.mark('Windows audio sessions ready');
           return null;
         }),
-        leaving.then<Object?>((_) => null, onError: (Object e) {
-          debugPrint('Leaving the old room: $e');
-          return null;
-        }),
+        if (onPhone) left,
         if (overlap) cleared.then((_) => null),
         takePass(),
       ]);
@@ -4845,6 +4858,11 @@ class VoiceController extends ChangeNotifier {
         _lossEvery,
         (_) => unawaited(_measureLoss().catchError((Object e) => debugPrint('Voice loss: $e'))),
       );
+      // The others hear now whether you're muted, not when the microphone's turn comes. A microphone change asked for
+      // before this join may be ahead of the wait for the old call (see [_micWaiting]).
+      if (participant != null) _announce(participant);
+      await left;
+      if (_room != room || attempt != _joins) return;
       timing.mark('applying microphone settings');
       await _applyMic();
       if (_room != room || attempt != _joins) return;

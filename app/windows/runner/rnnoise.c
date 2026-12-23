@@ -7,4 +7,8 @@
 #define OPUS_X86_MAY_HAVE_SSE2 1
 #endif
 
+// Use the shipped int8 weights for the seven large layers. Otherwise
+// RNNoise prefers their 4x larger debug copies on every 10 ms block.
+// The input, output and speech detector keep their float-only weights.
+#define DISABLE_DEBUG_FLOAT
 #include "../../native/rnnoise2_all.c"

@@ -26,15 +26,24 @@ if [ "$patched" = 0 ]; then
   echo "::warning::flutter_webrtc's detachFromEngineForRegistrar has changed: not patched (check it's fixed upstream)."
 fi
 
-# Check packet boundaries against Apple's CFNetwork on the iOS build host.
+# Check packet boundaries against Apple's CFNetwork on the iOS build host, and whether decoding a shared screen's frames
+# without converting their colours gives the same picture. If it doesn't, they're decoded as before, with a warning.
+light=
 if [ "$(uname -s)" = Darwin ]; then
   temp=$(mktemp -d)
-  trap 'rm -f "$temp/frame-test"; rmdir "$temp"' EXIT
+  trap 'rm -rf "$temp"' EXIT
   xcrun --sdk macosx clang ios/BroadcastSupport/frame_reader_test.c \
     -framework CoreFoundation -framework CFNetwork -o "$temp/frame-test"
   "$temp/frame-test"
+  if xcrun --sdk macosx clang -fobjc-arc ios/BroadcastSupport/frame_image_test.m \
+      -framework Foundation -framework CoreGraphics -framework CoreImage -framework CoreVideo -framework ImageIO \
+      -o "$temp/image-test" && "$temp/image-test"; then
+    light=--light
+  else
+    echo "::warning::iPhone screen sharing keeps the slower picture decoding: frame_image_test.m didn't pass on this Mac."
+  fi
 fi
 
 # Apply the broadcast reader fix for both CocoaPods and Swift Package Manager.
 test -n "$root"
-python3 ios/BroadcastSupport/patch_frame_reader.py "$root"
+python3 ios/BroadcastSupport/patch_frame_reader.py "$root" $light
