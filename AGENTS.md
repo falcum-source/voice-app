@@ -38,6 +38,11 @@ last release (`git diff <last release tag>..main`) and flag what is risky for li
   steps), sign-in, accounts, payments/shop, encryption or anything that can't be undone;
 - server API changes that apps already out there might not understand (old apps must keep working);
 - anything that has been on the test site only a short time or that testers haven't tried.
+If `server/db.mjs` changed since the last live release, check that the old and new server can share one database and that
+the last live version still runs on the changed one, then record it in `vps/reviewed-db.json` (see `vps/README.md`) in the
+same push: the live server then takes the release by itself. The owner isn't at the server any more (since Dec 23, 2026):
+don't rely on SSH commands. New or updated npm packages and picture models still need them, so keep those out of releases
+or say so first.
 For each risky change, say in plain words what it is, what could go wrong, and recommend leaving it on test a while
 longer (or releasing it separately) when that's safer. The owner decides; then release as they say.
 

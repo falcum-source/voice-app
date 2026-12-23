@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { bridgeSource, classify, switchBackend, refreshPool, retryAllowed, reviewCleared, approvalFile, startWatch, watchStep,
+import { bridgeSource, classify, switchBackend, refreshPool, retryAllowed, reviewCleared, approvalFile, reviewedOnMain,
+  reviewedList, samePackages, startWatch, watchStep,
   WATCH_MS, HEALTH_FAILS, CRASH_RESTARTS, CRASH_WINDOW_MS } from './rolling-live.mjs';
 
 test('retry limited to the tested releases and original primary', () => {
@@ -51,6 +52,36 @@ test('a review release goes out only once that exact revision is approved', () =
   assert.ok(reviewCleared('review', rev, approved));
   assert.ok(!reviewCleared('review', other, approved));
   assert.ok(!reviewCleared('review', '../x', () => true));
+});
+test('a database change recorded as reviewed on main goes out by itself, and only that one', async () => {
+  const id = 'c'.repeat(40), other = 'd'.repeat(40);
+  const answer = (body, status = 200) => async (url, options) => {
+    assert.equal(url, reviewedList);
+    assert.equal(options.redirect, 'error');
+    return new Response(body, { status });
+  };
+  const list = JSON.stringify({ [id]: 'checked' });
+  assert.equal(await reviewedOnMain(id, answer(list)), true);
+  assert.equal(await reviewedOnMain(other, answer(list)), false);
+  // Anything unclear waits: no list, not JSON, no connection, or a name every object has.
+  assert.equal(await reviewedOnMain(id, answer(list, 404)), false);
+  assert.equal(await reviewedOnMain(id, answer('<html>')), false);
+  assert.equal(await reviewedOnMain(id, answer('null')), false);
+  assert.equal(await reviewedOnMain(id, async () => { throw Error('offline'); }), false);
+  assert.equal(await reviewedOnMain('toString', answer(list)), false);
+});
+test('the list of reviewed database changes is one the updater can read', () => {
+  const list = JSON.parse(readFileSync(new URL('./reviewed-db.json', import.meta.url), 'utf8'));
+  for (const [id, why] of Object.entries(list)) {
+    assert.match(id, /^[0-9a-f]{40}$/);
+    assert.ok(typeof why === 'string' && why.length > 20, id + ' says what was checked');
+  }
+});
+test('only the commands in package.json may change without a review', () => {
+  const file = more => JSON.stringify({ name:'server', type:'module', scripts:{ test:'a' }, dependencies:{ express:'5.2.1' }, ...more });
+  assert.ok(samePackages(file(), file({ scripts:{ test:'b', start:'c' } })));
+  for (const more of [{ dependencies:{ express:'5.2.2' } }, { engines:{ node:'>=30' } }, { type:'commonjs' }, { overrides:{} }])
+    assert.ok(!samePackages(file(), file(more)));
 });
 const good = 'a'.repeat(40), bad = 'b'.repeat(40), M = 60e3;
 // Runs one check a minute from the release on, with [sample](minute) giving { healthy, restarts }.

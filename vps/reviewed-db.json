@@ -1,0 +1,3 @@
+{
+  "4925ce4ab92dafad3b01b6543f8b6486b81dcf52": "2026-12-23, after live c99afcf: seven new indexes, no column or table changed. Old and new server ran side by side on one database, and the old one still ran on it afterwards."
+}

@@ -123,6 +123,19 @@ export function classify(names) {
   return names.some(p => !p.startsWith('web/') && !['README.md', 'version.json', 'update-builds.json', 'held-apps.json'].includes(p))
     ? 'backend' : 'static';
 }
+// Whether two versions of package.json ask for the same packages and Node: only its commands (scripts) differ, which the
+// live server never runs.
+export function samePackages(before, after) {
+  const rest = text => { const { scripts, ...kept } = JSON.parse(text); return JSON.stringify(kept); };
+  return rest(before) === rest(after);
+}
+// What changed between two revisions, and what of it needs a review first.
+function changes(from, to) {
+  const names = git('diff','--name-only','-z',from,to).split('\0').filter(Boolean);
+  const flagged = names.filter(p => classify([p]) === 'review'
+    && !(p === 'package.json' && samePackages(git('show',from+':'+p), git('show',to+':'+p))));
+  return { names, flagged };
+}
 function prepare(sha) {
   check(state(bridge) === 'inactive' && !diverted(), 'another rollout is active');
   check(!run('/usr/bin/ss', '-Hlnt', 'sport = :18080'), 'standby port already taken');
@@ -402,13 +415,23 @@ export const approvalFile = to => journal + '/reviewed-' + to;
 export function reviewCleared(type, to, exists = existsSync) {
   return type !== 'review' || (/^[0-9a-f]{40}$/.test(to) && exists(approvalFile(to)));
 }
+// Or without anyone at this machine: the review is recorded on main, in vps/reviewed-db.json, under git's id of the
+// checked db.mjs (`git hash-object server/db.mjs`). Whoever can write there can release too, so this lets in nothing
+// new. When the list can't be read the release waits, and is asked about again at the next check.
+export const reviewedList = 'https://raw.githubusercontent.com/falcum-source/voice-app/main/vps/reviewed-db.json';
+export async function reviewedOnMain(id, request = fetch) {
+  if (!/^[0-9a-f]{40}$/.test(id)) return false;
+  try {
+    const answer = await request(reviewedList, { redirect:'error', signal:AbortSignal.timeout(10000) });
+    return answer.ok && Object.hasOwn(await answer.json(), id);
+  } catch { return false; }
+}
 async function approve() {
   validateHost();
   git('fetch','-q','--depth','1','origin','deploy');
   const from = git('rev-parse','HEAD'), to = git('rev-parse','FETCH_HEAD');
   check(from !== to, 'already active ' + to.slice(0,12));
-  const names = git('diff','--name-only','-z',from,to).split('\0').filter(Boolean);
-  const flagged = names.filter(p => classify([p]) === 'review');
+  const { flagged } = changes(from,to);
   check(flagged.length, 'release ' + to.slice(0,12) + ' needs no approval');
   // The rollout runs no npm install and links the old models: only a schema change can be approved here.
   check(flagged.every(p => p === 'db.mjs'), 'dependency or model change, update by hand: ' + flagged.join(' '));
@@ -454,9 +477,12 @@ async function update(retry = false) {
     return;
   }
   validateHost();
-  const type = classify(git('diff','--name-only','-z',from,to).split('\0').filter(Boolean));
-  check(reviewCleared(type, to), 'schema, model or dependency update needs compatibility review, then: node '
-    + installed + ' approve (release ' + to.slice(0,12) + ')');
+  const { names, flagged } = changes(from,to);
+  const type = flagged.length ? 'review' : classify(names) === 'static' ? 'static' : 'backend';
+  const reviewed = reviewCleared(type, to)
+    || (flagged.every(p => p === 'db.mjs') && await reviewedOnMain(git('rev-parse', to + ':db.mjs')));
+  check(reviewed, 'schema, model or dependency update needs compatibility review (' + flagged.join(' ')
+    + '), then: vps/reviewed-db.json on main, or node ' + installed + ' approve (release ' + to.slice(0,12) + ')');
   const held = journal + '/failed-' + to;
   check(retry || !existsSync(held), 'release ' + to.slice(0,12) + ' held: ' + (existsSync(held) ? read(held).trim() : ''));
   await healthy(8080,'',true);

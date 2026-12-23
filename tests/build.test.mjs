@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { copyFileSync, cpSync, existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -144,6 +145,13 @@ test('every server test file runs once, those a busy machine can upset one at a 
   assert.deepEqual(runs.flatMap(run => run.files).sort(), globSync('test/*.test.mjs', { cwd: 'server' }).sort());
   // Every name set apart is a real file (a renamed one would go back among the others unseen).
   assert.equal(runs[1].files.length, script.match(/@\(([^)]+)\)/)[1].split('|').length);
+});
+
+test('a live release only has a database change that was checked', { skip: process.env.RELEASE !== 'true' }, () => {
+  const file = readFileSync('server/db.mjs');
+  const id = createHash('sha1').update(`blob ${file.length}\0`).update(file).digest('hex');
+  assert.ok(id in JSON.parse(readFileSync('vps/reviewed-db.json', 'utf8')),
+    `The live server would hold this release: check server/db.mjs and add ${id} to vps/reviewed-db.json (vps/README.md)`);
 });
 
 test('every app test file runs in exactly one of the parts', t => {
