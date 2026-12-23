@@ -74,6 +74,34 @@ class ChatFiles {
     });
   }
 
+  // What the links in these chats looked like last time (ui/kept_links.dart): with the chats, so it goes when they do.
+  File get _links => File('${_folder.path}${Platform.pathSeparator}links');
+
+  String? readLinks() {
+    try {
+      return _links.readAsStringSync();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> writeLinks(String text) {
+    final cleared = _cleared;
+    return _last = _last.then((_) async {
+      if (_cleared != cleared) return;
+      final part = File('${_links.path}.part');
+      try {
+        _folder.createSync(recursive: true);
+        await part.writeAsString(text);
+        if (_cleared == cleared) part.renameSync(_links.path);
+      } catch (_) {
+        // Such as a full disk: the links come in as they do the first time.
+      } finally {
+        if (part.existsSync()) _delete(part);
+      }
+    });
+  }
+
   /// Past [keep] chats, the ones written longest ago go.
   Future<void> _tidy(int keep) async {
     final cleared = _cleared;
@@ -82,7 +110,7 @@ class ChatFiles {
       if (entry is! File) continue;
       if (entry.path.endsWith('.json')) {
         kept.add((entry, (await entry.stat()).modified));
-      } else {
+      } else if (entry.path != _links.path) {
         _delete(entry); // half-written by an app that was closed
       }
     }

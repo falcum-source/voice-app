@@ -6479,6 +6479,22 @@ class LinkPreview {
       imageOnly: j['imageOnly'] == true,
     );
   }
+
+  /// As it came from the server, to keep it on the device ([LinkPreview.fromJson] reads it).
+  Map<String, dynamic> toJson() => {
+    'url': url,
+    'site': site,
+    'brand': ?brand,
+    if (color case final color?) 'color': '#${(color & 0xFFFFFF).toRadixString(16).padLeft(6, '0')}',
+    'title': ?title,
+    'author': ?author,
+    'description': ?description,
+    'image': ?image,
+    'icon': ?icon,
+    if (large) 'large': true,
+    if (video) 'video': true,
+    if (imageOnly) 'imageOnly': true,
+  };
 }
 
 /// What an invite link leads to.

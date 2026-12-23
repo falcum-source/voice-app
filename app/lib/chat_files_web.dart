@@ -5,6 +5,8 @@ abstract final class ChatFiles {
   bool has(String channelId);
   String? read(String channelId);
   Future<void> write(String channelId, String page, {required int keep, DateTime? at});
+  String? readLinks();
+  Future<void> writeLinks(String text);
   void forget(String channelId);
   void clear();
 }

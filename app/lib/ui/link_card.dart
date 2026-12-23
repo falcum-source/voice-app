@@ -3,6 +3,7 @@
 // Twitch, TikTok, Kick, Spotify, SoundCloud, Steam, GitHub, Reddit, X, Instagram, Discord) get their own colour.
 // An address written inside <angle brackets> gets no card.
 import 'dart:async';
+import 'dart:convert' show jsonEncode;
 import 'dart:math' as math;
 import 'dart:typed_data';
 
@@ -16,6 +17,7 @@ import '../picture_cache.dart';
 import '../pictures.dart' show Pictures, pictureSizeOf;
 import 'app_links.dart';
 import 'gif_picker.dart' show GifFavouriteStar, forgetFavouriteGifs, isLoneGifLink;
+import 'kept_links.dart';
 import 'picture_full.dart';
 import 'theme.dart';
 import 'chat_preview.dart';
@@ -44,11 +46,27 @@ class LinkCards {
   /// URLs, previews and image dimensions belong to the previous account.
   void clear() {
     forgetFavouriteGifs(); // the stars on the GIFs here
+    forgetCards();
+  }
+
+  /// As if the app had just started: only what's on the device is left (it goes with the chats kept there).
+  @visibleForTesting
+  void forgetCards() {
     _cards.clear();
+    _asked.clear();
+    _told.clear();
+    _checking.clear();
+    _last.clear();
     _sizes.clear();
     _broken.clear();
     forgetPictures();
   }
+
+  // How links looked before the app was closed.
+  final _last = KeptLinks();
+  final _asked = <String, bool>{}; // whether the server had a card, for the links it was asked about since the app started
+  final _told = <(String, bool), Object>{}; // what [shown] was told last
+  final _checking = <String, Future<void>>{};
 
   /// Lets go of the pictures kept (iOS or Android said memory is low); ones on screen stay with their widget.
   void forgetPictures() {
@@ -83,13 +101,68 @@ class LinkCards {
     if (_sizes.length > _keepSizes) _sizes.remove(_sizes.keys.first);
   }
 
-  Future<LinkPreview?> card(Api api, String url) => _remember(_cards, url, _keepCards, () => api.linkPreview(url));
+  Future<LinkPreview?> card(Api api, String url) {
+    if (!_cards.containsKey(url)) {
+      final kept = _last.of(api, url);
+      if (kept?.card case final card?) {
+        if (card.image case final image? when kept!.picture != null) _sizes[image] ??= kept.picture!;
+        final shown = _cards[url] = settledWith<LinkPreview?>(card);
+        _checking[url] = _check(api, url, card, shown).whenComplete(() => unawaited(_checking.remove(url)));
+      }
+    }
+    return _remember(_cards, url, _keepCards, () => _ask(api, url));
+  }
+
+  Future<LinkPreview?> _ask(Api api, String url) async {
+    final card = await api.linkPreview(url);
+    _asked[url] = card != null;
+    if (_asked.length > _keepCards) _asked.remove(_asked.keys.first);
+    return card;
+  }
+
+  /// A kept card shows at once, and the server is asked for it all the same, as every time the app starts: what it says
+  /// now goes in its place. Done once that's here ([checking]). (Who shows it has it kept again: see [shown].)
+  Future<void> _check(Api api, String url, LinkPreview card, Future<LinkPreview?> shown) async {
+    final now = await _ask(api, url).catchError((Object _) => null);
+    if (now == null || !identical(_cards[url], shown)) return;
+    if (jsonEncode(now.toJson()) != jsonEncode(card.toJson())) _cards[url] = settledWith<LinkPreview?>(now);
+  }
+
+  /// The kept card of [url] shows and the server is being asked for it: done when its answer is here.
+  Future<void>? checking(String url) => _checking[url];
+
+  /// How [url] looked before the app was closed, while its card isn't here yet. [gif]: as a message that's only this link.
+  KeptLink? before(Api api, String url, {bool gif = false}) => _last.of(api, url, gif: gif);
+
+  /// A message shows [card] of [url], drawn in [room], with its [picture]'s size once that's here. Kept for the next
+  /// time the app starts: the card itself only if [readable], for a message in a server (as in [picture]), and only
+  /// once the server said it again since the app started.
+  void shown(Api api, String url, LinkPreview card, {required bool readable, required bool gif, LinkRoom? room}) {
+    final picture = card.image == null ? null : _sizes[card.image];
+    final live = _live(card.image);
+    if (readable && !live) {
+      if (_asked[url] != true) return;
+      room = null; // the card itself says
+    }
+    final now = (card, picture, readable, room);
+    if (_told[(url, gif)] == now) return;
+    _told[(url, gif)] = now;
+    if (_told.length > _keepCards) _told.remove(_told.keys.first);
+    if (readable && !live) return _last.keepCard(api, url, card, picture);
+    _last.keepRoom(api, url, gif: gif, picture: picture, room: room);
+    if (readable) _last.forgetCard(api, url); // from before the stream began
+  }
+
+  /// The server has no card for [url] (unlike when it couldn't be asked).
+  void none(Api api, String url, {required bool gif}) {
+    if (_asked[url] == false) _last.keepNone(api, url, gif: gif);
+  }
 
   /// The card asked for again, as the picture of the one kept ([failed]) didn't load: its address may be an old one the
   /// server no longer takes. Messages with the same link share the new card.
   Future<LinkPreview?> cardAgain(Api api, String url, Future<LinkPreview?> failed) {
     if (identical(_cards[url], failed)) _cards.remove(url);
-    return card(api, url);
+    return _remember(_cards, url, _keepCards, () => _ask(api, url));
   }
 
   /// [keep]: also on this device, for a day. Only for messages in a server: these aren't scrambled there, so nothing of
@@ -139,6 +212,8 @@ class LinkCards {
     final url = Uri.tryParse(path)?.queryParameters['u'];
     return url == null || _changing.hasMatch(url) ? null : 'link:$url';
   }
+
+  static bool _live(String? path) => _changing.hasMatch(Uri.tryParse(path ?? '')?.queryParameters['u'] ?? '');
 
   final _writing = Expando<Future<void>>(); // by the bytes being written
   final _fromDevice = Expando<bool>();
@@ -309,10 +384,34 @@ class _LinkCardState extends State<_LinkCard> {
     super.dispose();
   }
 
+  // How it looked before the app was closed: that room is held for it until its card is here.
+  KeptLink? _before;
+
   void _use(Future<LinkPreview?> next) {
+    final links = LinkCards.instance;
     card = next;
-    if (widget.gif) unawaited(next.then((c) => c == null && identical(card, next) ? _tryLater() : null));
+    final here = settledValue(next);
+    if (here == null) {
+      _before ??= links.before(widget.api, widget.url, gif: widget.gif);
+    } else if (links.checking(widget.url) case final checked?) {
+      unawaited(checked.then((_) {
+        final now = links._cards[widget.url]; // null: signed out meanwhile
+        if (!mounted || !identical(card, next) || now == null) return;
+        identical(now, next) ? _noteShown(here) : setState(() => _use(now));
+      }));
+    }
+    unawaited(next.then((c) {
+      if (!mounted || !identical(card, next)) return;
+      if (c != null) return _noteShown(c);
+      links.none(widget.api, widget.url, gif: widget.gif);
+      if (widget.gif) _tryLater();
+    }));
   }
+
+  // For the next time the app starts.
+  LinkRoom? _room;
+  void _noteShown(LinkPreview card) =>
+      LinkCards.instance.shown(widget.api, widget.url, card, readable: widget.keep, gif: widget.gif, room: _room);
 
   void _tryLater() {
     if (!mounted || _tries == _later.length || (_retry?.isActive ?? false)) return;
@@ -368,14 +467,24 @@ class _LinkCardState extends State<_LinkCard> {
       if (c == null || _pictureFailed) {
         final orElse = widget.orElse;
         if (snapshot.connectionState == ConnectionState.done) return orElse ?? const SizedBox.shrink();
-        // A GIF nearly always comes: the place its picture waits in, from the start, or the messages above it would
-        // jump up when its card is here, just after the chat opened.
-        return widget.gif && !_pictureFailed ? _bare(_emptyPicture(context, null, radius: 8)) : const SizedBox.shrink();
+        if (_pictureFailed) return const SizedBox.shrink();
+        // The room it takes, from the start, or the messages above it would jump up when its card is here, just after
+        // the chat opened. A GIF nearly always comes: as wide as most are, if its size isn't known. Many pages have no
+        // card, so only one that had one before.
+        if (widget.gif) {
+          return _before?.none ?? false
+              ? orElse ?? const SizedBox.shrink()
+              : _bare(_emptyPicture(context, _before?.picture, radius: 8));
+        }
+        return _before?.room == null ? const SizedBox.shrink() : EmptyRoom(_before!.room!);
+      }
+      if ((c.image, _before?.picture) case (final path?, final size?) when LinkCards.instance.sizeOf(path) == null) {
+        LinkCards.instance.rememberSize(path, size);
       }
       // A GIF's link shows only the GIF, never a page's card (title, words), whatever the site answered.
       if ((c.imageOnly || widget.gif) && c.image != null) {
         // Tapped, it opens big (to save or copy it), not the link: the big view has a button for the link.
-        return _bare(
+        final picture = _bare(
           widget.gif
               ? GifFavouriteStar(
                   api: widget.api,
@@ -387,13 +496,31 @@ class _LinkCardState extends State<_LinkCard> {
                     onTapPicture: _openBig,
                     radius: 8,
                     onFailure: (broken) => _gifFailed(shown, broken: broken),
+                    onSize: () => _noteShown(c),
                   ),
                 )
-              : _Picture(api: widget.api, path: c.image!, keep: widget.keep, onTapPicture: _openBig, radius: 8),
+              : _Picture(
+                  api: widget.api,
+                  path: c.image!,
+                  keep: widget.keep,
+                  onTapPicture: _openBig,
+                  radius: 8,
+                  onSize: () => _noteShown(c),
+                ),
         );
+        return widget.gif ? picture : _measured(c, picture);
       }
-      return Padding(padding: const EdgeInsets.only(top: 6), child: _card(c));
+      return _measured(c, Padding(padding: const EdgeInsets.only(top: 6), child: _card(c)));
     },
+  );
+
+  Widget _measured(LinkPreview c, Widget child) => MeasuredRoom(
+    onRoom: (room) {
+      if (room == _room) return;
+      _room = room;
+      _noteShown(c);
+    },
+    child: child,
   );
 
   /// A picture without a card around it.
@@ -502,7 +629,14 @@ class _LinkCardState extends State<_LinkCard> {
                             )
                           : ConstrainedBox(
                               constraints: const BoxConstraints(maxHeight: 300),
-                              child: _Picture(api: widget.api, path: c.image!, keep: widget.keep, onTap: _open, radius: 6),
+                              child: _Picture(
+                                api: widget.api,
+                                path: c.image!,
+                                keep: widget.keep,
+                                onTap: _open,
+                                radius: 6,
+                                onSize: () => _noteShown(c),
+                              ),
                             ),
                     ),
                 ],
@@ -559,6 +693,7 @@ class _Picture extends StatelessWidget {
     this.keep = false,
     this.onTap,
     this.onFailure,
+    this.onSize,
     this.onTapPicture,
     this.radius = 0,
     this.cover = false,
@@ -569,6 +704,7 @@ class _Picture extends StatelessWidget {
   final bool keep; // see [LinkCards.picture]
   final VoidCallback? onTap;
   final void Function(bool broken)? onFailure; // it didn't come, or (broken) can't be drawn
+  final VoidCallback? onSize; // its size wasn't known, or was another (see [LinkCards.sizeOf])
   final void Function(Uint8List bytes)? onTapPicture; // instead of [onTap]: given the picture
   final double radius;
   final bool cover;
@@ -594,10 +730,12 @@ class _Picture extends StatelessWidget {
           // Loading again (it was seen before): the place it will take, so nothing moves when it comes.
           return _emptyPicture(context, cover ? null : LinkCards.instance.sizeOf(path), radius: radius);
         }
+        final known = LinkCards.instance.sizeOf(path);
         final natural = switch (standIn?.$2) {
           final tile? => (tile.width, tile.height),
           _ => quiet ? null : LinkCards.instance.dimensions(path, bytes),
         };
+        if (standIn == null && natural != null && natural != known) onSize?.call();
         Widget decode(int pixels) => chatPreviewImage(
           bytes,
           pixels,
