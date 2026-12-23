@@ -35,6 +35,7 @@ import 'push.dart';
 import 'pending_logout.dart';
 import 'profile_cards.dart';
 import 'room_sounds.dart';
+import 'save_soon.dart';
 import 'server_update.dart';
 import 'soundboard.dart';
 import 'sounds.dart';
@@ -50,17 +51,6 @@ import 'ui/window_active.dart' show windowActive;
 /// The server the phone and PC apps talk to. A different one can be set when building:
 /// flutter build apk --dart-define=API_URL=https://test.example.com
 const builtInServer = String.fromEnvironment('API_URL', defaultValue: 'https://destinovacall.com');
-
-/// Saves a volume a moment after its slider last moved, not at every step of the drag (the sound itself changes at
-/// once): each save writes the settings file.
-final _soonTimers = <String, Timer>{};
-void _soon(String key, void Function() save) {
-  _soonTimers.remove(key)?.cancel();
-  _soonTimers[key] = Timer(const Duration(milliseconds: 300), () {
-    _soonTimers.remove(key);
-    save();
-  });
-}
 
 class AppState extends ChangeNotifier {
   AppState(this._prefs, this.api, {this._connectivity}) {
@@ -381,7 +371,7 @@ class AppState extends ChangeNotifier {
           e.key: (e.value as num).toDouble(),
       };
     } catch (_) {}
-    state.voice.onVolumesChanged = (volumes) => _soon('userVolumes', () => prefs.setString('userVolumes', jsonEncode(volumes)));
+    state.voice.onVolumesChanged = (volumes) => saveSoon('userVolumes', () => prefs.setString('userVolumes', jsonEncode(volumes)));
     // How loud each person's shared screen plays for you.
     try {
       state.voice.streamVolumes = {
@@ -389,15 +379,15 @@ class AppState extends ChangeNotifier {
           e.key: (e.value as num).toDouble(),
       };
     } catch (_) {}
-    state.voice.onStreamVolumesChanged = (volumes) => _soon('streamVolumes', () => prefs.setString('streamVolumes', jsonEncode(volumes)));
+    state.voice.onStreamVolumesChanged = (volumes) => saveSoon('streamVolumes', () => prefs.setString('streamVolumes', jsonEncode(volumes)));
     // People you muted for yourself in voice.
     state.voice.mutedForMe = (prefs.getStringList('mutedForMe') ?? const []).toSet();
     state.voice.onMutedForMeChanged = (ids) => prefs.setStringList('mutedForMe', ids.toList());
     state.voice.voiceVolume = prefs.getDouble('voiceVolume') ?? VoiceController.defaultVoiceVolume;
-    state.voice.onVoiceVolumeChanged = (volume) => _soon('voiceVolume', () => prefs.setDouble('voiceVolume', volume));
+    state.voice.onVoiceVolumeChanged = (volume) => saveSoon('voiceVolume', () => prefs.setDouble('voiceVolume', volume));
     state.voice.outputId = prefs.getString('speakerDevice');
     state.roomSounds.soundboard.volume = prefs.getDouble('soundboardVolume') ?? Soundboard.defaultVolume;
-    state.roomSounds.soundboard.onVolumeChanged = (volume) => prefs.setDouble('soundboardVolume', volume);
+    state.roomSounds.soundboard.onVolumeChanged = (volume) => saveSoon('soundboardVolume', () => prefs.setDouble('soundboardVolume', volume));
     final window = WidgetsBinding.instance.platformDispatcher.views.firstOrNull;
     if (window != null) state.wideLayout = window.physicalSize.width / window.devicePixelRatio >= 820;
     if (state.api.token != null) {
@@ -561,10 +551,12 @@ class AppState extends ChangeNotifier {
   Future<void>? _finishing;
 
   /// The window and the app can both ask to quit. Both should wait for the last game interval and call.
-  Future<void> prepareForExit() => _finishing ??= Future.wait<void>([activityWatch.finish(), _leaveVoiceBeforeExit()])
-      .whenComplete(() {
-        _finishing = null;
-      });
+  Future<void> prepareForExit() {
+    saveWaiting();
+    return _finishing ??= Future.wait<void>([activityWatch.finish(), _leaveVoiceBeforeExit()]).whenComplete(() {
+      _finishing = null;
+    });
+  }
 
   Future<void> _leaveVoiceBeforeExit() async {
     if (!voice.connected && !voice.connecting) return;

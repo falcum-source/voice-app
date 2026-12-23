@@ -12,6 +12,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../api.dart' show shownName;
 import '../avatars.dart';
 import '../font_file.dart';
+import '../save_soon.dart';
 import '../sounds.dart';
 import 'font_choices.dart';
 import 'glass_window.dart';
@@ -435,19 +436,19 @@ class Appearance extends ChangeNotifier {
 
   void setSnowSpeed(double v) {
     snowSpeed = _snowValue(v);
-    unawaited(_prefs?.setDouble('appearance.snowSpeed', snowSpeed));
+    _saveSlider('snowSpeed', () => snowSpeed);
     _changed();
   }
 
   void setSnowAmount(double v) {
     snowAmount = _snowValue(v);
-    unawaited(_prefs?.setDouble('appearance.snowAmount', snowAmount));
+    _saveSlider('snowAmount', () => snowAmount);
     _changed();
   }
 
   void setSnowSize(double v) {
     snowSize = _snowValue(v);
-    unawaited(_prefs?.setDouble('appearance.snowSize', snowSize));
+    _saveSlider('snowSize', () => snowSize);
     _changed();
   }
 
@@ -483,7 +484,7 @@ class Appearance extends ChangeNotifier {
 
   void setTextScale(double scale) {
     textScale = scale.clamp(minTextScale, maxTextScale);
-    unawaited(_prefs?.setDouble('appearance.textScale', textScale));
+    _saveSlider('textScale', () => textScale);
     _changed();
   }
 
@@ -513,20 +514,20 @@ class Appearance extends ChangeNotifier {
 
   void setGlassLevel(double level) {
     glassLevel = level.clamp(0, 1);
-    unawaited(_prefs?.setDouble('appearance.glassLevel', glassLevel));
+    _saveSlider('glassLevel', () => glassLevel);
     _changed();
   }
 
   void setGlassBlur(double blur) {
     glassBlur = blur.clamp(0, 1);
-    unawaited(_prefs?.setDouble('appearance.glassBlur', glassBlur));
+    _saveSlider('glassBlur', () => glassBlur);
     unawaited(setCustomBlur(glassBlur));
     _changed();
   }
 
   void setGlassDarkness(double darkness) {
     glassDarkness = darkness.clamp(0, 1);
-    unawaited(_prefs?.setDouble('appearance.glassDarkness', glassDarkness));
+    _saveSlider('glassDarkness', () => glassDarkness);
     _changed();
   }
 
@@ -559,9 +560,17 @@ class Appearance extends ChangeNotifier {
     highlightTo = 0xFFC371;
     appFont = 'inter';
     for (final key in ['appearance.font', 'appearance.highlight', 'appearance.highlightFrom', 'appearance.highlightTo', 'appearance.snowQuality', 'appearance.snowPauseSharing', 'appearance.effectsOnlyInFront', 'appearance.alwaysAnimate', 'appearance.season', 'appearance.snow', 'appearance.snowAlone', 'appearance.seasonSounds', 'appearance.snowPile', 'appearance.snowSweep', 'appearance.snowSpeed', 'appearance.snowAmount', 'appearance.snowSize', 'appearance.accent', 'appearance.textScale', 'appearance.frosted', 'appearance.seeThrough', 'appearance.glassLevel', 'appearance.glassBlur', 'appearance.glassDarkness', 'appearance.wallpaperGlass', 'appearance.glassStyle']) {
+      dropSoon(key);
       unawaited(_prefs?.remove(key));
     }
     _changed();
+  }
+
+  /// A slider: the look follows it at once, the choice is saved once it has stopped.
+  void _saveSlider(String name, double Function() value) {
+    final prefs = _prefs;
+    if (prefs == null) return;
+    saveSoon('appearance.$name', () => unawaited(prefs.setDouble('appearance.$name', value())));
   }
 
   void _changed() {
