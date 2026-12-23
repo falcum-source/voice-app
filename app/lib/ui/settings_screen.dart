@@ -4382,6 +4382,7 @@ class _AppPickerState extends State<_AppPicker> {
                     },
                     decoration: InputDecoration(
                       isDense: true,
+                      floatingLabelBehavior: FloatingLabelBehavior.never,
                       hintText: 'Search',
                       prefixIcon: const Icon(Icons.search_rounded, size: 20),
                       filled: true,

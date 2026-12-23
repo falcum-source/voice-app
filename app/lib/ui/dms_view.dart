@@ -708,6 +708,7 @@ Future<void> newMessage(BuildContext context, AppState state) async {
                   decoration: InputDecoration(
                     isDense: true,
                     prefixIcon: const Icon(Icons.search, size: 20),
+                    floatingLabelBehavior: FloatingLabelBehavior.never,
                     hintText: context.l10n.searchFriends,
                   ),
                   onChanged: (_) => setLocal(() {}),

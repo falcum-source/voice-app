@@ -4758,6 +4758,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
                                 ),
                                 decoration: InputDecoration(
                                   isDense: true,
+                                  // There's only a hint. A label still made its way up, unseen, each time the empty box
+                                  // got or lost the keys: just as a dialog opens or closes, laying the box out each frame.
+                                  floatingLabelBehavior: FloatingLabelBehavior.never,
                                   hintMaxLines: 1,
                                   hintText:
                                       _mutedHint ??
@@ -8097,6 +8100,7 @@ class _QuickEmojisState extends State<_QuickEmojis> {
                   style: const TextStyle(fontSize: 14),
                   decoration: InputDecoration(
                     isDense: true,
+                    floatingLabelBehavior: FloatingLabelBehavior.never,
                     hintText: 'Search emoji',
                     prefixIcon: const Icon(Icons.search, size: 20),
                     suffixIcon: query.isEmpty
@@ -8707,6 +8711,7 @@ class _ForwardDialogState extends State<_ForwardDialog> {
                 autofocus: true,
                 decoration: const InputDecoration(
                   prefixIcon: Icon(Icons.search),
+                  floatingLabelBehavior: FloatingLabelBehavior.never,
                   hintText: 'Search people, servers and channels',
                   isDense: true,
                 ),

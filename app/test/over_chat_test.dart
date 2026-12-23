@@ -256,6 +256,29 @@ void main() {
     });
   }, variant: windows);
 
+  testWidgets('the empty message box is not laid out all along while something opens and takes the keys', (tester) async {
+    await beside(tester, (state) async {
+      final counts = await built({'InputDecorator', 'TextField'}, () async {
+        dialog(tester);
+        await tester.pump();
+        await tester.pump();
+        expect(typing(tester).widget.focusNode.hasFocus, isFalse);
+      });
+      expect(counts, isNotEmpty, reason: 'not marked as having them any more');
+      expect(await built({'InputDecorator'}, () => frames(tester, 30)), isEmpty);
+      navigator(tester).pop();
+      await tester.pump();
+      await tester.pump();
+      expect(typing(tester).widget.focusNode.hasFocus, isTrue);
+      expect(await built({'InputDecorator'}, () async {
+        for (var i = 0; i < 30; i++) {
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+      }), isEmpty);
+      expect(find.text('Message #channel0'), findsOneWidget);
+    });
+  }, variant: windows);
+
   final search = find.byWidgetPredicate((w) => '${w.runtimeType}' == '_Search', skipOffstage: false);
 
   testWidgets('on a PC keys only go to the chat while nothing is open over it', (tester) async {

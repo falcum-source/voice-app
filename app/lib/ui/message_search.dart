@@ -1172,6 +1172,7 @@ class _SearchState extends State<_Search> {
                       enabledBorder: InputBorder.none,
                       focusedBorder: InputBorder.none,
                       filled: false,
+                      floatingLabelBehavior: FloatingLabelBehavior.never,
                       hintText: chat == null
                           ? (wide ? 'Search people, chats, servers and settings' : 'Search')
                           : _scope == _Scope.messages && _inDm
