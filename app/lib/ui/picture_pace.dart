@@ -4,6 +4,10 @@
 // only to find that the picture isn't due yet: it then waits, and draws another. Nothing changed in the first one,
 // but the whole window was drawn again for it, for every frame of every moving picture. Here the decoded frame is
 // handed over when it's due, so only the second is drawn.
+//
+// Due by the picture's own clock: Flutter counts a frame's time from the refresh that showed it, so each one that came a
+// little late made all that follow late too, and a GIF ran at 60 to 96 percent of its speed. Here a frame shows at the
+// refresh nearest to when it should (on a 60 Hz screen), and what it's late or early comes off the next.
 import 'dart:async';
 import 'dart:ui' as ui;
 
@@ -16,6 +20,19 @@ mixin PicturePaceBinding on PaintingBinding {
   /// due by the app's next frame anyway, and one asked for only when it is due would come later than that.
   Duration get shortestHeld => const Duration(milliseconds: 20);
 
+  /// How long the screen shows one frame of the app. On a faster screen than 60 Hz as if it were that: frames of the app
+  /// that begin a few milliseconds late would come after the refresh they're for there, and what a screen says isn't
+  /// always what it does (a phone saves battery, some say 1 or 0). (Read each time: a window can move to another screen.)
+  Duration get _refresh {
+    var rate = 0.0;
+    try {
+      rate = platformDispatcher.views.first.display.refreshRate;
+    } catch (_) {
+      // No window yet, or its screen isn't known.
+    }
+    return Duration(microseconds: Duration.microsecondsPerSecond ~/ (rate >= 30 && rate < 60 ? rate : 60));
+  }
+
   @override
   Future<ui.Codec> instantiateImageCodecWithSize(
     ui.ImmutableBuffer buffer, {
@@ -26,8 +43,8 @@ mixin PicturePaceBinding on PaintingBinding {
   }
 }
 
-/// A moving picture's frames, each decoded at once when asked for but handed over only once the one shown now has had
-/// its time. Flutter still checks the time itself, so a frame that comes a little early waits there as it always did.
+/// A moving picture's frames, each decoded at once when asked for but handed over only just before the refresh that
+/// should show it.
 @visibleForTesting
 class DueFrames implements ui.Codec {
   DueFrames(this._codec, this._app);
@@ -41,6 +58,7 @@ class DueFrames implements ui.Codec {
   ui.FrameInfo? _next;
   Timer? _wait;
   Duration _lasts = Duration.zero; // how long the last frame handed over stays
+  Duration? _due; // when it should have been shown, by the app's frame times
   bool _disposed = false;
 
   @override
@@ -55,12 +73,21 @@ class DueFrames implements ui.Codec {
     if (_decoding || _next != null) return asked.future; // on its way already
     // Flutter asks in the very frame that shows the one before. Asked at any other moment it's the first, or the
     // picture stood still for a while: as soon as it's decoded, then.
-    final shown = SchedulerBinding.instance.schedulerPhase == SchedulerPhase.transientCallbacks;
-    if (shown && _lasts >= _app.shortestHeld) {
-      _wait = Timer(_lasts, () {
+    final asksInFrame = SchedulerBinding.instance.schedulerPhase == SchedulerPhase.transientCallbacks;
+    if (asksInFrame && _lasts >= _app.shortestHeld) {
+      final shown = SchedulerBinding.instance.currentFrameTimeStamp;
+      // Behind by a whole frame of the picture (a busy moment, or it stood still): it goes on from here.
+      var from = _due ?? shown;
+      if ((shown - from).abs() >= _lasts) from = shown;
+      final due = _due = from + _lasts;
+      final refresh = _app._refresh;
+      final wait = due - shown - refresh ~/ 2, least = _lasts - refresh; // (sooner, Flutter wouldn't take it)
+      _wait = Timer(wait > least ? wait : least, () {
         _wait = null;
         _handOver();
       });
+    } else {
+      _due = null;
     }
     _decoding = true;
     _codec.getNextFrame().then(_decoded, onError: _failed);
@@ -91,7 +118,7 @@ class DueFrames implements ui.Codec {
     if (frame == null || asked == null) return; // still being decoded
     _next = _asked = null;
     _lasts = frame.duration;
-    asked.complete(frame);
+    asked.complete(_lasts < _app.shortestHeld ? frame : _EarlyFrame(frame, _app._refresh));
   }
 
   @override
@@ -103,4 +130,15 @@ class DueFrames implements ui.Codec {
     _next = null;
     _codec.dispose();
   }
+}
+
+/// A frame that says it lasts a refresh less than it does. Flutter shows the next one only once this has passed since
+/// it showed this one, which may be a little late, and the next one's own refresh a little early.
+class _EarlyFrame implements ui.FrameInfo {
+  _EarlyFrame(this._frame, Duration refresh) : duration = _frame.duration - refresh;
+  final ui.FrameInfo _frame;
+  @override
+  final Duration duration;
+  @override
+  ui.Image get image => _frame.image;
 }

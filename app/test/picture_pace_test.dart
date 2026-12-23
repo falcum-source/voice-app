@@ -1,8 +1,10 @@
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:destinova/ui/picture_pace.dart';
 import 'package:destinova/ui/window_active.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
@@ -41,7 +43,7 @@ void main() {
   tearDown(() => _screen.hz = 60);
 
   for (final hz in [60, 120]) {
-    test('one frame of the app for each of the picture on a $hz Hz screen, at the same speed', () {
+    test('one frame of the app for each of the picture on a $hz Hz screen, at its own speed', () {
       _screen.hz = hz;
       for (final ms in [20, 33, 40, 60, 70, 100, 250]) {
         final (before, now) = _both((paced) {
@@ -52,7 +54,38 @@ void main() {
         });
         expect(before.$1, closeTo(2 * before.$2, 2), reason: '$ms ms');
         expect(now.$1, closeTo(now.$2, 1), reason: '$ms ms');
-        expect(now.$2, closeTo(before.$2, 1), reason: '$ms ms');
+        expect(now.$2, closeTo(10000 / ms, 1), reason: '$ms ms');
+      }
+    });
+
+    // As in the app: its frames begin a moment after the screen's refresh, and timers only know whole milliseconds.
+    test('a GIF runs at its own speed on a real $hz Hz screen, alone and beside something else that moves', () {
+      _screen
+        ..hz = hz
+        ..wholeMilliseconds = true;
+      addTearDown(() => _screen
+        ..wholeMilliseconds = false
+        ..late = Duration.zero);
+      for (final beside in [false, true]) {
+        final other = _screen.run(() => Ticker((_) {}));
+        if (beside) _screen.run(other.start);
+        for (final late in [100, 1500, if (hz > 60) 4000]) {
+          _screen.late = Duration(microseconds: late);
+          for (final ms in [20, 33, 40, 50, 60, 70, 80, 100, 250]) {
+            final shown = _show(ms)..pass(_second);
+            final (frames, pictures) = shown.pass(const Duration(seconds: 10));
+            final what = '$ms ms, $late late, beside $beside';
+            expect(pictures, closeTo(10000 / ms, math.max(1, 200 / ms)), reason: what);
+            expect(frames, beside ? closeTo(10 * hz, 1) : closeTo(pictures, 1), reason: what);
+            // Evenly: each within a refresh of its own time.
+            final [first, ...others] = shown.changes;
+            for (final (i, at) in others.indexed) {
+              expect((at - first).inMicroseconds / 1000, closeTo(ms * (i + 1), 1000 / hz + (i + 1) * ms * .02), reason: what);
+            }
+            shown.close();
+          }
+        }
+        _screen.run(other.dispose);
       }
     });
 
@@ -70,6 +103,21 @@ void main() {
     });
   }
 
+  // A browser says 60 whatever the screen does, a phone saving battery may still say 120, and some screens say 1 or 0.
+  test('and where the screen says something else than it does', () {
+    for (final (hz, said) in [(90, 60), (120, 60), (144, 60), (60, 120), (60, 30), (60, 1), (60, 0)]) {
+      _screen.hz = hz;
+      _screen.run(() => _screen.platformDispatcher.implicitView!.display.refreshRate = said.toDouble());
+      for (final ms in [20, 33, 50, 70, 100]) {
+        final shown = _show(ms)..pass(_second);
+        final (frames, pictures) = shown.pass(const Duration(seconds: 10));
+        expect(pictures, closeTo(10000 / ms, math.max(1, 200 / ms)), reason: '$ms ms at $hz Hz, said $said');
+        expect(frames, closeTo(pictures, 1), reason: '$ms ms at $hz Hz, said $said');
+        shown.close();
+      }
+    }
+  });
+
   test('a frame that takes long to decode comes as soon as it is ready', () {
     for (final (lasts, decoding) in [(20, 30), (40, 60), (100, 90), (100, 150)]) {
       final (before, now) = _both((paced) {
@@ -81,7 +129,7 @@ void main() {
         shown.close();
         return counted;
       });
-      expect(now.$2, closeTo(before.$2, 1), reason: '$lasts ms, decoded in $decoding');
+      expect(now.$2, inInclusiveRange(before.$2 - 1, 10000 / lasts), reason: '$lasts ms, decoded in $decoding');
       expect(now.$1, lessThanOrEqualTo(before.$1));
     }
   });
@@ -112,7 +160,7 @@ void main() {
     _screen.pass(const Duration(milliseconds: 100));
     shown.listen();
     shown.pass(_second);
-    expect((shown.changes.first - since).inMilliseconds, inInclusiveRange(500, 520));
+    expect((shown.changes.first - since).inMilliseconds, inInclusiveRange(499, 520)); // (a refresh is 16.666 ms here)
     shown.close();
   });
 
@@ -126,6 +174,30 @@ void main() {
       expect(shown.pass(const Duration(milliseconds: 40)).$2, 1, reason: 'after $still ms');
       shown.close();
     }
+  });
+
+  test('after a busy moment it goes on from there, and catches up a little at a time', () {
+    final shown = _show(100)..pass(_second);
+    // The app is held up right after a refresh for [busy]: how the next ones come.
+    List<int> after(int busy) {
+      while (shown.pass(const Duration(milliseconds: 1)).$2 == 0) {}
+      _screen.late = Duration(milliseconds: busy);
+      shown.pass(const Duration(milliseconds: 100));
+      _screen.late = Duration.zero;
+      final since = shown.changes.lastOrNull;
+      shown.pass(const Duration(seconds: 2));
+      return [
+        for (final (i, at) in shown.changes.indexed)
+          (at - (i == 0 ? since ?? at : shown.changes[i - 1])).inMilliseconds,
+      ];
+    }
+
+    for (final busy in [40, 90, 250]) {
+      final times = after(busy);
+      expect(times.length, inInclusiveRange(18, 22), reason: '$busy');
+      expect(times.skip(1), everyElement(inInclusiveRange(82, 118)), reason: '$busy: $times');
+    }
+    shown.close();
   });
 
   test('closed while a frame waits or is being decoded, nothing of it is kept', () {
@@ -188,7 +260,8 @@ void main() {
     expect(moving.frameCount, 2);
     for (final red in [10, 200, 10]) {
       final frame = await moving.getNextFrame();
-      expect(frame.duration, const Duration(milliseconds: 100));
+      // A refresh less than it lasts, for Flutter: it's handed over when it's due.
+      expect(frame.duration.inMilliseconds, 100 - 17);
       final pixels = (await frame.image.toByteData())!;
       expect(pixels.getUint8(0), closeTo(red, 4));
       frame.image.dispose();
