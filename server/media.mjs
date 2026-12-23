@@ -228,13 +228,14 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
 
   // ---------- Making videos smaller ----------
   let ffmpegHere = null;
+  // Starts ffmpeg for something nobody's request waits for: it gives way to the site's own work.
+  const inBackground = (args, stdio) => process.platform === 'linux'
+    ? spawn('nice', ['-n', '15', ffmpeg, ...args], { stdio }) : spawn(ffmpeg, args, { stdio });
   // `cut`: stopped from outside (it says 255 when it's asked to stop); `refused`: it ended by itself, as it couldn't do it.
   const run = (args, timeoutMs) => new Promise(resolve => {
-    const command = process.platform === 'linux' ? 'nice' : ffmpeg;
-    const all = process.platform === 'linux' ? ['-n', '15', ffmpeg, ...args] : args;
     let child;
     try {
-      child = spawn(command, all, { stdio: ['ignore', 'ignore', 'pipe'] });
+      child = inBackground(args, ['ignore', 'ignore', 'pipe']);
     } catch {
       return resolve({ ok: false, error: 'ffmpeg could not start' });
     }
@@ -412,9 +413,9 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
     return new Promise(resolve => {
       let child;
       try {
-        child = spawn(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-nostdin', '-i', input, '-an', '-vf',
+        child = inBackground(['-hide_banner', '-loglevel', 'error', '-nostdin', '-i', input, '-an', '-vf',
           `fps=${FEED_FPS},crop=${w}:${h}:${x}:${y},scale=${FEED_W}:${FEED_H}`, '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'],
-        { stdio: ['ignore', 'pipe', 'ignore'] });
+        ['ignore', 'pipe', 'ignore']);
       } catch {
         return resolve(null);
       }
@@ -533,11 +534,12 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
   }
 
   // ---------- Frames, for the picture check ----------
-  // Runs ffmpeg and gives what it wrote out (null when it failed).
-  const output = (args, timeoutMs) => new Promise(resolve => {
+  // Runs ffmpeg and gives what it wrote out (null when it failed). Someone waits for it, unless it's in the `background`.
+  const output = (args, timeoutMs, background = false) => new Promise(resolve => {
+    const stdio = ['ignore', 'pipe', 'pipe'];
     let child;
     try {
-      child = spawn(ffmpeg, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+      child = background ? inBackground(args, stdio) : spawn(ffmpeg, args, { stdio });
     } catch {
       return resolve({ out: null, error: '' });
     }
@@ -551,8 +553,8 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
   });
   // How long a video file is, in seconds (0 when it doesn't say): ffmpeg with no output says so (and fails, as it was
   // given nothing to do).
-  async function lengthOf(input) {
-    const probe = await output(['-hide_banner', '-nostdin', '-i', input], 20e3);
+  async function lengthOf(input, background) {
+    const probe = await output(['-hide_banner', '-nostdin', '-i', input], 20e3, background);
     const [, h, m, sec] = probe.error.match(/Duration: (\d+):(\d+):([\d.]+)/) ?? [];
     return h == null ? 0 : Number(h) * 3600 + Number(m) * 60 + Number(sec);
   }
@@ -580,17 +582,18 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
    * Video `id`'s fingerprint: how long it is and what five frames spread through it look like (each as 64 bits: which of
    * its neighbouring patches is the brighter, in a 9×8 grey miniature). The same clip made smaller, re-encoded or with
    * its kill feed taken out gives nearly the same one (see sameClip). null when ffmpeg isn't here or can't read it.
+   * `background`: nobody waits for it.
    */
-  async function fingerprint(id, count = 5) {
+  async function fingerprint(id, { count = 5, background = false } = {}) {
     const row = q.row.get(id);
     if (!row?.file || row.enc || !row.video || !(await hasFfmpeg())) return null;
     const input = pathOf(row.file);
-    const length = await lengthOf(input);
+    const length = await lengthOf(input, background);
     if (!(length > 0.5)) return null;
     const hashes = [];
     for (let i = 0; i < count; i++) {
       const { out } = await output(['-hide_banner', '-loglevel', 'error', '-nostdin', '-ss', (length * (i + 0.5) / count).toFixed(2),
-        '-i', input, '-frames:v', '1', '-vf', 'scale=9:8:flags=area,format=gray', '-f', 'rawvideo', 'pipe:1'], 20e3);
+        '-i', input, '-frames:v', '1', '-vf', 'scale=9:8:flags=area,format=gray', '-f', 'rawvideo', 'pipe:1'], 20e3, background);
       if (out?.length !== 72) return null;
       let bits = 0n;
       for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) bits = (bits << 1n) | (out[r * 9 + c] > out[r * 9 + c + 1] ? 1n : 0n);

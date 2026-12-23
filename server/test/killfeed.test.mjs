@@ -4,11 +4,12 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { getPriority, tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { createApp } from '../app.mjs';
 import { openDatabase } from '../db.mjs';
 import { liveKit } from '../livekit.mjs';
+import { createMedia } from '../media.mjs';
 
 const hasFfmpeg = (() => { try { execFileSync('ffmpeg', ['-version'], { stdio: 'ignore' }); return true; } catch { return false; } })();
 let server, base, dir, db;
@@ -100,7 +101,7 @@ test('a clip’s kill feed is taken out where it shows; others see the clip once
 function loggedFfmpeg(t) {
   const real = execFileSync('sh', ['-c', 'command -v ffmpeg']).toString().trim();
   const bin = join(dir, 'bin'), log = join(bin, 'log');
-  mkdirSync(bin);
+  mkdirSync(bin, { recursive: true });
   writeFileSync(log, '');
   writeFileSync(join(bin, 'ffmpeg'), `#!/bin/sh\necho "$(nice) $*" >> '${log}'\nexec '${real}' "$@"\n`);
   chmodSync(join(bin, 'ffmpeg'), 0o755);
@@ -145,6 +146,13 @@ test('a posted clip is encoded once, from the video as it was sent', { skip: (!h
     const { step, encodes, feed } = outcome[kind];
     assert.deepEqual({ kind, step, encodes, feed }, { kind, step: 1, encodes: 1, feed: kind === 'failed' ? 'failed' : null });
   }
+  // Nobody's request waits while the kill feed is looked for, so it gives way to the site; whoever posts waits for the
+  // fingerprint. (nice is only used on Linux.)
+  if (process.platform === 'linux') {
+    const niceOf = what => [...new Set(started().filter(line => line.includes(what)).map(line => Number(line.split(' ')[0])))];
+    assert.deepEqual(niceOf('fps=6,crop='), [Math.min(19, getPriority() + 15)]);
+    assert.deepEqual(niceOf('scale=9:8'), [getPriority()]);
+  }
   // The filled-in corner has the colour of what's around it.
   const mean = spot => {
     const raw = execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-ss', '1.5', '-i', join(dir, outcome.fullRange.file),
@@ -153,6 +161,23 @@ test('a posted clip is encoded once, from the video as it was sent', { skip: (!h
   };
   const [filled, beside] = [mean('180:40:410:60'), mean('180:40:100:200')];
   assert.ok(Math.abs(filled - beside) < 1.5, `${filled.toFixed(1)} filled in, ${beside.toFixed(1)} beside it`);
+});
+
+test('a fingerprint made in the background gives way to the site, and is the same one', { skip: (!hasFfmpeg || process.platform !== 'linux') && 'no ffmpeg' }, async t => {
+  const name = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa-00000001';
+  const own = openDatabase(':memory:');
+  t.after(() => own.close());
+  own.exec('PRAGMA foreign_keys = OFF');
+  await new Promise((resolve, reject) => execFile('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=30',
+    '-t', '2', '-c:v', 'libx264', '-f', 'mp4', join(dir, name)], error => (error ? reject(error) : resolve())));
+  own.prepare(`INSERT INTO pictures (id, channel_id, user_id, image, type, width, height, created_at, video, file)
+    VALUES ('old', 'c', 'u', X'', 'video/mp4', 320, 180, 1, 1, ?)`).run(name);
+  const started = loggedFfmpeg(t);
+  const media = createMedia({ db: own, dir, compress: true });
+  const waited = await media.fingerprint('old'), before = started().length;
+  assert.equal(await media.fingerprint('old', { background: true }), waited);
+  assert.match(waited, /^2\.\d\d:([0-9a-f]{16},){4}[0-9a-f]{16}$/);
+  assert.deepEqual([...new Set(started().slice(before).map(line => Number(line.split(' ')[0])))], [Math.min(19, getPriority() + 15)]);
 });
 
 test('the same clip isn’t taken twice in a channel, also made smaller; another clip is', { skip: !hasFfmpeg && 'no ffmpeg' }, async () => {

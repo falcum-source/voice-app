@@ -2656,7 +2656,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     setTimeout(async () => {
       if (db.isOpen === false) return;
       for (const clip of gq.noFingerprint.all()) {
-        const print = await media.fingerprint(clip.video).catch(() => null);
+        const print = await media.fingerprint(clip.video, { background: true }).catch(() => null);
         if (db.isOpen === false) return;
         if (print) gq.setFingerprint.run(print, clip.id);
       }
