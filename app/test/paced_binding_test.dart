@@ -245,6 +245,23 @@ void main() {
     }
   });
 
+  test('with animations turned off on the computer a turn of the wheel goes at once', () {
+    state(AppLifecycleState.resumed);
+    final steps = <double>[];
+    void wheel(PointerEvent event) {
+      if (event is PointerScrollEvent) steps.add(event.scrollDelta.dy);
+    }
+
+    _screen.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
+    addTearDown(_screen.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    binding.pointerRouter.addGlobalRoute(wheel);
+    addTearDown(() => binding.pointerRouter.removeGlobalRoute(wheel));
+    _screen.run(() => binding.handlePointerEvent(const PointerScrollEvent(scrollDelta: Offset(0, 100))));
+    expect(steps, [100]);
+    _screen.pass(_second);
+    expect(steps, [100]);
+  });
+
   // As on a real computer: frames begin a little after each refresh, and timers go off up to a millisecond early or late.
   void real({required int hz}) {
     addTearDown(() => _screen
