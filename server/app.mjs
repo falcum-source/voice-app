@@ -58,6 +58,8 @@ import { createDashboard, DASHBOARD_RANGES } from './dashboard.mjs';
 const scrypt = promisify(scryptCb);
 const now = () => Date.now();
 const hashToken = token => createHash('sha256').update(token).digest('hex');
+// A picture or sound from the database, to send as it is (Buffer.from(blob) by itself makes another copy first).
+const asBuffer = blob => Buffer.from(blob.buffer, blob.byteOffset, blob.byteLength);
 const sessionCutoff = () => now() - 90 * 864e5; // 90 days since last use
 const MAX_GROUPS_OWNED = 25;
 const MAX_GROUP_CHAT = 30; // people in a group chat, you included
@@ -424,6 +426,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     insertFriend: db.prepare('INSERT OR IGNORE INTO friends (user_id, friend_id, created_at) VALUES (?, ?, ?)'),
     dropFriends: db.prepare('DELETE FROM friends WHERE (user_id = ? AND friend_id = ?) OR (user_id = ? AND friend_id = ?)'),
     avatar: db.prepare('SELECT a.image, a.type, a.updated_at FROM avatars a JOIN users u ON u.id = a.user_id WHERE u.username = ?'),
+    avatarAt: db.prepare('SELECT a.updated_at FROM avatars a JOIN users u ON u.id = a.user_id WHERE u.username = ?'),
     hasAvatar: db.prepare('SELECT 1 AS yes FROM avatars a JOIN users u ON u.id = a.user_id WHERE u.username = ?'),
     putAvatar: db.prepare(`INSERT INTO avatars (user_id, image, type, updated_at) VALUES (?, ?, ?, ?)
       ON CONFLICT(user_id) DO UPDATE SET image = excluded.image, type = excluded.type, updated_at = excluded.updated_at`),
@@ -436,6 +439,9 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     profileSaves: db.prepare(`SELECT id, created_at, avatar IS NOT NULL AS has_avatar, banner IS NOT NULL AS has_banner, card_style
       FROM profile_saves WHERE user_id = ? ORDER BY created_at DESC`),
     profileSave: db.prepare('SELECT * FROM profile_saves WHERE id = ? AND user_id = ?'),
+    // One picture of a saved look, without reading the other.
+    profileSaveAvatar: db.prepare('SELECT avatar AS image, avatar_type AS type FROM profile_saves WHERE id = ? AND user_id = ?'),
+    profileSaveBanner: db.prepare('SELECT banner AS image, banner_type AS type FROM profile_saves WHERE id = ? AND user_id = ?'),
     profileSaveCount: db.prepare('SELECT COUNT(*) AS n FROM profile_saves WHERE user_id = ?'),
     addProfileSave: db.prepare(`INSERT INTO profile_saves (id, user_id, avatar, avatar_type, banner, banner_type, card_style, created_at)
       SELECT ?, u.id, a.image, a.type, b.image, b.type, COALESCE(u.card_style, 'plain'), ? FROM users u
@@ -447,7 +453,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     setLookCycleLast: db.prepare('UPDATE users SET look_cycle_last = ? WHERE id = ?'),
     lookCyclesDue: db.prepare('SELECT id FROM users WHERE look_cycle_minutes IS NOT NULL AND look_cycle_next <= ? LIMIT 200'),
     profileSavesOldestFirst: db.prepare('SELECT id FROM profile_saves WHERE user_id = ? ORDER BY created_at, id'),
-    avatarOf: db.prepare('SELECT image FROM avatars WHERE user_id = ?'),
+    hasOwnAvatar: db.prepare('SELECT 1 AS yes FROM avatars WHERE user_id = ?'),
     profileOf: db.prepare('SELECT id, bio, banner_color, card_style, keep_banner_effect, email, site_admin, app_tester, supporter, developer, badges, created_at FROM users WHERE id = ?'),
     setBadges: db.prepare('UPDATE users SET badges = ? WHERE id = ?'),
     setCardStyle: db.prepare('UPDATE users SET card_style = ?, keep_banner_effect = COALESCE(?, keep_banner_effect) WHERE id = ?'),
@@ -1576,6 +1582,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
       WHERE r.group_id = ? ORDER BY r.position, r.created_at`),
     setIcon: db.prepare('UPDATE roles SET icon = ? WHERE id = ?'),
     roleIcon: db.prepare('SELECT image, type, updated_at FROM role_icons WHERE role_id = ?'),
+    roleIconAt: db.prepare('SELECT updated_at FROM role_icons WHERE role_id = ?'),
     putRoleIcon: db.prepare(`INSERT INTO role_icons (role_id, image, type, updated_at) VALUES (?, ?, ?, ?)
       ON CONFLICT(role_id) DO UPDATE SET image = excluded.image, type = excluded.type, updated_at = excluded.updated_at`),
     dropRoleIcon: db.prepare('DELETE FROM role_icons WHERE role_id = ?'),
@@ -2867,12 +2874,13 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   // Anyone signed in can see anyone's picture, by username (the app shows people by name everywhere). The answer has
   // an ETag, so the app's regular re-checks get a short "not modified" instead of the whole picture again.
   app.get('/api/avatars/:username', auth, (req, res, next) => {
-    const avatar = q.avatar.get(req.params.username);
+    const avatar = q.avatarAt.get(req.params.username); // the picture itself (up to 5 MB) is only read to send it
     if (!avatar) return next(new ApiError(404, 'No picture.'));
     const etag = `"${avatar.updated_at.toString(36)}"`;
     res.set({ etag, 'last-modified': new Date(avatar.updated_at).toUTCString() });
     if (req.get('if-none-match') === etag) return res.status(304).end();
-    res.set('content-type', avatar.type).end(Buffer.from(avatar.image));
+    const { image, type } = q.avatar.get(req.params.username);
+    res.set('content-type', type).end(asBuffer(image));
   });
 
   // A profile picture for an iPhone push notification: the app's notification extension shows the sender's picture
@@ -2893,7 +2901,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     if (!(until > now()) || sig.length !== want.length || !timingSafeEqual(sig, want)) return next(new ApiError(404, 'No picture.'));
     const avatar = q.avatar.get(req.params.username);
     if (!avatar) return next(new ApiError(404, 'No picture.'));
-    res.set({ 'cache-control': 'private, max-age=3600', 'content-type': avatar.type }).end(Buffer.from(avatar.image));
+    res.set({ 'cache-control': 'private, max-age=3600', 'content-type': avatar.type }).end(asBuffer(avatar.image));
   });
 
   // ---------- Bio and banner ----------
@@ -2979,12 +2987,13 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     return { profile: profileShape(req.user.id) };
   }));
   app.get('/api/banners/:userId', auth, (req, res, next) => {
-    const banner = q.banner.get(req.params.userId);
+    const banner = q.bannerAt.get(req.params.userId);
     if (!banner) return next(new ApiError(404, 'No banner.'));
     const etag = `"${banner.updated_at.toString(36)}"`;
     res.set({ etag, 'last-modified': new Date(banner.updated_at).toUTCString() });
     if (req.get('if-none-match') === etag) return res.status(304).end();
-    res.set('content-type', banner.type).end(Buffer.from(banner.image));
+    const { image, type } = q.banner.get(req.params.userId);
+    res.set('content-type', type).end(asBuffer(image));
   });
 
   // ---------- Saved profile looks ----------
@@ -3004,7 +3013,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   app.get('/api/me/profile-saves', auth, route(req =>
     ({ saves: q.profileSaves.all(req.user.id).map(saveShape), max: MAX_PROFILE_SAVES, cycle: cycleShape(req.user.id) })));
   app.post('/api/me/profile-saves', auth, limiter(60, 3600e3, req => req.user.id), route(req => {
-    if (!q.avatarOf.get(req.user.id) && !q.bannerAt.get(req.user.id) && !q.profileOf.get(req.user.id)?.card_style) {
+    if (!q.hasOwnAvatar.get(req.user.id) && !q.bannerAt.get(req.user.id) && !q.profileOf.get(req.user.id)?.card_style) {
       fail(400, 'Add a profile picture, banner or card style first.');
     }
     if (q.profileSaveCount.get(req.user.id).n >= MAX_PROFILE_SAVES) {
@@ -3015,10 +3024,11 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     return { save: saveShape(q.profileSaves.all(req.user.id).find(s => s.id === id)) };
   }));
   app.get('/api/me/profile-saves/:id/:part', auth, (req, res, next) => {
-    const save = q.profileSave.get(req.params.id, req.user.id);
-    const part = req.params.part === 'avatar' || req.params.part === 'banner' ? req.params.part : null;
-    if (!save || !part || !save[part]) return next(new ApiError(404, 'No picture.'));
-    res.set({ 'content-type': save[`${part}_type`], 'cache-control': 'private, max-age=86400' }).end(Buffer.from(save[part]));
+    const { id, part } = req.params;
+    const picture = part === 'avatar' ? q.profileSaveAvatar.get(id, req.user.id)
+      : part === 'banner' ? q.profileSaveBanner.get(id, req.user.id) : null;
+    if (!picture?.image) return next(new ApiError(404, 'No picture.'));
+    res.set({ 'content-type': picture.type, 'cache-control': 'private, max-age=86400' }).end(asBuffer(picture.image));
   });
   // Puts a saved look back (its pictures checked again: a picture Destinova's moderators blocked since it was saved
   // can't come back this way). A card style they may no longer use (a shop style that ran out) is left as it is.
@@ -4334,12 +4344,9 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   }));
   // Anyone signed in can see a role's picture (like profile pictures), with an ETag for cheap re-checks.
   app.get('/api/roles/:roleId/icon', auth, (req, res, next) => {
-    const icon = rq.roleIcon.get(req.params.roleId);
+    const icon = rq.roleIconAt.get(req.params.roleId);
     if (!icon) return next(new ApiError(404, 'No icon.'));
-    const etag = `"${icon.updated_at.toString(36)}"`;
-    res.set({ etag, 'cache-control': 'private, max-age=86400' });
-    if (req.get('if-none-match') === etag) return res.status(304).end();
-    res.set('content-type', icon.type).end(Buffer.from(icon.image));
+    sendPicture(req, res, icon.updated_at.toString(36), () => rq.roleIcon.get(req.params.roleId));
   });
 
   // ---------- Server emojis and icon ----------
@@ -4351,7 +4358,9 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     list: db.prepare('SELECT id, name FROM group_emojis WHERE group_id = ? ORDER BY created_at, id'),
     count: db.prepare('SELECT COUNT(*) AS n FROM group_emojis WHERE group_id = ?'),
     byName: db.prepare('SELECT id FROM group_emojis WHERE group_id = ? AND name = ?'),
-    one: db.prepare('SELECT * FROM group_emojis WHERE id = ?'),
+    // Without the picture, which only whoever sends or copies it needs to read (`whole`).
+    one: db.prepare('SELECT id, group_id, name FROM group_emojis WHERE id = ?'),
+    whole: db.prepare('SELECT * FROM group_emojis WHERE id = ?'),
     insert: db.prepare('INSERT INTO group_emojis (id, group_id, name, image, type, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'),
     rename: db.prepare('UPDATE group_emojis SET name = ? WHERE id = ?'),
     drop: db.prepare('DELETE FROM group_emojis WHERE id = ?'),
@@ -4394,11 +4403,13 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     }
     return picture;
   };
-  const sendPicture = (req, res, picture, version) => {
+  // Sends the picture [read] gives, unless whoever asks has this [version] of it already: then it isn't read at all.
+  const sendPicture = (req, res, version, read) => {
     const etag = `"${version}"`;
     res.set({ etag, 'cache-control': 'private, max-age=86400' });
     if (req.get('if-none-match') === etag) return res.status(304).end();
-    res.set('content-type', picture.type).end(Buffer.from(picture.image));
+    const { image, type } = read();
+    res.set('content-type', type).end(asBuffer(image));
   };
   function managedEmoji(req) {
     const emoji = eq.one.get(req.params.emojiId);
@@ -4442,9 +4453,9 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   // An emoji's picture (a server's or someone's own) never changes (a new picture is a new emoji), so it can be kept
   // for long.
   app.get('/api/emojis/:emojiId', auth, (req, res, next) => {
-    const emoji = eq.one.get(req.params.emojiId) ?? ueq.one.get(req.params.emojiId);
-    if (!emoji) return next(new ApiError(404, 'No emoji.'));
-    sendPicture(req, res, emoji, emoji.id);
+    const { emojiId } = req.params;
+    if (!eq.one.get(emojiId) && !ueq.one.get(emojiId)) return next(new ApiError(404, 'No emoji.'));
+    sendPicture(req, res, emojiId, () => eq.whole.get(emojiId) ?? ueq.whole.get(emojiId));
   });
 
   // ---------- Your own emojis ----------
@@ -4457,7 +4468,8 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     count: db.prepare('SELECT COUNT(*) AS n FROM user_emojis WHERE user_id = ?'),
     byName: db.prepare('SELECT id FROM user_emojis WHERE user_id = ? AND name = ?'),
     bySource: db.prepare('SELECT id FROM user_emojis WHERE user_id = ? AND (source_id = ? OR id = ?)'),
-    one: db.prepare('SELECT * FROM user_emojis WHERE id = ?'),
+    one: db.prepare('SELECT id, user_id, name FROM user_emojis WHERE id = ?'), // without the picture, as for a server's
+    whole: db.prepare('SELECT * FROM user_emojis WHERE id = ?'),
     insert: db.prepare('INSERT INTO user_emojis (id, user_id, name, image, type, source_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'),
     rename: db.prepare('UPDATE user_emojis SET name = ? WHERE id = ?'),
     drop: db.prepare('DELETE FROM user_emojis WHERE id = ?'),
@@ -4553,7 +4565,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   // Saves a copy of an emoji you saw ({ id }, a server's or someone's own) to yours, under its name (or { name }).
   app.post('/api/me/custom-emojis/save', auth, limiter(120, 3600e3, req => req.user.id), route(req => {
     const id = String(req.body?.id ?? '');
-    const from = eq.one.get(id) ?? ueq.one.get(id);
+    const from = eq.whole.get(id) ?? ueq.whole.get(id);
     if (!from) fail(404, 'That emoji was not found.');
     if (ueq.bySource.get(req.user.id, from.source_id ?? from.id, from.id)
       || (from.source_id && ueq.bySource.get(req.user.id, from.id, from.source_id))) {
@@ -4600,9 +4612,9 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   }));
   // Anyone signed in can see a server's icon (it shows on invites too).
   app.get('/api/groups/:groupId/icon', auth, (req, res, next) => {
-    const icon = eq.icon.get(req.params.groupId);
+    const icon = eq.iconAt.get(req.params.groupId);
     if (!icon) return next(new ApiError(404, 'No icon.'));
-    sendPicture(req, res, icon, icon.updated_at.toString(36));
+    sendPicture(req, res, icon.updated_at.toString(36), () => eq.icon.get(req.params.groupId));
   });
 
   // The server's banner: a wide picture (made 16:9 by the app; GIFs and moving WebPs go up as they are, so up to
@@ -4628,16 +4640,16 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   }));
   // Anyone signed in can see a server's banner (it shows on invites too).
   app.get('/api/groups/:groupId/banner', auth, (req, res, next) => {
-    const banner = eq.banner.get(req.params.groupId);
+    const banner = eq.bannerAt.get(req.params.groupId);
     if (!banner) return next(new ApiError(404, 'No banner.'));
-    sendPicture(req, res, banner, banner.updated_at.toString(36));
+    sendPicture(req, res, banner.updated_at.toString(36), () => eq.banner.get(req.params.groupId));
   });
   // And without signing in, to whoever has a working invite: the picture a shared invite link shows in other apps.
   app.get('/invite/:code/banner', (req, res, next) => {
     const group = q.groupByCode.get(codeOf(req.params.code));
     const banner = group && eq.banner.get(group.id);
     if (!banner) return next(new ApiError(404, 'No banner.'));
-    res.set({ 'cache-control': 'public, max-age=3600', 'content-type': banner.type }).end(Buffer.from(banner.image));
+    res.set({ 'cache-control': 'public, max-age=3600', 'content-type': banner.type }).end(asBuffer(banner.image));
   });
   // The invite as a picture of the app's invite card (invite-card.mjs), what the link shows in Discord and other apps.
   // Kept for the same server and look (the counts included), so a link shared in a busy chat is drawn once.
@@ -4693,7 +4705,8 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
 
   // A picture for one of your server folders (see db.mjs folder_pictures): yours alone, up to 100 folders.
   const fpq = {
-    one: db.prepare('SELECT image, type, updated_at FROM folder_pictures WHERE user_id = ? AND folder_id = ?'),
+    one: db.prepare('SELECT image, type FROM folder_pictures WHERE user_id = ? AND folder_id = ?'),
+    at: db.prepare('SELECT updated_at FROM folder_pictures WHERE user_id = ? AND folder_id = ?'),
     count: db.prepare('SELECT COUNT(*) AS n FROM folder_pictures WHERE user_id = ?'),
     put: db.prepare(`INSERT INTO folder_pictures (user_id, folder_id, image, type, updated_at) VALUES (?, ?, ?, ?, ?)
       ON CONFLICT(user_id, folder_id) DO UPDATE SET image = excluded.image, type = excluded.type, updated_at = excluded.updated_at`),
@@ -4707,7 +4720,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   app.put('/api/me/folders/:folderId/picture', auth, limiter(60, 3600e3, req => req.user.id), readServerPicture, route(async req => {
     const id = folderIdIn(req);
     const { bytes, type } = pictureIn(req);
-    if (!fpq.one.get(req.user.id, id) && fpq.count.get(req.user.id).n >= 100) fail(400, 'You have too many folder pictures.');
+    if (!fpq.at.get(req.user.id, id) && fpq.count.get(req.user.id).n >= 100) fail(400, 'You have too many folder pictures.');
     await moderation.checkPicture(bytes, type, req.user, { where: 'a folder picture' });
     const at = now();
     fpq.put.run(req.user.id, id, bytes, type, at);
@@ -4719,9 +4732,9 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   }));
   app.get('/api/me/folders/:folderId/picture', auth, (req, res, next) => {
     try {
-      const picture = fpq.one.get(req.user.id, folderIdIn(req));
+      const id = folderIdIn(req), picture = fpq.at.get(req.user.id, id);
       if (!picture) return next(new ApiError(404, 'No picture.'));
-      sendPicture(req, res, picture, picture.updated_at.toString(36));
+      sendPicture(req, res, picture.updated_at.toString(36), () => fpq.one.get(req.user.id, id));
     } catch (e) { next(e); }
   });
 
@@ -5525,7 +5538,8 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   const sq = {
     list: db.prepare('SELECT id, name, emoji, key, duration FROM group_sounds WHERE group_id = ? ORDER BY created_at, id'),
     count: db.prepare('SELECT COUNT(*) AS n FROM group_sounds WHERE group_id = ?'),
-    one: db.prepare('SELECT * FROM group_sounds WHERE id = ?'),
+    one: db.prepare('SELECT id, group_id, name, emoji, key FROM group_sounds WHERE id = ?'), // without the audio
+    file: db.prepare('SELECT audio, type FROM group_sounds WHERE id = ? AND key = ?'),
     insert: db.prepare(`INSERT INTO group_sounds (id, group_id, name, emoji, audio, type, key, duration, created_by, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
     update: db.prepare('UPDATE group_sounds SET name = ?, emoji = ? WHERE id = ?'),
@@ -5592,9 +5606,9 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   }));
   // A sound's file. It never changes (a new file is a new sound), so players can keep it.
   app.get('/api/sounds/:soundId/:key', (req, res, next) => {
-    const sound = sq.one.get(req.params.soundId);
-    if (!sound || sound.key !== req.params.key) return next(new ApiError(404, 'That sound was not found.'));
-    res.set({ 'content-type': sound.type, 'cache-control': 'private, max-age=86400' }).end(Buffer.from(sound.audio));
+    const sound = sq.file.get(req.params.soundId, req.params.key);
+    if (!sound) return next(new ApiError(404, 'That sound was not found.'));
+    res.set({ 'content-type': sound.type, 'cache-control': 'private, max-age=86400' }).end(asBuffer(sound.audio));
   });
   // Plays one of the server's sounds for everyone in the room: { soundId }. Answers with the room's state (which
   // carries the play), so the app that played it hears it straight away too.
@@ -6097,7 +6111,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     const id = gifFileLink.exec(`/gif/${req.params.file}`)?.[1];
     const file = id && gfq.one.get(id);
     if (!file) return next(new ApiError(404, 'That GIF is gone.'));
-    res.set({ 'content-type': 'image/gif', 'cache-control': 'public, max-age=31536000, immutable' }).end(Buffer.from(file.image));
+    res.set({ 'content-type': 'image/gif', 'cache-control': 'public, max-age=31536000, immutable' }).end(asBuffer(file.image));
   });
   app.post('/api/me/gif-favourites/file', auth, gifLimit, gifFileLimit, readGifFile, route(async req => {
     const bytes = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
@@ -6263,7 +6277,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
       if (!picture) fail(404, 'That picture is gone.');
       res.set({ 'content-type': picture.type, 'x-content-type-options': 'nosniff', 'cache-control': 'private, no-store' });
       if (picture.video) return media.send(req, res, next, picture); // a video (kept as a file), streamed in parts
-      res.end(Buffer.from(picture.image));
+      res.end(asBuffer(picture.image));
     } catch (error) {
       next(error);
     }
