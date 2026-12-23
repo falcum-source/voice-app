@@ -167,7 +167,7 @@ function limiter(limit, windowMs, keyOf = req => addressKey(req.ip)) {
 const STREAMLABS_CLIENT_ID = '01a26ee6-5f48-73a1-a4f0-f5e54538bcba';
 
 export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey = randomBytes(32), securityAlert = () => {}, requireAdminFactor = false,
-  mail = { ready: false }, links = createLinks(), gifs = createGifs(), translator = createTranslate(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, discordRoleIcon = fetchRoleIcon, attemptsPerMinute = 10, messagesPer10s, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, reportEncryptionKey = null, previousReportKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, fcm = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = null, aloneMs = 5 * 60e3, aloneCheckMs = 60e3, togetherCheckMs = 60e3, streamMs = 5 * 60e3, liveChannels = createLiveChannels(), liveCheckMs = 2 * 60e3, liveTickMs = 20e3, lookCycleTickMs = 60e3, growthTickMs = 60e3, shop: shopOptions = {}, streamlabs = null, spotify = createSpotify(), spotifyCheckMs = 15e3, spotifyTickMs = 5e3, sizeAlerts = false, accountGraceMs = 7 * 24 * 3600e3, deletionCheckMs = 3600e3, features: featureList = FEATURES, heldApps = () => null }) {
+  mail = { ready: false }, links = createLinks(), gifs = createGifs(), translator = createTranslate(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, discordRoleIcon = fetchRoleIcon, attemptsPerMinute = 10, messagesPer10s, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, reportEncryptionKey = null, previousReportKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, fcm = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = null, aloneMs = 5 * 60e3, aloneCheckMs = 60e3, togetherCheckMs = 60e3, streamMs = 5 * 60e3, liveChannels = createLiveChannels(), liveCheckMs = 2 * 60e3, liveTickMs = 20e3, lookCycleTickMs = 60e3, growthTickMs = 60e3, shop: shopOptions = {}, streamlabs = null, spotify = createSpotify(), spotifyCheckMs = 15e3, spotifyTickMs = 5e3, sizeAlerts = false, accountGraceMs = 7 * 24 * 3600e3, deletionCheckMs = 3600e3, features: featureList = FEATURES, heldApps = () => null, cardBytes = 32 * 1024 * 1024 }) {
   // The app review accounts (see review-account.mjs): one, or a list (Apple's, Microsoft's and Google's).
   const stores = [reviewAccount].flat().filter(Boolean);
   const reviewAccounts = stores.filter(a => a.password);
@@ -4686,6 +4686,15 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   const CARD_REDRAW_MS = 10 * 60e3;
   const CARD_REDRAWS = 6;
   let drawing = Promise.resolve();
+  // Moving ones are up to a few MB each: past [cardBytes] in all, the ones drawn longest ago go. Not one drawn in the last
+  // CARD_REDRAW_MS, or its server could have it drawn again and again after all.
+  const dropOldCards = () => {
+    let bytes = 0;
+    for (const [id, kept] of [...cards].reverse()) {
+      bytes += kept.bytes ?? 0;
+      if (bytes > cardBytes && now() - kept.draws.at(-1) >= CARD_REDRAW_MS) cards.delete(id);
+    }
+  };
   const drawCard = group => {
     const facts = inviteCardFacts(group);
     const version = cardVersion(facts);
@@ -4698,6 +4707,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
       const card = drawing.then(draw, draw);
       drawing = card.catch(() => {});
       entry = { version, draws: [...recent, now()], card };
+      card.then(made => { entry.bytes = made?.bytes.length ?? 0; dropOldCards(); }, () => {});
       // One that fails leaves the card from before (or none, to try again).
       card.catch(() => { if (cards.get(group.id) === entry) { if (previous) cards.set(group.id, previous); else cards.delete(group.id); } });
       cards.delete(group.id);
