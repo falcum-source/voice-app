@@ -1,3 +1,4 @@
 {
-  "4925ce4ab92dafad3b01b6543f8b6486b81dcf52": "2026-12-23, after live c99afcf: seven new indexes, no column or table changed. Old and new server ran side by side on one database, and the old one still ran on it afterwards."
+  "4925ce4ab92dafad3b01b6543f8b6486b81dcf52": "2026-12-23, after live c99afcf: seven new indexes, no column or table changed. Old and new server ran side by side on one database, and the old one still ran on it afterwards.",
+  "16ed32cd4cfafdf73b4ba08a113e0298a9b6d505": "2026-12-23, after live 908e1c0: only new tables for smaller copies of pictures (avatar_stills, picture_sizes with an index, gif_tiles, banners_sizes, group_banners_sizes) and three triggers that delete copies of a picture that changed; no column or table changed. Old and new server ran side by side on one database, each saw the other's changes, and all of the old one's tests passed on the changed database, also after going back to it."
 }
