@@ -490,6 +490,9 @@ class AppState extends ChangeNotifier {
       // At the same time, so the app opens sooner: who you are, and this device's encryption key (kept from signing
       // in). Only the DMs wait for the key.
       _openKeys(api.e2ee.start());
+      // And your servers, with the one you had open: nothing of them is used until the answer about you says this
+      // sign-in still stands.
+      final early = _askEarly();
       final (me, isAdmin) = await api.meAndAdmin();
       if (api.token != session) return;
       user = me;
@@ -516,7 +519,7 @@ class AppState extends ChangeNotifier {
       unawaited(dmsLoaded.then((_) {
         if (session == api.token) push.ready();
       }));
-      await _restoreView(dmsLoaded).catchError((Object error) => _retryGroups(session, error));
+      await _restoreView(dmsLoaded, early).catchError((Object error) => _retryGroups(session, error));
     } catch (error) {
       if (session != api.token) return;
       if (error is ApiException && error.status == 401) {
@@ -535,6 +538,34 @@ class AppState extends ChangeNotifier {
         _deliverNotification();
       }
     }
+  }
+
+  /// Asks for your servers, and for the one that opens first, before the app knows that its saved sign-in still
+  /// stands: they then come together instead of one after the other. Null when nothing of them was saved last time.
+  _EarlyAnswers? _askEarly() {
+    if (user == null) return null;
+    final view = _prefs.getString('lastView');
+    final last = _prefs.getString('lastGroup');
+    final opens = (view == null || view == 'server') && groups.any((g) => g.id == last) ? last : null;
+    return _EarlyAnswers(
+      asked: ++_groupsAsked,
+      groups: api.groups()..ignore(),
+      openId: opens,
+      open: opens == null ? null : (_fetchGroup(opens)..ignore()),
+    );
+  }
+
+  /// The answer to an early request, or to [ask] when there's none or it failed.
+  Future<T> _orAsk<T>(Future<T>? early, Future<T> Function() ask) async {
+    final session = api.token;
+    if (early != null) {
+      try {
+        return await early;
+      } catch (_) {
+        if (session != api.token) rethrow; // signed out meanwhile: nothing more to ask
+      }
+    }
+    return ask();
   }
 
   /// Your encryption keys being opened, until that ends one way or the other. Only the DMs wait for it (see [loadDms]
@@ -1971,12 +2002,17 @@ class AppState extends ChangeNotifier {
   // The last answers to the regular checks, with the sign-in they were for (see refreshGroups).
   (String?, String)? _groupsAnswer, _dmsAnswer, _friendsAnswer;
 
-  Future<void> refreshGroups({bool openFirst = false, bool poll = false}) async {
+  Future<void> refreshGroups({bool openFirst = false, bool poll = false}) =>
+      _refreshGroups(openFirst: openFirst, poll: poll);
+
+  Future<void> _refreshGroups({bool openFirst = false, bool poll = false, _EarlyAnswers? early}) async {
+    // Asked again since (you made or joined a server while the app was starting): the early answer lacks that.
+    if (early != null && early.asked != _groupsAsked) early = null;
     // Two checks can overlap (the regular one and one woken by a ping): an older answer that comes back last is
     // dropped, so it can't undo a newer one's mentions and throw the ping sounds off.
     final ticket = ++_groupsAsked;
     final session = api.token;
-    final (loaded, raw) = await api.groups();
+    final (loaded, raw) = await _orAsk(early?.groups, api.groups);
     if (ticket < _groupsShown || api.token != session) return; // or it's for an account since signed out
     _groupsShown = ticket;
     if (_groupRetry != null) {
@@ -2016,7 +2052,7 @@ class AppState extends ChangeNotifier {
     }
     notifyListeners();
     if (openFirst && !showFriends && group == null && chat == null && _opening == null && groups.isNotEmpty) {
-      await openGroup(groups.firstWhere((g) => g.id == last, orElse: () => groups.first).id);
+      await _openGroup(groups.firstWhere((g) => g.id == last, orElse: () => groups.first).id, early: early);
     }
     // Start speculative work after the selected server and its channel.
     if (api.token == session) unawaited(_prefetchGroups());
@@ -2024,13 +2060,13 @@ class AppState extends ChangeNotifier {
 
   /// After a restart or page refresh: opens what you had open, a DM or group chat (on a phone, Home with your DMs),
   /// Home, or else your last server.
-  Future<void> _restoreView(Future<void> dmsLoaded) async {
+  Future<void> _restoreView(Future<void> dmsLoaded, _EarlyAnswers? early) async {
     final session = api.token;
     final last = _prefs.getString('lastView');
-    if (last == null || last == 'server') return refreshGroups(openFirst: true);
+    if (last == null || last == 'server') return _refreshGroups(openFirst: true, early: early);
     showFriends = true;
     notifyListeners();
-    await refreshGroups();
+    await _refreshGroups(early: early);
     if (!last.startsWith('dm:') || (_layoutKnown && !wideLayout)) return;
     // Startup already requested the latest DM list while loading the servers.
     await dmsLoaded;
@@ -2133,16 +2169,21 @@ class AppState extends ChangeNotifier {
   }
 
   /// Opens a group and keeps who's-in-voice fresh every few seconds while it's open.
-  Future<void> openGroup(String id) async {
+  Future<void> openGroup(String id) => _openGroup(id);
+
+  Future<void> _openGroup(String id, {_EarlyAnswers? early}) async {
     final session = api.token;
     _opening = id;
     try {
-      final cached = _seen[id];
+      // (Before the copy in [_seen], which the same answer has put there: that has no mark to wait on from, so the
+      // server would be fetched and drawn again.)
+      final asked = early?.openId == id ? early?.open : null;
+      final cached = asked == null ? _seen[id] : null;
       if (cached != null) {
         await _show(cached);
         return;
       }
-      final (fresh, mark, raw) = await _fetchGroup(id);
+      final (fresh, mark, raw) = await _orAsk(asked, () => _fetchGroup(id));
       if (_opening != id || session != api.token) return;
       await _show(fresh, mark: mark, raw: raw);
     } finally {
@@ -2993,4 +3034,14 @@ class AppState extends ChangeNotifier {
     await api.addToGroup(groupId, userId);
     if (group?.id == groupId) await reloadGroup(quiet: true);
   }
+}
+
+/// What [AppState.resumeSession] asks for beside who you are (see [AppState._askEarly]). Handed on from there rather
+/// than kept, so it can only serve that one start, with that sign-in.
+class _EarlyAnswers {
+  _EarlyAnswers({required this.asked, required this.groups, required this.openId, required this.open});
+  final int asked; // its turn among the requests for your servers
+  final Future<(List<GroupSummary>, String)> groups;
+  final String? openId;
+  final Future<(Group, String, String)>? open; // the server [openId]
 }

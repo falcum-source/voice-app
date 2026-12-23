@@ -90,8 +90,11 @@ class _Server {
   final asked = <String>[];
   final sent = <(String, Map<String, dynamic>)>[]; // messages: the channel and what was posted
   final _held = <String, Completer<void>>{};
-  /// Paths to refuse, with the status.
-  final refused = <String, int>{};
+  /// Paths to refuse, with the status ([failOnce]: only the next time).
+  final refused = <String, int>{}, failOnce = <String, int>{};
+
+  /// What the apps waited on for changes: each request's marks.
+  final waitedOn = <Map<String, dynamic>>[];
 
   /// The server everyone is in, and one more of ana's.
   List<Map<String, dynamic>> groups = [
@@ -113,10 +116,13 @@ class _Server {
     for (final MapEntry(:key, :value) in _held.entries.toList()) {
       if (line.endsWith(key)) await value.future;
     }
-    if (path == '/api/live') return Completer<http.Response>().future;
+    if (path == '/api/live') {
+      waitedOn.add(jsonDecode(request.url.queryParameters['w']!) as Map<String, dynamic>);
+      return Completer<http.Response>().future;
+    }
     http.Response answer(Object json, [int status = 200]) =>
         http.Response(jsonEncode(json), status, headers: {'content-type': 'application/json; charset=utf-8'});
-    if (refused[path] case final status?) return answer({'error': 'Refused.'}, status);
+    if (failOnce.remove(path) ?? refused[path] case final status?) return answer({'error': 'Refused.'}, status);
     if (path == '/api/login') {
       final account = accounts['token-${(jsonDecode(request.body) as Map)['login']}']!;
       return answer({'token': account.token, 'user': account.user});
@@ -421,5 +427,110 @@ void main() {
     expect(await app.api.e2ee.decryptText('dm-ana', 1, ana.preview), isNull);
     expect(server.sent, isEmpty);
     expect(server.asked, isNot(contains('token-ana GET /api/dms')));
+  });
+
+  /// Everything drawn while [app] opens: the server shown at each change.
+  List<String?> watch(AppState app) {
+    final shown = <String?>[];
+    app.addListener(() => shown.add(app.group?.id));
+    return shown;
+  }
+
+  run('the servers and the last one open are asked for with who you are, once, and shown only after that', () async {
+    server.hold('GET /api/me');
+    final app = await open(account: ana);
+    final shown = watch(app);
+    await until(() => server.count('GET /api/groups/g') == 1);
+    await settle();
+    expect(server.count('GET /api/groups'), 1);
+    expect(app.starting, isTrue);
+    expect(app.group, isNull);
+    expect(app.chat, isNull);
+    server.release('GET /api/me');
+    await until(() => !app.starting);
+    expect(app.group?.id, 'g');
+    expect(app.group?.permissions.contains('manage_channels'), isTrue);
+    expect(app.chat?.channelId, 'g-main');
+    await settle();
+    expect(shown.toSet(), {null, 'g'});
+    expect(server.count('GET /api/groups'), 1);
+    expect(server.count('GET /api/groups/g'), 1);
+    // The answer's own mark is what it waits on for changes, so the same server isn't fetched and drawn again.
+    await until(() => server.waitedOn.any((marks) => marks['group:g'] == 'mark-g'));
+  });
+
+  run('nothing of a sign-in that’s over is shown, and it says so once', () async {
+    for (final first in ['GET /api/me', 'GET /api/groups']) {
+      server = _Server([joe])..hold(first);
+      final app = await open(account: ana);
+      final shown = watch(app);
+      final notes = <String?>[];
+      app.addListener(() => notes.add(app.signInNote));
+      await settle();
+      server.release(first);
+      await until(() => !app.signedIn && !app.starting);
+      await settle();
+      expect(shown.toSet(), {null});
+      expect(app.groups, isEmpty);
+      expect(app.user, isNull);
+      expect(app.signInNote, isNotNull);
+      expect(notes.nonNulls.toSet(), hasLength(1));
+      expect(app.api.e2ee.unlocked, isFalse);
+      app.dispose();
+      state = null;
+    }
+  });
+
+  run('an answer for the account that was signed in before never shows for the next one', () async {
+    server
+      ..hold('token-ana GET /api/me')
+      ..hold('token-ana GET /api/groups')
+      ..hold('token-ana GET /api/groups/g');
+    final app = await open(account: ana);
+    await until(() => server.count('token-ana GET /api/groups/g') == 1);
+    await app.signOut();
+    await app.signIn('joe', _password);
+    await until(() => app.group?.id == 'g');
+    server
+      ..release('token-ana GET /api/me')
+      ..release('token-ana GET /api/groups')
+      ..release('token-ana GET /api/groups/g');
+    await settle();
+    expect(app.user?.id, 'joe');
+    expect(app.group?.permissions.contains('manage_channels'), isFalse);
+    app.closeGroup();
+    await app.openGroup('g'); // from the copy kept in memory
+    expect(app.group?.permissions.contains('manage_channels'), isFalse);
+  });
+
+  run('without the last server any more, the first one opens', () async {
+    final app = await open(account: ana);
+    server.groups = [server.groups.last];
+    final shown = watch(app);
+    await until(() => !app.starting);
+    expect(app.group?.id, 'h');
+    expect(shown.toSet(), {null, 'h'});
+  });
+
+  run('early requests that fail are made again', () async {
+    server.failOnce.addAll({'/api/groups': 502, '/api/groups/g': 502});
+    final app = await open(account: ana);
+    await until(() => !app.starting);
+    expect(app.group?.id, 'g');
+    expect(app.reconnecting, isFalse);
+    expect(server.count('GET /api/groups'), 2);
+    expect(server.count('GET /api/groups/g'), 2);
+  });
+
+  run('a server joined while the app was starting isn’t lost to the early answer', () async {
+    server.hold('GET /api/me');
+    final app = await open(account: ana);
+    await until(() => server.count('GET /api/groups') == 1);
+    server.groups = [...server.groups, {'id': 'n', 'name': 'New', 'isOwner': true}];
+    await app.refreshGroups();
+    server.release('GET /api/me');
+    await until(() => !app.starting);
+    expect(app.groups.map((g) => g.id), ['g', 'h', 'n']);
+    expect(app.group?.id, 'g');
   });
 }
