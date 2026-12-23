@@ -95,14 +95,24 @@ impl Band {
     }
 }
 
+/// n zeros, straight from the allocator: writing them made all 1.4 MB of the
+/// buffers here resident at every start of the app, though most starts never
+/// share a screen. None when there's no memory for it.
+///
+/// SAFETY: T must be valid with all its bytes zero, and n above 0.
+unsafe fn zeroed<T>(n: usize) -> Option<Vec<T>> {
+    let layout = std::alloc::Layout::array::<T>(n).ok()?;
+    let p = std::alloc::alloc_zeroed(layout) as *mut T;
+    // Vec frees with this same layout: its length and capacity are both n.
+    (!p.is_null()).then(|| Vec::from_raw_parts(p, n, n))
+}
+
 // Atomic samples also make a wrap safe if the consumer is suspended mid-read.
 struct Ring(Vec<AtomicU32>);
 impl Ring {
     fn new(n: usize) -> Option<Self> {
-        let mut v = Vec::new();
-        v.try_reserve_exact(n).ok()?;
-        v.resize_with(n, AtomicU32::default);
-        Some(Self(v))
+        // SAFETY: an AtomicU32 may be all zero bytes.
+        Some(Self(unsafe { zeroed(n) }?))
     }
     fn put(&self, i: usize, x: f32) {
         self.0[i & (self.0.len() - 1)].store(x.to_bits(), Relaxed);
@@ -686,11 +696,9 @@ struct Stream {
 }
 impl Stream {
     fn new() -> Option<Self> {
-        let mut storage = Vec::new();
-        storage.try_reserve_exact(RATE + RATE / 2).ok()?;
-        storage.resize(RATE + RATE / 2, 0.0);
         Some(Self {
-            storage,
+            // SAFETY: an f32 may be all zero bytes.
+            storage: unsafe { zeroed(RATE + RATE / 2) }?,
             start: 0,
             written: 0,
             read: None,
