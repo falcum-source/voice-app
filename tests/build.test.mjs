@@ -193,3 +193,12 @@ test('every Windows job keeps the SDK and the add-ons in the same folders, off t
   // The C++ build remembers those folders: nothing from before they moved may come back.
   for (const name of workflow.match(/windows-build-.*/g)) assert.ok(name.startsWith('windows-build-v2-'), name);
 });
+
+test('the Store package takes the kept C++ build, but nothing of the app it was kept from', () => {
+  const kept = body => body.match(/^ {10}path: app\/build\/windows\n(?: {10}#.*\n)*( {10}key: windows-build-.+\n {10}restore-keys: .+\n)/m)[1];
+  const store = job('store');
+  assert.equal(kept(store), kept(job('windows')));
+  const [before, after] = store.split('path: app/build/windows\n');
+  assert.ok(before.endsWith('      - uses: actions/cache/restore@v4\n        with:\n          '));
+  assert.match(after.split('run: flutter build windows')[0], /\$dir = 'build\\windows\\x64\\runner\\Release'\n +if \(Test-Path \$dir\) \{ Remove-Item -Recurse -Force \$dir \}\n/);
+});

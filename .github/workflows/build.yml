@@ -1089,6 +1089,19 @@ jobs:
       - name: Whole game shares
         shell: pwsh
         run: ../.github/whole-game-share.ps1
+      # The Windows job's kept C++ build (never saved from here). It comes with the app folder of the build it was kept
+      # from, a test one too: the AirPlay receiver, trial libraries and older FFmpeg files in there would end up in the
+      # package, so that folder goes and the build below fills it again.
+      - uses: actions/cache/restore@v4
+        with:
+          path: app/build/windows
+          key: windows-build-v2-${{ env.FLUTTER_VERSION }}-${{ hashFiles('app/pubspec.lock') }}-${{ hashFiles('app/windows/runner/**', 'app/windows/*.txt', 'app/windows/flutter/*.txt', 'native/flutter_webrtc/**', '.github/*.ps1') }}
+          restore-keys: windows-build-v2-${{ env.FLUTTER_VERSION }}-${{ hashFiles('app/pubspec.lock') }}-
+      - name: Start with an empty app folder
+        shell: pwsh
+        run: |
+          $dir = 'build\windows\x64\runner\Release'
+          if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
       # DeepFilterNet (the microphone's noise removal, app/native/dfn), a Rust library the app links. Skipped for an
       # older release's app code from before it.
       - uses: actions/cache@v4
