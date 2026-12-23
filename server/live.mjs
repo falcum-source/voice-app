@@ -83,3 +83,12 @@ export function liveEntries(now, { idleMs = 10 * 60e3, busy = () => false, fresh
     },
   };
 }
+
+// Whether anything was written to the database since: a text that changes with every row this server writes
+// (total_changes counts rows deleted along with others too) and with everything another copy of it writes
+// (data_version: a live update runs two for a moment). What's kept in memory from the database holds for as long as
+// this stays the same. Only keep what was read outside a transaction: undoing one doesn't change it back.
+export function writeMark(db) {
+  const here = db.prepare('SELECT total_changes() AS n'), elsewhere = db.prepare('PRAGMA data_version');
+  return () => `${here.get().n}.${elsewhere.get().data_version}`;
+}

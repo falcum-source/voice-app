@@ -12,7 +12,7 @@ import { sameClip } from './media.mjs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { pictureType, videoType, recordingType as audioType } from './core.mjs';
-import { liveEntries } from './live.mjs';
+import { liveEntries, writeMark } from './live.mjs';
 import { shownName } from './db.mjs';
 import { BLOCKED_TEXT, hasBlockedWord, hasProfanity } from './word-filter.mjs';
 import { hasLink } from './links.mjs';
@@ -391,6 +391,19 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     timer.unref?.();
     entry.typing.set(user.id, { name: user.username, until: now() + TYPING_MS, timer });
     if (!was) bump(channelId);
+  }
+
+  // How far everyone has read a channel. Each change there makes everyone with it open ask again, for the same list
+  // (each leaves themself out of it): the last one is kept until something is written.
+  const written = writeMark(db);
+  let lastReads = null;
+  function readsIn(group, channel) {
+    const mark = written();
+    if (lastReads?.channel !== channel.id || lastReads.mark !== mark) {
+      lastReads = { channel: channel.id, mark, rows: q.reads.all(group.id, channel.id)
+        .map(r => ({ userId: r.user_id, username: r.username, seq: r.seq, at: r.at })) };
+    }
+    return lastReads.rows;
   }
 
   // In a DM, someone who blocked you (or whom you blocked) can't be messaged, nor old messages to them edited.
@@ -1353,8 +1366,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
           ...(waitLeft > 0 && { slowModeLeft: waitLeft }),
           ...(linksOnly(channel, group) && { linksOnly: true, ...(linksOnlyExempt(group, req.user.id) && { linksOnlyExempt: true }) }) },
         retrySafe: true, messages: shape(page, req.user.id, readsEncrypted(req)), more, mark: markOf(channel.id), typing,
-        reads: older ? [] : q.reads.all(group.id, channel.id).filter(r => r.user_id !== req.user.id && !hidden(r.user_id))
-          .map(r => ({ userId: r.user_id, username: r.username, seq: r.seq, at: r.at })),
+        reads: older ? [] : readsIn(group, channel).filter(r => r.userId !== req.user.id && !hidden(r.userId)),
         members: q.memberCount.get(group.id).n,
         // How far you had read (0: nothing yet), so the app can put a "New messages" line above the first unread one.
         readSeq: q.readSeq.get(channel.id, req.user.id)?.seq ?? 0,
