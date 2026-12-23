@@ -49,7 +49,14 @@ foreach ($tag in $tags) {
   Copy-Item $dll.FullName (Join-Path $dest 'libwebrtc.dll')
   # What the app shows for it: the release and the commit it was built from (from the release's notes).
   # Joined into one text: several lines come as a list, and -match on a list doesn't fill $Matches.
-  $notes = (gh release view $tag -R $env:GITHUB_REPOSITORY --json body --jq .body) -join "`n"
+  # GitHub sometimes doesn't find it for a moment. The library is here already, so that never fails the build.
+  $notes = ''
+  foreach ($wait in 0, 5, 15) {
+    Start-Sleep -Seconds $wait
+    $notes = (gh release view $tag -R $env:GITHUB_REPOSITORY --json body --jq .body) -join "`n"
+    if ($LASTEXITCODE -eq 0) { break }
+  }
+  $global:LASTEXITCODE = 0
   $commit = if ($notes -match 'built from ([0-9a-f]{7,})') { " (built from $($Matches[1]))" } else { '' }
   Set-Content (Join-Path $dest 'name.txt') "$tag$commit" -NoNewline
   Set-Content (Join-Path $dest 'test.txt') (Get-TestNote $tag) -NoNewline
