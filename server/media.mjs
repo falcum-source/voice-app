@@ -176,8 +176,10 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
   // ---------- Signed links ----------
   const sign = (id, userId, file, expires) =>
     createHmac('sha256', key).update(`${id}\n${userId}\n${file}\n${expires}`).digest('base64url');
+  // The same link for the whole hour, so whoever plays a video again gets it from their browser's or player's cache. Rounded
+  // down (a link lasts 5 to 6 hours): it may not outlive a file that a smaller copy took the place of (see retired).
   const signed = (id, userId, file) => {
-    const expires = now() + LINK_MS;
+    const expires = Math.floor((now() + LINK_MS) / 3600e3) * 3600e3;
     return `u=${encodeURIComponent(userId)}&f=${file}&e=${expires}&k=${sign(id, userId, file, expires)}`;
   };
   // A link that plays picture/video `id` for `userId` (who may see it: checked by the caller) without signing in.
@@ -198,6 +200,7 @@ export function createMedia({ db, dir, fail, now = Date.now, compress = false, f
       // dotfiles: the data folder itself may be a hidden one (~/.destinova, the default).
       return res.sendFile(pathOf(file), { cacheControl: false, lastModified: false, dotfiles: 'allow' }, error => {
         if (!error || res.headersSent) return;
+        res.set('cache-control', 'no-store'); // the same link is asked for again within the hour: an error mustn't be kept with it
         if (error.code !== 'ENOENT' && error.status !== 404) return next(error);
         try {
           fail(404, 'That video is gone.');
