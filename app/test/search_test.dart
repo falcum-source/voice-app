@@ -295,7 +295,7 @@ void main() {
     await _frames(tester, 14);
   });
 
-  testWidgets('two thumbs open search without live blur on Android', (tester) async {
+  testWidgets('two thumbs open search on a phone, without live blur', (tester) async {
     final (state, context) = await _app(tester);
     tester.view.physicalSize = const Size(400, 840);
     await tester.pump();
@@ -312,10 +312,25 @@ void main() {
     expect(tester.widgetList<BackdropFilter>(find.byType(BackdropFilter)).where((f) => f.enabled), isEmpty);
     await _frames(tester, 4);
     expect(tester.testTextInput.isVisible, isTrue);
+    expect(tester.widgetList<BackdropFilter>(find.byType(BackdropFilter)).where((f) => f.enabled), isEmpty);
+    // Nothing of the page shows through instead.
+    final panel = find.ancestor(of: find.byType(TextField), matching: find.byType(BackdropFilter));
+    expect(tester.widget<Material>(find.descendant(of: panel, matching: find.byType(Material)).first).color!.a, 1);
     Navigator.pop(context);
     await _frames(tester, 7);
     expect(find.byType(TextField), findsNothing);
-  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+  }, variant: const TargetPlatformVariant({TargetPlatform.android, TargetPlatform.iOS}));
+
+  testWidgets('the search on a PC blurs what’s behind it', (tester) async {
+    final (state, context) = await _app(tester);
+    unawaited(showMessageSearch(context, state, null));
+    await _frames(tester, 7);
+    final panel = find.ancestor(of: find.byType(TextField), matching: find.byType(BackdropFilter));
+    expect(tester.widget<BackdropFilter>(panel).enabled, isTrue);
+    expect(tester.widget<Material>(find.descendant(of: panel, matching: find.byType(Material)).first).color!.a, lessThan(1));
+    Navigator.pop(context);
+    await _frames(tester, 7);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
 
   testWidgets('Android message hold lifts and restores the bubble without live blur', (tester) async {
     final (state, context) = await _app(tester);

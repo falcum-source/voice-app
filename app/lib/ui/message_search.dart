@@ -1297,7 +1297,8 @@ class _SearchState extends State<_Search> {
         ? 'Tip: start with @ to find people, # for channels, * for servers.'
         : null;
 
-    final blur = defaultTargetPlatform != TargetPlatform.android;
+    // Phones do without the blur: it had to be drawn for every letter typed and every frame the results scroll.
+    final blur = !_phone;
     final tint = dark ? const Color(0xC8262629) : const Color(0xD0F4F4F7);
     final radius = BorderRadius.circular(inBar != null ? 10 : (wide ? 16 : 14));
     final box = DecoratedBox(
