@@ -595,7 +595,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     const custom = customStatusOf(userId);
     return custom ? { customStatus: custom } : {};
   };
-  const activities = createGameActivity({ db, now, onlineMs, transaction, changed: id => presenceChanged(id) });
+  const activities = createGameActivity({ db, now, onlineMs, transaction, changed: id => activityChanged(id) });
   function gameHistory(user, viewer) {
     const own = user.id === viewer;
     if (!own && (user.delete_at != null || user.status === 'offline' || hidesFrom(user.id, viewer) || hidesFrom(viewer, user.id))) return {};
@@ -685,7 +685,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
       state.live = found.live && typeof found.url === 'string'
         ? { url: found.url, ...(title && { title }), ...(game && { game }), ...(Number.isFinite(found.since) && { since: found.since }) } : null;
     }
-    if (JSON.stringify(state.live) !== before) presenceChanged(userId);
+    if (JSON.stringify(state.live) !== before) activityChanged(userId);
   }
   let checkingLive = false;
   setInterval(async () => {
@@ -753,7 +753,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     const had = spotifyLinked.get(userId);
     spotifyLinked.delete(userId);
     q.setSpotify.run(null, null, userId);
-    if (had?.playing && had.show) presenceChanged(userId);
+    if (had?.playing && had.show) activityChanged(userId);
   };
   async function checkSpotify(userId) {
     const linkedSpotify = spotifyLinked.get(userId);
@@ -787,7 +787,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     }
     // Only another song (or play and pause) is told to everyone at once; a jump within a song shows at their next look.
     const after = linkedSpotify.playing;
-    if (linkedSpotify.show && (before?.id !== after?.id || Boolean(before) !== Boolean(after))) presenceChanged(userId);
+    if (linkedSpotify.show && (before?.id !== after?.id || Boolean(before) !== Boolean(after))) activityChanged(userId);
   }
   let checkingSpotify = false;
   setInterval(async () => {
@@ -798,7 +798,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
       for (const [userId, linkedSpotify] of spotifyLinked) {
         if (!linkedSpotify.show || now() < linkedSpotify.notBefore) continue;
         if (now() - (lastSeen.get(userId) ?? 0) > ONLINE_MS || q.userById.get(userId)?.status === 'offline') {
-          if (linkedSpotify.playing) { linkedSpotify.playing = null; presenceChanged(userId); }
+          if (linkedSpotify.playing) { linkedSpotify.playing = null; activityChanged(userId); }
           continue;
         }
         if (now() - linkedSpotify.at >= SPOTIFY_CHECK_MS) due.push(userId);
@@ -854,13 +854,19 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     for (const g of q.presenceServers.all(userId)) groupChanged(g.id);
     for (const { id } of q.presencePeople.all({ me: userId })) dmsChanged(null, id);
   };
+  // The same for what only shows while they do: their app coming and going, and what they play, listen to and stream.
+  // Nobody sees any of it from someone who chose to appear offline, so then nobody is told: the others would load
+  // everything again to find it all the same (and it would give away that they're there).
+  const activityChanged = userId => {
+    if (q.userById.get(userId)?.status !== 'offline') presenceChanged(userId);
+  };
   // Sign-outs can affect one device, all devices, or all except the current one.
   function clearSignedOutActivity(id) {
     const revoked = item => item && !q.session.get(item.session, sessionCutoff());
     const stream = revoked(streams.get(id)) && streams.delete(id);
     const music = revoked(desktopListening.get(id)) && desktopListening.delete(id);
     if (revoked(activities.get(id))) activities.stop(id);
-    else if (stream || music) presenceChanged(id);
+    else if (stream || music) activityChanged(id);
   }
   // Who's online, for the copy of the server that takes over from this one, and from the one before (see presence.mjs).
   const handover = presenceNote({ db, now, onlineMs: ONLINE_MS, lastSeen, away });
@@ -872,20 +878,22 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
       if (now() - at <= ONLINE_MS) wentAway.delete(userId);
       else if (!wentAway.has(userId)) {
         wentAway.add(userId); away.delete(userId); streams.delete(userId); desktopListening.delete(userId);
-        handover.forget(userId);
         for (const on of STREAM_SITES) liveState.delete(`${userId}:${on}`); // looked at afresh when they're back
-        presenceChanged(userId);
+        // (One from a note who chose to appear offline before ever coming here is still shown to the others as online.)
+        if (handover.changedSince(userId, q.userById.get(userId)?.status)) presenceChanged(userId);
+        else activityChanged(userId);
+        handover.forget(userId);
       }
       // Away for long and already told: forgotten (no entry reads the same, as offline), so the map doesn't grow forever.
       else if (now() - at > 10 * ONLINE_MS) { lastSeen.delete(userId); wentAway.delete(userId); }
     }
     // Songs their app stopped saying: over too.
     for (const [userId, music] of desktopListening) {
-      if (now() - music.at > LISTEN_MS) { desktopListening.delete(userId); presenceChanged(userId); }
+      if (now() - music.at > LISTEN_MS) { desktopListening.delete(userId); activityChanged(userId); }
     }
     // Streams their app stopped saying: over, and the people who see them told.
     for (const [userId, live] of streams) {
-      if (now() - live.at > STREAM_MS) { streams.delete(userId); presenceChanged(userId); }
+      if (now() - live.at > STREAM_MS) { streams.delete(userId); activityChanged(userId); }
     }
     // Custom statuses whose time is up: cleared, and the people who see them told.
     for (const [userId, set] of customStatuses) {
@@ -895,7 +903,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
         presenceChanged(userId);
       }
     }
-    for (const userId of handover.awayOver()) presenceChanged(userId);
+    for (const userId of handover.awayOver()) activityChanged(userId);
     handover.save();
   }, 15e3).unref();
   // Online and voice over time, and who uses Destinova each day, for the growth charts in Statistics (see growth.mjs).
@@ -907,11 +915,11 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   // Someone ([chosen]: the status they chose) asked for something.
   function seen(userId, chosen) {
     growth.seen(userId);
-    if (!lastSeen.has(userId)) for (const id of handover.read()) presenceChanged(id);
+    if (!lastSeen.has(userId)) for (const id of handover.read()) activityChanged(id);
     const was = lastSeen.get(userId);
     lastSeen.set(userId, now());
-    const changed = handover.changedSince(userId, chosen);
-    if (was === undefined || now() - was > ONLINE_MS || changed) presenceChanged(userId);
+    if (handover.changedSince(userId, chosen)) presenceChanged(userId);
+    else if (was === undefined || now() - was > ONLINE_MS) activityChanged(userId);
   }
 
   function startSession(userId) {
@@ -2630,7 +2638,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     const roomId = typeof req.body?.room === 'string' ? req.body.room : null;
     const chatId = !roomId && typeof req.body?.call === 'string' ? req.body.call : null;
     if (!roomId && !chatId) {
-      if (before?.session === req.tokenHash && streams.delete(req.user.id)) presenceChanged(req.user.id);
+      if (before?.session === req.tokenHash && streams.delete(req.user.id)) activityChanged(req.user.id);
       return { streaming: null };
     }
     if (roomId) {
@@ -2644,7 +2652,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     const same = before?.session === req.tokenHash && before.roomId === roomId && before.chatId === chatId;
     const lapsed = before && now() - before.at > STREAM_MS;
     streams.set(req.user.id, { session: req.tokenHash, roomId, chatId, since: same && !lapsed ? before.since : now(), at: now() });
-    if (!same || lapsed) presenceChanged(req.user.id);
+    if (!same || lapsed) activityChanged(req.user.id);
     return { streaming: streamingOf(req.user.id, req.user.status, req.user.id) };
   }));
   const streamChat = createStreamChat();
@@ -2692,7 +2700,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
       return checkLive(id, on);
     }));
     const live = liveOf(id, req.user.status);
-    if (JSON.stringify(live) !== wasLive) presenceChanged(id);
+    if (JSON.stringify(live) !== wasLive) activityChanged(id);
     return { channels: channelsOf(id), show, live };
   }));
   // Your Spotify account, for "Listening on Spotify" (see spotify.mjs and `spotifyLinked`): { ready: whether this
@@ -2775,13 +2783,13 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     const cut = (t, max) => { const c = [...t.trim()]; return c.length > max ? c.slice(0, max - 1).join('') + '…' : c.join(''); };
     const title = at > 0 && [...text].length <= 300 ? cut(text.slice(at + 3), 120) : '';
     if (!title || !showsSpotifyFor(req.user.id)) {
-      if (before?.session === req.tokenHash && desktopListening.delete(req.user.id)) presenceChanged(req.user.id);
+      if (before?.session === req.tokenHash && desktopListening.delete(req.user.id)) activityChanged(req.user.id);
       return { listening: null };
     }
     const artist = cut(text.slice(0, at), 120);
     const same = before?.session === req.tokenHash && before.title === title && before.artist === artist && now() - before.at <= LISTEN_MS;
     desktopListening.set(req.user.id, { session: req.tokenHash, title, artist, started: same ? before.started : now(), at: now() });
-    if (!same) presenceChanged(req.user.id);
+    if (!same) activityChanged(req.user.id);
     return { listening: listeningOf(req.user.id, req.user.status) };
   }));
   // { show }: whether what you play on Spotify shows to others.
@@ -2795,8 +2803,8 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
       if (!req.body.show) linkedSpotify.playing = null;
       else linkedSpotify.at = 0; // looked at in the next few seconds
     }
-    if (!req.body.show && desktopListening.delete(req.user.id)) presenceChanged(req.user.id);
-    else if (was && !req.body.show) presenceChanged(req.user.id);
+    if (!req.body.show && desktopListening.delete(req.user.id)) activityChanged(req.user.id);
+    else if (was && !req.body.show) activityChanged(req.user.id);
     return mySpotify(req.user.id, req.user.status);
   }));
   app.delete('/api/me/spotify', auth, route(req => {
@@ -5355,7 +5363,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     for (const [userId, s] of sharing) {
       if (there.has(userId) || streams.get(userId) !== s) continue;
       streams.delete(userId);
-      presenceChanged(userId);
+      activityChanged(userId);
     }
   }
   // One whose app stopped saying it's still sharing lapses after STREAM_MS: told then too, not only when asked.
@@ -5363,7 +5371,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     for (const [userId, s] of streams) {
       if (now() - s.at <= STREAM_MS) continue;
       streams.delete(userId);
-      presenceChanged(userId);
+      activityChanged(userId);
     }
   }, Math.min(60e3, STREAM_MS)).unref();
 

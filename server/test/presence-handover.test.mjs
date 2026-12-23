@@ -153,6 +153,23 @@ test('someone who chose to appear offline while the old copy still ran isn’t l
   assert.equal((await next.look(ana, group)).mark, told.mark);
 });
 
+test('nor when they never get to the new one: the others are told once their minute is over', async t => {
+  const copy = site(t);
+  const old = await copy();
+  const [group, ana, ben, cas] = await people(old, 'ana', 'ben', 'cas');
+  await old.api('PUT', '/api/me/status', cas, { status: 'offline' });
+  t.mock.timers.tick(15e3);
+  const next = await copy();
+  const before = await next.look(ana, group);
+  assert.deepEqual([before.ben, before.cas], ['online', 'offline']);
+  await old.api('PUT', '/api/me/status', ben, { status: 'offline' });
+  for (let s = 0; s < 90; s += 15) {
+    t.mock.timers.tick(15e3);
+    await next.api('GET', '/api/me', ana);
+  }
+  assert.notEqual((await next.look(ana, group)).mark, before.mark); // she still had him as online
+});
+
 test('someone back at the new copy isn’t made idle again by a later note of the old one', async t => {
   const copy = site(t);
   const old = await copy();
