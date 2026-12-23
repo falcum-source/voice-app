@@ -419,13 +419,9 @@ class ChatTimelineState extends State<ChatTimeline> {
     final divider = widget.divider;
     final dividerIndex = indexData.dividerIndex(messages, widget.firstUnread);
     final oldest = rows.length + (dividerIndex == null ? 1 : 2);
-    return RowsAhead(builder: (context, ahead) => ListView.builder(
-      controller: widget.controller,
-      reverse: true,
-      scrollCacheExtent: ahead,
-      padding: const EdgeInsets.only(top: 8, bottom: 4),
-      itemCount: oldest + 1,
-      itemBuilder: (context, index) {
+    // (Made out here: the rows on screen stay as they are when the ones ahead of them are made.)
+    final list = SliverChildBuilderDelegate(
+      (context, index) {
         if (index == 0) return widget.typing;
         if (index == oldest) return widget.oldest;
         if (index == dividerIndex) return divider;
@@ -438,6 +434,7 @@ class ChatTimelineState extends State<ChatTimeline> {
           _Row.time => widget.timeBuilder(m.at, ValueKey('time:${m.rowId}')),
         };
       },
+      childCount: oldest + 1,
       // Preserve mounted media players when new messages shift row indices.
       findChildIndexCallback: (key) {
         if (key == divider.key) return dividerIndex;
@@ -447,7 +444,17 @@ class ChatTimelineState extends State<ChatTimeline> {
         if (value.startsWith('time:')) return indexData.indexOf(value.substring(5), dividerIndex, time: true);
         return null;
       },
-    ));
+    );
+    return RowsAhead(
+      builder: (_, ahead) => ListView.custom(
+        controller: widget.controller,
+        reverse: true,
+        scrollCacheExtent: ahead,
+        padding: const EdgeInsets.only(top: 8, bottom: 4),
+        semanticChildCount: oldest + 1,
+        childrenDelegate: list,
+      ),
+    );
   }
 }
 

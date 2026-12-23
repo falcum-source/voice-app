@@ -7,6 +7,7 @@ import 'package:destinova/ui/chat_view.dart' show ChatScreen;
 import 'package:destinova/ui/friends_view.dart' show FriendsScreen;
 import 'package:destinova/ui/home_screen.dart';
 import 'package:destinova/ui/swipe_back.dart' show phonePages;
+import 'package:destinova/ui/theme.dart' show Appearance;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -89,9 +90,11 @@ void main() {
         }
       });
       expect(made, isEmpty);
-      await tester.pump();
+      final more = await built({'_MessageRow', '_Focused'}, tester.pump);
       final all = messages(tester).toList();
       expect(all.length, greaterThan(shown.length));
+      final added = all.length - shown.length;
+      expect(more, {'_MessageRow': added, '_Focused': added}, reason: 'the ones on screen stay as they are');
       expect(all.where((r) => r.bottom < area.top), isNotEmpty);
       expect({for (final r in all) r.top}, containsAll([for (final r in shown) r.top]), reason: 'nothing moved');
     });
@@ -206,6 +209,27 @@ void main() {
         final all = people(tester);
         expect(all.values.where((r) => r.top >= area.bottom), isNotEmpty);
         expect(again['ListTile'] ?? 0, lessThanOrEqualTo(all.length - shown.length), reason: 'only the ones below');
+        expect({for (final r in all.values) r.top}, containsAll(tops), reason: 'nothing moved');
+      });
+    }, variant: phones);
+
+    testWidgets('$name: the same with the glass look, where a page may not slide', (tester) async {
+      Appearance.instance.setFrosted(true);
+      addTearDown(() => Appearance.instance.setFrosted(false));
+      await withHome(tester, crowd(), size: _phone, whole: true, (state) async {
+        await openAgain(tester, state);
+        await refresh(tester);
+        final area = tester.getRect(list());
+        final shown = people(tester);
+        final tops = {for (final r in shown.values) r.top};
+        expect(shown.values.map((r) => r.bottom).reduce(math.max), greaterThanOrEqualTo(area.bottom));
+        expect(shown.values.where((r) => r.top >= area.bottom), isEmpty);
+        while (phonePages.moving) {
+          await refresh(tester);
+        }
+        await tester.pump();
+        final all = people(tester);
+        expect(all.values.where((r) => r.top >= area.bottom), isNotEmpty);
         expect({for (final r in all.values) r.top}, containsAll(tops), reason: 'nothing moved');
       });
     }, variant: phones);

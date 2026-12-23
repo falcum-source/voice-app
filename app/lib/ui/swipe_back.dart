@@ -299,19 +299,23 @@ class RowsAhead extends StatefulWidget {
 }
 
 class _RowsAheadState extends State<RowsAhead> {
+  // Where a page only appears (with the glass look some do, and without animations) they come in its second frame.
   // (Not with a screen reader, which can go on past the edge at once.)
-  late bool _wait = phonePages.moving && !(_media?.accessibleNavigation ?? false);
+  late bool _wait = (phonePages.moving || _phone) && !(_media?.accessibleNavigation ?? false);
 
   MediaQueryData? get _media => context.getInheritedWidgetOfExactType<MediaQuery>()?.data;
+  bool get _phone => _touch && (_media?.size.width ?? wideLayoutWidth) < wideLayoutWidth;
 
   @override
   void initState() {
     super.initState();
-    if (_wait) phonePages.addListener(_stands);
+    if (!_wait) return;
+    phonePages.addListener(_stands);
+    if (!phonePages.moving) WidgetsBinding.instance.addPostFrameCallback((_) => _stands());
   }
 
   void _stands() {
-    if (phonePages.moving) return;
+    if (!mounted || !_wait || phonePages.moving) return;
     phonePages.removeListener(_stands);
     setState(() => _wait = false);
   }
