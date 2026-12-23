@@ -849,7 +849,7 @@ void main() {
     final highlighted = <String>[], tappable = <String>[];
     rich.text.visitChildren((span) {
       if (span is TextSpan && span.text != null) {
-        if (span.style?.background != null) highlighted.add(span.text!);
+        if (span.style?.backgroundColor != null) highlighted.add(span.text!);
         if (span.recognizer != null) tappable.add(span.text!);
       }
       return true;

@@ -770,6 +770,56 @@ void main() {
     await room.expectUpToDate();
   });
 
+  _roomTest('a message built again with the same words isn’t laid out again', platform: TargetPlatform.windows,
+      size: const Size(700, 900), more: {
+        39: {'text': '@user1 in #general: `code`, ||hidden|| ||open|| and https://example.org'},
+      }, (tester, room) async {
+    room.state.group = Group(
+      id: 'group',
+      name: 'Group',
+      isOwner: false,
+      inviteCode: '',
+      rooms: [],
+      channels: [TextChannel('c', 'general')],
+      members: [User('u1', 'user1#0002'), room.state.user!],
+    );
+    await room.arrive();
+    final words = find.descendant(
+      of: _row(39),
+      matching: find.byWidgetPredicate((w) => w is RichText && w.text.toPlainText().contains('hidden')),
+    );
+    TextSpan part(String text) {
+      late TextSpan found;
+      tester.widget<RichText>(words).text.visitChildren((span) {
+        if (span is! TextSpan || span.text != text) return true;
+        found = span;
+        return false;
+      });
+      return found;
+    }
+
+    (part('open').recognizer! as TapGestureRecognizer).onTap!();
+    await tester.pump();
+    expect(part('open').recognizer, isNull);
+    for (final marked in ['@user1', '#general', 'code', 'hidden']) {
+      expect(part(marked).style!.backgroundColor, isNotNull, reason: marked);
+    }
+    final before = tester.widget<RichText>(words).text;
+    void again(Element e) {
+      e.markNeedsBuild();
+      e.visitChildren(again);
+    }
+
+    final row = tester.element(_row(39));
+    again(row);
+    tester.binding.buildOwner!.buildScope(row);
+    final after = tester.widget<RichText>(words).text;
+    expect(after, isNot(same(before)));
+    expect(before.compareTo(after), RenderComparison.identical);
+    expect(tester.renderObject<RenderParagraph>(words).debugNeedsLayout, isFalse);
+    await tester.pump();
+  });
+
   _roomTest('older messages and ones off screen are up to date when scrolled to', platform: TargetPlatform.android,
       messages: 120, (tester, room) async {
     expect(room.chat.messages.length, 50);

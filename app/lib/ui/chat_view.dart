@@ -6805,7 +6805,7 @@ class _LinkTextState extends State<_LinkText> {
       if (run.code) {
         style = style
             .merge(_mono)
-            .copyWith(fontSize: 13.5, background: Paint()..color = Colors.black.withValues(alpha: .35));
+            .copyWith(fontSize: 13.5, backgroundColor: Colors.black.withValues(alpha: .35));
       }
       final spoiler = run.spoiler == null ? null : '$line:${run.spoiler}';
       if (spoiler != null && !_revealed.contains(spoiler)) {
@@ -6816,12 +6816,12 @@ class _LinkTextState extends State<_LinkText> {
           TextSpan(
             text: run.text,
             recognizer: tap,
-            style: style.copyWith(color: bar, background: Paint()..color = bar),
+            style: style.copyWith(color: bar, backgroundColor: bar),
           ),
         );
         continue;
       }
-      if (spoiler != null) style = style.copyWith(background: Paint()..color = Colors.white.withValues(alpha: .08));
+      if (spoiler != null) style = style.copyWith(backgroundColor: Colors.white.withValues(alpha: .08));
       spans.add(run.code ? TextSpan(text: run.text, style: style) : TextSpan(style: style, children: _plain(run.text)));
     }
     return spans;
@@ -6849,7 +6849,7 @@ class _LinkTextState extends State<_LinkText> {
               style: TextStyle(
                 color: accent,
                 fontWeight: FontWeight.w700,
-                background: Paint()..color = accent.withValues(alpha: .14),
+                backgroundColor: accent.withValues(alpha: .14),
               ),
             ),
           );
@@ -6878,7 +6878,7 @@ class _LinkTextState extends State<_LinkText> {
             style: TextStyle(
               color: accent,
               fontWeight: FontWeight.w700,
-              background: Paint()..color = accent.withValues(alpha: .14),
+              backgroundColor: accent.withValues(alpha: .14),
             ),
           ),
         );
