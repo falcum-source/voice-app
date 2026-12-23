@@ -158,7 +158,9 @@ class AppState extends ChangeNotifier {
       return (room: voice.roomName ?? '', server: server, picture: null);
     });
     Avatars.instance.api = api;
-    push = Push(api)..onOpen = _openFromNotification;
+    push = Push(api)
+      ..onOpen = _openFromNotification
+      ..onWaiting = _tapWaits;
     alerts = Alerts(_prefs)
       ..quiet = (() => user?.status == 'dnd')
       ..openDm = (() => (openDm ?? _besideDm)?.id)
@@ -216,6 +218,62 @@ class AppState extends ChangeNotifier {
     if (api.token == null || !(target.startsWith('dm:') || target.startsWith('group:'))) return;
     _pendingNotification = (target: target, answer: answer);
     _deliverNotification();
+    if (_resuming && _pendingNotification != null && answer != false) _askForTap(target);
+  }
+
+  // As the app opens, a tapped notification's chat came last: after who you are, all your DMs and, for a mention, the
+  // server once more. What it needs is asked for along with who you are instead. Each answer is used once, by the
+  // sign-in that asked for it.
+  String? _askedForTap;
+  AskedEarly<(Group, String, String)>? _tapServer;
+  AskedEarly<DmInbox>? _tapDms;
+  bool _checked = false; // the server has said who you are since [resumeSession] began
+
+  void _tapWaits(String target) {
+    if (!_resuming && !_checked) return; // signing in: once your chats are there
+    _askForTap(target);
+    // A mention only needs its server, so it doesn't wait for your DMs as [resumeSession] does otherwise.
+    if (_checked && target.startsWith('group:')) unawaited(push.ready());
+  }
+
+  void _askForTap(String target) {
+    if (target == _askedForTap) return;
+    _askedForTap = target;
+    final parts = target.split(':');
+    if (parts.length < 2) return;
+    final id = parts[1];
+    if (parts.first == 'group') {
+      _tapServer = AskedEarly(api.token, id, _fetchGroup(id));
+      if (parts.length > 3) api.askMessagesEarly(parts[2]); // (a found match opens Play, which has none)
+    } else if (parts.first == 'dm') {
+      if (!_checked) _tapDms = AskedEarly(api.token, '', api.dmsAfter(_unlocking ?? Future.value()));
+      if (_dmChannels[id] case final channel?) api.askMessagesEarly(channel);
+    }
+  }
+
+  void _forgetTap() {
+    _askedForTap = null;
+    _tapServer = null;
+    _tapDms = null;
+    _checked = false;
+  }
+
+  /// The channel of each of your newest DMs, by its id: a tapped notification names the DM, and its messages are asked
+  /// for by channel before the list is there.
+  late Map<String, String> _dmChannels = () {
+    try {
+      return (jsonDecode(_prefs.getString('saved.dmChannels') ?? '{}') as Map).cast<String, String>();
+    } catch (_) {
+      return <String, String>{};
+    }
+  }();
+
+  void _keepDmChannels() {
+    if (!Push.available) return;
+    final now = {for (final d in dms.take(50)) d.id: d.channelId};
+    if (mapEquals(now, _dmChannels)) return;
+    _dmChannels = now;
+    unawaited(_prefs.setString('saved.dmChannels', jsonEncode(now)));
   }
 
   void _callButton(String chatId, bool answer) => _openFromNotification('dm:$chatId', answer: answer);
@@ -223,7 +281,7 @@ class AppState extends ChangeNotifier {
   void _deliverNotification({bool freshDms = false}) {
     final pending = _pendingNotification;
     final show = _showFromNotification;
-    if (pending == null || show == null || !signedIn || starting || _sessionRetry != null) return;
+    if (pending == null || show == null || !signedIn || (starting && !_checked) || _sessionRetry != null) return;
     if (pending.answer != null && _callsMark.isEmpty) return;
     final target = pending.target;
     final id = target.substring(target.indexOf(':') + 1);
@@ -234,6 +292,7 @@ class AppState extends ChangeNotifier {
       return;
     }
     if (target.startsWith('dm:') && !dms.any((d) => d.id == id)) {
+      if (starting) return; // your DMs are still coming: tried again with them, and once the app has opened
       // The push can be the first message in a new conversation, before the next poll.
       if (freshDms) {
         _pendingNotification = null;
@@ -253,12 +312,22 @@ class AppState extends ChangeNotifier {
       final dm = dms.where((d) => d.id == target.substring(3)).firstOrNull;
       if (dm != null) openDmChat(dm);
     } else if (target.startsWith('group:')) {
-      final parts = target.split(':');
-      if (parts.length == 2) {
-        unawaited(openGroup(parts[1]).catchError((Object _) {}));
-      } else {
-        unawaited(_openMention(parts, showChannel ?? openChannel).catchError((Object _) {}));
-      }
+      _openingTarget = _openServerTarget(target.split(':'), showChannel ?? openChannel);
+    }
+  }
+
+  /// The server [openTarget] is opening, until it's there or can't be: an app still opening shows your last one only
+  /// if that one can't be (see [_refreshGroups]).
+  Future<void>? _openingTarget;
+  int _targets = 0;
+
+  Future<void> _openServerTarget(List<String> parts, void Function(TextChannel) show) async {
+    final turn = ++_targets;
+    try {
+      await (parts.length == 2 ? openGroup(parts[1]) : _openMention(parts, show));
+    } catch (_) {
+    } finally {
+      if (turn == _targets) _openingTarget = null;
     }
   }
 
@@ -268,7 +337,7 @@ class AppState extends ChangeNotifier {
     _opening = id;
     try {
       // Verify current channel visibility before following an old notification.
-      final (fresh, mark, _) = await _fetchGroup(id);
+      final (fresh, mark, _) = await _orAsk(_takeTapServer(id), () => _fetchGroup(id));
       if (_opening != id || session != api.token) return;
       await _show(fresh, mark: mark, restoreChannel: false);
       if (_opening != id || session != api.token || group?.id != id || showFriends) return;
@@ -487,6 +556,7 @@ class AppState extends ChangeNotifier {
     _resuming = true;
     _sessionRetry?.cancel();
     _sessionRetry = null;
+    _forgetTap();
     starting = true;
     notifyListeners();
     try {
@@ -496,10 +566,16 @@ class AppState extends ChangeNotifier {
       // And your servers, with the one you had open: nothing of them is used until the answer about you says this
       // sign-in still stands.
       final early = _askEarly();
+      // And the chat of a notification that opened the app. (Not waited for: the phone may be slow to say, or never do.)
+      if (_pendingNotification case final waiting? when waiting.answer != false) _askForTap(waiting.target);
+      unawaited(push.launchTarget().then((tap) {
+        if (tap != null && session == api.token) _tapWaits(tap);
+      }));
       final (me, isAdmin, look) = await api.meAndAdmin();
       if (api.token != session) return;
       user = me;
       admin = isAdmin;
+      _checked = true;
       voice.setScreenAdmin(admin);
       unawaited(settingsSync.start(look));
       unawaited(loadShop());
@@ -522,6 +598,9 @@ class AppState extends ChangeNotifier {
       unawaited(dmsLoaded.then((_) {
         if (session == api.token) push.ready();
       }));
+      // A tapped mention opens now, in place of what was open last: it only needs its server, not your DMs.
+      if (_askedForTap?.startsWith('group:') ?? false) unawaited(push.ready());
+      _deliverNotification();
       await _restoreView(dmsLoaded, early).catchError((Object error) => _retryGroups(session, error));
     } catch (error) {
       if (session != api.token) return;
@@ -556,6 +635,13 @@ class AppState extends ChangeNotifier {
       openId: opens,
       open: opens == null ? null : (_fetchGroup(opens)..ignore()),
     );
+  }
+
+  Future<(Group, String, String)>? _takeTapServer(String id) {
+    final early = _tapServer;
+    if (early == null || early.id != id) return null;
+    _tapServer = null;
+    return early.fits(api.token, id) ? early.answer : null;
   }
 
   /// The answer to an early request, or to [ask] when there's none or it failed.
@@ -1181,7 +1267,7 @@ class AppState extends ChangeNotifier {
     if (_layoutKnown) return;
     _layoutKnown = true;
     // Your server or the DMs can be there before the home screen is, which then opens your last chat.
-    if (wide) scheduleMicrotask(_openLastChat); // (not while it's being built)
+    if (wide && _openingTarget == null) scheduleMicrotask(_openLastChat); // (not while it's being built)
   }
 
   /// The member list on the right of a server (PC/tablet), opened and closed with the members button.
@@ -1828,6 +1914,9 @@ class AppState extends ChangeNotifier {
     _seen.clear();
     _groupsAnswer = _dmsAnswer = _friendsAnswer = null;
     _fetchingGroups.clear();
+    _forgetTap();
+    _openingTarget = null;
+    _dmChannels = {};
     _dmReadTicket.clear();
     _moved.clear();
     _lastMoveId = null;
@@ -1869,6 +1958,7 @@ class AppState extends ChangeNotifier {
         'saved.admin',
         'saved.groups',
         'saved.sidebar',
+        'saved.dmChannels',
         'tutorialPending',
       ])
         _prefs.remove(key),
@@ -2179,8 +2269,16 @@ class AppState extends ChangeNotifier {
       quiet = false;
     }
     if (!quiet) notifyListeners();
-    if (openFirst && !showFriends && group == null && chat == null && _opening == null && groups.isNotEmpty) {
-      await _openGroup(groups.firstWhere((g) => g.id == last, orElse: () => groups.first).id, early: early);
+    while (openFirst && api.token == session && !showFriends && group == null && chat == null && groups.isNotEmpty) {
+      if (_openingTarget case final target?) {
+        // A tapped notification's server. Only if that can't be opened (any more) is it your last one after all.
+        await target;
+        if (!identical(target, _openingTarget)) continue;
+      } else if (_opening == null) {
+        await _openGroup(groups.firstWhere((g) => g.id == last, orElse: () => groups.first).id, early: early);
+        if (_openingTarget != null) continue; // tapped meanwhile
+      }
+      break;
     }
     // Start speculative work after the selected server and its channel.
     if (api.token == session) unawaited(_prefetchGroups());
@@ -2201,6 +2299,7 @@ class AppState extends ChangeNotifier {
     if (session != api.token) return;
     // Keep the retry for a failed initial request or a newly added chat.
     if (dms.every((d) => d.id != last.substring(3))) await loadDms().catchError((Object _) {});
+    await _openingTarget; // a tapped notification's server
     if (session == api.token && wideLayout && showFriends) _openLastChat();
   }
 
@@ -2306,7 +2405,7 @@ class AppState extends ChangeNotifier {
     try {
       // (Before the copy in [_seen], which the same answer has put there: that has no mark to wait on from, so the
       // server would be fetched and drawn again.)
-      final asked = early?.openId == id ? early?.open : null;
+      final asked = _takeTapServer(id) ?? (early?.openId == id ? early?.open : null);
       final cached = asked == null ? _seen[id] : null;
       if (cached != null) {
         await _show(cached);
@@ -2521,7 +2620,10 @@ class AppState extends ChangeNotifier {
     // is dropped, so it can't put back older unread counts (and play a new message's sound a second time).
     final ticket = ++_dmsAsked;
     final session = api.token;
-    final (loaded, requests, raw, restrictedDms, loadedStories) = await api.dms();
+    final early = _tapDms;
+    _tapDms = null;
+    final (loaded, requests, raw, restrictedDms, loadedStories) =
+        await _orAsk(early != null && early.fits(session, '') ? early.answer : null, api.dms);
     if (ticket < _dmsShown || api.token != session) return;
     _dmsShown = ticket;
     final answer = (session, raw);
@@ -2544,6 +2646,7 @@ class AppState extends ChangeNotifier {
         : [for (final d in loaded) d.unread > 0 && _dmReadTicket.containsKey(d.channelId) ? d.read() : _applyDmRead(d)];
     // A DM you just left shows as read, which isn't what this says: the next answer is applied, even if it's the same.
     if (loaded.any((d) => d.unread > 0 && _dmReadTicket.containsKey(d.channelId))) _dmsAnswer = (session, '');
+    _keepDmChannels();
     dmRequests = requests;
     dmRestricted = restrictedDms;
     _updateStories(loadedStories);

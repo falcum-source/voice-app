@@ -2872,6 +2872,24 @@ class _GroupPage {
 
 typedef DmInbox = (List<DmChat>, List<DmChat>, String, List<DmChat>, List<Story>);
 
+/// An answer that was asked for before what shows it is there (a tapped notification's chat, see AppState). It's only
+/// for [id], with the sign-in it was asked with, and only for a few seconds: things may have changed after that.
+class AskedEarly<T> {
+  AskedEarly(this.session, this.id, this.answer) {
+    answer.ignore();
+  }
+  final String? session;
+  final String id;
+  final Future<T> answer;
+  final _at = DateTime.now();
+
+  @visibleForTesting
+  static Duration lasts = const Duration(seconds: 10);
+
+  bool fits(String? session, String id) =>
+      this.session == session && this.id == id && DateTime.now().difference(_at).abs() < lasts;
+}
+
 class Api {
   Api(String baseUrl, {this._token, this.device = '', SharedPreferences? prefs, http.Client Function()? alternateClient})
       : _baseUrl = baseUrl,
@@ -2909,6 +2927,7 @@ class Api {
     _token = value;
     if (signedIn) e2ee.forget();
     _retryServer = null;
+    _earlyChat = null;
     trimPolls();
   }
 
@@ -5021,6 +5040,30 @@ class Api {
     return {for (final e in current.entries) e.key: e.value as String?};
   }
 
+  // The one chat asked for before it's open. The next [messages] for its newest page takes the answer.
+  AskedEarly<_ChatPage>? _earlyChat;
+
+  /// Asks for a chat's newest messages before it opens (a tapped notification): the chat then takes this answer.
+  void askMessagesEarly(String channelId) =>
+      _earlyChat = AskedEarly(token, channelId, _poll(_chat, '/api/channels/$channelId/messages', _ChatPage.new));
+
+  /// A chat's newest page: the one asked for early, else asked for now.
+  Future<_ChatPage> _newestPage(String channelId, String path) async {
+    final early = _earlyChat;
+    if (early != null && early.id == channelId) {
+      final session = token;
+      _earlyChat = null;
+      if (early.fits(session, channelId)) {
+        try {
+          return await early.answer;
+        } catch (_) {
+          _checkSession(session); // signed out meanwhile: nothing more to ask
+        }
+      }
+    }
+    return _poll(_chat, path, _ChatPage.new);
+  }
+
   /// The newest messages, or the ones before [before]. With [mark], the server holds the answer until something in
   /// the channel changes (or about 25 seconds pass), so new messages show at once.
   Future<ChannelPage> messages(String channelId, {int? before, String? mark}) =>
@@ -5045,7 +5088,7 @@ class Api {
     // The newest page is fetched again every 25 seconds while nothing happens: the server then only says it's still
     // the one that came last.
     final json = query.isEmpty
-        ? (await _poll(_chat, path, _ChatPage.new)).open()
+        ? (await _newestPage(channelId, path)).open()
         : await _send('GET', '$path?$query', null, Duration(seconds: mark != null ? 45 : 15));
     final same = json['same'] == true && json['mark'] is String;
     // Someone joined or left: who has read is another list than the one the chat has.
@@ -5615,12 +5658,23 @@ class Api {
   // ---------- DMs and group chats ----------
   /// Your DMs and group chats, your message requests (DMs from people who aren't friends, waiting for you to accept
   /// them), your DMs with people you restricted, and the answer as text before it's opened (as for [groups]).
-  Future<DmInbox> dms() => _poll(_inbox, '/api/dms', _openInbox, reusable: (made) {
-    // Retry an unreadable preview when its key arrives, even if the server's
-    // encrypted response hasn't changed.
-    bool unreadable(DmChat dm) => dm.lastText == unreadableText;
-    return !made.$1.any(unreadable) && !made.$2.any(unreadable) && !made.$4.any(unreadable);
+  Future<DmInbox> dms() => _dms(_openInbox);
+
+  /// [dms], asked for now and read once [keys] are open, so that its last messages aren't locked.
+  Future<DmInbox> dmsAfter(Future<void> keys) => _dms((json, raw) async {
+    final session = token;
+    await keys;
+    _checkSession(session);
+    return _openInbox(json, raw);
   });
+
+  Future<DmInbox> _dms(Future<DmInbox> Function(Map<String, dynamic> json, String raw) open) =>
+      _poll(_inbox, '/api/dms', open, reusable: (made) {
+        // Retry an unreadable preview when its key arrives, even if the server's
+        // encrypted response hasn't changed.
+        bool unreadable(DmChat dm) => dm.lastText == unreadableText;
+        return !made.$1.any(unreadable) && !made.$2.any(unreadable) && !made.$4.any(unreadable);
+      });
 
   Future<DmInbox> _openInbox(Map<String, dynamic> json, String raw) async {
     final session = token;
