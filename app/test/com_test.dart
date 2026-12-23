@@ -794,6 +794,45 @@ const _cheaterBanned = {
   'scores': <int>[],
 };
 
+const _mapFiles = [
+  'bureau',
+  'canals',
+  'castello',
+  'grounded',
+  'legacy',
+  'plaza',
+  'port',
+  'raid',
+  'soar',
+  'village',
+  'impasse',
+  'overhaul',
+  'warehouse',
+];
+
+/// The picture of [map] on screen, decoded whole or at half its size.
+Finder _mapPicture(String map, {bool whole = true}) {
+  final file = AssetImage('assets/com_maps/$map.webp');
+  return find.image(whole ? file : ResizeImage(file, width: 432));
+}
+
+/// Someone who has played a game on every map.
+class _PlayedAll extends _Api {
+  @override
+  Future<List<ComResult>> comHistory(String groupId) async => [
+    for (final (i, map) in _mapFiles.indexed)
+      ComResult.fromJson({
+        'size': 2,
+        'outcome': 'win',
+        'ended': 1750000000000 - i * 1000,
+        'rating': 1016,
+        'delta': 16,
+        'scores': [13, 8],
+        'map': map,
+      }),
+  ];
+}
+
 Future<void> _open(
   WidgetTester tester,
   _Api api,
@@ -803,10 +842,11 @@ Future<void> _open(
   bool owner = true,
   bool? phoneRoute,
   bool inFront = false,
+  double ratio = 1,
   Map<String, ({int unread, int mentions})> chats = const {},
 }) async {
-  tester.view.physicalSize = size;
-  tester.view.devicePixelRatio = 1;
+  tester.view.physicalSize = size * ratio;
+  tester.view.devicePixelRatio = ratio;
   addTearDown(tester.view.reset);
   // Hold the endless search gradient still, so pumpAndSettle can settle.
   windowActive.value = inFront;
@@ -2155,6 +2195,30 @@ void main() {
     });
   }
 
+  // Side by side 132 wide, on a phone 116. Not where half would look softer than the whole picture.
+  for (final (size, ratio, width) in [
+    (const Size(1280, 4000), 1.0, 432),
+    (const Size(1280, 4000), 2.625, 432),
+    (const Size(390, 4000), 3.0, 432),
+    (const Size(1280, 4000), 3.0, 864),
+    (const Size(390, 4000), 3.5, 864),
+  ]) {
+    testWidgets('History decodes its map pictures $width wide at ${size.width} x $ratio', (tester) async {
+      final cache = PaintingBinding.instance.imageCache..clear();
+      await _open(tester, _PlayedAll(), size, ratio: ratio, kind: 'com-history');
+      for (var i = 0; i < 200 && (i < 5 || cache.pendingImageCount > 0); i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+        await tester.pump();
+      }
+      for (final map in _mapFiles) {
+        final shown = find.descendant(of: _mapPicture(map, whole: width == 864), matching: find.byType(RawImage));
+        final picture = tester.widget<RawImage>(shown).image!;
+        expect((picture.width, picture.height), (width, width * 9 ~/ 16), reason: map);
+      }
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   testWidgets('History shows scores, Elo change and no-shows on a narrow phone', (tester) async {
     await _open(tester, _Api(), const Size(320, 640), kind: 'com-history');
     expect(find.textContaining('13 – 8'), findsOneWidget);
@@ -2802,22 +2866,7 @@ void main() {
   });
 
   test('every COM map has a bundled widescreen screenshot', () async {
-    const maps = [
-      'bureau',
-      'canals',
-      'castello',
-      'grounded',
-      'legacy',
-      'plaza',
-      'port',
-      'raid',
-      'soar',
-      'village',
-      'impasse',
-      'overhaul',
-      'warehouse',
-    ];
-    for (final map in maps) {
+    for (final map in _mapFiles) {
       final bytes = await rootBundle.load('assets/com_maps/$map.webp');
       final codec = await ui.instantiateImageCodec(bytes.buffer.asUint8List(bytes.offsetInBytes, bytes.lengthInBytes));
       addTearDown(codec.dispose);
@@ -2847,7 +2896,7 @@ void main() {
       expect(find.text('Impasse'), findsOneWidget);
       expect(find.text('Overhaul'), findsOneWidget);
       for (final map in ['impasse', 'overhaul', 'warehouse']) {
-        final thumbnail = find.image(AssetImage('assets/com_maps/$map.webp'));
+        final thumbnail = _mapPicture(map, whole: width > 400); // the ballot's cards are wide there
         expect(thumbnail, findsOneWidget);
         final size = tester.getSize(thumbnail);
         expect(size.width / size.height, closeTo(16 / 9, .01));
@@ -2866,7 +2915,7 @@ void main() {
       await tester.pump(const Duration(seconds: 1));
       await tester.pumpAndSettle();
       expect(find.textContaining('Elimination  ·  Warehouse'), findsOneWidget);
-      expect(find.image(const AssetImage('assets/com_maps/warehouse.webp')), findsOneWidget);
+      expect(_mapPicture('warehouse', whole: false), findsOneWidget);
       expect(find.textContaining('Match cancelled'), findsNothing);
       await tester.pumpWidget(const SizedBox.shrink());
     });

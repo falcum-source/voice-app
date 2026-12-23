@@ -918,7 +918,7 @@ class _StoryEditorState extends State<StoryEditor> with UnsavedWork {
                     TextButton.icon(
                       onPressed: shareOfficial,
                       style: TextButton.styleFrom(foregroundColor: Colors.white),
-                      icon: Image.asset('assets/icon/icon_rounded.png', width: 24, height: 24),
+                      icon: Image.asset('assets/icon/icon_rounded.png', width: 24, height: 24, cacheWidth: 512),
                       label: const Text('Share as Destinova'),
                     ),
                   bottom,

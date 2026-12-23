@@ -352,7 +352,7 @@ class _StoryRowState extends State<StoryRow> {
               bubble(
                 shownName(list.first.username),
                 list.first.official
-                    ? ClipOval(child: Image.asset('assets/icon/icon.png', width: picture, height: picture))
+                    ? ClipOval(child: Image(image: _logo, width: picture, height: picture))
                     : face(list.first.username),
                 () => _watch(context, state, authors, i),
                 key: ValueKey('story-${list.first.author}'),
@@ -365,6 +365,9 @@ class _StoryRowState extends State<StoryRow> {
     );
   }
 }
+
+// Destinova's own picture, decoded at half its 1024 pixels (1 MB instead of 4). Much smaller would make its edges jagged.
+const _logo = ResizeImage(AssetImage('assets/icon/icon.png'), width: 512);
 
 /// Where the story row gets its pictures and videos; tests put their own in.
 @visibleForTesting
@@ -1053,7 +1056,7 @@ class _ViewerState extends State<_Viewer> with TickerProviderStateMixin {
             ),
             ListTile(
               leading: current.official
-                  ? const CircleAvatar(backgroundImage: AssetImage('assets/icon/icon.png'))
+                  ? const CircleAvatar(backgroundImage: _logo)
                   : Avatar(current.username),
               title: Text(current.username, style: const TextStyle(color: Colors.white)),
               trailing: Row(

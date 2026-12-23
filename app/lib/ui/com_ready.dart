@@ -263,7 +263,8 @@ class _ReadyScreenState extends State<_ReadyScreen> {
   }
 }
 
-// Keep the full in-game view visible in the ballot and the selected room.
+// Keep the full in-game view visible in the ballot and the selected room. A small one is decoded at half its 864x486, a
+// quarter of the memory: exactly half stays as sharp up to about 350 pixels, and every size shown shares it.
 Widget _mapPreview(String name, {required double width}) => SizedBox(
   width: width,
   child: AspectRatio(
@@ -272,11 +273,14 @@ Widget _mapPreview(String name, {required double width}) => SizedBox(
       borderRadius: BorderRadius.circular(9),
       child: ColoredBox(
         color: panelColor,
-        child: Image.asset(
-          'assets/com_maps/${name.toLowerCase()}.webp',
-          fit: BoxFit.cover,
-          excludeFromSemantics: true,
-          errorBuilder: (_, _, _) => const Icon(Icons.map_outlined),
+        child: Builder(
+          builder: (context) => Image.asset(
+            'assets/com_maps/${name.toLowerCase()}.webp',
+            cacheWidth: width * MediaQuery.devicePixelRatioOf(context) <= 350 ? 432 : null,
+            fit: BoxFit.cover,
+            excludeFromSemantics: true,
+            errorBuilder: (_, _, _) => const Icon(Icons.map_outlined),
+          ),
         ),
       ),
     ),
