@@ -2,8 +2,8 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:destinova/ui/card_styles.dart';
-import 'package:flutter/foundation.dart' show listEquals;
-import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
+import 'package:flutter/foundation.dart';
+import 'package:flutter/rendering.dart' show RenderCustomPaint, RenderRepaintBoundary, debugOnProfilePaint;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -226,6 +226,123 @@ void main() {
     expect(kept, isEmpty);
     expect(other, isEmpty);
     await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('on a phone a moving list shows its samples as pictures and paints none of them again', (tester) async {
+    tester.view
+      ..devicePixelRatio = 3
+      ..physicalSize = const Size(390 * 3, 700 * 3);
+    addTearDown(tester.view.reset);
+    final key = GlobalKey();
+    Future<Uint8List> list(TargetPlatform platform, double from) async {
+      debugDefaultTargetPlatformOverride = platform;
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpWidget(
+        MaterialApp(
+          home: RepaintBoundary(
+            key: key,
+            child: ListView.builder(
+              controller: ScrollController(initialScrollOffset: from),
+              itemExtent: 90,
+              itemBuilder: (_, i) => Padding(
+                padding: const EdgeInsets.all(6),
+                child: ComBannerView(scenes[i * 5], still: true),
+              ),
+              itemCount: 25,
+            ),
+          ),
+        ),
+      );
+      return _shot(tester, key);
+    }
+
+    final views = find.byType(ComBannerView);
+    Set<bool> pictures() => {
+      for (final w in tester.widgetList<SnapshotWidget>(find.descendant(of: views, matching: find.byType(SnapshotWidget))))
+        w.controller.allowSnapshotting,
+    };
+    Set<String> showing() => {for (final w in tester.widgetList<ComBannerView>(views)) w.banner.id};
+
+    final painted = <String>[];
+    debugOnProfilePaint = (object) {
+      final creator = object.debugCreator;
+      if (object is! RenderCustomPaint || creator is! DebugCreator) return;
+      final view = creator.element.findAncestorWidgetOfExactType<ComBannerView>();
+      if (view != null) painted.add(view.banner.id);
+    };
+    try {
+      for (final platform in [TargetPlatform.android, TargetPlatform.iOS]) {
+        painted.clear();
+        await list(platform, 0);
+        final before = showing();
+        expect(painted.toSet(), before);
+        expect(pictures(), {false});
+        painted.clear();
+        final finger = await tester.startGesture(const Offset(200, 500));
+        for (int i = 0; i < 8; i++) {
+          await finger.moveBy(const Offset(0, -25.3));
+          await tester.pump(const Duration(milliseconds: 16));
+          if (i > 1) expect(pictures(), {true}, reason: 'those that come into sight on the way too');
+        }
+        expect(painted.toSet().intersection(before), isEmpty);
+        final more = painted.length;
+        expect(more, greaterThan(0));
+        expect(painted.toSet(), hasLength(more));
+        await finger.up();
+        await tester.pumpAndSettle();
+        expect(pictures(), {false});
+        expect(painted.toSet().intersection(before), isEmpty);
+        expect(painted.toSet(), hasLength(painted.length));
+        // At rest it's what it was without the pictures, as on a PC.
+        final seen = await _shot(tester, key);
+        final at = tester.state<ScrollableState>(find.byType(Scrollable)).position.pixels;
+        expect(listEquals(seen, await list(TargetPlatform.windows, at)), isTrue);
+        expect(pictures(), isEmpty);
+      }
+    } finally {
+      debugOnProfilePaint = null;
+      debugDefaultTargetPlatformOverride = null;
+    }
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('a painting read while its list moves on a phone shows in the picture too', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    try {
+      final banner = paintedComBanners.first, key = GlobalKey();
+      const size = Size(750, 150);
+      await tester.pumpWidget(const SizedBox());
+      expect(comPaintingBytes, 0);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ListView(
+            children: [
+              Align(
+                child: RepaintBoundary(
+                  key: key,
+                  child: SizedBox.fromSize(size: size, child: ComBannerView(banner, still: true)),
+                ),
+              ),
+              const SizedBox(height: 2000),
+            ],
+          ),
+        ),
+      );
+      final finger = await tester.startGesture(const Offset(200, 500));
+      await finger.moveBy(const Offset(0, -30));
+      await finger.moveBy(const Offset(0, -30));
+      await tester.pump();
+      final waiting = await _shot(tester, key);
+      await tester.runAsync(() => readComPaintings(banner));
+      await tester.pump();
+      expect(_worstPatch(waiting, await _shot(tester, key), size), greaterThan(60));
+      await finger.up();
+      await tester.pumpWidget(const SizedBox());
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
   });
 
   testWidgets('a card and a sample that keep still show their picture once it’s read', (tester) async {

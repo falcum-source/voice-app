@@ -108,15 +108,34 @@ class _ComBannerViewState extends State<ComBannerView> {
   bool _queued = false;
   ScrollPosition? _scroll;
 
+  /// Shows a still sample as a picture while its list is moving on a phone. There all of its shapes are worked out
+  /// again for every frame of the scroll, although they were painted once. (Windows keeps pictures of them itself.)
+  SnapshotController? _picture;
+
+  /// Whether the list a still sample is in is moving.
+  ValueNotifier<bool>? _moving;
+
   @override
   void initState() {
     super.initState();
     _Layers.hold();
+    if (!widget.still || kIsWeb) return;
+    if (defaultTargetPlatform != TargetPlatform.android && defaultTargetPlatform != TargetPlatform.iOS) return;
+    _picture = SnapshotController();
+    _Paintings.changes.addListener(_paintingRead);
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    if (_picture != null) {
+      final moving = Scrollable.maybeOf(context)?.position.isScrollingNotifier;
+      if (moving != _moving) {
+        _moving?.removeListener(_move);
+        _moving = moving?..addListener(_move);
+      }
+      _move();
+    }
     final scroll = widget.still ? null : Scrollable.maybeOf(context)?.position;
     if (scroll == _scroll) return;
     _scroll?.removeListener(_queueLook);
@@ -127,8 +146,19 @@ class _ComBannerViewState extends State<ComBannerView> {
   @override
   void dispose() {
     _scroll?.removeListener(_queueLook);
+    _moving?.removeListener(_move);
+    if (_picture != null) _Paintings.changes.removeListener(_paintingRead);
+    _picture?.dispose();
     _Layers.release();
     super.dispose();
+  }
+
+  // Straight to the picture and not through setState: a list can stop in the middle of its layout.
+  void _move() => _picture!.allowSnapshotting = _moving?.value ?? false;
+
+  /// The picture was taken without the painting.
+  void _paintingRead() {
+    if (_pictured.containsKey(widget.banner.id)) _picture!.clear();
   }
 
   // Once the frame is drawn: a scroll can move the list mid-layout, when nothing may be measured.
@@ -150,17 +180,25 @@ class _ComBannerViewState extends State<ComBannerView> {
   }
 
   @override
-  Widget build(BuildContext context) => RepaintBoundary(
-    child: CustomPaint(
-      size: Size.infinite,
-      isComplex: true,
-      painter: _BannerPainter(
-        widget.banner,
-        widget.still || !_onScreen ? null : whileShown(context, _StyledCardState._turn),
-        still: widget.still,
+  Widget build(BuildContext context) {
+    final drawn = RepaintBoundary(
+      child: CustomPaint(
+        size: Size.infinite,
+        isComplex: true,
+        painter: _BannerPainter(
+          widget.banner,
+          widget.still || !_onScreen ? null : whileShown(context, _StyledCardState._turn),
+          still: widget.still,
+        ),
       ),
-    ),
-  );
+    );
+    final picture = _picture;
+    if (picture == null) return drawn;
+    // The boundary inside keeps what was painted, so going over to the picture and back paints nothing again.
+    return RepaintBoundary(
+      child: SnapshotWidget(controller: picture, mode: SnapshotMode.permissive, autoresize: true, child: drawn),
+    );
+  }
 }
 
 class _BannerPainter extends CustomPainter {
