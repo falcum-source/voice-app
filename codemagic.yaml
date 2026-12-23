@@ -32,6 +32,8 @@ workflows:
         # Set BUILD_BRANCH_CODE to true when starting the build to build the picked branch's own app code instead of
         # the newest release's (like a release would).
         BUILD_BRANCH_CODE: "false"
+        # Also optional: BUILD_COMMIT, a full commit id, to build exactly that commit's app code (e.g. what a release on
+        # GitHub was built from, once the branch has moved on). It counts as the branch's own code for the version.
     cache:
       cache_paths:
         - $HOME/.cargo/registry
@@ -120,9 +122,15 @@ workflows:
       - name: Live release's app code
         script: |
           set -euo pipefail
+          if [ -n "${BUILD_COMMIT:-}" ]; then
+            printf '%s' "$BUILD_COMMIT" | grep -qE '^[0-9a-f]{40}$' || { echo "BUILD_COMMIT has to be a full commit id" >&2; exit 1; }
+            git fetch --quiet --depth=1 origin "$BUILD_COMMIT"
+            rm -rf app && git checkout "$BUILD_COMMIT" -- app
+            BUILD_BRANCH_CODE=true
+          fi
           if [ "$BUILD_BRANCH_CODE" = true ]; then
             . .github/app-version.sh
-            echo "Building this branch's own app code as $base"
+            echo "Building ${BUILD_COMMIT:-this branch}'s own app code as $base"
             echo "APP_VERSION=$base" >> "$CM_ENV"
           else
             git fetch --quiet --depth=1 origin 'refs/tags/v*:refs/tags/v*'

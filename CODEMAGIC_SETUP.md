@@ -28,6 +28,8 @@ Use the same App Store Connect API key as GitHub (IPHONE_SETUP.md, step 5).
    starting. Two more, both optional: `SAME_VERSION` = `true` keeps the newest release's version (as `same_version` on
    GitHub), and `IOS_BUILD` = a release's GitHub run number gives the app that build number (it must be higher than
    Apple's newest). Apple's version number is `IOS_VERSION` in `codemagic.yaml`.
+   `BUILD_COMMIT` = a full commit id builds exactly that commit's app code, e.g. what a GitHub release was built from when
+   `main` has moved on since.
 
 Not done on Codemagic: the "Destinova for iPhone" post in the Updates channel (GitHub does it). Each build makes and
 revokes an Apple certificate, like the GitHub builds, so the same emails from Apple are normal.

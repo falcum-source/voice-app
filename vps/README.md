@@ -64,9 +64,13 @@ journalctl -u destinova-update.service -n 40 --no-pager -o cat
 tail /var/lib/destinova-rollout/releases.log
 ```
 
-A release that changes `db.mjs` stops with "needs compatibility review" until it's approved. Once the schema
-change is checked as safe while old and new copies overlap (e.g. only a new nullable column or table), approve that
-exact release; it then goes out like any backend update, on the next check:
+A release that changes `db.mjs` stops with "needs compatibility review" until the change is recorded as checked. Nobody
+has to be at the server for that: once the schema change is checked as safe while old and new copies overlap (e.g. only
+a new nullable column, table or index) and the version before still runs on the changed database (a rollback), add git's
+id of the file (`git hash-object server/db.mjs`) with what was checked to [reviewed-db.json](reviewed-db.json) on `main`.
+The updater reads that list from GitHub at each check, so it also lets out a release that is already waiting. A live
+release whose `db.mjs` isn't on it fails in Build before anything is published. On the server itself, one exact release
+can still be approved by hand:
 
 ```sh
 node /usr/local/lib/destinova/rolling-live.mjs approve
@@ -88,7 +92,14 @@ for u in livekit destinova@; do mkdir -p /etc/systemd/system/$u.service.d
 systemctl daemon-reload
 ```
 
-Dependency (`package.json`) and model changes can't be approved this way: the rollout runs no `npm install`.
+Changed packages (`package.json`, `package-lock.json`) and models can't be approved either way: the rollout runs no
+`npm install`. A `package.json` in which only the commands (`scripts`) changed goes out like any other file.
+
+The updater doesn't update itself. After a change to `rolling-live.mjs`, put it on the server once:
+
+```sh
+cd /usr/local/lib/destinova && curl -fsSL https://raw.githubusercontent.com/falcum-source/voice-app/main/vps/rolling-live.mjs -o new.mjs && node --check new.mjs && mv new.mjs rolling-live.mjs && echo "Updater installed"
+```
 
 In normal operation the bridge is inactive. If it is serving traffic, leave it running until the primary
 is healthy. Avoid running the old live updater by hand since that bypasses draining. The install and

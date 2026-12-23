@@ -573,6 +573,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   // Read again when another copy of the server wrote something: one that takes over in a live update started while people
   // could still block someone at the one before, and would go on showing them as online to whoever they blocked.
   const elsewhere = db.prepare('PRAGMA data_version');
+  let settingsAsOf = elsewhere.get().data_version; // the custom statuses, channels and Spotify accounts below: see settingsUpToDate
   let blocksAsOf;
   function blocksUpToDate() {
     const version = elsewhere.get().data_version;
@@ -794,6 +795,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     try {
       if (!linkedSpotify.access || now() >= linkedSpotify.expiresAt) {
         const got = await spotify.refresh(linkedSpotify.refresh);
+        settingsUpToDate();
         if (spotifyLinked.get(userId) !== linkedSpotify) return; // unlinked meanwhile
         Object.assign(linkedSpotify, { access: got.access, expiresAt: got.expiresAt });
         if (got.refresh && got.refresh !== linkedSpotify.refresh) {
@@ -808,6 +810,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
       if (playing && before && playing.id === before.id && Math.abs(playing.started - before.started) < 5e3) return;
       linkedSpotify.playing = playing;
     } catch (error) {
+      settingsUpToDate(); // linked again at another copy: what Spotify says of the link before doesn't undo that
       if (spotifyLinked.get(userId) !== linkedSpotify) return;
       // The permission was taken back (or the account isn't allowed to use the app any more): unlinked.
       if (error.code === 'invalid_grant') return dropSpotify(userId);
@@ -892,6 +895,65 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   const activityChanged = userId => {
     if (q.userById.get(userId)?.status !== 'offline') presenceChanged(userId);
   };
+  // The custom statuses, channels and Spotify accounts read at the start are read again when another copy of the server
+  // wrote something, like the blocks (see `elsewhere`): people can still change them at the one before while the new
+  // one is already there. Only who changed something is touched, and what's known just here stays: what's playing, and
+  // which channels are live. What's no longer linked or shown is gone at once, and the others are told.
+  const settingsNow = db.prepare(`SELECT id, custom_status, custom_status_emoji, custom_status_until, twitch_channel, youtube_channel,
+    show_channels, spotify_token, spotify_name, show_spotify FROM users WHERE custom_status IS NOT NULL OR custom_status_emoji IS NOT NULL
+    OR twitch_channel IS NOT NULL OR youtube_channel IS NOT NULL OR spotify_token IS NOT NULL`);
+  function settingsUpToDate() {
+    const version = elsewhere.get().data_version;
+    if (version === settingsAsOf) return;
+    const people = new Map(settingsNow.all().map(u => [u.id, u]));
+    settingsAsOf = version;
+    for (const id of new Set([...people.keys(), ...customStatuses.keys(), ...linked.keys(), ...spotifyLinked.keys(), ...desktopListening.keys()])) {
+      const u = people.get(id);
+      const status = statusChangedTo(id, u), channels = channelsChangedTo(id, u), music = spotifyChangedTo(id, u);
+      if (status) presenceChanged(id);
+      else if (channels || music) activityChanged(id);
+    }
+  }
+  // Each takes over what [u], someone's row (none: they have nothing set any more), says. Whether that's a change.
+  function statusChangedTo(id, u) {
+    const had = customStatuses.get(id);
+    const emoji = u?.custom_status_emoji ?? null, until = u?.custom_status_until ?? null;
+    const same = text => text || emoji ? had && had.text === text && had.emoji === emoji && had.until === until : !had;
+    let text = u?.custom_status ?? null;
+    if (same(text)) return false;
+    if (text && hasProfanity(text)) text = null; // as at the start
+    if (same(text)) return false;
+    if (text || emoji) customStatuses.set(id, { text, emoji, until });
+    else customStatuses.delete(id);
+    return true;
+  }
+  function channelsChangedTo(id, u) {
+    const had = linked.get(id);
+    const has = u?.twitch_channel || u?.youtube_channel
+      ? { twitch: u.twitch_channel, youtube: u.youtube_channel, show: u.show_channels !== 0 } : undefined;
+    if (JSON.stringify(has) === JSON.stringify(had)) return false;
+    for (const on of STREAM_SITES) if (has?.[on] !== had?.[on]) liveState.delete(`${id}:${on}`); // looked at soon
+    if (has) linked.set(id, has);
+    else linked.delete(id);
+    return true;
+  }
+  function spotifyChangedTo(id, u) {
+    const had = spotifyLinked.get(id), refresh = u?.spotify_token ? spotify.open(u.spotify_token) : null;
+    const name = u?.spotify_name ?? null, show = u?.show_spotify !== 0;
+    let changed = false;
+    if (!refresh) changed = spotifyLinked.delete(id);
+    else if (had?.refresh !== refresh) {
+      // Another account, or the same one with a new token: then what's playing is still right.
+      const playing = show && had?.name === name ? had.playing : null;
+      spotifyLinked.set(id, { refresh, name, show, at: 0, fails: 0, notBefore: 0, playing });
+      changed = true;
+    } else if (had.show !== show) {
+      Object.assign(had, { show, at: 0, ...(!show && { playing: null }) });
+      changed = true;
+    }
+    if (desktopListening.has(id) && !showsSpotifyFor(id)) changed = desktopListening.delete(id);
+    return changed;
+  }
   // Sign-outs can affect one device, all devices, or all except the current one.
   function clearSignedOutActivity(id) {
     const revoked = item => item && !q.session.get(item.session, sessionCutoff());
@@ -927,7 +989,8 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     for (const [userId, live] of streams) {
       if (now() - live.at > STREAM_MS) { streams.delete(userId); activityChanged(userId); }
     }
-    // Custom statuses whose time is up: cleared, and the people who see them told.
+    // Custom statuses whose time is up: cleared, and the people who see them told. (Not one replaced at another copy.)
+    settingsUpToDate();
     for (const [userId, set] of customStatuses) {
       if (set.until != null && set.until <= now()) {
         customStatuses.delete(userId);
@@ -948,6 +1011,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   function seen(userId, chosen) {
     growth.seen(userId);
     blocksUpToDate();
+    settingsUpToDate();
     if (!lastSeen.has(userId)) for (const id of handover.read()) activityChanged(id);
     const was = lastSeen.get(userId);
     lastSeen.set(userId, now());
