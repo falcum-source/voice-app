@@ -14,6 +14,7 @@ import 'voice_messages.dart';
 import 'ui/card_styles.dart' show trimCardLayers;
 import 'ui/custom_emoji.dart' show iconPictures;
 import 'ui/link_card.dart';
+import 'ui/small_picture.dart' show trimHiddenPreviews;
 import 'ui/window_active.dart' show windowShown;
 
 class MemoryTrim with WidgetsBindingObserver {
@@ -45,6 +46,7 @@ class MemoryTrim with WidgetsBindingObserver {
     }
     cache.maximumSizeBytes = (_background.value ? 8 : constrained ? 20 : normalMiB) << 20;
     Pictures.instance.setConstrained(constrained);
+    trimHiddenPreviews();
   }
 
   static void start() {
