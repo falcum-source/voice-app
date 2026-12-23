@@ -98,6 +98,25 @@ test('after an update everyone is as they were, and coming back changes nothing 
   assert.notEqual(back.mark, mark);
 });
 
+test('someone blocked or restricted while the old copy still ran sees them as offline at the new one', async t => {
+  const copy = site(t);
+  const old = await copy();
+  const [group, ana, ben, cas] = await people(old, 'ana', 'ben', 'cas');
+  await old.api('POST', `/api/restricts/${ben.id}`, cas, {});
+  const next = await copy(); // it knows of cas's
+  await old.api('POST', `/api/blocks/${cas.id}`, ana, {});
+  await old.api('POST', `/api/restricts/${cas.id}`, ben, {});
+  await old.api('DELETE', `/api/restricts/${ben.id}`, cas);
+  old.updating();
+  const { mark, ...seen } = await next.look(cas, group);
+  assert.deepEqual(seen, { ana: 'offline', ben: 'offline', cas: 'online' });
+  assert.equal((await next.look(ben, group)).cas, 'online'); // no longer restricted
+  // And once they are there themselves.
+  await next.api('GET', '/api/me', ana);
+  const later = await next.look(cas, group);
+  assert.deepEqual([later.ana, later.ben], ['offline', 'offline']);
+});
+
 test('whoever doesn’t come back is offline a minute after they were last heard from, and the others are told', async t => {
   const copy = site(t);
   const old = await copy();
