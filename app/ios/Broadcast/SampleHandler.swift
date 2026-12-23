@@ -92,6 +92,7 @@ class SampleHandler: RPBroadcastSampleHandler {
         }
         DarwinNotificationCenter.shared.postNotification(.broadcastStarted)
         listenForStop()
+        listenForViewers()
         openConnection()
     }
 
@@ -109,6 +110,7 @@ class SampleHandler: RPBroadcastSampleHandler {
         }
         DarwinNotificationCenter.shared.postNotification(.broadcastStopped)
         clientConnection?.close()
+        uploader?.close()
     }
 
     override func processSampleBuffer(_ sampleBuffer: CMSampleBuffer, with sampleBufferType: RPSampleBufferType) {
@@ -184,6 +186,28 @@ private extension SampleHandler {
             },
             "com.destinovacall.app.saveReplay" as CFString, nil, .deliverImmediately)
         #endif
+    }
+
+    // Whether anybody watches the screen in the call, as the app says it. Never asked for a stream to Twitch or
+    // YouTube, or to your PC: those send every picture.
+    func listenForViewers() {
+        let observer = Unmanaged.passUnretained(self).toOpaque()
+        CFNotificationCenterAddObserver(
+            CFNotificationCenterGetDarwinNotifyCenter(), observer,
+            { _, observer, _, _, _ in
+                guard let observer else { return }
+                let handler = Unmanaged<SampleHandler>.fromOpaque(observer).takeUnretainedValue()
+                handler.uploader?.watched(true)
+            },
+            DarwinNotification.screenWatched.rawValue as CFString, nil, .deliverImmediately)
+        CFNotificationCenterAddObserver(
+            CFNotificationCenterGetDarwinNotifyCenter(), observer,
+            { _, observer, _, _, _ in
+                guard let observer else { return }
+                let handler = Unmanaged<SampleHandler>.fromOpaque(observer).takeUnretainedValue()
+                handler.uploader?.watched(false)
+            },
+            DarwinNotification.screenUnwatched.rawValue as CFString, nil, .deliverImmediately)
     }
 
     // A cancelled share can finish before the app creates its socket. Keep retries owned
