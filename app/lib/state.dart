@@ -603,12 +603,19 @@ class AppState extends ChangeNotifier {
           _askLastChat(early?.openId);
         }
       }));
+      _savedStatus = null;
+      _savedWords = false;
       final asking = api.meAndAdmin();
       // And your DMs, used like the servers. (Last, so that the server isn't busy with them before it says who you are.)
       if (user != null) _askDmsEarly();
       final (me, isAdmin, look) = await asking;
       if (api.token != session) return;
+      // (What you chose here since that was asked is newer than what it says.)
+      final here = user;
       user = me;
+      if (_savingStatus > 0 || _savedStatus != null) user = user!.withStatus(here?.status ?? 'online');
+      if (_savedWords) user = user!.withCustomStatus(here?.customStatus);
+      _savedStatus ??= me.status;
       admin = isAdmin;
       _checked = true;
       voice.setScreenAdmin(admin);
@@ -1461,6 +1468,7 @@ class AppState extends ChangeNotifier {
     final (token, me) = await request;
     api.token = token;
     user = me;
+    _savedStatus = me.status;
     if (api.deletionCancelled) {
       api.deletionCancelled = false;
       onNotice?.call('Welcome back', 'Your account won’t be deleted. Everything is as you left it.');
@@ -1861,24 +1869,34 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  // The status the server has, as far as known: what it took of yours since it was last asked who you are, else what it
+  // said then (null: not yet). How many you chose are on their way, and whether it took your own words since.
+  String? _savedStatus;
+  int _savingStatus = 0;
+  bool _savedWords = false;
+
   /// Your status: 'online', 'idle', 'dnd' (do not disturb) or 'offline' (you look offline to everyone else).
   Future<void> setStatus(String status) async {
     final before = user;
     if (before == null) return;
+    _savingStatus++;
     user = before.withStatus(status);
     away = false; // the server takes choosing a status as being back
     notifyListeners();
     try {
       await api.setStatus(status);
+      if (user?.id == before.id) _savedStatus = status;
     } catch (_) {
       // Only the status goes back, not a name changed meanwhile, and not over a status chosen (or an account signed in
       // to) since.
       final now = user;
       if (now?.id == before.id && now!.status == status) {
-        user = now.withStatus(before.status ?? 'online');
+        user = now.withStatus(_savedStatus ?? before.status ?? 'online');
         notifyListeners();
       }
       rethrow;
+    } finally {
+      _savingStatus--;
     }
   }
 
@@ -1925,6 +1943,7 @@ class AppState extends ChangeNotifier {
       if (session != api.token) return;
       final now = await api.setCustomStatus(emoji: emoji, text: text, clearAfter: clearAfter);
       user = user?.withCustomStatus(now);
+      _savedWords = true;
       _save();
       notifyListeners();
     } finally {

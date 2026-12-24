@@ -21,6 +21,7 @@ class _Server {
   String name = 'Team';
   final status = ['online', 'online', 'online'];
   final blocked = <String>[], words = <String>[];
+  bool savesStatus = true;
   final newest = {'c0': 10, 'c1': 20, 'dm': 30}, read = {'c0': 10, 'c1': 20, 'dm': 30};
   int _version = 7;
   final _channels = {'c0': 7, 'c1': 7, 'dm': 7};
@@ -63,7 +64,15 @@ class _Server {
   Object? _answer(String method, List<String> path, _Json body) {
     switch ((method, path)) {
       case ('GET', ['me']):
-        return {'user': {'id': 'u0', 'username': 'person0#0001', 'status': 'online'}};
+        return {
+          'user': {
+            'id': 'u0', 'username': 'person0#0001', 'status': status[0],
+            if (words.isNotEmpty) 'customStatus': {'text': words.last},
+          },
+        };
+      case ('PUT', ['me', 'status']) when savesStatus:
+        status[0] = body['status'] as String;
+        return <String, Object>{};
       case ('GET', ['groups']):
         return {
           'groups': [
@@ -642,6 +651,62 @@ void main() {
       await state.setCustomStatus(text: 'here');
       await failed;
       expect([server.words.last, state.user!.customStatus!.text], ['here', 'here']);
+    });
+  });
+
+  testWidgets('what you choose as the app opens is not undone by who you were a moment before', (tester) async {
+    final server = _Server();
+    await open(tester, server, (state) async {
+      List<String?> here() => [state.user!.status, state.user!.customStatus?.text];
+      List<String?> there() => [server.status[0], server.words.last];
+      server.words.add('at home');
+      // Opens the app, and does [meanwhile] between the server's answer and its arrival.
+      Future<void> opens(Future<void> Function() meanwhile) async {
+        final slow = server.hold('me');
+        final opening = state.resumeSession();
+        await tester.pump(const Duration(milliseconds: 100));
+        await meanwhile();
+        slow.complete();
+        await tester.pump(const Duration(milliseconds: 100));
+        await opening;
+      }
+
+      await opens(() async {});
+      expect(here(), ['online', 'at home']);
+      await opens(() async {
+        await state.setStatus('dnd');
+        await state.setCustomStatus(text: 'at work');
+      });
+      expect(here(), ['dnd', 'at work']);
+      expect(there(), here());
+
+      // Only the one you chose: the other can be from another device.
+      server.words.add('from the PC');
+      await opens(() => state.setStatus('online'));
+      expect(here(), ['online', 'from the PC']);
+      server.change(0, 'idle');
+      await opens(() => state.setCustomStatus(text: 'back'));
+      expect(here(), ['idle', 'back']);
+      expect(there(), here());
+
+      // One that can't be saved is what the server has again, whichever answer comes first.
+      server.change(0, 'dnd');
+      await opens(() async {
+        await state.setStatus('online');
+        server.savesStatus = false;
+        await expectLater(state.setStatus('offline'), throwsA(isA<ApiException>()));
+      });
+      expect(here(), ['online', 'back']);
+      server.change(0, 'dnd');
+      final saving = server.hold('me/status');
+      late final Future<void> failed;
+      await opens(() async {
+        failed = expectLater(state.setStatus('offline'), throwsA(isA<ApiException>()));
+      });
+      expect(here(), ['offline', 'back']);
+      saving.complete();
+      await failed;
+      expect(here(), ['dnd', 'back']);
     });
   });
 
