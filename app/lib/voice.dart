@@ -2783,6 +2783,10 @@ class VoiceController extends ChangeNotifier {
   LocalVideoTrack? _changingCamera;
   Future<void> _cameraChanged = Future.value();
 
+  /// When every camera that was switched off has closed. Android closes one beside the app, which goes on, and the next
+  /// one mustn't open before (in the next call, say): many phones can't have two on.
+  Future<void> _camerasClosed = Future.value();
+
   static List<LocalTrackPublication<LocalVideoTrack>> _cameraPublications(LocalParticipant local) =>
       local.videoTrackPublications.where((p) => p.source == TrackSource.camera).toList();
 
@@ -2860,6 +2864,7 @@ class VoiceController extends ChangeNotifier {
       }
       // One that was being changed for another when you turned it off closes first.
       await _cameraChanged.timeout(const Duration(seconds: 10), onTimeout: () {});
+      if (isAndroid) await _camerasClosed;
       if (gone()) return why();
       final picked = _pickedCamera;
       LocalVideoTrack? track;
@@ -2942,13 +2947,20 @@ class VoiceController extends ChangeNotifier {
   }
 
   /// Stops filming, also when LiveKit doesn't list the camera (see [_camera]).
-  static Future<void> _closeCamera(LocalVideoTrack track) async {
-    try {
-      await track.stop();
-      if (!track.isDisposed) await track.dispose();
-    } catch (e) {
-      debugPrint('Camera off: $e');
+  Future<void> _closeCamera(LocalVideoTrack track) {
+    Future<void> close() async {
+      try {
+        await track.stop();
+        if (!track.isDisposed) await track.dispose();
+      } catch (e) {
+        debugPrint('Camera off: $e');
+      }
     }
+
+    final closed = close();
+    // One that never says so doesn't keep the next one off for good.
+    _camerasClosed = Future.wait([_camerasClosed, closed.timeout(const Duration(seconds: 10), onTimeout: () {})]);
+    return closed;
   }
 
   /// Front to back camera or back (phones).

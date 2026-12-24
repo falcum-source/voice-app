@@ -28,7 +28,132 @@ SHARED_SCREEN = {
     )],
 }
 
-FIXES = {'shared screen': SHARED_SCREEN}
+# Turning a camera on, off or round kept Android's main thread waiting for it, so the whole app stood still: until the
+# first picture when it went on, until the camera had closed when it went off (and for good when another app had taken
+# it). Now it opens while the app goes on, and closes on a thread of its own. The app hears that it's off once it has
+# closed, so that it doesn't open the next one before (many phones can't have two), or after 2 s if it still hasn't.
+CAMERA = {
+    'GetUserMediaImpl.java': [(
+        '''        cameraEventsHandler.waitForCameraOpen();
+''',
+        '',
+    ), (
+        '''    void removeVideoCapturer(String id) {
+''',
+        '''    void removeVideoCapturer(String id) {
+        removeVideoCapturer(id, () -> {});
+    }
+
+    /** {@code closed} runs on the main thread, once: when the camera has closed, or after 2 seconds if it hasn't. */
+    void removeVideoCapturer(String id, Runnable closed) {
+        VideoCapturerInfoEx info = mVideoCapturers.get(id);
+        boolean shared = false;
+        for (VideoCapturerInfoEx other : mVideoCapturers.values()) {
+            shared |= id.equals(other.primaryTrackId);
+        }
+        // A shared screen, or a camera that another track goes on using: nothing to wait for.
+        if (info == null || info.cameraEventsHandler == null || shared) {
+            removeWithoutWaiting(id);
+            closed.run();
+            return;
+        }
+        mVideoCapturers.remove(id);
+        SurfaceTextureHelper helper = mSurfaceTextureHelpers.remove(id);
+        Handler main = new Handler(Looper.getMainLooper());
+        Runnable once = new Runnable() {
+            private boolean ran;
+
+            @Override
+            public void run() {
+                if (!ran) closed.run();
+                ran = true;
+            }
+        };
+        main.postDelayed(once, 2000);
+        new Thread(() -> {
+            try {
+                try {
+                    info.capturer.stopCapture();
+                    info.cameraEventsHandler.waitForCameraClosed();
+                } finally {
+                    info.capturer.dispose();
+                    if (helper != null) {
+                        helper.stopListening();
+                        helper.dispose();
+                    }
+                }
+            } catch (InterruptedException | RuntimeException e) {
+                Log.e(TAG, "removeVideoCapturer() Failed to stop video capturer", e);
+            }
+            main.post(once);
+        }, "CameraClose").start();
+    }
+
+    private void removeWithoutWaiting(String id) {
+''',
+    )],
+    'CameraEventsHandler.java': [(
+        '''    private CameraState state = CameraState.NEW;
+''',
+        '''    private volatile CameraState state = CameraState.NEW;
+''',
+    ), (
+        '''        while (state != CameraState.CLOSED && state != CameraState.ERROR) {
+''',
+        '''        // A camera that never opened, or that another app took, may not say that it has closed.
+        for (int waited = 0; state != CameraState.CLOSED
+                && waited < (state == CameraState.ERROR || state == CameraState.DISCONNECTED ? 500 : 5000); waited++) {
+''',
+    )],
+    'MethodCallHandlerImpl.java': [(
+        '''        trackDispose(trackId);
+        result.success(null);
+''',
+        '''        trackDispose(trackId, () -> result.success(null));
+''',
+    ), (
+        '''  public void trackDispose(final String trackId) {
+    LocalTrack track;
+    synchronized (localTracks) {
+      track = localTracks.get(trackId);
+    }
+    if (track == null) {
+      Log.d(TAG, "trackDispose() track is null");
+      return;
+    }
+    removeTrackForRendererById(trackId);
+    track.setEnabled(false);
+    if (track instanceof LocalVideoTrack) {
+      getUserMediaImpl.removeVideoCapturer(trackId);
+    }
+    synchronized (localTracks) {
+      localTracks.remove(trackId);
+    }
+  }
+''',
+        '''  public void trackDispose(final String trackId, final Runnable disposed) {
+    LocalTrack track;
+    synchronized (localTracks) {
+      track = localTracks.remove(trackId);
+    }
+    if (track == null) {
+      Log.d(TAG, "trackDispose() track is null");
+      disposed.run();
+      return;
+    }
+    removeTrackForRendererById(trackId);
+    track.setEnabled(false);
+    if (track instanceof LocalVideoTrack) {
+      getUserMediaImpl.removeVideoCapturer(trackId, disposed);
+    } else {
+      disposed.run();
+    }
+  }
+''',
+    )],
+}
+
+FIXES = {'shared screen': SHARED_SCREEN, 'camera': CAMERA}
 
 
 def stop(message):

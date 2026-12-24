@@ -820,9 +820,51 @@ test('every Android app is built with the flutter_webrtc fixes, and never half o
 
         displayTrack = pcFactory.createVideoTrack(trackId, videoSource);
 
+        videoCapturer.startCapture(targetWidth, targetHeight, targetFps);
+
+        cameraEventsHandler.waitForCameraOpen();
+
+
         String trackId = stateProvider.getNextTrackUUID();
         mVideoCapturers.put(trackId, info);
         mSurfaceTextureHelpers.put(trackId, surfaceTextureHelper);
+
+    void removeVideoCapturer(String id) {
+        VideoCapturerInfoEx info = mVideoCapturers.get(id);
+        if (info == null) return;
+    }
+`,
+    'CameraEventsHandler.java': `
+    private CameraState state = CameraState.NEW;
+
+    public void waitForCameraClosed() {
+        Log.d(TAG, "CameraEventsHandler.waitForCameraClosed");
+        while (state != CameraState.CLOSED && state != CameraState.ERROR) {
+`,
+    'MethodCallHandlerImpl.java': `
+        String trackId = call.argument("trackId");
+        trackDispose(trackId);
+        result.success(null);
+        break;
+
+  public void trackDispose(final String trackId) {
+    LocalTrack track;
+    synchronized (localTracks) {
+      track = localTracks.get(trackId);
+    }
+    if (track == null) {
+      Log.d(TAG, "trackDispose() track is null");
+      return;
+    }
+    removeTrackForRendererById(trackId);
+    track.setEnabled(false);
+    if (track instanceof LocalVideoTrack) {
+      getUserMediaImpl.removeVideoCapturer(trackId);
+    }
+    synchronized (localTracks) {
+      localTracks.remove(trackId);
+    }
+  }
 `,
   };
   const put = files => { for (const [name, text] of Object.entries(files)) writeFileSync(join(java, name), text); };
@@ -834,6 +876,10 @@ test('every Android app is built with the flutter_webrtc fixes, and never half o
   for (const name of Object.keys(plugin)) assert.notEqual(fixed[name], plugin[name], name);
   assert.match(fixed['GetUserMediaImpl.java'],
     /mVideoCapturers.put\(trackId, info\);\n        mSurfaceTextureHelpers.put\(trackId, surfaceTextureHelper\);\n\n        displayTrack = /);
+  // A camera closes on a thread of its own, and the app hears it once.
+  assert.match(fixed['GetUserMediaImpl.java'], /void removeVideoCapturer\(String id, Runnable closed\) \{/);
+  assert.match(fixed['MethodCallHandlerImpl.java'], /trackDispose\(trackId, \(\) -> result.success\(null\)\);\n        break;/);
+  assert.doesNotMatch(fixed['GetUserMediaImpl.java'], /waitForCameraOpen/);
   // The package cache may still hold the last build's files.
   assert.equal(run().status, 0);
   assert.deepEqual(now(), fixed);

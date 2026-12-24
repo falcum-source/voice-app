@@ -337,6 +337,45 @@ void main() {
     expect(call.sent.single.track!.id, call.on.single);
   }, on: phones);
 
+  // Android closes a camera beside the app, which goes on.
+  room('the next camera opens once the one before has closed', (call) async {
+    await filming(call);
+    var closed = Completer<void>();
+    call.closing = () => closed.future;
+    // On in the next call straight away.
+    unawaited(call.voice.leave(switching: true));
+    await call.join(id: 'two');
+    expect(call.voice.connected, isTrue, reason: 'the camera holds nothing else up');
+    final on = call.voice.setCamera(true);
+    await call.pass(moment);
+    expect(call.cameras, hasLength(1));
+    closed.complete();
+    await call.pass(moment);
+    expect(await on, isNull);
+    expect(call.cameras, hasLength(2));
+    expect(call.on, hasLength(1));
+
+    // Front to back.
+    closed = Completer<void>();
+    final change = call.voice.switchCamera();
+    await call.pass(moment);
+    expect(call.cameras, hasLength(2));
+    closed.complete();
+    await call.pass(moment);
+    await change;
+    expect(call.cameras, hasLength(3));
+
+    // One that never says it has closed doesn't keep the next one off for good.
+    closed = Completer<void>();
+    unawaited(call.voice.leave(switching: true));
+    await call.join(id: 'three');
+    final after = call.voice.setCamera(true);
+    await call.pass(const Duration(seconds: 11));
+    expect(await after, isNull);
+    expect(call.cameras, hasLength(4));
+    call.closing = null;
+  }, on: [TargetPlatform.android]);
+
   // Another app on the phone.
   room('another app comes in front while the camera starts, is changed, or is sent again', (call) async {
     final opens = Completer<void>();

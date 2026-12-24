@@ -283,6 +283,9 @@ class FakeCall {
   /// Before your camera starts, and before the voice server takes it: to hold it back, or to fail (throw).
   Future<void> Function()? filming, publishing;
 
+  /// Before a camera has closed: to hold it back. Its picture stops at once.
+  Future<void> Function()? closing;
+
   /// Before the phone lets the app film (or hear): to hold it back.
   Future<void> Function()? permitting;
 
@@ -522,7 +525,8 @@ class FakeCall {
               'fecMechanisms': <Object>[],
             };
           case 'trackDispose':
-            stopped.add((args as Map)['trackId'] as String);
+            final id = (args as Map)['trackId'] as String;
+            if (stopped.add(id) && cameras.containsKey(id)) await closing?.call();
           case 'getUserMedia' when ((args as Map)['constraints'] as Map)['video'] is Map:
             await filming?.call();
             final id = 'camera${_opened++}';
