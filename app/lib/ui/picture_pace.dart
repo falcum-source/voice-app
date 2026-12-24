@@ -11,6 +11,7 @@
 import 'dart:async';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 
@@ -19,6 +20,12 @@ mixin PicturePaceBinding on PaintingBinding {
   /// A picture whose frames stay shorter than this gets the next one as soon as it's decoded, as from Flutter: it's
   /// due by the app's next frame anyway, and one asked for only when it is due would come later than that.
   Duration get shortestHeld => const Duration(milliseconds: 20);
+
+  /// In a browser, the time to go by instead of the frames' own (null in the apps). While nothing else moves Chrome
+  /// draws a frame at once, with the time of the refresh before. By that time pictures often came too early, so the app
+  /// was drawn for nothing and the picture's frame a refresh late.
+  Duration? get browserTime => _watch?.elapsed;
+  static final _watch = kIsWeb ? (Stopwatch()..start()) : null;
 
   /// How long the screen shows one frame of the app. On a faster screen than 60 Hz as if it were that: frames of the app
   /// that begin a few milliseconds late would come after the refresh they're for there, and what a screen says isn't
@@ -75,7 +82,7 @@ class DueFrames implements ui.Codec {
     // picture stood still for a while: as soon as it's decoded, then.
     final asksInFrame = SchedulerBinding.instance.schedulerPhase == SchedulerPhase.transientCallbacks;
     if (asksInFrame && _lasts >= _app.shortestHeld) {
-      final shown = SchedulerBinding.instance.currentFrameTimeStamp;
+      final shown = _app.browserTime ?? SchedulerBinding.instance.currentFrameTimeStamp;
       // Behind by a whole frame of the picture (a busy moment, or it stood still): it goes on from here.
       var from = _due ?? shown;
       if ((shown - from).abs() >= _lasts) from = shown;
@@ -118,7 +125,9 @@ class DueFrames implements ui.Codec {
     if (frame == null || asked == null) return; // still being decoded
     _next = _asked = null;
     _lasts = frame.duration;
-    asked.complete(_lasts < _app.shortestHeld ? frame : _EarlyFrame(frame, _app._refresh));
+    asked.complete(
+      _lasts < _app.shortestHeld ? frame : _EarlyFrame(frame, _app.browserTime == null ? _app._refresh : _lasts),
+    );
   }
 
   @override
@@ -132,10 +141,11 @@ class DueFrames implements ui.Codec {
   }
 }
 
-/// A frame that says it lasts a refresh less than it does. Flutter shows the next one only once this has passed since
-/// it showed this one, which may be a little late, and the next one's own refresh a little early.
+/// A frame that says it lasts [less] than it does: a refresh, and in a browser no time at all. Flutter shows the next one
+/// only once this has passed since it showed this one, which may be a little late, and the next one's own refresh a
+/// little early.
 class _EarlyFrame implements ui.FrameInfo {
-  _EarlyFrame(this._frame, Duration refresh) : duration = _frame.duration - refresh;
+  _EarlyFrame(this._frame, Duration less) : duration = _frame.duration - less;
   final ui.FrameInfo _frame;
   @override
   final Duration duration;
