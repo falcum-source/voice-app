@@ -275,9 +275,14 @@ String? pictureType(Uint8List bytes) {
   return null;
 }
 
+/// Whether a picture is a WebP that moves: an extended one (VP8X) says so in its flags.
+bool isMovingWebp(Uint8List bytes) =>
+    bytes.length > 20 && pictureType(bytes) == 'image/webp' && String.fromCharCodes(bytes, 12, 16) == 'VP8X' && bytes[20] & 2 != 0;
+
 /// The most a picture sent can be.
 const maxPictureBytes = 20 * 1024 * 1024; // what the server takes
 const _keepAsIs = 2 * 1024 * 1024;
+const _keepMoving = 10 * 1024 * 1024; // what a story takes
 
 ApiException pictureTooBig() => ApiException(413, 'That picture is too big (20 MB at most).');
 
@@ -291,7 +296,8 @@ Future<Uint8List?> readPicture(XFile file, {int most = maxPictureBytes}) async =
     await file.length() > most && startsAsGif(await startOf(file)) ? null : await file.readAsBytes();
 
 /// Gets a picture ready to send. Small enough ones (and GIFs, so they stay animated) are sent as they are; bigger
-/// ones are drawn again: photos as a JPEG at most 2048 pixels across, the rest as a PNG of at most 1600.
+/// ones are drawn again: photos as a JPEG at most 2048 pixels across, the rest as a PNG of at most 1600. A WebP that moves
+/// may be longer before it's drawn again, as only a still picture is left of it then.
 ///
 /// Other kinds the app can open (a BMP, which is how Windows' clipboard hands over a screenshot) are turned into a PNG.
 Future<OutgoingPicture> preparePicture(Uint8List bytes) async {
@@ -300,7 +306,8 @@ Future<OutgoingPicture> preparePicture(Uint8List bytes) async {
   // From its header when it has one: decoding the whole photo just to learn its size took the phone a moment and
   // tens of MB for nothing.
   final (width, height) = (type == null ? null : pictureSizeOf(bytes)) ?? await _sizeOf(bytes, unknown: type == null);
-  if (type != null && (type == 'image/gif' || (bytes.length <= _keepAsIs && max(width, height) <= 2560))) {
+  final keep = isMovingWebp(bytes) ? _keepMoving : _keepAsIs;
+  if (type != null && (type == 'image/gif' || (bytes.length <= keep && max(width, height) <= 2560))) {
     if (bytes.length > maxPictureBytes) throw pictureTooBig();
     return OutgoingPicture(bytes, type, width, height);
   }

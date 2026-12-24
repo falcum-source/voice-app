@@ -1030,7 +1030,21 @@ test('the phones\' photo picker gives a GIF as it is, unless the add-on\'s code 
     if (!shouldScale) {
       return imagePath;
 `,
-      patched: `    BitmapFactory.Options kind = new BitmapFactory.Options();
+      patched: `    byte[] start = new byte[21];
+    try (java.io.FileInputStream file = new java.io.FileInputStream(imagePath)) {
+      file.read(start);
+    } catch (IOException e) {
+      // Made smaller, then.
+    }
+    String kind = new String(start, java.nio.charset.StandardCharsets.ISO_8859_1);
+    // An extended WebP says in its flags whether it moves.
+    boolean moves = kind.startsWith("GIF8") || kind.startsWith("WEBPVP8X", 8) && (start[20] & 2) != 0;
+    boolean shouldScale = !moves && (maxWidth != null || maxHeight != null || imageQuality < 100);
+    if (!shouldScale) {
+      return imagePath;
+`,
+      // As the script made it when it was only for GIFs.
+      earlier: `    BitmapFactory.Options kind = new BitmapFactory.Options();
     kind.inJustDecodeBounds = true;
     decodeFile(imagePath, kind);
     boolean shouldScale =
@@ -1048,7 +1062,7 @@ test('the phones\' photo picker gives a GIF as it is, unless the add-on\'s code 
     assert.equal(run.status, 0, run.stderr);
     return run.stdout;
   };
-  for (const [platform, { name, file, code, patched }] of Object.entries(addOns)) {
+  for (const [platform, { name, file, code, patched, earlier }] of Object.entries(addOns)) {
     const source = join(dir, name, file);
     mkdirSync(join(source, '..'), { recursive: true });
     writeFileSync(config, JSON.stringify({ packages: [{ name, rootUri: pathToFileURL(join(dir, name)).href }] }));
@@ -1058,6 +1072,11 @@ test('the phones\' photo picker gives a GIF as it is, unless the add-on\'s code 
     // The package cache may still hold the last build's file.
     assert.equal(patch(platform), '');
     assert.equal(readFileSync(source, 'utf8'), patched);
+    if (earlier) {
+      writeFileSync(source, earlier);
+      assert.match(patch(platform), /^Patched /);
+      assert.equal(readFileSync(source, 'utf8'), patched);
+    }
     // A new version of the add-on that does it another way is built as it is, and the build says so.
     const other = code.replaceAll('originalImageData', 'data').replaceAll('imageQuality', 'quality');
     writeFileSync(source, other);

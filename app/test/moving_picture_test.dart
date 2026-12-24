@@ -407,6 +407,43 @@ void main() {
     }
   });
 
+  test('a moving WebP is sent as it is up to what a story takes, a still one only when it’s small', () async {
+    // [length] bytes, by a chunk no one knows.
+    Uint8List long(Uint8List webp, int length) {
+      final out = Uint8List(length)..setAll(0, webp)..setAll(webp.length, 'JUNK'.codeUnits);
+      ByteData.sublistView(out)
+        ..setUint32(4, length - 8, Endian.little)
+        ..setUint32(webp.length + 4, length - webp.length - 8, Endian.little);
+      return out;
+    }
+
+    final moving = grainyWebp(Random(6), 60, 40, 3);
+    for (final bytes in [moving, long(moving, 3 << 20), long(moving, 10 << 20)]) {
+      final sent = await preparePicture(bytes);
+      expect((sent.type, sent.width, sent.height), ('image/webp', 60, 40));
+      expect(identical(sent.bytes, bytes), isTrue);
+    }
+    // Bigger, or very wide: a still picture of it, as ever.
+    final wide = _webpOf(2600, 20, [
+      for (var f = 0; f < 2; f++)
+        (picture: img.Image(width: 2600, height: 20), x: 0, y: 0, time: 50, blend: true, clear: false, lossy: false),
+    ]);
+    for (final (bytes, width) in [(long(moving, (10 << 20) + 2), 60), (wide, 1600)]) {
+      final sent = await preparePicture(bytes);
+      expect((sent.type, sent.width), ('image/png', width));
+      expect(sent.length, lessThan(100000));
+    }
+    // One that stands still, the same kind of file or not.
+    final plain = img.WebPEncoder().encode(img.Image(width: 60, height: 40)..clear(img.ColorRgb8(9, 8, 7)));
+    final extended = img.WebPEncoder(lossless: false).encode(img.Image(width: 60, height: 40, numChannels: 4));
+    expect([for (final still in [plain, extended]) String.fromCharCodes(still, 12, 16)], ['VP8L', 'VP8X']);
+    for (final still in [plain, extended]) {
+      expect((await preparePicture(still)).type, 'image/webp');
+      expect((await preparePicture(long(still, 2 << 20))).type, 'image/webp');
+      expect((await preparePicture(long(still, (2 << 20) + 2))).type, isNot('image/webp'));
+    }
+  });
+
   test('a WebP’s frames aren’t unpacked all at once', () async {
     // 12000 x 5000: 240 MB for each of its frames, if they were unpacked.
     final bytes = _webpOf(12000, 5000, [

@@ -15,6 +15,7 @@ import 'image_resources.dart';
 import 'core/core.dart';
 import 'moving_picture.dart';
 import 'picture_cache.dart';
+import 'pictures.dart' show isMovingWebp;
 
 class Banners {
   Banners._();
@@ -216,14 +217,7 @@ class ShownBanner {
 const maxBannerBytes = 10 * 1024 * 1024;
 
 /// A GIF or a moving WebP: these go up as they are, so they keep moving.
-bool isMovingBanner(Uint8List bytes) => isGif(bytes) || _isAnimatedWebp(bytes);
-
-bool _isAnimatedWebp(Uint8List bytes) {
-  if (bytes.length < 30) return false;
-  if (String.fromCharCodes(bytes.sublist(0, 4)) != 'RIFF' || String.fromCharCodes(bytes.sublist(8, 12)) != 'WEBP') return false;
-  // An extended WebP (VP8X) says in its flags whether it moves.
-  return String.fromCharCodes(bytes.sublist(12, 16)) == 'VP8X' && bytes[20] & 0x02 != 0;
-}
+bool isMovingBanner(Uint8List bytes) => isGif(bytes) || isMovingWebp(bytes);
 
 /// A banner's shape: 16:9, like 1920 x 1080.
 const bannerAspect = 16 / 9;
