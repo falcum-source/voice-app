@@ -40,6 +40,7 @@ class _Socket extends LiveKitWebSocket {
   void send(List<int> data) {
     final request = lk_rtc.SignalRequest.fromBuffer(data);
     if (request.hasTrackSetting()) call.settings.add(request.trackSetting);
+    if (request.hasMute()) call._mutes[request.mute.sid] = request.mute.muted;
   }
 }
 
@@ -55,6 +56,10 @@ class _Engine extends Engine {
 
   @override
   bool get isFullReconnectInProgress => restarting;
+
+  @override
+  List<lk.Codec>? get enabledPublishCodecs =>
+      call.fast ? [for (final mime in ['audio/opus', 'video/VP8', 'video/H264']) lk.Codec(mime: mime)] : null;
 
   @override
   Future<void> connect(
@@ -84,7 +89,11 @@ class _Engine extends Engine {
   @override
   Future<lk.TrackInfo> addTrack(lk_rtc.AddTrackRequest req) async {
     if (req.source == lk.TrackSource.CAMERA) await call.publishing?.call();
-    return lk.TrackInfo(sid: 'TR_me_${req.cid}', name: req.name, type: req.type, source: req.source, muted: req.muted);
+    await call.taking?.call(req.source.toLKType());
+    final sid = 'TR_me_${req.cid}';
+    if (publisher case _Publisher(:final pc)) pc.taken[req.cid] = sid;
+    call._mutes[sid] = req.muted;
+    return lk.TrackInfo(sid: sid, name: req.name, type: req.type, source: req.source, muted: req.muted);
   }
 
   @override
@@ -115,6 +124,7 @@ class _Connection extends Fake implements rtc.RTCPeerConnection {
   _Connection(this.call);
   final FakeCall call;
   final _sections = <String>[]; // what each is for, by its mid
+  final taken = <String, String>{}; // what the voice server took: its number for each track
   Timer? _asking;
   bool _unanswered = false, _again = false;
 
@@ -139,8 +149,12 @@ class _Connection extends Fake implements rtc.RTCPeerConnection {
     }
     if (data && !call.dataFirst) _sections.add('application');
     final ending = _places.where((p) => p.stopped).toList();
+    final going = _places.where((p) => p.mid.isNotEmpty).toList();
     Timer(call.answering, () {
       _unanswered = false;
+      for (final place in going) {
+        place.agreed = true;
+      }
       for (final place in ending) {
         place.gone = true;
       }
@@ -213,6 +227,9 @@ class FakePlace {
   /// A stopped one is still listed until the voice server has answered: then it's [gone].
   bool stopped = false, gone = false;
 
+  /// Whether the voice server knows of it: what's in it then goes out.
+  bool agreed = false;
+
   /// Whether there's still an encoder in it for nothing.
   bool get leftBehind => kind == 'video' && !stopped && sender.track == null;
 }
@@ -269,6 +286,8 @@ class FakeSender extends Fake implements rtc.RTCRtpSender {
   rtc.RTCRtpParameters parameters;
   @override
   Future<bool> setParameters(rtc.RTCRtpParameters parameters) async => true;
+  @override
+  Future<List<rtc.StatsReport>> getStats() async => [];
   @override
   Future<void> replaceTrack(rtc.MediaStreamTrack? track) async => this.track = track;
 }
@@ -423,11 +442,21 @@ class FakeCall {
   /// Before your camera starts, and before the voice server takes it: to hold it back, or to fail (throw).
   Future<void> Function()? filming, publishing;
 
+  /// Before the voice server takes anything you send: to hold it back, or to fail (throw).
+  Future<void> Function(TrackSource source)? taking;
+
+  /// Whether the voice server lets you send before it has answered, as ours does: the sound can then be out before
+  /// your app knows it was taken.
+  bool fast = false;
+
   /// Before a camera has closed: to hold it back. Its picture stops at once.
   Future<void> Function()? closing;
 
   /// Before your microphone opens: to hold it back, or to fail (throw).
   Future<void> Function()? hearing;
+
+  /// Whether the apps' own sound chain is there to keep the first moment of a microphone from being heard.
+  bool guarded = false;
 
   /// Before the phone lets the app film (or hear): to hold it back.
   Future<void> Function()? permitting;
@@ -438,6 +467,26 @@ class FakeCall {
   /// Every camera the app opened, by its track, with what it asked for. [on] are those still filming.
   final cameras = <String, Map<Object?, Object?>>{};
   Set<String> get on => cameras.keys.toSet().difference(stopped);
+
+  /// Everything the app opened (microphones and cameras), and what of it is still open.
+  final opened = <String>[];
+  Set<String> get open => opened.toSet().difference(stopped);
+
+  final _off = <String>{}; // switched off (silent) by their track
+  final _mutes = <String, bool>{}; // whether the voice server has each of your tracks as muted
+  bool _voice = true; // the apps' own switch for your voice
+
+  /// What the others hear and see of you now, by its track: open, on, and taken by the voice server.
+  Set<String> get out => {
+    for (final place in places)
+      if (place.sender.track?.id case final id?
+          when place.agreed && !place.stopped && !_off.contains(id) && !stopped.contains(id))
+        if (place.connection case final _Connection pc when identical(pc, (_engine.publisher as _Publisher?)?.pc))
+          if (pc.taken[place.was] case final sid? when _mutes[sid] != true) id,
+  };
+
+  /// Your microphones among them.
+  Set<String> get heard => _voice ? out.where((id) => id.startsWith('mic')).toSet() : {};
 
   /// Before a message goes out: to hold it back, or to lose it (throw).
   Future<void> Function()? sending;
@@ -531,8 +580,12 @@ class FakeCall {
     voice.processing = voice.processing.copyWith(noiseEngine: 1); // the model that isn't downloaded
   }
 
+  /// Asks for a room, without waiting until you're in.
+  void enterRoom(String id) =>
+      unawaited(voice.join(_Api(), groupId: 'group', roomId: id, roomName: id, gameAudio: false));
+
   Future<void> join({String id = 'one'}) async {
-    unawaited(voice.join(_Api(), groupId: 'group', roomId: id, roomName: id, gameAudio: false));
+    enterRoom(id);
     await pass(const Duration(seconds: 2));
     expect(voice.connected, isTrue, reason: voice.error);
     // Their tracks arrive once you're in.
@@ -658,8 +711,15 @@ class FakeCall {
     for (final name in ['FlutterWebRTC.Method', 'FlutterWebRTC.Event', 'destinova/mic', 'destinova/desktop', 'destinova/audioRoutes', 'destinova/voice', 'destinova/screen']) {
       messenger.setMockMethodCallHandler(MethodChannel(name), (call) async {
         final args = call.arguments;
-        if (name == 'destinova/mic') mic.add(call);
+        if (name == 'destinova/mic') {
+          mic.add(call);
+          if (call.method == 'voice') _voice = args != false;
+          if (call.method == 'settle') return guarded;
+        }
         switch (call.method) {
+          case 'mediaStreamTrackSetEnable':
+            final id = (args as Map)['trackId'] as String;
+            args['enabled'] == true ? _off.remove(id) : _off.add(id);
           case 'getRtpReceiverCapabilities' || 'getRtpSenderCapabilities' when sends:
             return {
               'codecs': [
@@ -674,6 +734,7 @@ class FakeCall {
           case 'getUserMedia' when ((args as Map)['constraints'] as Map)['video'] is Map:
             await filming?.call();
             final id = 'camera${_opened++}';
+            opened.add(id);
             cameras[id] = args['constraints']['video'] as Map;
             return {
               'streamId': 'stream-$id',
@@ -694,6 +755,7 @@ class FakeCall {
           case 'getUserMedia':
             await hearing?.call();
             final id = 'mic${_opened++}';
+            opened.add(id);
             return {
               'streamId': 'stream-$id',
               'audioTracks': [

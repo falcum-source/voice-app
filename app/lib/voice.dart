@@ -1290,13 +1290,81 @@ class VoiceController extends ChangeNotifier {
   bool _restartOnUnmute = false; // a new device or settings selected on push-to-talk standby
   bool _micStopped = false; // muted by closing the microphone (which then has to be reopened)
 
+  /// Your microphone as this app opened it, until it's closed. LiveKit only mutes and stops what it lists as published:
+  /// not a microphone it is sending again after a lost connection, which records on (see [_micOnItsWay]).
+  LocalAudioTrack? _mic;
+  bool _micWaits = false; // what you chose while it was being sent again is done once it's there
+  bool _micHushed = false; // silenced by this app (see [_hushMic]), not by LiveKit
+
+  /// Nobody hears you from this moment, also while LiveKit is busy, or before a mute has had its turn.
+  void _hushMic() {
+    unawaited(setVoiceGoesOut(false));
+    // The apps silence your voice in the sound itself (a phone can go on sending its screen's sound with it).
+    if (!appMicrophone) _silenceMic();
+  }
+
+  void _silenceMic() {
+    final mic = _mic;
+    if (mic == null || mic.muted) return;
+    _micHushed = true;
+    unawaited(mic.disable());
+  }
+
+  void _voiceAgain() {
+    unawaited(setVoiceGoesOut(true));
+    _micThrough();
+  }
+
+  /// Undoes [_silenceMic]. A muted phone may need it for its screen's sound alone: your voice stays silenced.
+  void _micThrough() {
+    if (!_micHushed) return;
+    _micHushed = false;
+    final mic = _mic;
+    // One that was just opened is let through once it has settled (see [_unsilenceMic]).
+    if (mic != null && !mic.muted && !_micStartup.warming(mic)) unawaited(mic.enable());
+  }
+
+  /// Whether LiveKit is still sending your microphone again after a lost connection. It can't be muted then, as it isn't
+  /// listed: it's silent at once, and the rest waits until it's there. A second microphone opened meanwhile would be
+  /// heard after you muted the first. False when a new one is there sooner than this one: it was closed by a mute, or
+  /// the connection was lost once more and LiveKit has lost sight of it.
+  bool _micOnItsWay(LocalParticipant local, {required bool live}) {
+    final mic = _mic;
+    if (mic == null || local.getTrackPublicationBySource(TrackSource.microphone) != null) return false;
+    if (live && (!reconnecting || _micStopped || !mic.isActive)) {
+      _mic = null;
+      _micWaits = false;
+      unawaited(_closeTrack(mic));
+      return false;
+    }
+    _micWaits = true;
+    if (!live) {
+      _silenceMic();
+    } else if (sending) {
+      _voiceAgain();
+    } else {
+      _micThrough();
+    }
+    return true;
+  }
+
+  /// Stops recording or filming, also when LiveKit doesn't list the track.
+  static Future<void> _closeTrack(LocalTrack track) async {
+    try {
+      await track.stop();
+      if (!track.isDisposed) await track.dispose();
+    } catch (e) {
+      debugPrint('Closing ${track.source}: $e');
+    }
+  }
+
   // A change asked for while one is already waiting to run joins it (it reads the state when it starts), so a burst of
   // presses doesn't queue a microphone restart per press.
   Future<void>? _micWaiting;
   Future<void> _applyMic() {
     // A broadcast can still be reading the phone's mic while a previous
     // track change is pending. Silence it immediately on key release or mute.
-    if (!sending) unawaited(setVoiceGoesOut(false));
+    if (!sending) _hushMic();
     if (_micWaiting case final waiting?) return waiting;
     late final Future<void> change;
     change = _micChange.then((_) {
@@ -1313,9 +1381,11 @@ class VoiceController extends ChangeNotifier {
     if (room == null || local == null) return;
     _announce(local);
     final want = sending;
+    final mic = _mic;
     try {
       if (serverMuted) {
         // LiveKit has taken the microphone off already; stop recording too. Nothing may be published meanwhile.
+        if (_micOnItsWay(local, live: false)) return;
         await closeMicrophone(local, stopped: _micStopped);
         _micStopped = true;
         return;
@@ -1341,23 +1411,30 @@ class VoiceController extends ChangeNotifier {
         if (isAndroid) await _androidSession.enableMicrophone();
         if (_room != room || !micOn || deafened || serverMuted || want != sending) return;
       }
+      if (_micOnItsWay(local, live: want || _screenSoundOn)) return;
       final publication = local.getTrackPublicationBySource(TrackSource.microphone);
+      // The publication itself only says so a moment after its track, too late for a change that comes right after one.
+      final muted = publication?.track?.muted ?? false;
       // An ordinary unmute reopens capture. Some audio drivers keep the same
       // processor, including its old open gate. Push-to-talk keeps capture live.
-      final reopening = (_micStopped || _restartOnUnmute) && publication?.muted == true && (want || _screenSoundOn);
+      final reopening = (_micStopped || _restartOnUnmute) && muted && (want || _screenSoundOn);
       // When sharing the phone's sound the track can already be live at unmute.
       final liveCue = _screenSoundOn && want && publication != null && _micStartup.waitingForSound;
       bool current() => _room == room && !serverMuted && (sending || _screenSoundOn);
       // Re-read the current key and mute state when the timer expires.
       // An early press mustn't bypass the fallback, or replay after release.
-      if (!reopening && publication?.muted == true && _micStartup.warming(publication?.track) && current()) return;
+      if (!reopening && muted && _micStartup.warming(publication?.track) && current()) return;
       if (appMicrophone && (reopening || liveCue)) {
         await _micStartup.settle();
         if (!current()) return;
       }
       // Stopping a screen share mustn't reopen a muted mic. The phone's
       // broadcast writer also reads this flag when no screen is shared.
-      if (sending) unawaited(setVoiceGoesOut(true));
+      if (sending) {
+        _voiceAgain();
+      } else if (_screenSoundOn) {
+        _micThrough();
+      }
       if (reopening) {
         final track = publication?.track;
         if (!current()) return;
@@ -1392,7 +1469,7 @@ class VoiceController extends ChangeNotifier {
         // only your voice is silenced (above) while you're muted, deafened or not holding the talk key.
         if (publication == null) {
           await _publishMic(room, local);
-        } else if (publication.muted) {
+        } else if (muted) {
           await publication.unmute(stopOnMute: _micStopped);
         }
         _micStopped = false;
@@ -1421,8 +1498,8 @@ class VoiceController extends ChangeNotifier {
       if (!want) {
         await closeMicrophone(local, stopped: _micStopped);
         _micStopped = true;
-      } else if (!local.isMicrophoneEnabled()) {
-        await local.setMicrophoneEnabled(true);
+      } else if (muted) {
+        await publication!.unmute();
         _micStopped = false;
       }
     } catch (e) {
@@ -1432,11 +1509,20 @@ class VoiceController extends ChangeNotifier {
         // A refused microphone used to leave the button showing an open mic.
         // Stay in the call to listen and let Unmute try the device again.
         micOn = false;
+        // The phone's screen sound can still open it: without your voice.
+        _hushMic();
         _announce(local);
         notifyListeners();
         onMicError?.call(microphoneProblem(e));
       }
     } finally {
+      if (_room != room) {
+        // You left while the browser was opening it again, after leaving had closed it.
+        if (mic != null) unawaited(_closeTrack(mic));
+      } else if (!appMicrophone && !sending) {
+        // Muted while the browser was still opening it: that mute's own turn can come a moment later (see [_toggled]).
+        _silenceMic();
+      }
       // Phones keep it until the call ends, so unmuting never waits for the model.
       if (Desktop.available && _room == room && !micLive) releaseMicCleanup(standby: true);
     }
@@ -1490,6 +1576,7 @@ class VoiceController extends ChangeNotifier {
       }
       // A processor can appear (or be replaced) while permission is pending.
       if (appMicrophone) await MicStartup.updateLive(track, _captureOptions(room));
+      if (_room == room) _mic = track;
       await publishMicrophone(
         local: local,
         track: track,
@@ -1497,8 +1584,10 @@ class VoiceController extends ChangeNotifier {
         guarded: guarded || (filter?.guardsStart ?? false),
         unsilence: () => _unsilenceMic(room, track),
       );
+      if (identical(track, _mic) && track.isDisposed) _mic = null; // muted before it was there
       if (_room == room) _restartOnUnmute = false;
     } catch (_) {
+      if (identical(opening, _mic)) _mic = null;
       await opening?.stop();
       rethrow;
     }
@@ -1648,7 +1737,7 @@ class VoiceController extends ChangeNotifier {
     unawaited(mic.disable().catchError((Object _) => false));
     _micStartup.waitForCleanup(mic, () {
       if (_room != room || serverMuted || !(sending || _screenSoundOn)) return;
-      if (_localMic(room.localParticipant) != mic) return;
+      if (!identical(mic, _mic)) return;
       if (mic.muted) {
         unawaited(_applyMic());
       } else {
@@ -2219,8 +2308,11 @@ class VoiceController extends ChangeNotifier {
     // A change that was still going when this was asked for may have opened it.
     if (onlyIfGone && !_micGone(local)) return;
     try {
+      final mic = _mic;
+      _mic = null;
       final old = local.getTrackPublicationBySource(TrackSource.microphone);
       if (old != null) await local.removePublishedTrack(old.sid);
+      if (mic != null) await _closeTrack(mic);
     } catch (e) {
       debugPrint('Microphone (opening again): $e');
     }
@@ -2954,16 +3046,7 @@ class VoiceController extends ChangeNotifier {
 
   /// Stops filming, also when LiveKit doesn't list the camera (see [_camera]).
   Future<void> _closeCamera(LocalVideoTrack track) {
-    Future<void> close() async {
-      try {
-        await track.stop();
-        if (!track.isDisposed) await track.dispose();
-      } catch (e) {
-        debugPrint('Camera off: $e');
-      }
-    }
-
-    final closed = close();
+    final closed = _closeTrack(track);
     // One that never says so doesn't keep the next one off for good.
     _camerasClosed = Future.wait([_camerasClosed, closed.timeout(const Duration(seconds: 10), onTimeout: () {})]);
     return closed;
@@ -5049,6 +5132,17 @@ class VoiceController extends ChangeNotifier {
         ..on<LocalTrackPublishedEvent>((e) {
           syncTrackStats(e.publication.track);
           if (_room != room) return;
+          if (e.publication.track?.source == TrackSource.microphone) {
+            if (!identical(e.publication.track, _mic)) {
+              // Closed while LiveKit was sending it again after a lost connection.
+              unawaited(e.participant
+                  .removePublishedTrack(e.publication.sid)
+                  .catchError((Object e) => debugPrint('Microphone off: $e')));
+            } else if (_micWaits) {
+              _micWaits = false;
+              unawaited(_applyMic());
+            }
+          }
           if (e.publication.source == TrackSource.camera) {
             // Turned off while LiveKit was sending it again after a lost connection.
             if (!identical(e.publication.track, _camera)) {
@@ -5070,6 +5164,10 @@ class VoiceController extends ChangeNotifier {
           if (_camera case final camera? when identical(e.publication.track, camera)) {
             _camera = null;
             unawaited(_closeCamera(camera));
+          }
+          if (_mic case final mic? when identical(e.publication.track, mic)) {
+            _mic = null;
+            unawaited(_closeTrack(mic));
           }
           if (e.publication.kind == TrackType.VIDEO && !reconnecting) unawaited(_freeEndedVideos(room));
           // The picture ended on its own (the browser's "Stop sharing"): its sound goes too.
@@ -5345,6 +5443,11 @@ class VoiceController extends ChangeNotifier {
       _camera = null;
       unawaited(_closeCamera(camera));
     }
+    if (_mic case final mic?) {
+      _mic = null;
+      unawaited(_closeTrack(mic));
+    }
+    _micWaits = _micHushed = false;
     _sight.removeListener(_camerasSeen);
     _phoneLevels?.dispose();
     _phoneLevels = null;
@@ -5463,7 +5566,7 @@ class VoiceController extends ChangeNotifier {
   Future<void> _toggled(({bool micOn, bool deafened}) before) {
     _toggleFrom ??= before;
     // The restart throttle below mustn't delay a mute.
-    if (!sending) unawaited(setVoiceGoesOut(false));
+    if (!sending) _hushMic();
     notifyListeners();
     final done = _toggleDone ??= Completer<void>();
     if (_toggleTimer == null) {
