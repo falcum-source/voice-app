@@ -623,7 +623,7 @@ class AppState extends ChangeNotifier {
       if (!kIsWeb) voice.startCleared = clearing;
       unawaited(clearing);
       unawaited(_loadOnce(loadBlocked));
-      unawaited(loadFriends().catchError((Object _) {}));
+      unawaited(_loadOnce(loadFriends));
       unawaited(_loadOnce(loadRecentEmojis));
       unawaited(_loadOnce(loadMyEmojis));
       final dmsLoaded = loadDms().catchError((Object _) {});
@@ -1495,7 +1495,7 @@ class AppState extends ChangeNotifier {
     await Future.wait([
       refreshGroups(openFirst: true).catchError((Object error) => _retryGroups(token, error)),
       _loadOnce(loadBlocked),
-      loadFriends().catchError((Object _) {}),
+      _loadOnce(loadFriends),
       _loadOnce(loadRecentEmojis),
       _loadOnce(loadMyEmojis),
     ]);
@@ -1692,8 +1692,8 @@ class AppState extends ChangeNotifier {
   Timer? _loadAgain;
 
   /// Runs [load], for what's only fetched as you sign in or open the app (no poll asks for it again): who you blocked,
-  /// your emojis, the shop. A dropped request would otherwise leave it out, a blocked person heard in calls again,
-  /// until the app is next opened.
+  /// your friends, your emojis, the shop. A dropped request would otherwise leave it out, a blocked person heard in
+  /// calls again, until the app is next opened.
   Future<void> _loadOnce(Future<void> Function() load) async {
     final session = api.token;
     try {
@@ -2870,7 +2870,10 @@ class AppState extends ChangeNotifier {
       settingsSync.seen(api.lastSettings);
       final friendsChanged = friendsBefore != null && api.lastFriends != friendsBefore;
       if (friendsChanged) {
-        unawaited(loadFriends(poll: true).catchError((Object _) {}));
+        // (It's said once: a dropped request would leave a new friend request out until something else changes.)
+        unawaited(loadFriends(poll: true).catchError((Object error) {
+          if (session == api.token) _loadLater(loadFriends, error);
+        }));
       }
       // While you're in a call, a call to that same conversation isn't shown as ringing.
       final ringing = calls.where((c) => !(voice.dmCall && voice.roomId == c.chatId)).toList();
