@@ -182,6 +182,12 @@ test('the kept Windows C++ is used only for what the test build before it was ma
   assert.doesNotMatch(steps.slice(order[2], order[3]), /run: .*\.ps1(?! restore)/);
   assert.match(steps, /if: github\.event_name == 'push' && hashFiles[^\n]*\n        shell: pwsh\n        run: \.\.\/\.github\/same-sources\.ps1 restore/);
   assert.match(steps, /if: hashFiles\('\.github\/same-sources\.ps1'\) != ''\n        continue-on-error: true\n        shell: pwsh\n        run: \.\.\/\.github\/same-sources\.ps1 save/);
+  // Any other build compiles all of it, whatever the kept one was made from (its step is written once, for both jobs).
+  for (const name of ['windows', 'store']) {
+    const at = ['key: windows-build-', /Compile all of the C\+\+ again|\*compile-all/, '- run: flutter build windows'].map(text => job(name).search(text));
+    assert.ok(at[0] > 0 && at[0] < at[1] && at[1] < at[2], name);
+  }
+  assert.match(steps, /name: Compile all of the C\+\+ again\n        if: github\.event_name != 'push'\n        shell: pwsh\n        run: [^\n]*Get-ChildItem build\\windows\\x64 -Recurse -File -Include \*\.obj \| Remove-Item/);
   // The Microsoft Store's package never uses it.
   assert.doesNotMatch(job('store'), /same-sources/);
   // The build number is read by the resource file alone, or all of the app's C++ is compiled for every build.

@@ -961,8 +961,14 @@ jobs:
         with:
           path: app/native/dfn/out/windows
           key: ${{ steps.audio.outputs.cache-primary-key }}
-      # The kept C++ build above is used for every file that is still the same (see the script). Only for test builds:
-      # a release compiles everything.
+      # The kept C++ build goes by the files' dates, and an add-on's file that nothing changes any more (a script taken
+      # back, or an older release's code) has an old one. So every build but the automatic test one compiles all of it.
+      - &compile-all
+        name: Compile all of the C++ again
+        if: github.event_name != 'push'
+        shell: pwsh
+        run: if (Test-Path build\windows\x64) { Get-ChildItem build\windows\x64 -Recurse -File -Include *.obj | Remove-Item -Force }
+      # The kept C++ build above is used for every file that is still the same (see the script). Only for test builds.
       - name: Keep the C++ that hasn't changed
         if: github.event_name == 'push' && hashFiles('.github/same-sources.ps1') != ''
         shell: pwsh
@@ -1232,6 +1238,7 @@ jobs:
         run: |
           $dir = 'build\windows\x64\runner\Release'
           if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
+      - *compile-all
       # DeepFilterNet (the microphone's noise removal, app/native/dfn), a Rust library the app links. Skipped for an
       # older release's app code from before it.
       - uses: actions/cache@v4
