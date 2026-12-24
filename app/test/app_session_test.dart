@@ -100,6 +100,7 @@ class _Api extends Api {
 
   List<IncomingCall> ringing = [];
   String? friendsMark;
+  bool callsLost = false;
   int dmLoads = 0;
   final storyFeed = <Story>[];
   final pendingView = Completer<void>();
@@ -143,6 +144,7 @@ class _Api extends Api {
   @override
   Future<(List<IncomingCall>, String)> incomingCalls(String mark) async {
     calls++;
+    if (callsLost) throw ApiException.unreachable();
     lastFriends = friendsMark;
     return (ringing, '1');
   }
@@ -898,6 +900,33 @@ void main() {
     expect(state.newFriendRequests, 2);
     expect(api.friendLoads, hasLength(4), reason: 'it has them');
     await state.signOut();
+  });
+
+  testWidgets('who asks to be friends before the app hears of changes is not missed', (tester) async {
+    final (state, api) = await _open(tester);
+    // (Also with the second account, whose friends have changed as often as those of the first.)
+    for (final me in ['first', 'second']) {
+      api.token = me;
+      state.user = User(me, '$me#0001');
+      await state.prefs.setString('lastView', 'friends');
+      api
+        ..friendLoads.clear()
+        ..callsLost = true;
+      await state.resumeSession();
+      await tester.pump();
+      api.friendLoads.single.complete((Friends.empty(), 'none'));
+      await tester.pump();
+      api
+        ..callsLost = false
+        ..friendsMark = 'a.2';
+      await tester.pump(const Duration(minutes: 1));
+      expect(api.friendLoads, hasLength(2), reason: me);
+      api.friendLoads.last.complete((Friends([], [User('ann', 'ann#0001')], []), 'ann'));
+      await tester.pump(const Duration(minutes: 1));
+      expect(state.newFriendRequests, 1);
+      expect(api.friendLoads, hasLength(2), reason: 'it has them');
+      await state.signOut();
+    }
   });
 
   testWidgets('a status that could not be saved only puts itself back', (tester) async {

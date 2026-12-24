@@ -2005,6 +2005,7 @@ class AppState extends ChangeNotifier {
     group = null;
     _seen.clear();
     _groupsAnswer = _dmsAnswer = _friendsAnswer = null;
+    api.lastFriends = null; // (the next account's friends can have changed just as often)
     _fetchingGroups.clear();
     _forgetTap();
     _openingTarget = null;
@@ -2873,7 +2874,7 @@ class AppState extends ChangeNotifier {
       if (!signedIn || session != api.token) return null;
       final pingsBefore = api.lastPings;
       final callsBefore = api.lastCalls;
-      final friendsBefore = api.lastFriends;
+      final friendsBefore = api.lastFriends, friendsCame = _friendsAnswer != null;
       final (calls, next) = await api.incomingCalls('');
       if (!signedIn || api.token != session) return null;
       unawaited(comWatch.refresh().catchError((Object _) {})); // a match may have been found
@@ -2887,7 +2888,9 @@ class AppState extends ChangeNotifier {
       }
       _followMove(api.lastMove);
       settingsSync.seen(api.lastSettings);
-      final friendsChanged = friendsBefore != null && api.lastFriends != friendsBefore;
+      // (The first answer doesn't say whether they did since the list came: it can have come long before this was asked,
+      // as you signed in or with this lost at first.)
+      final friendsChanged = api.lastFriends != friendsBefore && (friendsBefore != null || friendsCame);
       if (friendsChanged) {
         // (It's said once: a dropped request would leave a new friend request out until something else changes.)
         unawaited(loadFriends(poll: true).catchError((Object error) {
