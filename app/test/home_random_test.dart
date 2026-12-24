@@ -111,6 +111,14 @@ class _Server {
     reads[channel]!['u$who'] = _read(who, messages[channel]!.last['seq'] as int);
   }
 
+  /// You have read [channel] up to [seq]: told to whoever has it open, and to your list of DMs.
+  void _youRead(String channel, int seq) {
+    if (seq <= (reads[channel]!['u0']!['seq'] as int)) return;
+    reads[channel]!['u0'] = _read(0, seq);
+    change('channel:$channel');
+    if (channel.startsWith('dm')) change('calls');
+  }
+
   /// Something changed: whoever waits for [key] hears it.
   void change(String key) {
     _marks[key] = (_marks[key] ?? 1) + 1;
@@ -119,7 +127,8 @@ class _Server {
     }
   }
 
-  String _mark(String key) => '${_marks[key] ?? 1}';
+  // The run of the server, and how often it changed in that: the app goes by the order of these.
+  String _mark(String key) => 'b007.${_marks[key] ?? 1}';
 
   Json write(String channel, int who, String text, {String? sendTag}) {
     final seq = ++turn;
@@ -296,11 +305,12 @@ class _Server {
           'readSeq': reads[id]!['u0']!['seq'],
         };
       case ('POST', ['channels', final id, 'messages']):
-        return {'message': _shown(write(id, 0, body['text'] as String, sendTag: body['sendTag'] as String?))};
+        final sent = write(id, 0, body['text'] as String, sendTag: body['sendTag'] as String?);
+        _youRead(id, sent['seq'] as int); // writing there is having read it
+        return {'message': _shown(sent)};
       case ('POST', ['channels', final id, 'read']):
         // (the app opened to compare with only looks)
-        final seq = body['seq'] as int;
-        if (!quiet && seq > (reads[id]!['u0']!['seq'] as int)) reads[id]!['u0'] = _read(0, seq);
+        if (!quiet) _youRead(id, body['seq'] as int);
         return <String, Object>{};
       case ('POST', ['messages', final id, 'react']):
         react(find(id)!, 0, body['emoji'] as String);
@@ -319,8 +329,12 @@ class _Server {
 
   late final _dms = [for (final dm in ['dm1-', 'dm2-']) messages.keys.firstWhere((id) => id.startsWith(dm))];
 
+  int _asked = 0;
+
   late final client = MockClient((request) async {
     Future<void> way() => Future<void>.delayed(Duration(milliseconds: _net.nextInt(60)));
+    final who = '${request.headers['authorization']} #${++_asked}';
+    _log(() => '$who asks ${request.method} ${request.url} ${request.body}');
     await way();
     if (request.url.path == '/api/live') {
       final marks = (jsonDecode(request.url.queryParameters['w']!) as Json).cast<String, String>();
@@ -332,13 +346,17 @@ class _Server {
         await heard.future.timeout(const Duration(seconds: 25), onTimeout: () {});
         _waiting.remove(wake);
       }
-      return http.Response(jsonEncode({'marks': {for (final key in marks.keys) key: _mark(key)}}), 200, headers: _json);
+      final now = jsonEncode({'marks': {for (final key in marks.keys) key: _mark(key)}});
+      _log(() => '$who hears $now');
+      return http.Response(now, 200, headers: _json);
     }
     final body = request.body.isEmpty ? <String, dynamic>{} : jsonDecode(request.body) as Json;
+    _log(() => '$who is at the server');
     final said = _answer(request.method, request.url, body, quiet: request.headers['authorization'] == 'Bearer fresh');
     if (said == null) return http.Response('{"error":"Not here"}', 404, headers: _json);
     final text = jsonEncode(_named(said)), tag = '"${text.hashCode}"';
     await way();
+    _log(() => '$who gets ${request.headers['if-none-match'] == tag ? 'the same: ' : ''}$text');
     return request.headers['if-none-match'] == tag
         ? http.Response('', 304, headers: {'etag': tag})
         : http.Response(text, 200, headers: {..._json, 'etag': tag});
@@ -428,6 +446,12 @@ const _seed = int.fromEnvironment('SEED', defaultValue: 2), _seeds = int.fromEnv
 const _fonts = ['bangers', 'caveat']; // that people pick for their names
 const _steps = int.fromEnvironment('STEPS', defaultValue: 10);
 
+// Everything that happens, is asked and is answered, to see how it went wrong: --dart-define=LOG=true
+const _logs = bool.fromEnvironment('LOG');
+void _log(String Function() what) {
+  if (_logs) debugPrint('${TestWidgetsFlutterBinding.instance.clock.now().toIso8601String().substring(14, 23)} ${what()}');
+}
+
 void main() {
   // (No text is laid out again in a test when its font comes in.)
   setUpAll(() async {
@@ -441,6 +465,9 @@ void main() {
     ]) {
       testWidgets('$name shows what an app opened just then shows, whatever happened before ($seed)', (tester) async {
         debugDefaultTargetPlatformOverride = platform;
+        // How long the app goes without asking for all of it goes by the real clock, so by how fast this runs: in some
+        // it always asks, in the others never.
+        Api.wholeEvery = ChannelChat.wholeEvery = seed % 4 == 0 ? Duration.zero : const Duration(days: 1);
         try {
           await _run(tester, _Server(seed), screen);
         } finally {
@@ -500,6 +527,7 @@ Future<void> _run(WidgetTester tester, _Server server, Size screen) async {
         final events = windowShown.value && (state.chat?.loaded ?? true) ? yours : theirs;
         final event = server.pick(events.keys);
         story.add(event);
+        _log(() => 'EVENT $event');
         events[event]!();
         await wait(random.nextInt(4) * 50);
       }
@@ -529,6 +557,7 @@ Future<void> _run(WidgetTester tester, _Server server, Size screen) async {
       final here = app.shows, there = other.shows, onlyHere = [...here], onlyThere = [...there];
       there.forEach(onlyHere.remove);
       here.forEach(onlyThere.remove);
+      _log(() => 'compared: ${onlyHere.isEmpty && onlyThere.isEmpty ? 'the same' : 'not the same'}');
       expect([onlyHere, onlyThere], [isEmpty, isEmpty], reason: 'after ${story.join(', ')}');
     }
 
