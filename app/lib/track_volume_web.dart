@@ -211,6 +211,7 @@ bool playCallSound() {
   final navigator = globalContext['navigator'] as JSObject;
   final agent = (navigator['userAgent'] as JSString).toDart;
   final google = (navigator['vendor'] as JSString?)?.toDart == 'Google Inc.'; // Chrome, Edge and the like
+  // (background.js goes by the same.)
   if (agent.contains('Android') || !(google || agent.contains('Firefox/'))) return false;
   final document = globalContext['document'] as JSObject;
   final heard = document.callMethod<JSObject>('querySelectorAll'.toJS, '#livekit_audio_container audio'.toJS);
