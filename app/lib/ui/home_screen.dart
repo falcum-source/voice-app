@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart' show RenderProxyBox;
 import 'package:flutter/scheduler.dart' show SchedulerBinding;
 import 'package:flutter/services.dart';
@@ -2467,11 +2468,75 @@ class _ChannelTreeState extends State<_ChannelTree> {
                     entry,
                     (child) => _touchFirst
                         ? ReorderableDelayedDragStartListener(index: index, child: child)
-                        : ReorderableDragStartListener(index: index, child: child),
+                        : _HeldDragStartListener(index: index, child: child),
                   ),
           ),
       ],
     );
+  }
+}
+
+/// Picks a row of the channel list up with the mouse once the button has been down for a moment. Flutter's own listener
+/// does it from the second pixel on, however short the press: a click while the mouse was going on to the next thing
+/// moved the channel for the whole server, and one with an unsteady hand didn't open it.
+class _HeldDragStartListener extends ReorderableDragStartListener {
+  const _HeldDragStartListener({required super.index, required super.child});
+
+  @override
+  MultiDragGestureRecognizer createRecognizer() => _HeldDragRecognizer(debugOwner: this);
+}
+
+class _HeldDragRecognizer extends MultiDragGestureRecognizer {
+  _HeldDragRecognizer({super.debugOwner});
+
+  @override
+  MultiDragPointerState createNewPointerState(PointerDownEvent event) =>
+      _HeldDrag(event.position, event.kind, gestureSettings);
+
+  @override
+  String get debugDescription => 'held drag';
+}
+
+class _HeldDrag extends MultiDragPointerState {
+  _HeldDrag(super.initialPosition, super.kind, super.gestureSettings) {
+    // Longer than a click takes, and over before a row that's being dragged gets anywhere.
+    _click = Timer(const Duration(milliseconds: 150), () {
+      _click = null;
+      if (_start case final start?) {
+        _start = null;
+        start(initialPosition);
+      } else {
+        checkForResolutionAfterMove();
+      }
+    });
+  }
+
+  /// Runs while it can still be a click.
+  Timer? _click;
+  GestureMultiDragStartCallback? _start;
+
+  /// (Where the mouse went meanwhile is kept: the row is under it as soon as it's picked up.)
+  @override
+  void checkForResolutionAfterMove() {
+    if (_click == null && pendingDelta!.distance > computeHitSlop(kind, gestureSettings)) {
+      resolve(GestureDisposition.accepted);
+    }
+  }
+
+  /// Nothing else wants this press any more (it went too far for a click): still not before its time.
+  @override
+  void accepted(GestureMultiDragStartCallback starter) {
+    if (_click == null) {
+      starter(initialPosition);
+    } else {
+      _start = starter;
+    }
+  }
+
+  @override
+  void dispose() {
+    _click?.cancel();
+    super.dispose();
   }
 }
 
