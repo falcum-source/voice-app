@@ -427,6 +427,12 @@ Future<(Uint8List, String)> preparePicture(Uint8List bytes, {Rect? area}) async 
   }
 }
 
+/// The most bytes [squareGif] takes apart: a phone may not have the memory for the frames of a bigger one.
+const _mostCropped = 20 << 20;
+
+/// The most bytes of a GIF that [squareGif] can make fit [maxMb] MB: one with more is too big whatever is in it.
+int mostForSquareGif(int maxMb) => kIsWeb ? maxMb << 20 : max(maxMb << 20, _mostCropped);
+
 /// A picked GIF for a small square place it plays in all the time (the icon of a server, a folder or a role), up to [maxMb]
 /// MB: its middle square, every frame, at most [size] across. Those places never show more of it, and every device in
 /// the server would draw each whole frame. [tooBig] is said when it can't be made small enough.
@@ -434,9 +440,8 @@ Future<Uint8List> squareGif(Uint8List bytes, {required int size, required int ma
   var gif = bytes;
   final (width, height) = pictureSizeOf(bytes) ?? (0, 0);
   final side = min(width, height), kept = min(side, size);
-  // Only where it saves something. The website would stand still meanwhile, and a phone may not have the memory for the
-  // frames of a very big one.
-  if (!kIsWeb && side > 0 && kept * kept <= width * height * .6 && bytes.length <= 20 << 20) {
+  // Only where it saves something. The website would stand still meanwhile.
+  if (!kIsWeb && side > 0 && kept * kept <= width * height * .6 && bytes.length <= _mostCropped) {
     try {
       final middle = Rect.fromLTWH((width - side) / 2 / width, (height - side) / 2 / height, side / width, side / height);
       final cropped = await cropMoving(bytes, middle, width: size, height: size);

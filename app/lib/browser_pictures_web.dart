@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:web/web.dart' as web;
 
 import 'api.dart' show ApiException, maxVideoBytes;
+import 'pictures.dart' show maxPictureBytes, pictureTooBig, startsAsGif;
 
 /// Pictures pasted (Ctrl+V) or dropped onto the website go to [onPictures], with how many other files came with
 /// them, while [wanted] says so. Pasted words win over a picture that comes with them (copying from Word puts both
@@ -26,11 +27,15 @@ void Function() listenForBrowserPictures({
     for (var i = 0; i < (files?.length ?? 0); i++) {
       final file = files!.item(i);
       if (file == null) continue;
-      Future<Uint8List> read() async => (await file.arrayBuffer().toDart).toDart.asUint8List();
+      Future<Uint8List> read([web.Blob? part]) async => (await (part ?? file).arrayBuffer().toDart).toDart.asUint8List();
       if (file.type.startsWith('video/') && file.size > maxVideoBytes) {
         pictures.add(() async => throw ApiException(413, 'Videos can be up to 250 MB.'));
       } else if (file.type.startsWith('image/') || file.type.startsWith('video/')) {
-        pictures.add(read);
+        pictures.add(() async {
+          // As in fileToSend: a GIF too big to send isn't read first.
+          if (file.size > maxPictureBytes && startsAsGif(await read(file.slice(0, 12)))) throw pictureTooBig();
+          return read();
+        });
       } else if (onFiles != null) {
         others.add((name: file.name, size: file.size, read: read));
       } else {

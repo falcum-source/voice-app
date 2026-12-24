@@ -97,7 +97,7 @@ class _ReportDialogState extends State<_ReportDialog> {
     setState(() => adding = true);
     for (final file in files.take(room)) {
       try {
-        final picture = await preparePicture(await file.readAsBytes());
+        final picture = await preparePicture(await readPicture(file) ?? (throw pictureTooBig()));
         if (!mounted) return;
         setState(() => screenshots.add(picture.bytes));
       } catch (e) {

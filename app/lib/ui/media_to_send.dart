@@ -22,11 +22,12 @@ Future<OutgoingPicture> bytesToSend(Uint8List bytes) async {
 }
 
 /// One in a file. A video is sent from a copy in the app's own files (sending_video.dart), a picture from its bytes.
-/// Refused straight away when it's bigger than anything that can be sent, so it isn't read or copied first.
+/// Refused straight away when it's bigger than anything that can be sent, or a GIF bigger than a GIF can be, so it isn't
+/// read or copied first.
 Future<OutgoingPicture> fileToSend(XFile file) async {
   if (await file.length() > maxVideoBytes) _tooBig();
   final video = await SendingVideo.take(file.path);
-  if (video == null) return bytesToSend(await file.readAsBytes());
+  if (video == null) return bytesToSend(await readPicture(file) ?? (throw pictureTooBig()));
   final (width, height) = await videoSizeIn(video.length, video.read) ?? (1280, 720);
   return OutgoingPicture.file(video, width, height);
 }
