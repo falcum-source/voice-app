@@ -19,6 +19,9 @@ final _screen = FakeScreen();
 class _Binding extends PhoneBinding {
   @override
   TestPlatformDispatcher get platformDispatcher => _screen.platformDispatcher;
+  bool inBrowser = false;
+  @override
+  Duration? get browserTime => inBrowser ? _screen.watch.elapsed : null;
 }
 
 ShownPicture _shown(MovingPicture picture, {bool paced = true}) =>
@@ -117,6 +120,43 @@ void main() {
       }
     }
   });
+
+  // Chrome draws a frame at once while nothing else moves, with the time of the refresh before.
+  for (final hz in [60, 120, 144]) {
+    test('one frame of the app for each of the picture in a browser on a $hz Hz screen, at its own speed', () {
+      _screen
+        ..hz = hz
+        ..wholeMilliseconds = true
+        ..atOnce = true
+        ..late = const Duration(microseconds: 200);
+      _screen.run(() => _screen.platformDispatcher.implicitView!.display.refreshRate = 60);
+      binding.inBrowser = true;
+      addTearDown(() {
+        _screen
+          ..wholeMilliseconds = false
+          ..atOnce = false
+          ..late = Duration.zero;
+        binding.inBrowser = false;
+      });
+      for (final beside in [false, true]) {
+        final other = _screen.run(() => Ticker((_) {}));
+        if (beside) _screen.run(other.start);
+        for (final ms in [20, 33, 40, 50, 60, 70, 80, 100, 250]) {
+          final shown = _show(ms)..pass(_second);
+          final (frames, pictures) = shown.pass(const Duration(seconds: 10));
+          final what = '$ms ms, beside $beside';
+          expect(pictures, closeTo(10000 / ms, math.max(1, 200 / ms)), reason: what);
+          if (!beside) expect(frames, closeTo(pictures, 1), reason: what);
+          final [first, ...others] = shown.changes;
+          for (final (i, at) in others.indexed) {
+            expect((at - first).inMicroseconds / 1000, closeTo(ms * (i + 1), 1000 / 60 + (i + 1) * ms * .02), reason: what);
+          }
+          shown.close();
+        }
+        _screen.run(other.dispose);
+      }
+    });
+  }
 
   test('a frame that takes long to decode comes as soon as it is ready', () {
     for (final (lasts, decoding) in [(20, 30), (40, 60), (100, 90), (100, 150)]) {

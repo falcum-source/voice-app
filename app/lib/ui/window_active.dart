@@ -410,6 +410,12 @@ class SlowClock extends ChangeNotifier {
     }
   }
 
+  /// For tests: the refreshes are counted as in a browser, by [watch], or with null as in the apps.
+  @visibleForTesting
+  static void byClock(Stopwatch? watch) => _Beat.shared
+    .._watch = watch
+    .._ahead = null;
+
   /// How many refreshes of a screen that has [hz] a second there are from one tick to the next.
   int _every(double hz) => math.max(_least, (hz / _rate! - .05).ceil());
 
@@ -428,6 +434,12 @@ class SlowClock extends ChangeNotifier {
 /// 16.7. So it crept ahead of the screen, and five times a second a step of two refreshes was shown for one.)
 class _Beat {
   static final shared = _Beat();
+
+  // In a browser: the time by its own clock (null in the apps), by how much that's ahead of the frames' own time, and
+  // when the next frame was asked for.
+  Stopwatch? _watch = kIsWeb ? (Stopwatch()..start()) : null;
+  Duration? _ahead;
+  Duration _askedAt = Duration.zero;
 
   final _clocks = <SlowClock>{};
   int _at = 0; // how many refreshes so far
@@ -461,16 +473,23 @@ class _Beat {
 
   void _ask() {
     _wait?.cancel();
-    _asked ??= SchedulerBinding.instance.scheduleFrameCallback(_frame);
+    if (_asked != null) return;
+    if (_watch case final watch?) _askedAt = watch.elapsed;
+    _asked = SchedulerBinding.instance.scheduleFrameCallback(_frame);
   }
 
   void _frame(Duration now) {
     _asked = null;
     final hz = _hz, before = _at;
-    // More frames than that may come: a browser says 60 a second whatever the screen does.
-    final passed = ((now - (_counted ?? now)).inMicroseconds * hz / Duration.microsecondsPerSecond + .4).floor();
-    _at += passed;
-    if (passed > 0 || _counted == null) _counted = now;
+    final watch = _watch;
+    if (watch != null) {
+      now = _inBrowser(watch.elapsed, hz);
+    } else {
+      // More frames than that may come: a phone may draw some in between.
+      final passed = ((now - (_counted ?? now)).inMicroseconds * hz / Duration.microsecondsPerSecond + .4).floor();
+      _at += passed;
+      if (passed > 0 || _counted == null) _counted = now;
+    }
     for (final clock in _clocks.toList()) {
       if (clock._rate == null) continue; // dropped by one before it
       final every = clock._every(hz);
@@ -478,13 +497,36 @@ class _Beat {
     }
     if (_clocks.isEmpty) return;
     final left = _clocks.map((clock) => clock._every(hz)).map((every) => every - _at % every).reduce(math.min);
-    if (left == 1 && !kIsWeb) return _ask();
-    // Asked for in time for that refresh and not for the one before, also by a timer that's a little early or late. In a
-    // browser the screen may be up to four times as fast as it says, so that one is much closer.
+    if (left == 1 && watch == null) return _ask();
+    // Asked for in time for that refresh and not for the one before, also by a timer that's a little early or late.
     final refresh = Duration.microsecondsPerSecond / hz;
-    final wait = kIsWeb ? left * refresh - 4000 : (left - 1) * refresh + math.max(1050, refresh / 4);
+    final wait = watch == null
+        ? (left - 1) * refresh + math.max(1050, refresh / 4)
+        : left * refresh - (watch.elapsed - _counted!).inMicroseconds;
     _wait?.cancel();
-    _wait = Timer(Duration(microseconds: wait.round()), _ask);
+    _wait = Timer(Duration(microseconds: math.max(0, wait.round())), _ask);
+  }
+
+  /// Counts the refreshes for a frame in a browser that was drawn [now], and says what time it is for.
+  ///
+  /// While nothing else moves Chrome doesn't wait for the screen: it answers at once, with the time of the refresh
+  /// before. A frame asked for ahead of its refresh was then one too early by its own time, so it was drawn for nothing
+  /// and another had to be asked for. So the refreshes are counted by the clock here, and a frame is asked for when it's
+  /// due. When its refresh comes after that (something else moves too, or the browser does wait) the count moves, a little
+  /// each time, to a quarter ahead of it: asked for near a refresh, it would come now at the one and then at the other.
+  Duration _inBrowser(Duration now, double hz) {
+    final stamp = SchedulerBinding.instance.currentSystemFrameTimeStamp, ahead = now - stamp;
+    // (The two clocks began at different moments. The least one is ahead is in a frame drawn right at its refresh.)
+    final least = _ahead = _ahead == null || ahead < _ahead! ? ahead : _ahead!;
+    final waited = stamp + least > _askedAt + const Duration(milliseconds: 2);
+    if (waited) now = stamp + least;
+    final refresh = Duration.microsecondsPerSecond / hz, counted = _counted;
+    final passed = counted == null ? 0 : ((now - counted).inMicroseconds / refresh + .1).floor();
+    _at += passed;
+    var at = counted == null ? now.inMicroseconds.toDouble() : counted.inMicroseconds + passed * refresh;
+    if (waited) at += (now.inMicroseconds - refresh / 4 - at).clamp(-1000, 1000);
+    _counted = Duration(microseconds: at.round());
+    return now;
   }
 }
 

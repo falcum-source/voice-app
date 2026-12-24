@@ -27,6 +27,11 @@ class FakeScreen {
   /// isn't known.
   bool stampsDue = false;
 
+  /// As Chrome does: a frame asked for while nothing moves (none was drawn since the last refresh) comes at once, with the
+  /// time of that refresh, instead of at the next.
+  bool atOnce = false;
+  int _last = -1; // the refresh the last frame was for
+
   /// How long the screen's own thread takes to draw a frame the app has made. Two at most are on their way there: the
   /// app gets to make the next at the first refresh after one is done.
   Duration Function() drawing = () => Duration.zero;
@@ -120,10 +125,12 @@ class _Engine extends TestPlatformDispatcher {
   void _nextRefresh() {
     final time = screen.time;
     final refresh = 1000000 ~/ screen.hz;
-    final next = time.elapsed + Duration(microseconds: refresh - time.elapsed.inMicroseconds % refresh);
+    final atOnce = screen.atOnce && time.elapsed.inMicroseconds ~/ refresh > screen._last;
+    final next = time.elapsed + Duration(microseconds: atOnce ? 0 : refresh - time.elapsed.inMicroseconds % refresh);
     // (The engine's own, so exact.)
     time.run((_) => Future<void>.delayed(next - time.elapsed + screen.late, () => screen.run(() {
       final now = time.elapsed;
+      screen._last = now.inMicroseconds ~/ refresh;
       screen._onWay.removeWhere((done) => done <= now);
       if (screen._onWay.length > 1) return _nextRefresh();
       screen._asked = false;

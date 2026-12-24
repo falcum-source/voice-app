@@ -1,6 +1,7 @@
 import 'package:destinova/device_heat.dart';
 import 'package:destinova/ui/window_active.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart' show Ticker;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -165,6 +166,67 @@ void main() {
       }
       card.stop();
       name.stop();
+    }
+  });
+
+  // A browser says 60 a second whatever the screen does. Chrome gives a frame at once while nothing else moves, with the
+  // time of the refresh before; the others wait for the next refresh.
+  group('in a browser', () {
+    tearDown(() {
+      _screen.atOnce = false;
+      SlowClock.byClock(null);
+    });
+
+    void browser(int hz, {required bool atOnce, Duration late = Duration.zero}) {
+      real(TargetPlatform.windows, hz, late: late);
+      _screen
+        ..atOnce = atOnce
+        ..platformDispatcher.implicitView!.display.refreshRate = 60;
+      SlowClock.byClock(_screen.watch);
+    }
+
+    for (final (hz, atOnce) in [(60, true), (120, true), (144, true), (60, false), (120, false)]) {
+      test('$hz Hz, ${atOnce ? 'frames at once' : 'frames at the next refresh'}', () {
+        for (final late in [const Duration(microseconds: 200), const Duration(milliseconds: 3)]) {
+          final why = '$late late';
+          browser(hz, atOnce: atOnce, late: late);
+          // Nothing but what's slow: no frame is drawn for nothing.
+          final moving = <_Moving>[];
+          for (final (ms, clock) in [
+            (3, _name()),
+            (11, SlowClock(const Duration(milliseconds: 1100))),
+            (20, SlowClock(const Duration(milliseconds: 1800))),
+          ]) {
+            _screen.pass(Duration(milliseconds: ms));
+            moving.add(_Moving(clock));
+          }
+          _screen.pass(const Duration(seconds: 1));
+          for (final one in moving) {
+            one.seen.clear();
+          }
+          expect(_screen.pass(_long), closeTo(300, 4), reason: why);
+          for (final one in moving) {
+            expect(one.seen.length, closeTo(300, 4), reason: why);
+            expect(one.speeds, everyElement(inInclusiveRange(.6, 1.4)), reason: why);
+          }
+
+          // Beside something that moves at every refresh: evenly, or as evenly as a screen of 144 allows.
+          final other = _screen.run(() => Ticker((_) {})..start());
+          _screen.pass(const Duration(seconds: 1));
+          moving.first.seen.clear();
+          _screen.pass(_long);
+          final seen = moving.first.seen;
+          expect({
+            for (var i = 1; i < seen.length; i++)
+              ((seen[i].$1 - seen[i - 1].$1).inMicroseconds * hz / Duration.microsecondsPerSecond).round(),
+          }, everyElement(hz % 30 == 0 ? hz ~/ 30 : closeTo(hz / 30, 1)), reason: why);
+          _screen.run(other.dispose);
+          for (final one in moving) {
+            one.stop();
+          }
+          expect(_screen.pass(_long), lessThan(2), reason: 'nothing left to move');
+        }
+      });
     }
   });
 
