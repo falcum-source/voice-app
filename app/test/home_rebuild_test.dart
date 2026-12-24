@@ -221,10 +221,13 @@ void main() {
       expect(counts, {'GroupRail': 1, 'MembersView': 1});
 
       final plus = find.descendant(of: find.byType(GroupRail), matching: find.byIcon(Icons.add));
-      expect(tester.widget<Icon>(plus).color, defaultAccent);
+      final owner = find.descendant(of: find.byType(MembersView), matching: find.byIcon(Icons.star_rounded));
+      expect([for (final icon in [plus, owner]) tester.widget<Icon>(icon).color], [defaultAccent, defaultAccent]);
       Appearance.instance.setAccent(const Color(0xFFEE3377));
       await tester.pump();
-      expect(tester.widget<Icon>(plus).color, const Color(0xFFEE3377));
+      for (final icon in [plus, owner]) {
+        expect(tester.widget<Icon>(icon).color, const Color(0xFFEE3377));
+      }
 
       state.showFriends = true;
       state.closeChannel();
@@ -488,8 +491,8 @@ void main() {
         return counts['ListTile'] ?? 0;
       }
 
-      final all = await rows();
-      expect(all, 14, reason: 'every row, for something the app says');
+      expect(find.descendant(of: list, matching: find.byType(ListTile)), findsNWidgets(14));
+      expect(await rows(), 0, reason: 'something the app says that no row shows');
       expect(await rows(() => server.member('u3')['status'] = 'dnd'), 1);
       expect(statusOf(tester, 'person3#1003'), 'dnd');
       for (final (field, value, shown) in <(String, Object, String)>[
@@ -536,23 +539,42 @@ void main() {
       state.blocked = [User('u9', 'person9#1009')];
       await rows();
       expect(inList('Blocked'), findsOneWidget);
+      state.blocked = [];
+      await rows();
+      expect(inList('Blocked'), findsNothing);
       state.user = state.user!.withCustomStatus(const CustomStatus(text: 'My own words'));
       await rows();
       expect(inList('My own words'), findsOneWidget);
+      server.group['ownerId'] = 'u2';
+      await rows(() {});
+      final star = find.descendant(of: list, matching: find.byIcon(Icons.star_rounded));
+      expect(tester.getCenter(star).dy, closeTo(tester.getCenter(inList('person2')).dy, 5), reason: 'another owner');
 
-      // Words with an end are gone once it has passed and the list is built for whatever comes next.
-      final until = DateTime.now().add(const Duration(milliseconds: 1500)).millisecondsSinceEpoch;
-      await rows(() => server.member('u10')['customStatus'] = {'text': 'For a moment', 'until': until});
-      expect(inList('For a moment'), findsOneWidget);
+      // Words with an end are gone by themselves once it has passed: others', and yours. The next ones wait their turn.
+      final now = DateTime.now();
+      int at(Duration later) => now.add(later).millisecondsSinceEpoch;
+      server.member('u12')['customStatus'] = {'text': 'For an hour', 'until': at(const Duration(hours: 1))};
+      state.user = state.user!.withCustomStatus(
+        CustomStatus(text: 'For a moment too', until: now.add(const Duration(milliseconds: 1500))),
+      );
+      await rows(
+        () => server.member('u10')['customStatus'] = {'text': 'For a moment', 'until': at(const Duration(milliseconds: 1500))},
+      );
+      expect(inList('For a moment'), findsNWidgets(2));
+      // (Real time: long enough for a busy computer to look before they are. The timer goes by the test's own clock.)
       await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 1600)));
-      await rows(() => server.member('u11')['status'] = 'dnd');
+      expect(inList('For a moment'), findsNWidgets(2));
+      final counts = await built({'ListTile', 'HomeScreen'}, () => frames(tester, 32));
+      expect(counts, {'ListTile': 2}, reason: 'just theirs, and nothing else had to happen');
       expect(inList('For a moment'), findsNothing);
+      expect(inList('For an hour'), findsOneWidget);
 
       // A row's menu goes by the server as it is now, not as it was when the row was built.
+      server.group['ownerId'] = 'u0';
       await rows(() => server.group['roles'] = <Json>[]); // (their part of the menu can't be laid out in a test)
       expect(
         await rows(() => server.room('r1')['inVoice'] = [{'id': 'u4', 'username': 'person4#1004'}]),
-        lessThan(2), // (none, or the one above with an end)
+        0,
       );
       await tester.tap(inList('person4'), buttons: kSecondaryButton);
       await frames(tester);

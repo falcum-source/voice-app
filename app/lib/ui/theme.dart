@@ -880,7 +880,33 @@ bool _blurBehind(BuildContext context) =>
     !_mobilePlatform &&
     MediaQuery.sizeOf(context).shortestSide >= 600;
 
+/// The app's theme, in the colours, font and look of now. The same one again while nothing it's made of has changed:
+/// two made alike are never equal (their buttons' colours are functions), so the app took any change in Appearance, also
+/// one without a colour (the snow, the text size, a sound), for another theme. It blended from one to the other, which
+/// builds most of the app in every frame for a fifth of a second, and with a slider at every step.
 ThemeData buildTheme() {
+  // Everything [_newTheme] reads that can change. Something new it reads has to be added here.
+  final from = [
+    accent,
+    accentInk,
+    cardColor,
+    surfaceColor,
+    railColor,
+    panelColor,
+    dialogColor,
+    appFontFamily,
+    Appearance.instance.glassy,
+    defaultTargetPlatform, // (only in tests)
+  ];
+  if (_theme case final last? when listEquals(from, _themeOf)) return last;
+  _themeOf = from;
+  return _theme = _newTheme();
+}
+
+ThemeData? _theme;
+List<Object?> _themeOf = const [];
+
+ThemeData _newTheme() {
   final scheme = ColorScheme.fromSeed(seedColor: accent, brightness: Brightness.dark).copyWith(
     primary: accent,
     onPrimary: accentInk,
