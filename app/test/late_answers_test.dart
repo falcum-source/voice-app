@@ -88,6 +88,8 @@ class _Server {
             },
           ],
         };
+      case ('GET', ['friends']):
+        return {'friends': [{'id': 'u1', 'username': 'person1#0001', 'status': status[1]}]};
       case ('PATCH', ['groups', final id, 'settings']):
         name = body['name'] as String;
         _version++;
@@ -426,6 +428,52 @@ void main() {
       expect(state.dms.single.unread, 1);
     });
   });
+
+  testWidgets('someone in your DMs and your friends has the status either list said last', (tester) async {
+    final server = _Server();
+    await open(tester, server, (state) async {
+      String? status() => state.statusOf(state.dms.single.members[1]);
+      await state.loadDms();
+      expect(status(), 'online');
+      final slow = server.hold('friends');
+      final friends = state.loadFriends();
+      await tester.pump();
+      server.change(1, 'dnd');
+      await state.loadDms(poll: true);
+      expect(status(), 'dnd');
+      slow.complete();
+      await friends;
+      expect(status(), 'dnd');
+      await state.loadDms(poll: true);
+      expect(status(), 'dnd');
+      server.change(1, 'idle');
+      await state.loadFriends(poll: true);
+      expect(status(), 'idle');
+    });
+  });
+
+  for (final first in ['dms', 'friends']) {
+    testWidgets('a status that only a list asked for earlier had yet shows with its next, unchanged answer ($first)', (tester) async {
+      final server = _Server();
+      await open(tester, server, (state) async {
+        Future<void> load(String what) => what == 'dms' ? state.loadDms(poll: true) : state.loadFriends(poll: true);
+        String? status() => state.statusOf(state.dms.single.members[1]);
+        await load('dms');
+        await load('friends');
+        final asking = server.holdAsking(first);
+        final slow = load(first);
+        await tester.pump();
+        server.change(1, 'idle');
+        await load(first == 'dms' ? 'friends' : 'dms');
+        expect(status(), 'idle');
+        server.change(1, 'dnd');
+        asking.complete();
+        await slow;
+        await load(first);
+        expect(status(), 'dnd');
+      });
+    });
+  }
 
   testWidgets('leaving a channel you read asks for nothing more', (tester) async {
     final server = _Server();

@@ -1995,6 +1995,7 @@ class AppState extends ChangeNotifier {
     voice.blocked = {};
     friends = Friends.empty();
     _statuses.clear();
+    _statusTurn.clear();
     _customStatuses.clear();
     away = false;
     recentEmojis = defaultEmojis;
@@ -2750,7 +2751,7 @@ class AppState extends ChangeNotifier {
     }
     // Loads overlap (the poll, a call or message waking the app, opening Home): an older answer that comes back last
     // is dropped, so it can't put back older unread counts (and play a new message's sound a second time).
-    final ticket = ++_dmsAsked;
+    final ticket = ++_dmsAsked, turn = ++_peopleAsked;
     final session = api.token;
     final early = _earlyDms;
     _earlyDms = null;
@@ -2775,6 +2776,8 @@ class AppState extends ChangeNotifier {
     if (poll && same && _readDmsUntil.isEmpty && _samePreviews(loaded, dms) && _samePreviews(requests, dmRequests) && _samePreviews(restrictedDms, dmRestricted)) {
       alerts.dmsLoaded(dms);
       _deliverNotification(freshDms: true);
+      // (The friends list can have shown someone's status from before this in the meantime.)
+      if (_noteStatuses([for (final d in dms) ...d.members], turn)) notifyListeners();
       return;
     }
     _readDmsUntil.removeWhere((id, asked) {
@@ -2799,7 +2802,7 @@ class AppState extends ChangeNotifier {
     _updateStories(loadedStories);
     alerts.dmsLoaded(dms);
     _deliverNotification(freshDms: true);
-    _noteStatuses([for (final d in dms) ...d.members]);
+    _noteStatuses([for (final d in dms) ...d.members], turn);
     final open = chat;
     if (open != null && !open.isServer) {
       final dm = dmWith(open.channelId);
@@ -3419,28 +3422,42 @@ class AppState extends ChangeNotifier {
     _pollFriends = true;
     _syncListPoll();
     final session = api.token;
-    final ticket = ++_friendRequest;
+    final ticket = ++_friendRequest, turn = ++_peopleAsked;
     final (loaded, raw) = await api.friends();
     if (api.token != session || ticket < _friendsShownThrough) return;
     _friendsShownThrough = ticket;
     final answer = (session, raw);
     final same = answer == _friendsAnswer;
-    if (poll && same) return;
+    if (poll && same) {
+      if (_noteStatuses(friends.friends, turn)) notifyListeners();
+      return;
+    }
     _friends = loaded;
     _noteFriendRequests();
     _friendsAnswer = answer;
-    _noteStatuses(friends.friends);
+    _noteStatuses(friends.friends, turn);
     notifyListeners();
   }
 
-  // The newest status seen for each person, from whichever list was loaded last (DMs or friends), so both lists
-  // show the same dot instead of each its own older copy.
+  // The newest status seen for each person, from whichever list was asked for last (DMs or friends: one can overtake the
+  // other), so both lists show the same dot instead of each its own older copy.
   final _statuses = <String, String>{};
-  void _noteStatuses(Iterable<User> users) {
+  final _statusTurn = <String, int>{};
+  int _peopleAsked = 0;
+
+  /// Whether anyone's is another one now.
+  bool _noteStatuses(Iterable<User> users, int turn) {
+    var changed = false;
+    (String?, String?, DateTime?) shown(String id) => (_statuses[id], _customStatuses[id]?.label, _customStatuses[id]?.until);
     for (final u in users) {
+      if ((_statusTurn[u.id] ?? 0) > turn) continue;
+      _statusTurn[u.id] = turn;
+      final before = shown(u.id);
       if (u.status case final status?) _statuses[u.id] = status;
       _customStatuses[u.id] = u.customStatus;
+      changed = changed || shown(u.id) != before;
     }
+    return changed;
   }
 
   /// [user]'s status: the newest one seen anywhere.
