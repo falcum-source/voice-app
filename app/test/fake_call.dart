@@ -468,7 +468,7 @@ class FakeCall {
   final cameras = <String, Map<Object?, Object?>>{};
   Set<String> get on => cameras.keys.toSet().difference(stopped);
 
-  /// Everything the app opened (microphones and cameras), and what of it is still open.
+  /// Everything the app opened (microphones, cameras, screens and their sounds), and what of it is still open.
   final opened = <String>[];
   Set<String> get open => opened.toSet().difference(stopped);
 
@@ -487,6 +487,9 @@ class FakeCall {
 
   /// Your microphones among them.
   Set<String> get heard => _voice ? out.where((id) => id.startsWith('mic')).toSet() : {};
+
+  /// Whether Android's screen sharing service runs, and whether the iPhone records its screen.
+  bool serving = false, recording = false;
 
   /// Before a message goes out: to hold it back, or to lose it (throw).
   Future<void> Function()? sending;
@@ -573,6 +576,7 @@ class FakeCall {
   void start() {
     audioEngineReady = Future.value(); // one of this test's own time
     voice = VoiceController()
+      ..askToCapture = (() async => true)
       ..makeRoom = (options) {
         _engine = _Engine(this, options);
         return room = Room(roomOptions: options, engine: _engine);
@@ -692,6 +696,20 @@ class FakeCall {
     await pass();
   }
 
+  /// The iPhone starts or stops recording its screen, which it tells the app a moment later.
+  Future<void> record(bool on) async {
+    recording = on;
+    if (!on) stopped.addAll(opened.where((id) => id.startsWith('screen'))); // nothing left to read
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.handlePlatformMessage(
+      'livekit_client',
+      const StandardMethodCodec().encodeMethodCall(MethodCall('broadcastStateChanged', on)),
+      (_) {},
+    );
+    // As LiveKit does on an iPhone.
+    if (voice.connected) unawaited(room.localParticipant!.setScreenShareEnabled(on));
+  }
+
   void mockChannels() {
     SharedPreferences.setMockInitialValues({});
     final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
@@ -706,6 +724,11 @@ class FakeCall {
       return 1;
     });
     messenger.setMockMethodCallHandler(const MethodChannel('livekit_client'), (call) async {
+      if (call.method == 'broadcastRequestActivation' || call.method == 'broadcastRequestStop') {
+        final on = call.method == 'broadcastRequestActivation';
+        if (on || recording) unawaited(record(on));
+        return true;
+      }
       return call.method == 'setAudioProcessingOptions' ? {'code': 'applied'} : null;
     });
     for (final name in ['FlutterWebRTC.Method', 'FlutterWebRTC.Event', 'destinova/mic', 'destinova/desktop', 'destinova/audioRoutes', 'destinova/voice', 'destinova/screen']) {
@@ -715,6 +738,11 @@ class FakeCall {
           mic.add(call);
           if (call.method == 'voice') _voice = args != false;
           if (call.method == 'settle') return guarded;
+          if (call.method == 'screenSound') return args == true;
+        }
+        if (name == 'destinova/screen') {
+          serving = call.method == 'start';
+          return serving;
         }
         switch (call.method) {
           case 'mediaStreamTrackSetEnable':
@@ -731,6 +759,8 @@ class FakeCall {
           case 'trackDispose':
             final id = (args as Map)['trackId'] as String;
             if (stopped.add(id) && cameras.containsKey(id)) await closing?.call();
+            // An iPhone stops recording its screen once the app no longer takes it.
+            if (platform == TargetPlatform.iOS && recording && id.startsWith('screen')) unawaited(record(false));
           case 'getUserMedia' when ((args as Map)['constraints'] as Map)['video'] is Map:
             await filming?.call();
             final id = 'camera${_opened++}';
@@ -747,9 +777,11 @@ class FakeCall {
             final number = _opened++;
             Map<String, Object> media(String kind, String id) =>
                 {'id': id, 'label': id, 'kind': kind, 'enabled': true, 'settings': <String, Object>{}};
+            final sound = (args as Map)['constraints']['audio'] is Map;
+            opened.addAll(['screen$number', if (sound) 'sound$number']);
             return {
               'streamId': 'stream-screen$number',
-              'audioTracks': [if ((args as Map)['constraints']['audio'] is Map) media('audio', 'sound$number')],
+              'audioTracks': [if (sound) media('audio', 'sound$number')],
               'videoTracks': [media('video', 'screen$number')],
             };
           case 'getUserMedia':

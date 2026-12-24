@@ -23,7 +23,10 @@ import 'package:flutter_webrtc/flutter_webrtc.dart'
         getRtpSenderCapabilities,
         navigator;
 import 'package:livekit_client/livekit_client.dart';
-// The iPhone's screen sharing (the system's "Start Broadcast"); not exported by the package.
+// A shared screen that ends by itself, and the iPhone's screen sharing (the system's "Start Broadcast"); not exported
+// by the package.
+// ignore: implementation_imports, invalid_use_of_internal_member
+import 'package:livekit_client/src/internal/events.dart' show TrackEndedEvent;
 // ignore: implementation_imports
 import 'package:livekit_client/src/managers/broadcast_manager.dart' show BroadcastManager;
 import 'package:permission_handler/permission_handler.dart';
@@ -3177,10 +3180,44 @@ class VoiceController extends ChangeNotifier {
 
   /// Whether you're live: any screen you publish, as the others see it (LiveKit's isScreenShareEnabled looks only at
   /// the first, and calls a muted one off, while viewers still see it as live). Off as soon as you stop it, while it's
-  /// still being taken down.
+  /// still being taken down. Also on while it's being sent again after a lost connection (see [_screen]).
   bool get sharingScreen =>
       !_ownStreamStopped &&
-      (_room?.localParticipant?.videoTrackPublications.any((p) => p.source == TrackSource.screenShareVideo) ?? false);
+      ((_room?.localParticipant?.videoTrackPublications.any((p) => p.source == TrackSource.screenShareVideo) ?? false) ||
+          (reconnecting && _screen != null));
+
+  /// Your shared screen (or capture card) and its sound, from when they're sent until you stop. LiveKit only stops what
+  /// it lists as published: not one it is sending for the first time, or again after a lost connection, which would go
+  /// on capturing or come back. The iPhone's is LiveKit's own: known once it's there, and [_screenComing] until then.
+  LocalVideoTrack? _screen;
+  LocalAudioTrack? _screenSound;
+  bool _screenComing = false;
+  static final _closedShares = Expando<bool>();
+
+  /// You no longer share those. With one of them still on its way both stop here, at once. Otherwise LiveKit stops them
+  /// itself as they're taken down, but not when you left ([local] null).
+  Future<void> _closeScreen(LocalParticipant? local) async {
+    final tracks = [?_screenSound, ?_screen];
+    for (final track in tracks) {
+      _closedShares[track] = true;
+    }
+    _screen = null;
+    _screenSound = null;
+    _screenComing = false;
+    final listed = {...?local?.trackPublications.values.map((p) => p.track)};
+    if (!listed.containsAll(tracks)) await Future.wait(tracks.map(_closeTrack));
+  }
+
+  /// The iPhone started or stopped recording its screen. LiveKit shares it by itself, and takes it down again.
+  void _broadcastChanged() {
+    _syncScreenSound();
+    _screenComing = BroadcastManager().isBroadcasting;
+    if (_screenComing || _screen == null) return;
+    // Stopped from iOS itself while it was being sent again: it doesn't come back.
+    unawaited(_closeScreen(_room?.localParticipant));
+    if (reconnecting) _endOwnStreamNow();
+    notifyListeners();
+  }
 
   /// What the voice server asks your shared screen to send right now, per codec (it asks for another codec when a
   /// viewer can't play the one the screen is shared in), and the extra codecs this app has started for it. For the
@@ -3930,7 +3967,7 @@ class VoiceController extends ChangeNotifier {
           (quality.height <= captured.height || (!kIsWeb && !camera));
       if (!fitsCapture && kIsWeb) {
         // The browser can capture more of the same screen, tab or window without asking again.
-        LocalVideoTrack? track;
+        var track = _screen;
         for (final p in _room?.localParticipant?.videoTrackPublications ?? const <LocalTrackPublication<LocalVideoTrack>>[]) {
           if (p.source == TrackSource.screenShareVideo && p.track != null) track = p.track;
         }
@@ -4235,9 +4272,10 @@ class VoiceController extends ChangeNotifier {
           sharingFrom = null;
           watchingOwnScreen = false;
           _endOwnStreamNow();
+          final closed = _closeScreen(local);
           notifyListeners();
           // iOS stops recording the screen straight away, while the stream is taken down from the call.
-          await Future.wait([local.setScreenShareEnabled(false), BroadcastManager().requestStop()]);
+          await Future.wait([local.setScreenShareEnabled(false), BroadcastManager().requestStop(), closed]);
         }
       } catch (e) {
         debugPrint('Screen share: $e');
@@ -4263,7 +4301,10 @@ class VoiceController extends ChangeNotifier {
     _screenShareChange = done.future;
     // Android may still be negotiating the video. Stop the mixer now.
     if (isAndroid && !on) _endOwnStreamNow();
+    // One still on its way stops now, not once the voice server has answered.
+    final closed = _closeScreen(local);
     await previous;
+    await closed;
     try {
       if (_room?.localParticipant != local || (on && !current())) return;
       if (!isAndroid && !on) _endOwnStreamNow();
@@ -4297,7 +4338,7 @@ class VoiceController extends ChangeNotifier {
       if (isAndroid) {
         // Android's "Start recording or casting?" prompt first; capturing may only start once the screen sharing
         // service runs (ScreenShareService.kt). Each share asks again (Android 14 and newer allow one use per yes).
-        if (!await rtc.Helper.requestCapturePermission() || !current()) return;
+        if (!await askToCapture() || !current()) return;
         if (await _screenService.invokeMethod<bool>('start') != true) throw StateError('screen sharing service');
         try {
           if (!current()) {
@@ -4338,6 +4379,14 @@ class VoiceController extends ChangeNotifier {
         }
         // A Stop during publish must win over the later published event.
         if (isAndroid) _ownStreamStopped = false;
+        _screen = track;
+        _screenSound = sound;
+        // The browser's own "Stop sharing": LiveKit only minds it once the screen is listed.
+        // ignore: invalid_use_of_internal_member
+        track.createListener().on<TrackEndedEvent>((_) {
+          if (!identical(track, _screen) || local.videoTrackPublications.any((p) => identical(p.track, track))) return;
+          unawaited(setScreenShare(false));
+        });
         await local.publishVideoTrack(
           track,
           publishOptions: VideoPublishOptions(
@@ -4392,6 +4441,7 @@ class VoiceController extends ChangeNotifier {
           } catch (e) {
             // The picture still goes out without its sound.
             debugPrint('Screen sound: $e');
+            if (identical(sound, _screenSound)) _screenSound = null;
             await sound.stop();
           }
         }
@@ -4409,6 +4459,7 @@ class VoiceController extends ChangeNotifier {
         unawaited(_applyScreenLimit());
       } catch (_) {
         _forgetLiveQuality();
+        if (identical(track, _screen)) _screen = _screenSound = null;
         await track.stop();
         await sound?.stop();
         // A publish that failed halfway can leave its sender going out.
@@ -4646,6 +4697,10 @@ class VoiceController extends ChangeNotifier {
     dtx: false,
     red: false,
   );
+
+  /// Android's "Start recording or casting?". The plugin only asks on a real phone, so a test answers it itself.
+  @visibleForTesting
+  Future<bool> Function() askToCapture = rtc.Helper.requestCapturePermission;
 
   /// Ends Android's screen sharing service and its notification (ScreenShareService.kt).
   static Future<void> _stopScreenService() async {
@@ -5152,7 +5207,19 @@ class VoiceController extends ChangeNotifier {
             }
             _limitCamera();
           }
-          if (!isAndroid && e.publication.source == TrackSource.screenShareVideo) _ownStreamStopped = false;
+          final track = e.publication.track;
+          if (track != null && _closedShares[track] == true) {
+            // Stopped while LiveKit was sending it, or sending it again after a lost connection.
+            unawaited(e.participant
+                .removePublishedTrack(e.publication.sid)
+                .catchError((Object e) => debugPrint('Screen off: $e')));
+          } else if (e.publication.source == TrackSource.screenShareVideo) {
+            if (!isAndroid) _ownStreamStopped = false;
+            if (_iPhone && track is LocalVideoTrack) {
+              _screen = track;
+              _screenComing = false;
+            }
+          }
           _checkStreams(room);
           _syncScreenSound();
           notifyListeners();
@@ -5169,6 +5236,14 @@ class VoiceController extends ChangeNotifier {
             _mic = null;
             unawaited(_closeTrack(mic));
           }
+          if (_screen case final screen? when identical(e.publication.track, screen)) {
+            unawaited(_closeScreen(null));
+            if (isAndroid) unawaited(_stopScreenService());
+          }
+          if (_screenSound case final sound? when identical(e.publication.track, sound)) {
+            _screenSound = null;
+            unawaited(_closeTrack(sound));
+          }
           if (e.publication.kind == TrackType.VIDEO && !reconnecting) unawaited(_freeEndedVideos(room));
           // The picture ended on its own (the browser's "Stop sharing"): its sound goes too.
           final local = room.localParticipant;
@@ -5180,7 +5255,10 @@ class VoiceController extends ChangeNotifier {
           }
           // Stopped from iOS itself (the red recording pill or Control Center): the iPhone never switches a stream
           // off and back on, so it ended.
-          if (_iPhone && local != null && local.getTrackPublicationBySource(TrackSource.screenShareVideo) == null) {
+          if (_iPhone &&
+              _screen == null &&
+              local != null &&
+              local.getTrackPublicationBySource(TrackSource.screenShareVideo) == null) {
             _endOwnStreamNow();
           }
           _checkStreams(room);
@@ -5267,7 +5345,7 @@ class VoiceController extends ChangeNotifier {
         }
       }
       _room = room;
-      if (isIOS) BroadcastManager().addListener(_syncScreenSound);
+      if (isIOS) BroadcastManager().addListener(_broadcastChanged);
       _syncScreenSound();
       _micPermission = !isPhone || results.first == true;
       final denied = !_micPermission && micOn && !deafened && !serverMuted;
@@ -5448,6 +5526,10 @@ class VoiceController extends ChangeNotifier {
       unawaited(_closeTrack(mic));
     }
     _micWaits = _micHushed = false;
+    // An iPhone goes on recording a screen that LiveKit was still sending for the first time. Not whenever it says it's
+    // recording: it can miss the end of one, and this would then stop a stream to Twitch.
+    if (_screenComing) unawaited(BroadcastManager().requestStop());
+    unawaited(_closeScreen(null));
     _sight.removeListener(_camerasSeen);
     _phoneLevels?.dispose();
     _phoneLevels = null;
@@ -5461,7 +5543,7 @@ class VoiceController extends ChangeNotifier {
     _encoderCheck?.cancel();
     _encoderCheck = null;
     PhoneAudio.instance.left();
-    if (isIOS) BroadcastManager().removeListener(_syncScreenSound);
+    if (isIOS) BroadcastManager().removeListener(_broadcastChanged);
     _headsetTimer?.cancel();
     _headsetTimer = null;
     iphoneGameAudio.value = false;

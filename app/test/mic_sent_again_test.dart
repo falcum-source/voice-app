@@ -374,4 +374,81 @@ void main() {
     expect(mics(call), isEmpty);
     call.hearing = null;
   });
+
+  again('refused as you unmute while sharing your screen', (call) async {
+    unawaited(call.voice.leave());
+    await call.pass(moment);
+    call.voice.micOn = false;
+    await call.join(id: 'two');
+    var refused = 0;
+    final phone = call.platform == TargetPlatform.iOS || call.platform == TargetPlatform.android;
+    call.taking = (source) async {
+      if (source != TrackSource.microphone || refused == (phone ? 2 : 1)) return;
+      refused++;
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      throw TrackPublishException('refused');
+    };
+    unawaited(call.voice.setScreenShare(true, sourceId: 'screen'));
+    await call.pass(const Duration(seconds: 3));
+    unawaited(call.voice.toggleMic());
+    // The screen's sound still needs it, and asks for it before this one was refused.
+    for (var i = 0; i < 50; i++) {
+      if (refused == (phone ? 2 : 1)) break;
+      await call.pass(const Duration(milliseconds: 10));
+    }
+    await call.silence(false);
+    await call.pass(const Duration(seconds: 3));
+    expect(call.voice.micLive, isFalse, reason: 'as the button shows');
+    expect(call.out.where((id) => id.startsWith('mic')), hasLength(phone ? 1 : 0));
+    expect(await hear(call, moment), isEmpty);
+    unawaited(call.voice.setScreenShare(false));
+    await call.pass(const Duration(seconds: 3));
+  });
+
+  // A phone sends its screen's sound in the microphone's stream, whether you're muted or not.
+  for (final platform in [TargetPlatform.iOS, TargetPlatform.android]) {
+    for (final held in [null, TrackSource.camera, TrackSource.screenShareVideo, TrackSource.microphone]) {
+      for (final joined in [false, true]) {
+        test('sharing its screen, ${joined ? 'joined ' : ''}muted, '
+            '${held == null ? 'nothing' : held.name} held back as it is sent again (${platform.name})', () {
+          final call = FakeCall(platform)
+            ..sends = true
+            ..fast = true
+            ..guarded = true;
+          return call.run(() async {
+            if (joined) {
+              unawaited(call.voice.leave());
+              await call.pass(moment);
+              call.voice.micOn = false;
+              await call.join(id: 'two');
+            }
+            unawaited(call.voice.setCamera(true));
+            await call.pass(const Duration(seconds: 1));
+            unawaited(call.voice.setScreenShare(true));
+            await call.pass(const Duration(seconds: 3));
+            if (!joined) unawaited(call.voice.toggleMic());
+            await call.pass(const Duration(seconds: 3));
+            Set<String> sound() => call.out.where((id) => id.startsWith('mic')).toSet();
+            expect(call.voice.micLive, isFalse);
+            expect(call.voice.sharingScreen, isTrue);
+            expect(sound(), hasLength(1));
+            final answer = Completer<void>();
+            call.taking = (source) async {
+              if (source == held) await answer.future;
+            };
+            await call.reconnect(full: true);
+            expect(await hear(call, moment), isEmpty);
+            answer.complete();
+            expect(await hear(call, const Duration(seconds: 3)), isEmpty);
+            expect(sound(), hasLength(1), reason: 'the sound of the screen goes out again');
+            expect(mics(call), hasLength(1));
+            unawaited(call.voice.setScreenShare(false));
+            await call.pass(const Duration(seconds: 3));
+            expect(mics(call), isEmpty);
+            await after(call);
+          });
+        });
+      }
+    }
+  }
 }
