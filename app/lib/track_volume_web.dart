@@ -202,6 +202,25 @@ void _forgetGone(JSObject document) {
   _rest();
 }
 
+/// Asks the browser once more to play everyone who's heard already as you join, in case it held them back. LiveKit's
+/// `Room.startAudio` does the same, but also makes a Web Audio engine it plays nothing with, only to ask whether it runs,
+/// and that one keeps the computer's sound output and the processor awake for as long as the page is open. Who comes
+/// later is played as they come. False in Safari and on a phone, whose browsers have more rules about sound: LiveKit's
+/// own way there, as it always was.
+bool playCallSound() {
+  final navigator = globalContext['navigator'] as JSObject;
+  final agent = (navigator['userAgent'] as JSString).toDart;
+  final google = (navigator['vendor'] as JSString?)?.toDart == 'Google Inc.'; // Chrome, Edge and the like
+  if (agent.contains('Android') || !(google || agent.contains('Firefox/'))) return false;
+  final document = globalContext['document'] as JSObject;
+  final heard = document.callMethod<JSObject>('querySelectorAll'.toJS, '#livekit_audio_container audio'.toJS);
+  final count = (heard['length'] as JSNumber).toDartInt;
+  for (var i = 0; i < count; i++) {
+    _play(heard.callMethod<JSObject>('item'.toJS, i.toJS));
+  }
+  return true;
+}
+
 bool _videoPlayersSilenced = false;
 
 /// Keeps the website's video players silent. LiveKit gives a shared screen's picture and its sound one media stream

@@ -20,3 +20,6 @@ bool videoPoppedOut() => false;
 
 /// The website's video players play no sound of their own (see track_volume_web.dart); nothing to do in the apps.
 void silenceVideoPlayers() {}
+
+/// Only a browser has to be asked to play a call's sound (see track_volume_web.dart).
+bool playCallSound() => false;

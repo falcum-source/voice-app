@@ -5191,7 +5191,7 @@ class VoiceController extends ChangeNotifier {
       if (kIsWeb) {
         silenceVideoPlayers();
         // A remote audio element waiting for its first packet mustn't hold up our microphone.
-        unawaited(room.startAudio());
+        if (!playCallSound()) unawaited(room.startAudio());
       }
       // Left (or switched rooms) while notifying listeners.
       if (_room != room) return;
