@@ -815,6 +815,13 @@ class Alerts extends ChangeNotifier {
     _updateCount();
   }
 
+  /// The DM or group chat [id] was left again before what's new in it could be seen: it counts as before, which isn't
+  /// news.
+  void stillUnread(String id, int count) {
+    _unread?[id] = count;
+    _updateCount();
+  }
+
   /// Signed out: nothing's unread any more.
   void clear() {
     _mentions = null;

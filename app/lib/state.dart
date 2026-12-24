@@ -603,12 +603,19 @@ class AppState extends ChangeNotifier {
           _askLastChat(early?.openId);
         }
       }));
+      _savedStatus = null;
+      _savedWords = false;
       final asking = api.meAndAdmin();
       // And your DMs, used like the servers. (Last, so that the server isn't busy with them before it says who you are.)
       if (user != null) _askDmsEarly();
       final (me, isAdmin, look) = await asking;
       if (api.token != session) return;
+      // (What you chose here since that was asked is newer than what it says.)
+      final here = user;
       user = me;
+      if (_savingStatus > 0 || _savedStatus != null) user = user!.withStatus(here?.status ?? 'online');
+      if (_savedWords) user = user!.withCustomStatus(here?.customStatus);
+      _savedStatus ??= me.status;
       admin = isAdmin;
       _checked = true;
       voice.setScreenAdmin(admin);
@@ -623,7 +630,7 @@ class AppState extends ChangeNotifier {
       if (!kIsWeb) voice.startCleared = clearing;
       unawaited(clearing);
       unawaited(_loadOnce(loadBlocked));
-      unawaited(loadFriends().catchError((Object _) {}));
+      unawaited(_loadOnce(loadFriends));
       unawaited(_loadOnce(loadRecentEmojis));
       unawaited(_loadOnce(loadMyEmojis));
       final dmsLoaded = loadDms().catchError((Object _) {});
@@ -1461,6 +1468,7 @@ class AppState extends ChangeNotifier {
     final (token, me) = await request;
     api.token = token;
     user = me;
+    _savedStatus = me.status;
     if (api.deletionCancelled) {
       api.deletionCancelled = false;
       onNotice?.call('Welcome back', 'Your account won’t be deleted. Everything is as you left it.');
@@ -1495,7 +1503,7 @@ class AppState extends ChangeNotifier {
     await Future.wait([
       refreshGroups(openFirst: true).catchError((Object error) => _retryGroups(token, error)),
       _loadOnce(loadBlocked),
-      loadFriends().catchError((Object _) {}),
+      _loadOnce(loadFriends),
       _loadOnce(loadRecentEmojis),
       _loadOnce(loadMyEmojis),
     ]);
@@ -1692,8 +1700,8 @@ class AppState extends ChangeNotifier {
   Timer? _loadAgain;
 
   /// Runs [load], for what's only fetched as you sign in or open the app (no poll asks for it again): who you blocked,
-  /// your emojis, the shop. A dropped request would otherwise leave it out, a blocked person heard in calls again,
-  /// until the app is next opened.
+  /// your friends, your emojis, the shop. A dropped request would otherwise leave it out, a blocked person heard in
+  /// calls again, until the app is next opened.
   Future<void> _loadOnce(Future<void> Function() load) async {
     final session = api.token;
     try {
@@ -1861,24 +1869,34 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  // The status the server has, as far as known: what it took of yours since it was last asked who you are, else what it
+  // said then (null: not yet). How many you chose are on their way, and whether it took your own words since.
+  String? _savedStatus;
+  int _savingStatus = 0;
+  bool _savedWords = false;
+
   /// Your status: 'online', 'idle', 'dnd' (do not disturb) or 'offline' (you look offline to everyone else).
   Future<void> setStatus(String status) async {
     final before = user;
     if (before == null) return;
+    _savingStatus++;
     user = before.withStatus(status);
     away = false; // the server takes choosing a status as being back
     notifyListeners();
     try {
       await api.setStatus(status);
+      if (user?.id == before.id) _savedStatus = status;
     } catch (_) {
       // Only the status goes back, not a name changed meanwhile, and not over a status chosen (or an account signed in
       // to) since.
       final now = user;
       if (now?.id == before.id && now!.status == status) {
-        user = now.withStatus(before.status ?? 'online');
+        user = now.withStatus(_savedStatus ?? before.status ?? 'online');
         notifyListeners();
       }
       rethrow;
+    } finally {
+      _savingStatus--;
     }
   }
 
@@ -1925,6 +1943,7 @@ class AppState extends ChangeNotifier {
       if (session != api.token) return;
       final now = await api.setCustomStatus(emoji: emoji, text: text, clearAfter: clearAfter);
       user = user?.withCustomStatus(now);
+      _savedWords = true;
       _save();
       notifyListeners();
     } finally {
@@ -1986,6 +2005,7 @@ class AppState extends ChangeNotifier {
     group = null;
     _seen.clear();
     _groupsAnswer = _dmsAnswer = _friendsAnswer = null;
+    api.lastFriends = null; // (the next account's friends can have changed just as often)
     _fetchingGroups.clear();
     _forgetTap();
     _openingTarget = null;
@@ -2699,15 +2719,20 @@ class AppState extends ChangeNotifier {
 
   int _dmsAsked = 0;
   int _dmsShown = 0;
-  // Until the server receives our read receipt, a poll may still include the messages we just read.
+  // Until the server receives our read receipt, a poll may still include the messages we just read. From when the DM is
+  // opened (with its newest message then, and how many it counted) until after it's left ([_allRead]).
   final _readDms = <String, (int?, int)>{};
+  static const _allRead = 0x7fffffff;
   // The last list that can be from before that, once the server has heard it.
   final _readDmsUntil = <String, int>{};
 
   DmChat _applyDmRead(DmChat dm) {
     final read = _readDms[dm.id];
     if (read == null) return dm;
-    if (dm.unread > 0 && dm.lastAt == read.$1 && dm.unread <= read.$2) return dm.read();
+    if (dm.unread > 0 && dm.lastAt == read.$1 && dm.unread <= read.$2) {
+      if (read.$2 != _allRead) _readDms[dm.id] = (dm.lastAt, dm.unread); // what it counts now, should it show again
+      return dm.read();
+    }
     _readDms.remove(dm.id);
     return dm;
   }
@@ -2849,7 +2874,7 @@ class AppState extends ChangeNotifier {
       if (!signedIn || session != api.token) return null;
       final pingsBefore = api.lastPings;
       final callsBefore = api.lastCalls;
-      final friendsBefore = api.lastFriends;
+      final friendsBefore = api.lastFriends, friendsCame = _friendsAnswer != null;
       final (calls, next) = await api.incomingCalls('');
       if (!signedIn || api.token != session) return null;
       unawaited(comWatch.refresh().catchError((Object _) {})); // a match may have been found
@@ -2863,9 +2888,14 @@ class AppState extends ChangeNotifier {
       }
       _followMove(api.lastMove);
       settingsSync.seen(api.lastSettings);
-      final friendsChanged = friendsBefore != null && api.lastFriends != friendsBefore;
+      // (The first answer doesn't say whether they did since the list came: it can have come long before this was asked,
+      // as you signed in or with this lost at first.)
+      final friendsChanged = api.lastFriends != friendsBefore && (friendsBefore != null || friendsCame);
       if (friendsChanged) {
-        unawaited(loadFriends(poll: true).catchError((Object _) {}));
+        // (It's said once: a dropped request would leave a new friend request out until something else changes.)
+        unawaited(loadFriends(poll: true).catchError((Object error) {
+          if (session == api.token) _loadLater(loadFriends, error);
+        }));
       }
       // While you're in a call, a call to that same conversation isn't shown as ringing.
       final ringing = calls.where((c) => !(voice.dmCall && voice.roomId == c.chatId)).toList();
@@ -3030,6 +3060,8 @@ class AppState extends ChangeNotifier {
   void closeBeside(ChannelChat open) {
     if (besideChat == open) besideChat = null;
     _leaveDm(open);
+    // Still unread: its number shows again. (Called while the panel is being taken away.)
+    if ((dmWith(open.channelId)?.unread ?? 0) > 0) scheduleMicrotask(notifyListeners);
   }
 
   Future<DmChat> _startDm(List<String> users, {String? name, bool group = false}) async {
@@ -3155,14 +3187,28 @@ class AppState extends ChangeNotifier {
 
   void _leaveDm(ChannelChat open) {
     open.markRead();
-    final seen = open.visible && !open.markedUnread;
+    final dm = dmWith(open.channelId);
+    // What it counted as you opened it, which hid that (null once a list has said something else, or you've read it).
+    final hidden = switch (_readDms[dm?.id]) { (_, final count) when count != _allRead => count, _ => null };
+    if (dm != null && (hidden ?? dm.unread) > 0 && !open.readUpTo(dm.lastAt ?? 0)) {
+      // Left before its newest message came, or while you were away: the server goes on counting it, so this does too.
+      if (hidden != null) {
+        _readDms.remove(dm.id);
+        dms = [for (final d in dms) d.id == dm.id ? d.withUnread(hidden) : d];
+        alerts.stillUnread(dm.id, hidden);
+      }
+      return open.dispose();
+    }
+    final seen = open.visible && !open.markedUnread, telling = open.tellingRead;
     // A list asked for before the server has heard that you read this (or couldn't be told) can go on counting it: as
     // long as there's nothing newer in the DM, that isn't shown.
-    if ((dmWith(open.channelId), open.tellingRead) case (final dm?, final telling?) when seen) {
-      final read = _readDms[dm.id] = (open.newestAt?.millisecondsSinceEpoch, 0x7fffffff);
-      unawaited(telling.then((_) {
+    if (dm != null && (hidden != null || (seen && telling != null))) {
+      final read = _readDms[dm.id] = (open.newestAt?.millisecondsSinceEpoch, _allRead);
+      void heard() {
         if (_readDms[dm.id] == read) _readDmsUntil[dm.id] = _dmsAsked;
-      }));
+      }
+
+      telling == null ? heard() : unawaited(telling.then((_) => heard()));
     }
     open.dispose();
     // The DM's count in the list goes at once instead of flashing until the list's next check.

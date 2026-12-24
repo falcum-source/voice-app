@@ -4,7 +4,9 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:destinova/api.dart';
+import 'package:destinova/chat.dart' show ChatCache;
 import 'package:destinova/state.dart';
+import 'package:destinova/ui/window_active.dart' show windowActive;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -19,6 +21,7 @@ class _Server {
   String name = 'Team';
   final status = ['online', 'online', 'online'];
   final blocked = <String>[], words = <String>[];
+  bool savesStatus = true;
   final newest = {'c0': 10, 'c1': 20, 'dm': 30}, read = {'c0': 10, 'c1': 20, 'dm': 30};
   int _version = 7;
   final _channels = {'c0': 7, 'c1': 7, 'dm': 7};
@@ -61,7 +64,15 @@ class _Server {
   Object? _answer(String method, List<String> path, _Json body) {
     switch ((method, path)) {
       case ('GET', ['me']):
-        return {'user': {'id': 'u0', 'username': 'person0#0001', 'status': 'online'}};
+        return {
+          'user': {
+            'id': 'u0', 'username': 'person0#0001', 'status': status[0],
+            if (words.isNotEmpty) 'customStatus': {'text': words.last},
+          },
+        };
+      case ('PUT', ['me', 'status']) when savesStatus:
+        status[0] = body['status'] as String;
+        return <String, Object>{};
       case ('GET', ['groups']):
         return {
           'groups': [
@@ -442,6 +453,109 @@ void main() {
     });
   });
 
+  for (final kept in [false, true]) {
+    testWidgets('a DM left before its new messages came still counts them${kept ? ', with older ones to see' : ''}', (tester) async {
+      final server = _Server();
+      await open(tester, server, (state) async {
+        addTearDown(() {
+          ChatCache.prefs = null;
+          ChatCache.forget('dm');
+        });
+        var told = 0; // (whoever wants to tell you of a message looks first whether you're to be left alone)
+        final quiet = state.alerts.quiet;
+        state.alerts.quiet = () {
+          told++;
+          return quiet();
+        };
+        List<int> numbers() => [state.dms.single.unread, state.alerts.count, told];
+        Future<void> look({required int ms}) async {
+          state.openDmChat(state.dms.single);
+          expect(numbers().take(2), [0, 0]);
+          await tester.pump(Duration(milliseconds: ms));
+          state.closeChannel();
+        }
+
+        await state.loadDms();
+        if (kept) {
+          ChatCache.prefs = state.prefs;
+          await look(ms: 1000);
+        }
+        server.write('dm');
+        server.write('dm');
+        await state.loadDms(poll: true);
+        expect(numbers(), [2, 2, 1]);
+        for (var times = 0; times < 2; times++) {
+          final page = server.hold('messages'), list = server.hold('dms');
+          final asked = state.loadDms(poll: true);
+          await look(ms: 700);
+          expect(state.dms.single.unread, 2);
+          list.complete();
+          await asked;
+          page.complete();
+          await tester.pump(const Duration(milliseconds: 100));
+          expect(numbers(), [2, 2, 1], reason: 'the messages from before are no news');
+        }
+        expect(server.unread('dm'), isTrue);
+        server.write('dm');
+        await state.loadDms(poll: true);
+        expect(numbers(), [3, 3, 2]);
+
+        // Read at last, and looked into once more, with a list from before that on its way all the time.
+        final list = server.hold('dms');
+        final asked = state.loadDms(poll: true);
+        await tester.pump();
+        await look(ms: 1000);
+        expect(server.unread('dm'), isFalse);
+        final page = server.hold('messages');
+        await look(ms: 700);
+        expect(state.dms.single.unread, 0);
+        list.complete();
+        await asked;
+        expect(numbers(), [0, 0, 2]);
+        page.complete();
+        await state.loadDms(poll: true);
+        expect(numbers(), [0, 0, 2]);
+      });
+    });
+  }
+
+  testWidgets('nor does one count as read that closes while you are away', (tester) async {
+    final server = _Server();
+    await open(tester, server, (state) async {
+      addTearDown(() => windowActive.value = true);
+      server.write('dm');
+      await state.loadDms();
+      final page = server.hold('messages');
+      state.openDmChat(state.dms.single);
+      await tester.pump(const Duration(milliseconds: 100));
+      windowActive.value = false;
+      page.complete();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(state.chat!.messages.last.seq, server.newest['dm']);
+      state.closeChannel();
+      await state.loadDms(poll: true);
+      expect([state.dms.single.unread, server.unread('dm')], [1, true]);
+    });
+  });
+
+  testWidgets('and the number of one beside the page you are on is drawn again as that closes', (tester) async {
+    final server = _Server();
+    await open(tester, server, (state) async {
+      server.write('dm');
+      await state.loadDms();
+      final page = server.hold('messages');
+      final chat = state.openBeside(state.dms.single);
+      await tester.pump(const Duration(milliseconds: 100));
+      int? drawn;
+      state.addListener(() => drawn = state.dmUnread);
+      state.closeBeside(chat);
+      expect(drawn, isNull, reason: 'its panel is still being taken away');
+      await tester.pump();
+      expect(drawn, 1);
+      page.complete();
+    });
+  });
+
   testWidgets('a DM you marked unread and tap again while it is still open is read for the server too', (tester) async {
     final server = _Server();
     await open(tester, server, (state) async {
@@ -537,6 +651,62 @@ void main() {
       await state.setCustomStatus(text: 'here');
       await failed;
       expect([server.words.last, state.user!.customStatus!.text], ['here', 'here']);
+    });
+  });
+
+  testWidgets('what you choose as the app opens is not undone by who you were a moment before', (tester) async {
+    final server = _Server();
+    await open(tester, server, (state) async {
+      List<String?> here() => [state.user!.status, state.user!.customStatus?.text];
+      List<String?> there() => [server.status[0], server.words.last];
+      server.words.add('at home');
+      // Opens the app, and does [meanwhile] between the server's answer and its arrival.
+      Future<void> opens(Future<void> Function() meanwhile) async {
+        final slow = server.hold('me');
+        final opening = state.resumeSession();
+        await tester.pump(const Duration(milliseconds: 100));
+        await meanwhile();
+        slow.complete();
+        await tester.pump(const Duration(milliseconds: 100));
+        await opening;
+      }
+
+      await opens(() async {});
+      expect(here(), ['online', 'at home']);
+      await opens(() async {
+        await state.setStatus('dnd');
+        await state.setCustomStatus(text: 'at work');
+      });
+      expect(here(), ['dnd', 'at work']);
+      expect(there(), here());
+
+      // Only the one you chose: the other can be from another device.
+      server.words.add('from the PC');
+      await opens(() => state.setStatus('online'));
+      expect(here(), ['online', 'from the PC']);
+      server.change(0, 'idle');
+      await opens(() => state.setCustomStatus(text: 'back'));
+      expect(here(), ['idle', 'back']);
+      expect(there(), here());
+
+      // One that can't be saved is what the server has again, whichever answer comes first.
+      server.change(0, 'dnd');
+      await opens(() async {
+        await state.setStatus('online');
+        server.savesStatus = false;
+        await expectLater(state.setStatus('offline'), throwsA(isA<ApiException>()));
+      });
+      expect(here(), ['online', 'back']);
+      server.change(0, 'dnd');
+      final saving = server.hold('me/status');
+      late final Future<void> failed;
+      await opens(() async {
+        failed = expectLater(state.setStatus('offline'), throwsA(isA<ApiException>()));
+      });
+      expect(here(), ['offline', 'back']);
+      saving.complete();
+      await failed;
+      expect(here(), ['dnd', 'back']);
     });
   });
 

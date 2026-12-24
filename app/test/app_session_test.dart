@@ -99,6 +99,8 @@ class _Api extends Api {
   }
 
   List<IncomingCall> ringing = [];
+  String? friendsMark;
+  bool callsLost = false;
   int dmLoads = 0;
   final storyFeed = <Story>[];
   final pendingView = Completer<void>();
@@ -142,6 +144,8 @@ class _Api extends Api {
   @override
   Future<(List<IncomingCall>, String)> incomingCalls(String mark) async {
     calls++;
+    if (callsLost) throw ApiException.unreachable();
+    lastFriends = friendsMark;
     return (ringing, '1');
   }
 
@@ -865,6 +869,64 @@ void main() {
     await state.signOut();
     await tester.pump(const Duration(minutes: 1));
     expect(state.blocked, isEmpty);
+  });
+
+  testWidgets('your friends are asked for again when that request is dropped, as the app opens or later', (tester) async {
+    final (state, api) = await _open(tester);
+    await state.prefs.setString('lastView', 'friends');
+    void answer(List<String> asking) =>
+        api.friendLoads.last.complete((Friends([], [for (final id in asking) User(id, '$id#0001')], []), '$asking'));
+
+    api.friendsMark = 'a.1';
+    await state.resumeSession();
+    await tester.pump();
+    api.friendLoads.single.completeError(ApiException.unreachable());
+    await tester.pump(const Duration(seconds: 15));
+    expect(api.friendLoads, hasLength(2));
+    answer(['ann']);
+    await tester.pump();
+    expect(state.newFriendRequests, 1);
+
+    // Someone else asks: the server says once that something changed.
+    api.friendsMark = 'a.2';
+    state.live.retry('calls');
+    await tester.pump();
+    expect(api.friendLoads, hasLength(3));
+    api.friendLoads.last.completeError(ApiException(502, 'Restarting'));
+    await tester.pump(const Duration(seconds: 15));
+    expect(api.friendLoads, hasLength(4));
+    answer(['ann', 'bob']);
+    await tester.pump(const Duration(minutes: 2));
+    expect(state.newFriendRequests, 2);
+    expect(api.friendLoads, hasLength(4), reason: 'it has them');
+    await state.signOut();
+  });
+
+  testWidgets('who asks to be friends before the app hears of changes is not missed', (tester) async {
+    final (state, api) = await _open(tester);
+    // (Also with the second account, whose friends have changed as often as those of the first.)
+    for (final me in ['first', 'second']) {
+      api.token = me;
+      state.user = User(me, '$me#0001');
+      await state.prefs.setString('lastView', 'friends');
+      api
+        ..friendLoads.clear()
+        ..callsLost = true;
+      await state.resumeSession();
+      await tester.pump();
+      api.friendLoads.single.complete((Friends.empty(), 'none'));
+      await tester.pump();
+      api
+        ..callsLost = false
+        ..friendsMark = 'a.2';
+      await tester.pump(const Duration(minutes: 1));
+      expect(api.friendLoads, hasLength(2), reason: me);
+      api.friendLoads.last.complete((Friends([], [User('ann', 'ann#0001')], []), 'ann'));
+      await tester.pump(const Duration(minutes: 1));
+      expect(state.newFriendRequests, 1);
+      expect(api.friendLoads, hasLength(2), reason: 'it has them');
+      await state.signOut();
+    }
   });
 
   testWidgets('a status that could not be saved only puts itself back', (tester) async {
