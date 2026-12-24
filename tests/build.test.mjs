@@ -795,6 +795,152 @@ test('phone packages come without LiveKit\'s native data-stream library, and a b
   }
 });
 
+test('every Android app is built with the flutter_webrtc fixes, and never half of one', t => {
+  for (const name of ['android', 'play']) {
+    const steps = job(name);
+    const packages = steps.indexOf('flutter pub get\n');
+    const patch = steps.indexOf('if [ -f android/patch_webrtc.py ]; then python3 android/patch_webrtc.py\n');
+    const undo = steps.indexOf('else git show "$GITHUB_SHA:app/android/patch_webrtc.py" | python3 - --undo; fi\n');
+    const build = steps.search(/flutter build (apk|appbundle)/);
+    assert.ok(packages > 0 && packages < patch && patch < undo && undo < build, name);
+  }
+  const dir = mkdtempSync(join(tmpdir(), 'webrtc-android-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const java = join(dir, 'web rtc/android/src/main/java/com/cloudwebrtc/webrtc'); // the space: its address has %20
+  for (const path of [java, join(dir, 'app/.dart_tool'), join(dir, 'app/android')]) mkdirSync(path, { recursive: true });
+  writeFileSync(join(dir, 'app/.dart_tool/package_config.json'),
+    JSON.stringify({ packages: [{ name: 'other', rootUri: '../' }, { name: 'flutter_webrtc', rootUri: `file://${dir}/web%20rtc` }] }));
+  const script = readFileSync('app/android/patch_webrtc.py', 'utf8');
+  // As the workflow runs it, or from an older release's app (`git show ... | python3 -`).
+  const run = (...args) => spawnSync('python3', ['-', ...args], { cwd: join(dir, 'app'), encoding: 'utf8', input: script });
+  // The parts of flutter_webrtc 1.7.0's files that the fixes go by.
+  const plugin = {
+    'GetUserMediaImpl.java': `
+        String trackId = stateProvider.getNextTrackUUID();
+        mVideoCapturers.put(trackId, info);
+
+        displayTrack = pcFactory.createVideoTrack(trackId, videoSource);
+
+        videoCapturer.startCapture(targetWidth, targetHeight, targetFps);
+
+        cameraEventsHandler.waitForCameraOpen();
+
+        result.success(successResult.toMap());
+    }
+
+    private void getUserMedia() {
+        result.success(successResult.toMap());
+    }
+
+    private boolean isFacing = true;
+
+        String trackId = stateProvider.getNextTrackUUID();
+        mVideoCapturers.put(trackId, info);
+        mSurfaceTextureHelpers.put(trackId, surfaceTextureHelper);
+
+    void removeVideoCapturer(String id) {
+        VideoCapturerInfoEx info = mVideoCapturers.get(id);
+        if (info == null) return;
+    }
+`,
+    'CameraEventsHandler.java': `
+    private CameraState state = CameraState.NEW;
+
+    public void waitForCameraOpen() {
+    }
+
+    public void waitForCameraClosed() {
+        Log.d(TAG, "CameraEventsHandler.waitForCameraClosed");
+        while (state != CameraState.CLOSED && state != CameraState.ERROR) {
+
+    public void onCameraError(String errorDescription) {
+        state = CameraState.ERROR;
+    }
+
+    public void onCameraDisconnected() {
+        state = CameraState.DISCONNECTED;
+    }
+`,
+    'StateProvider.java': `
+  boolean putLocalStream(String streamId, MediaStream stream);
+
+  boolean putLocalTrack(String trackId, LocalTrack track);
+`,
+    'MethodCallHandlerImpl.java': `
+        String trackId = call.argument("trackId");
+        trackDispose(trackId);
+        result.success(null);
+        break;
+
+  public void trackDispose(final String trackId) {
+    LocalTrack track;
+    synchronized (localTracks) {
+      track = localTracks.get(trackId);
+    }
+    if (track == null) {
+      Log.d(TAG, "trackDispose() track is null");
+      return;
+    }
+    removeTrackForRendererById(trackId);
+    track.setEnabled(false);
+    if (track instanceof LocalVideoTrack) {
+      getUserMediaImpl.removeVideoCapturer(trackId);
+    }
+    synchronized (localTracks) {
+      localTracks.remove(trackId);
+    }
+  }
+`,
+  };
+  const put = files => { for (const [name, text] of Object.entries(files)) writeFileSync(join(java, name), text); };
+  const now = () => Object.fromEntries(Object.keys(plugin).map(name => [name, readFileSync(join(java, name), 'utf8')]));
+  put(plugin);
+  const first = run();
+  assert.equal(first.status, 0, first.stdout + first.stderr);
+  const fixed = now();
+  for (const name of Object.keys(plugin)) assert.notEqual(fixed[name], plugin[name], name);
+  assert.match(fixed['GetUserMediaImpl.java'],
+    /mVideoCapturers.put\(trackId, info\);\n        mSurfaceTextureHelpers.put\(trackId, surfaceTextureHelper\);\n\n        displayTrack = /);
+  // A camera closes on a thread of its own, and the app hears it once.
+  assert.match(fixed['GetUserMediaImpl.java'], /void removeVideoCapturer\(String id, Runnable closed\) \{/);
+  assert.match(fixed['MethodCallHandlerImpl.java'], /trackDispose\(trackId, \(\) -> result.success\(null\)\);\n        break;/);
+  assert.doesNotMatch(fixed['GetUserMediaImpl.java'], /waitForCameraOpen/);
+  // And that it's on with the first picture, or that there is none.
+  assert.match(fixed['GetUserMediaImpl.java'], /if \(camera.hasPicture\(\)\) \{\n +result.success\(successResult.toMap\(\)\);/);
+  // Not that there is none while the library tries again: it closes the camera in between.
+  assert.equal(fixed['CameraEventsHandler.java'].match(/state = CameraState.(ERROR|DISCONNECTED);\n +failed = true;/g).length, 2);
+  assert.match(fixed['CameraEventsHandler.java'], /hasFailed\(\) \{\n +return failed;/);
+  // What the app's own words for it go by (_cameraProblem in voice.dart).
+  assert.match(fixed['GetUserMediaImpl.java'], /resultError\("getUserMedia", "The camera could not start", result\);/);
+  // The package cache may still hold the last build's files.
+  assert.equal(run().status, 0);
+  assert.deepEqual(now(), fixed);
+  // As after a fix was taken out again.
+  const without = spawnSync('python3', ['-'], { cwd: join(dir, 'app'), encoding: 'utf8', input: script.replace(/^FIXES = .*$/m, 'FIXES = {}') });
+  assert.equal(without.status, 0, without.stdout + without.stderr);
+  assert.deepEqual(now(), plugin);
+  assert.equal(run().status, 0);
+  assert.deepEqual(now(), fixed);
+  // An older release's app gets the plugin as it came, also when it never had the fixes.
+  for (let i = 0; i < 2; i++) {
+    assert.equal(run('--undo').status, 0);
+    assert.deepEqual(now(), plugin);
+  }
+  // A new flutter_webrtc with other code stops the build, and nothing of it is changed.
+  for (const name of Object.keys(plugin)) {
+    for (const changed of ['', plugin[name] + plugin[name]]) {
+      rmSync(java, { recursive: true });
+      mkdirSync(java, { recursive: true });
+      const files = { ...plugin, [name]: changed };
+      put(files);
+      const stopped = run();
+      assert.notEqual(stopped.status, 0, name);
+      assert.match(stopped.stdout, /::error::.*not once/);
+      assert.deepEqual(now(), files);
+    }
+  }
+});
+
 test('iPhone screen frames are decoded the lighter way only where the Mac found the same picture', t => {
   const dir = mkdtempSync(join(tmpdir(), 'frame-reader-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

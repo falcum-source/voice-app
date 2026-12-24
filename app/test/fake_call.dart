@@ -283,8 +283,18 @@ class FakeCall {
   /// Before your camera starts, and before the voice server takes it: to hold it back, or to fail (throw).
   Future<void> Function()? filming, publishing;
 
+  /// Before a camera has closed: to hold it back. Its picture stops at once.
+  Future<void> Function()? closing;
+
+  /// Before the phone lets the app film (or hear): to hold it back.
+  Future<void> Function()? permitting;
+
   /// The microphones and cameras that were stopped, by their track.
   final stopped = <String>{};
+
+  /// Every camera the app opened, by its track, with what it asked for. [on] are those still filming.
+  final cameras = <String, Map<Object?, Object?>>{};
+  Set<String> get on => cameras.keys.toSet().difference(stopped);
 
   /// Before a message goes out: to hold it back, or to lose it (throw).
   Future<void> Function()? sending;
@@ -429,6 +439,13 @@ class FakeCall {
     return pass();
   }
 
+  /// The voice server takes you out of the call.
+  Future<void> remove() {
+    _engine.markClosed();
+    _engine.events.emit(EngineDisconnectedEvent(reason: DisconnectReason.participantRemoved));
+    return pass();
+  }
+
   /// The sound and pictures someone sends arrive, or only [source]'s.
   Future<void> arrive(FakePerson person, {TrackSource? source}) async {
     for (final it in person.sends.toList()) {
@@ -463,6 +480,7 @@ class FakeCall {
     await pass(const Duration(seconds: 1));
     await meanwhile?.call();
     if (full) {
+      sent.clear(); // went out on the connection that is gone
       _engine._joined();
       await pass();
       _engine.events.emit(const EngineRestartedEvent());
@@ -484,7 +502,10 @@ class FakeCall {
     messenger.allMessagesHandler = (channel, handler, message) => handler?.call(message) ?? Future.value();
     addTearDown(() => messenger.allMessagesHandler = null);
     messenger.setMockMethodCallHandler(const MethodChannel('flutter.baseflow.com/permissions/methods'), (call) async {
-      if (call.method == 'requestPermissions') return {for (final id in call.arguments as List) id: 1};
+      if (call.method == 'requestPermissions') {
+        await permitting?.call();
+        return {for (final id in call.arguments as List) id: 1};
+      }
       return 1;
     });
     messenger.setMockMethodCallHandler(const MethodChannel('livekit_client'), (call) async {
@@ -504,10 +525,12 @@ class FakeCall {
               'fecMechanisms': <Object>[],
             };
           case 'trackDispose':
-            stopped.add((args as Map)['trackId'] as String);
+            final id = (args as Map)['trackId'] as String;
+            if (stopped.add(id) && cameras.containsKey(id)) await closing?.call();
           case 'getUserMedia' when ((args as Map)['constraints'] as Map)['video'] is Map:
             await filming?.call();
             final id = 'camera${_opened++}';
+            cameras[id] = args['constraints']['video'] as Map;
             return {
               'streamId': 'stream-$id',
               'audioTracks': <Object>[],

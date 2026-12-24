@@ -2768,7 +2768,27 @@ class VoiceController extends ChangeNotifier {
   bool frontCamera = true;
 
   /// Whether your camera is on in the call. It always starts off, and goes off when you leave.
-  bool get cameraOn => _room?.localParticipant?.isCameraEnabled() ?? false;
+  bool get cameraOn {
+    final local = _room?.localParticipant;
+    if (local == null) return false;
+    // LiveKit doesn't list it while it's being sent again after a lost connection, but it films on.
+    return local.isCameraEnabled() || (_camera != null && !_cameraBusy && _cameraPublications(local).isEmpty);
+  }
+
+  /// Your camera as this app opened it, until it's switched off. LiveKit only stops what it lists as published: not a
+  /// camera that is still starting, that the voice server refused, or that is being sent again after a lost connection.
+  LocalVideoTrack? _camera;
+
+  /// The one that is being changed for another camera (see [_changeCamera]), and when that's done.
+  LocalVideoTrack? _changingCamera;
+  Future<void> _cameraChanged = Future.value();
+
+  /// When every camera that was switched off has closed. Android closes one beside the app, which goes on, and the next
+  /// one mustn't open before (in the next call, say): many phones can't have two on.
+  Future<void> _camerasClosed = Future.value();
+
+  static List<LocalTrackPublication<LocalVideoTrack>> _cameraPublications(LocalParticipant local) =>
+      local.videoTrackPublications.where((p) => p.source == TrackSource.camera).toList();
 
   bool _cameraBusy = false;
   AppLifecycleListener? _cameraLifecycle;
@@ -2816,15 +2836,7 @@ class VoiceController extends ChangeNotifier {
   Future<void> setCameraDevice(MediaDevice? device) async {
     cameraId = device?.deviceId;
     notifyListeners();
-    final track = _room?.localParticipant?.getTrackPublicationBySource(TrackSource.camera)?.track;
-    if (track is! LocalVideoTrack || !cameraOn) return;
-    try {
-      await track.restartTrack(_cameraOptions());
-      syncTrackStats(track);
-      _limitCamera();
-    } catch (e) {
-      debugPrint('Switching camera: $e');
-    }
+    await _changeCamera();
   }
 
   /// Turns your camera on or off. Gives the reason when it couldn't be turned on (not allowed, no camera, muted by
@@ -2834,9 +2846,14 @@ class VoiceController extends ChangeNotifier {
     if (local == null || _cameraBusy) return null;
     // A moderator's mute takes away publishing altogether (LiveKit's canPublish), so the camera is blocked too:
     // otherwise someone muted could still hold up signs or show things to the room.
-    if (on && serverMuted) return 'A moderator muted you here, so your camera can’t be on until that ends.';
+    const muted = 'A moderator muted you here, so your camera can’t be on until that ends.';
+    if (on && serverMuted) return muted;
     _cameraBusy = true;
     notifyListeners();
+    // Left the call, or muted, while the camera was starting.
+    bool left() => _room?.localParticipant != local;
+    bool gone() => left() || serverMuted;
+    String? why() => serverMuted && !left() ? muted : null;
     try {
       if (!on) {
         await _stopCamera(local);
@@ -2845,17 +2862,26 @@ class VoiceController extends ChangeNotifier {
       if (isAndroid && !(await Permission.camera.request()).isGranted) {
         return 'Allow camera access for Destinova in your phone’s settings to turn your camera on.';
       }
+      // One that was being changed for another when you turned it off closes first.
+      await _cameraChanged.timeout(const Duration(seconds: 10), onTimeout: () {});
+      if (isAndroid) await _camerasClosed;
+      if (gone()) return why();
+      final picked = _pickedCamera;
+      LocalVideoTrack? track;
       try {
-        await _startCamera(local, _cameraOptions());
+        track = await _startCamera(local, _cameraOptions(), gone);
       } catch (e) {
         // The camera picked in Settings may be unplugged: the default one instead.
-        if (cameraId == null) rethrow;
+        if (cameraId == null || gone()) rethrow;
         debugPrint('Chosen camera: $e');
-        await _startCamera(local, _cameraOptions(chosen: false));
+        track = await _startCamera(local, _cameraOptions(chosen: false), gone);
       }
       // Left (the call, or a phone's app: see below) while the camera was starting: it mustn't stay on.
       final away = onPhone && WidgetsBinding.instance.lifecycleState == AppLifecycleState.paused;
-      if (away || _room?.localParticipant != local) await _stopCamera(local);
+      if (away || gone() || !identical(track, _camera)) {
+        await _stopCamera(local);
+        if (track != null) await _closeCamera(track);
+      }
       // A phone can't film from the background (and it would be a surprise): the camera goes off when you leave the
       // app, and you turn it on again when you're back.
       if (onPhone) {
@@ -2865,30 +2891,42 @@ class VoiceController extends ChangeNotifier {
           },
         );
       }
-      return null;
+      _cameraBusy = false;
+      // Another one was picked while this one started.
+      if (picked != _pickedCamera) unawaited(_changeCamera());
+      return why();
     } catch (e) {
       debugPrint('Camera: $e');
-      return _cameraProblem(e);
+      return gone() ? why() : _cameraProblem(e);
     } finally {
       _cameraBusy = false;
       notifyListeners();
     }
   }
 
-  Future<void> _startCamera(LocalParticipant local, CameraCaptureOptions options) async {
+  /// Opens the camera and sends it. Null when you were [gone] once it had opened.
+  Future<LocalVideoTrack?> _startCamera(
+      LocalParticipant local, CameraCaptureOptions options, bool Function() gone) async {
     // One that's there already (switched off by something other than this app) only has to go on again.
-    if (!_iPhone || local.getTrackPublicationBySource(TrackSource.camera) != null) {
+    if (_cameraPublications(local).firstOrNull?.track case final track?) {
+      _camera = track;
       await local.setCameraEnabled(true, cameraCaptureOptions: options);
-      return;
+      return track;
     }
-    // LiveKit would publish it with the room's own options, which are the shared screen's here.
+    // Not all in one with setCameraEnabled: that leaves the camera on when it can't be sent, and sends the iPhone's
+    // with the room's own options, which are the shared screen's there.
     final track = await LocalVideoTrack.createCameraTrack(options);
+    if (gone()) {
+      await _closeCamera(track);
+      return null;
+    }
+    _camera = track;
     try {
-      await local.publishVideoTrack(track, publishOptions: iPhoneCamera);
+      await local.publishVideoTrack(track, publishOptions: _iPhone ? iPhoneCamera : null);
+      return track;
     } catch (_) {
-      // Or the phone would go on filming for nobody.
-      await track.stop();
-      await track.dispose();
+      if (identical(track, _camera)) _camera = null;
+      await _closeCamera(track);
       rethrow;
     }
   }
@@ -2896,28 +2934,79 @@ class VoiceController extends ChangeNotifier {
   /// Turns the camera off by unpublishing it (rather than muting it), so the camera light goes off, the next start
   /// uses whatever camera is picked by then, and nothing of it is left in the call.
   Future<void> _stopCamera(LocalParticipant local) async {
-    final publication = local.getTrackPublicationBySource(TrackSource.camera);
-    if (publication == null) return;
-    try {
-      await local.removePublishedTrack(publication.sid);
-    } catch (e) {
-      debugPrint('Camera off: $e');
+    final track = _camera;
+    _camera = null;
+    for (final publication in _cameraPublications(local)) {
+      try {
+        await local.removePublishedTrack(publication.sid);
+      } catch (e) {
+        debugPrint('Camera off: $e');
+      }
     }
+    if (track != null) await _closeCamera(track);
+  }
+
+  /// Stops filming, also when LiveKit doesn't list the camera (see [_camera]).
+  Future<void> _closeCamera(LocalVideoTrack track) {
+    Future<void> close() async {
+      try {
+        await track.stop();
+        if (!track.isDisposed) await track.dispose();
+      } catch (e) {
+        debugPrint('Camera off: $e');
+      }
+    }
+
+    final closed = close();
+    // One that never says so doesn't keep the next one off for good.
+    _camerasClosed = Future.wait([_camerasClosed, closed.timeout(const Duration(seconds: 10), onTimeout: () {})]);
+    return closed;
   }
 
   /// Front to back camera or back (phones).
   Future<void> switchCamera() async {
     frontCamera = !frontCamera;
     notifyListeners();
-    final track = _room?.localParticipant?.getTrackPublicationBySource(TrackSource.camera)?.track;
-    if (track is! LocalVideoTrack) return;
+    await _changeCamera();
+  }
+
+  /// Which camera you want by now: a computer's (see [cameraId]) or a phone's.
+  (String?, bool) get _pickedCamera => (cameraId, frontCamera);
+
+  /// Goes over to the camera you picked, if yours is on. One change at a time: two at once each opened a camera, and
+  /// only one of them was ever switched off. Another pick meanwhile comes right after it.
+  Future<void> _changeCamera() async {
+    final track = _camera;
+    if (track == null || _cameraBusy || !cameraOn || identical(track, _changingCamera)) return;
+    _changingCamera = track;
+    final done = Completer<void>();
+    _cameraChanged = done.future;
+    final options = track.currentOptions;
+    var works = options is CameraCaptureOptions ? options.cameraPosition : CameraPosition.front;
     try {
-      await track.setCameraPosition(frontCamera ? CameraPosition.front : CameraPosition.back);
+      while (true) {
+        final picked = _pickedCamera;
+        final next = _cameraOptions();
+        await track.restartTrack(next);
+        // Turned off, or the call left, before the new one was there: it's nobody's.
+        if (!identical(track, _camera)) return await _closeCamera(track);
+        works = next.cameraPosition;
+        if (picked == _pickedCamera) break;
+      }
       syncTrackStats(track);
       _limitCamera();
     } catch (e) {
       debugPrint('Switching camera: $e');
+      // The one before is off already, so nothing is filming. The phone's button for this is on your own picture:
+      // turned on again, it's the camera that did start.
+      final local = _room?.localParticipant;
+      if (local == null || !identical(track, _camera)) return;
+      frontCamera = works == CameraPosition.front;
+      await _stopCamera(local);
+      onMicError?.call(_cameraProblem(e));
     } finally {
+      if (identical(track, _changingCamera)) _changingCamera = null;
+      done.complete();
       notifyListeners();
     }
   }
@@ -4887,15 +4976,28 @@ class VoiceController extends ChangeNotifier {
         ..on<LocalTrackPublishedEvent>((e) {
           syncTrackStats(e.publication.track);
           if (_room != room) return;
-          if (e.publication.source == TrackSource.camera) _limitCamera();
+          if (e.publication.source == TrackSource.camera) {
+            // Turned off while LiveKit was sending it again after a lost connection.
+            if (!identical(e.publication.track, _camera)) {
+              unawaited(e.participant
+                  .removePublishedTrack(e.publication.sid)
+                  .catchError((Object e) => debugPrint('Camera off: $e')));
+            }
+            _limitCamera();
+          }
           if (!isAndroid && e.publication.source == TrackSource.screenShareVideo) _ownStreamStopped = false;
           _checkStreams(room);
           _syncScreenSound();
           notifyListeners();
           unawaited(_applyScreenLimit());
         })
-        ..on<LocalTrackUnpublishedEvent>((_) {
+        ..on<LocalTrackUnpublishedEvent>((e) {
           if (_room != room) return;
+          // It couldn't be sent again after a lost connection. LiveKit gives it up without stopping it.
+          if (_camera case final camera? when identical(e.publication.track, camera)) {
+            _camera = null;
+            unawaited(_closeCamera(camera));
+          }
           // The picture ended on its own (the browser's "Stop sharing"): its sound goes too.
           final local = room.localParticipant;
           // A fallback lookup by source can also return an unknown microphone.
@@ -5165,6 +5267,10 @@ class VoiceController extends ChangeNotifier {
   }
 
   void _cleanUp({bool switching = false}) {
+    if (_camera case final camera?) {
+      _camera = null;
+      unawaited(_closeCamera(camera));
+    }
     _sight.removeListener(_camerasSeen);
     _phoneLevels?.dispose();
     _phoneLevels = null;

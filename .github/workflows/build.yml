@@ -750,11 +750,14 @@ jobs:
           fi
       # Phones only (ARM). The deploy branch keeps a copy of the APK even when there's also a GitHub release.
       # An older release brings its own patch of LiveKit for 32-bit phones; since then app/packages/livekit_ffi does it.
+      # The kept package cache may hold flutter_webrtc with the fixes in: a release from before them gets it without.
       - name: Packages
         run: |
           flutter pub get
           if [ -f android/livekit_arm.py ]; then python3 android/livekit_arm.py; fi
           python3 ../.github/picked-gif-as-is.py android # or the photo picker makes a still picture of a GIF
+          if [ -f android/patch_webrtc.py ]; then python3 android/patch_webrtc.py
+          else git show "$GITHUB_SHA:app/android/patch_webrtc.py" | python3 - --undo; fi
       - &android-tools
         name: Android tools
         shell: bash
@@ -1398,11 +1401,14 @@ jobs:
           native/dfn/build-apps.sh android
           echo "DESTINOVA_REQUIRE_DFN=1" >> "$GITHUB_ENV"
       # An older release brings its own patch of LiveKit for 32-bit phones; since then app/packages/livekit_ffi does it.
+      # The kept package cache may hold flutter_webrtc with the fixes in: a release from before them gets it without.
       - name: Packages
         run: |
           flutter pub get
           if [ -f android/livekit_arm.py ]; then python3 android/livekit_arm.py; fi
           python3 ../.github/picked-gif-as-is.py android # or the photo picker makes a still picture of a GIF
+          if [ -f android/patch_webrtc.py ]; then python3 android/patch_webrtc.py
+          else git show "$GITHUB_SHA:app/android/patch_webrtc.py" | python3 - --undo; fi
       - *android-tools
       - run: flutter build appbundle --release --no-pub --target-platform android-arm,android-arm64 --build-name=${{ env.BUILD_NAME }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }} --dart-define=API_URL=${{ env.API_URL }} --dart-define=TEST_APP=false --dart-define=STORE_APP=true
         env: { ORG_GRADLE_PROJECT_testApp: 'false' }
