@@ -185,6 +185,13 @@ class ChannelChat extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Its row in the list is tapped while it's the one on screen: what you marked unread here is read after all.
+  void readAgain() {
+    if (_heldUnread == 0) return;
+    _heldUnread = 0;
+    markRead();
+  }
+
   /// Once you start typing (or send) in the chat, the "New messages" line goes: you've caught up.
   void clearUnread() {
     if (_openedNewestSeq == 0) return;

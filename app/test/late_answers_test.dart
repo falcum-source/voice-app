@@ -119,6 +119,8 @@ class _Server {
       case ('POST', ['channels', final id, 'read']):
         if (body['seq'] as int > read[id]!) read[id] = body['seq'] as int;
         return <String, Object>{};
+      case ('POST', ['channels', final id, 'unread']):
+        return {'readSeq': read[id] = (body['seq'] as int) - 1};
     }
     return null;
   }
@@ -437,6 +439,25 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
       await state.loadDms(poll: true);
       expect(state.dms.single.unread, 1);
+    });
+  });
+
+  testWidgets('a DM you marked unread and tap again while it is still open is read for the server too', (tester) async {
+    final server = _Server();
+    await open(tester, server, (state) async {
+      await state.loadDms();
+      state.openDmChat(state.dms.single);
+      await tester.pump(const Duration(seconds: 1));
+      await state.markUnread(state.chat!.messages.last);
+      await tester.pump(const Duration(seconds: 1));
+      expect(state.dms.single.unread, 1);
+      expect(server.read['dm'], server.newest['dm']! - 1);
+      state.openDmChat(state.dms.single);
+      expect(state.dms.single.unread, 0);
+      await tester.pump(const Duration(seconds: 1));
+      expect(server.read['dm'], server.newest['dm'], reason: 'your other devices go by what the server knows');
+      await state.loadDms(poll: true);
+      expect(state.dms.single.unread, 0);
     });
   });
 

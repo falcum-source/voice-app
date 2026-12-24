@@ -2985,6 +2985,8 @@ class AppState extends ChangeNotifier {
     if (chat?.channelId != dm.channelId) {
       _leaveChat();
       chat = _dmChat(dm);
+    } else {
+      chat!.readAgain(); // its count has just gone here, so the server has to hear it too
     }
     notifyListeners();
   }
