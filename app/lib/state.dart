@@ -3354,14 +3354,19 @@ class AppState extends ChangeNotifier {
     unawaited(reloadGroup(quiet: true));
   }
 
+  int _blockedAsked = 0, _blockedShown = 0;
+
   Future<void> loadBlocked() async {
     final session = api.token;
+    final ticket = ++_blockedAsked;
     final [loaded, restrictedNow] = await Future.wait([
       api.blocked(),
       // A server from before restricting has no list of them: none.
       api.restricted().catchError((Object error) => error is ApiException && error.temporary ? throw error : <User>[]),
     ]);
-    if (api.token != session) return;
+    // (One asked for since can be here already: this may lack who you blocked in between, and they'd be heard again.)
+    if (api.token != session || ticket < _blockedShown) return;
+    _blockedShown = ticket;
     blocked = loaded;
     restricted = restrictedNow;
     voice.blocked = blocked.map((u) => u.id).toSet();

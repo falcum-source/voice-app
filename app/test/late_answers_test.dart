@@ -18,6 +18,7 @@ typedef _Json = Map<String, dynamic>;
 class _Server {
   String name = 'Team';
   final status = ['online', 'online', 'online'];
+  final blocked = <String>[];
   final newest = {'c0': 10, 'c1': 20, 'dm': 30}, read = {'c0': 10, 'c1': 20, 'dm': 30};
   int _version = 7;
   final _channels = {'c0': 7, 'c1': 7, 'dm': 7};
@@ -88,6 +89,13 @@ class _Server {
             },
           ],
         };
+      case ('GET', ['blocks']):
+        return {'blocked': [for (final id in blocked) {'id': id, 'username': 'person#0001'}]};
+      case ('GET', ['restricts']):
+        return {'restricted': <_Json>[]};
+      case ('POST', ['blocks', final id]):
+        blocked.add(id);
+        return <String, Object>{};
       case ('GET', ['friends']):
         return {'friends': [{'id': 'u1', 'username': 'person1#0001', 'status': status[1]}]};
       case ('PATCH', ['groups', final id, 'settings']):
@@ -474,6 +482,21 @@ void main() {
       });
     });
   }
+
+  testWidgets('two people blocked one after the other both stay blocked', (tester) async {
+    final server = _Server();
+    await open(tester, server, (state) async {
+      final slow = server.hold('blocks');
+      final first = state.setBlocked('u1', true);
+      await tester.pump();
+      expect(server.asked, contains('blocks'));
+      await state.setBlocked('u2', true);
+      expect([state.isBlocked('u1'), state.isBlocked('u2')], [true, true]);
+      slow.complete();
+      await first;
+      expect([state.isBlocked('u1'), state.isBlocked('u2')], [true, true]);
+    });
+  });
 
   testWidgets('leaving a channel you read asks for nothing more', (tester) async {
     final server = _Server();
