@@ -45,7 +45,8 @@ Future<void> closeMicrophone(
   final publication = local.getTrackPublicationBySource(TrackSource.microphone);
   if (publication == null) return;
   if (!publication.muted) {
-    await local.setMicrophoneEnabled(false);
+    // Not through setMicrophoneEnabled: that waits for a camera or a shared screen LiveKit is still sending.
+    await publication.mute();
   } else if (!stopped) {
     await local.removePublishedTrack(publication.sid);
   }
