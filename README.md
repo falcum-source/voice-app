@@ -218,6 +218,8 @@ RUSTUP_TOOLCHAIN=1.90.0 bash app/native/build-core.sh
 - Run `node --test tests/web-mic.test.mjs` for the microphone worklets. From `app/`, use
   `flutter test test/mic_startup_test.dart test/mic_publication_test.dart test/mic_defaults_test.dart test/phone_audio_test.dart`
   for capture, mute, route changes and first-run settings.
+- Run `node --test tests/web-background.test.mjs` for what the website's page does by itself while its tab is out of view
+  or none of its sounds plays.
 - Run `node --test tests/web-build.test.mjs` after building the website in `app/build/web` (the `flutter build web` line in
   `.github/workflows/build.yml`): the files `index.html` asks for early are the ones Flutter's loader takes.
 - For real speech, follow `app/native/test/run_cleanup.cpp` to test a 48 kHz mono voice recording

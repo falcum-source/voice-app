@@ -210,7 +210,7 @@ jobs:
           bash native/build-core.sh
           git diff --exit-code -- ../server/core.wasm web/noise/audio.wasm web/app-core.wasm
           node native/test/worklet.cjs
-          node --test ../tests/web-mic.test.mjs
+          node --test ../tests/web-mic.test.mjs ../tests/web-background.test.mjs
           bash native/test/cleanup_rs.sh
           bash native/test/run_rs.sh
           bash native/test/screen_mixer.sh

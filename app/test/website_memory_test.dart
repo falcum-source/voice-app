@@ -1,8 +1,8 @@
-import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:destinova/memory_trim.dart';
 import 'package:destinova/pictures.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
@@ -62,5 +62,47 @@ void main() {
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await tester.binding.delayed(const Duration(seconds: 15));
     expect(cache.maximumSizeBytes, 40 << 20);
+  });
+
+  testWidgets('what the drawing keeps goes with a tab out of view for a while, and is only limited then', (tester) async {
+    final limits = <Object?>[];
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.skia, (call) async {
+      limits.add(call.arguments);
+      return null;
+    });
+    final pictures = PaintingBinding.instance.imageCache.maximumSizeBytes;
+    final trim = MemoryTrim.startWebsite();
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(SystemChannels.skia, null);
+      tester.binding.removeObserver(trim);
+      PaintingBinding.instance.imageCache.maximumSizeBytes = pictures;
+    });
+    // When it drew, how much it was allowed to keep.
+    final drawn = <Object?>[];
+    await tester.pumpWidget(const SizedBox());
+    tester.binding.addPersistentFrameCallback((_) => drawn.add(limits.lastOrNull));
+
+    // A window beside a game, then a look at another tab.
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.binding.delayed(const Duration(seconds: 60));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    await tester.binding.delayed(const Duration(seconds: 19));
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.binding.delayed(const Duration(seconds: 60));
+    expect(limits, isEmpty);
+
+    drawn.clear();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    await tester.binding.delayed(const Duration(seconds: 20));
+    expect(limits, [0]);
+    expect(drawn, [0], reason: 'it goes with a frame drawn after that');
+    await tester.binding.delayed(const Duration(minutes: 5));
+    expect(limits, [0]);
+    drawn.clear();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    expect(limits, [0, 256 << 20]);
+    await tester.pump();
+    expect(drawn, everyElement(256 << 20), reason: 'nothing on screen is drawn without room to keep it');
   });
 }

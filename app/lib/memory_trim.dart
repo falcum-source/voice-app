@@ -10,6 +10,7 @@ import 'avatars.dart';
 import 'banners.dart';
 import 'chat.dart';
 import 'device_heat.dart';
+import 'graphics_cache.dart';
 import 'pictures.dart';
 import 'voice_messages.dart';
 import 'ui/card_styles.dart' show trimCardLayers;
@@ -29,6 +30,10 @@ class MemoryTrim with WidgetsBindingObserver {
 
   /// True only after the window has been out of view for the full grace period.
   static ValueListenable<bool> get hidden => _background;
+
+  /// The website's tab has been out of view for the same time. Not [hidden]: that also holds back fetching ahead
+  /// ([constrained]).
+  static final siteAway = ValueNotifier(false);
 
   /// Active video controllers listen only while holding a decoder.
   static final trimRequests = ValueNotifier<int>(0);
@@ -166,13 +171,21 @@ class _WebsiteTrim with WidgetsBindingObserver {
   void _set(bool hidden) {
     _soon = null;
     away = hidden;
+    GraphicsCache.siteAway(hidden);
     // The ones on screen are the newest, so they stay and nothing flashes or starts over on coming back.
     PaintingBinding.instance.imageCache.maximumSizeBytes = (hidden ? 8 : 40) << 20;
     trimHiddenPreviews();
-    if (!hidden) return;
+    if (!hidden) {
+      MemoryTrim.siteAway.value = false;
+      return;
+    }
     trimCardLayers();
     ChatCache.trimMemory();
-    // The cache only frees what it let go after the next frame, and a hidden tab doesn't draw one by itself.
+    // Only after the frame below: that may still put a video on the page that was on its way there, and it would count
+    // as seen.
+    WidgetsBinding.instance.addPostFrameCallback((_) => MemoryTrim.siteAway.value = away);
+    // The picture cache and the drawing's only free what they let go with the next frame, and a hidden tab doesn't draw
+    // one by itself.
     WidgetsBinding.instance.scheduleWarmUpFrame();
   }
 }

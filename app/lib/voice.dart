@@ -5367,11 +5367,11 @@ class VoiceController extends ChangeNotifier {
       if (kIsWeb) {
         silenceVideoPlayers();
         // A remote audio element waiting for its first packet mustn't hold up our microphone.
-        unawaited(room.startAudio());
+        if (!playCallSound()) unawaited(room.startAudio());
       }
       // Left (or switched rooms) while notifying listeners.
       if (_room != room) return;
-      _sight.addListener(_camerasSeen);
+      _sight.addListener(_videoSeen);
       _applyListening();
       unawaited(_useChosenOutput());
       // The silentPush fix: iPhone notifications come without a sound while you're in voice (renewed every minute).
@@ -5530,7 +5530,7 @@ class VoiceController extends ChangeNotifier {
     // recording: it can miss the end of one, and this would then stop a stream to Twitch.
     if (_screenComing) unawaited(BroadcastManager().requestStop());
     unawaited(_closeScreen(null));
-    _sight.removeListener(_camerasSeen);
+    _sight.removeListener(_videoSeen);
     _phoneLevels?.dispose();
     _phoneLevels = null;
     windowActive.removeListener(_refreshSpeakers);
@@ -6102,18 +6102,23 @@ class VoiceController extends ChangeNotifier {
   }
 
   /// With the app out of sight for a while (a locked phone, a minimised window) nobody's camera is sent to this device:
-  /// no frames are made then, so LiveKit goes by the views of the last one and keeps asking for them all.
-  void _camerasSeen() {
+  /// no frames are made then, so LiveKit goes by the views of the last one and keeps asking for them all. The website's
+  /// tab on a computer has no other look after the stream it watches, so that stops here too; its sound goes on.
+  void _videoSeen() {
     // Not on a quick look at another app. [windowShown] too: an iPhone doesn't always say that it's back, and then the
     // first touch counts.
     final away = MemoryTrim.hidden.value && !windowShown.value;
+    final siteAway = MemoryTrim.siteAway.value && !windowShown.value && !onPhone && !videoPoppedOut();
     for (final person in _room?.remoteParticipants.values ?? const <RemoteParticipant>[]) {
-      final track = person.getTrackPublicationBySource(TrackSource.camera)?.track;
-      if (track is RemoteVideoTrack) viewsSeen(track, !away);
+      for (final publication in person.videoTrackPublications) {
+        final track = publication.track;
+        if (track == null) continue;
+        viewsSeen(track, !siteAway && !(away && publication.source == TrackSource.camera));
+      }
     }
   }
 
-  late final _sight = Listenable.merge([MemoryTrim.hidden, windowShown]);
+  late final _sight = Listenable.merge([MemoryTrim.hidden, MemoryTrim.siteAway, windowShown]);
 
   void _applyScreenPlayback() {
     final room = _room;
