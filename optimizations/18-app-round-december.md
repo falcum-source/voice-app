@@ -41,13 +41,22 @@ Widgets built in the first frame, the one that starts to move, in Flutter's test
 | --- | ---: | ---: |
 | Server open after the start, 40 ms round trip | 639 to 733 ms | 168 to 181 ms |
 | Website, first frame, Chromium with a kept profile | 2412 ms | 2037 ms |
+| Your DMs after the start, phone on Home, 80 ms round trip | 632 ms | 395 ms |
+| New messages of the chat a computer opens by itself, same | 601 ms | 362 ms |
 | Android update, download | 59 MB | 19 to 22 MB |
 | FFmpeg in the Windows app | 93 MB | 3.4 MB |
+
+On phones the voice engine starts once the app has opened, not before its first screen. How long that holds up a real phone isn't known.
 
 ## Memory and pictures
 
 | | Before | After |
 | --- | ---: | ---: |
+| Held after turning a 720p camera on and off 6 times in a call, Chromium | 374 MB | 48 MB |
+| Held after 15 shares of 1080p in one call, the Windows app's video library | 1587 MB | 11 MB |
+| Left behind by 500 connection reports, Windows (a call asks for one all the time) | 4.4 MB | 0.1 MB |
+| Choosing a GIF of 100 frames of 1080x1080 on an iPhone | 471 MB | 0 MB |
+| Cropping that GIF for a banner | 239 MB | 29 MB |
 | Growth after 40 GIFs of 2.5 MB scrolled past | 232 MB | 29 MB |
 | Six pictures in a chat, download on a phone | 9,536 KB | 1,533 KB |
 | Six favourite GIFs in the picker, download | 64,353 KB | 13,533 KB |
@@ -58,6 +67,8 @@ Widgets built in the first frame, the one that starts to move, in Flutter's test
 - Watched video on Windows goes from the decoder's memory straight to a picture: 5.45 to 0.90 ms of processor time a frame at 1440p.
 - Noise removal on Windows: 0.31 to 0.14 ms for each 10 ms of sound (measured on Linux).
 - A camera shown small arrives at 0.70 Mbps instead of about 2 from an iPhone. Cameras nobody can see stop after 20 seconds.
+- A camera that failed, or was still starting when you left, went on filming on Android, Windows and the website: in 123 of 300 random runs, now in none of 1,200.
+- Android: turning a camera on, off or round held the whole app still until it answered (about half a second with a pretend camera, for good when another app had taken it). Now it goes on.
 - An iPhone's shared screen that nobody watches makes no pictures. It made 20 to 30 a second.
 
 ## Server
@@ -74,7 +85,7 @@ Widgets built in the first frame, the one that starts to move, in Flutter's test
 
 ## Builds
 
-A push that builds the website, the server and the Windows test app took 8.4 minutes (the middle of 33 on December 22) and takes 6.3 (the middle of the last 8), with more tests than before. The app's tests run on five machines, shared out by the times in `.github/app-test-parts.mjs`. When a new test file takes 20 seconds or more, add its time there.
+A push that builds the website, the server and the Windows test app took 8.4 minutes (the middle of 33 on December 22) and takes 5 to 5.5, with more tests than before. The app's tests run on five machines, shared out by the times in `.github/app-test-parts.mjs`. The Windows app itself went from 217 to 128 seconds: its C++ projects compile side by side, and a test build only compiles what changed (`.github/same-sources.ps1`). A release compiles everything. When a new test file takes 20 seconds or more, add its time there.
 
 ## When changing this code
 
@@ -86,3 +97,10 @@ A push that builds the website, the server and the Windows test app took 8.4 min
 - The app has Flutter's own texts in its eight languages only. A ninth goes in `l10n/flutter_texts.dart`.
 - The touching letters listed in `_MembersViewState` belong to the Inter font. Measure them again if the font is replaced.
 - When a page starts to open slowly, count the widgets built in its first frame in a widget test. That is where most of the time went.
+- What `_newTheme` in `theme.dart` reads and can change belongs in the list in `buildTheme()`. What a member row reads belongs in `from` in `_MembersViewState.build`, or in `shows` or `_mayLack`.
+- On phones nothing may touch flutter_webrtc or LiveKit's `Hardware` before the app has opened: the first call starts the voice engine on the thread that draws. What needs it at once calls `wantAudioEngine()`. The two `voice_engine_start` tests watch over it.
+- Every camera goes through `_startCamera`, `_closeCamera` and `_changeCamera` in `voice.dart`, because LiveKit only stops what it lists as sent. Not through `setCameraEnabled`.
+- A video's place in the connection is stopped in `_freeEndedVideos` only: never the connection's first place (nobody would hear you any more), and only with a voice server from 1.14.0 on.
+- Add-ons are changed while building: `app/android/patch_webrtc.py`, `.github/ios-webrtc-detach-fix.sh`, `.github/picked-gif-as-is.py`, `.github/lighter-replies.ps1`. After updating flutter_webrtc or image_picker, look for their warnings in the build. In the Android camera code CLOSED is not a failure: the library may still be trying again.
+- A GIF comes from a phone's photos as it was chosen, so whatever takes one needs its own size limit and may not unpack all of its frames.
+- `app/windows/CMakeLists.txt` says that two add-ons wait for the video player's download. A new add-on that downloads headers needs the same.
