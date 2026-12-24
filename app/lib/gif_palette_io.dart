@@ -89,12 +89,12 @@ final _resize = _lookupResize();
 
 /// Keep the cropped canvas in native memory while compositing. Neither view
 /// may escape the synchronous callback. The caller copies each reduced frame.
-void withGifCanvas(
+T withGifCanvas<T>(
   int width,
   int height,
   int w,
   int h,
-  void Function(Uint8List?, Uint8List Function()?) draw,
+  T Function(Uint8List?, Uint8List Function()?) draw,
 ) {
   final resize = _resize;
   if (resize == null ||
@@ -108,13 +108,13 @@ void withGifCanvas(
       h > height) {
     return draw(null, null);
   }
-  using((arena) {
+  return using((arena) {
     final canvas = arena<Uint8>(width * height * 4);
     final output = arena<Uint8>(w * h * 4);
     final pixels = canvas.asTypedList(width * height * 4)
       ..fillRange(0, width * height * 4, 0);
     final reduced = output.asTypedList(w * h * 4);
-    draw(pixels, () {
+    return draw(pixels, () {
       resize(canvas, output, width, height, w, h);
       return reduced;
     });

@@ -6,10 +6,10 @@ T withGifMapper<T>(
   T Function(void Function(Uint8List, Uint8List, int)? map) encode,
 ) => encode(null);
 
-void withGifCanvas(
+T withGifCanvas<T>(
   int width,
   int height,
   int w,
   int h,
-  void Function(Uint8List?, Uint8List Function()?) draw,
+  T Function(Uint8List?, Uint8List Function()?) draw,
 ) => draw(null, null);

@@ -7,10 +7,132 @@ import 'package:destinova/avatars.dart' show squareGif;
 import 'package:destinova/core/core.dart';
 import 'package:destinova/core/gif.dart';
 import 'package:destinova/moving_picture.dart';
+import 'package:flutter/foundation.dart' show TargetPlatform, debugDefaultTargetPlatformOverride;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 
+/// A frame of [_gifOf]: where it's drawn, what's done with it afterwards (0 to 3), how long it shows (1/100 s), its
+/// colours if they're its own, the one that's see-through, and what its pixels are of.
+typedef _Part = ({int x, int y, int w, int h, int disposal, int time, List<int>? colors, int? through, int Function(int) pixel});
+
+/// A GIF byte by byte, with what image's own encoder never writes: frames that are only a part of the picture, any
+/// disposal, one table for all. [loops]: null leaves out how often it plays.
+Uint8List _gifOf(int width, int height, List<int> colors, List<_Part> parts, {int back = 0, int? loops}) {
+  List<int> two(int n) => [n & 255, n >> 8];
+  int size(List<int> table) => (table.length ~/ 3).bitLength - 2; // 2 colours: 0, 256: 7
+  final out = BytesBuilder()
+    ..add([...'GIF89a'.codeUnits, ...two(width), ...two(height), 0x80 | size(colors), back, 0, ...colors]);
+  if (loops != null) out.add([0x21, 0xff, 11, ...'NETSCAPE2.0'.codeUnits, 3, 1, ...two(loops), 0]);
+  for (final p in parts) {
+    out
+      ..add([0x21, 0xf9, 4, p.disposal << 2 | (p.through == null ? 0 : 1), ...two(p.time), p.through ?? 0, 0])
+      ..add([0x2c, ...two(p.x), ...two(p.y), ...two(p.w), ...two(p.h), p.colors == null ? 0 : 0x80 | size(p.colors!), ...?p.colors, 8]);
+    // Not made smaller: every pixel its own 9 bits, starting over before they'd become 10.
+    var bits = 0, held = 0;
+    final data = <int>[];
+    void code(int n) {
+      bits |= n << held;
+      for (held += 9; held >= 8; held -= 8, bits >>= 8) {
+        data.add(bits & 255);
+      }
+    }
+
+    for (var i = 0; i < p.w * p.h; i++) {
+      if (i % 250 == 0) code(256);
+      code(p.pixel(i));
+    }
+    code(257);
+    if (held > 0) data.add(bits & 255);
+    for (var i = 0; i < data.length; i += 255) {
+      final block = data.sublist(i, min(i + 255, data.length));
+      out.add([block.length, ...block]);
+    }
+    out.addByte(0);
+  }
+  return (out..addByte(0x3b)).takeBytes();
+}
+
 void main() {
+  test('a GIF with one colour table is cropped into just what the image package makes of all its frames at once', () async {
+    final random = Random(8);
+    for (var round = 0; round < 40; round++) {
+      final w = 20 + random.nextInt(60), h = 20 + random.nextInt(60), many = const [4, 16, 256][round % 3];
+      final colors = [for (var i = 0; i < many * 3; i++) random.nextInt(256)];
+      final through = round.isEven ? random.nextInt(many) : null;
+      final bytes = _gifOf(w, h, colors, back: random.nextInt(many), loops: const [null, 0, 1, 700][round % 4], [
+        for (var f = 0; f < 2 + round % 7; f++)
+          () {
+            final x = f == 0 && round % 3 != 0 ? 0 : random.nextInt(w), y = f == 0 && round % 3 != 0 ? 0 : random.nextInt(h);
+            return (
+              x: x, y: y, w: 1 + random.nextInt(w - x), h: 1 + random.nextInt(h - y),
+              disposal: random.nextInt(4), time: random.nextInt(300), colors: null, through: through,
+              // Some numbers the table hasn't got a colour for.
+              pixel: (_) => random.nextInt(many == 4 ? 6 : many),
+            );
+          }(),
+      ]);
+      final area = Rect.fromLTWH(random.nextDouble() * .6, random.nextDouble() * .6, .1 + random.nextDouble() * .3, .1 + random.nextDouble() * .3);
+      final (width, height) = (5 + random.nextInt(30), 5 + random.nextInt(30));
+
+      final whole = img.GifDecoder().decode(bytes)!;
+      final (x, y) = ((area.left * w).round(), (area.top * h).round());
+      final cut = img.copyCrop(whole, x: x, y: y, width: max(1, min((area.width * w).round(), w - x)), height: max(1, min((area.height * h).round(), h - y)));
+      final scale = min(1.0, min(width / cut.width, height / cut.height));
+      final small = scale >= 1 ? cut : img.copyResize(cut, width: max(1, (cut.width * scale).round()), height: max(1, (cut.height * scale).round()));
+      for (var i = 0; i < small.numFrames; i++) {
+        small.frames[i].frameDuration = whole.frames[i].frameDuration;
+      }
+      expect(await cropMoving(bytes, area, width: width, height: height), img.encodeGif(small), reason: 'round $round');
+    }
+  });
+
+  // Every frame with colours of its own, the last one sticking out of the picture: that one can't be drawn.
+  Uint8List own(int frames) {
+    final random = Random(3);
+    return _gifOf(90, 70, [0, 0, 0, 255, 255, 255], [
+      for (var f = 0; f <= frames; f++)
+        (
+          x: f % 9, y: f % 7, w: f == frames ? 90 : 80 - f % 5, h: 60, disposal: f % 4, time: 5 + f % 3, through: f.isOdd ? 7 : null,
+          colors: [for (var i = 0; i < 48; i++) random.nextInt(256)], pixel: (i) => (i ~/ 7 + f) % 16,
+        ),
+    ]);
+  }
+
+  test('on a phone a GIF too long to keep all its small frames comes out the same, drawn a second time', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    for (final frames in [3, 16, 17, 49]) {
+      final bytes = own(frames);
+      for (final (area, size) in [
+        (const Rect.fromLTWH(.1, .2, .4, .5), 24), // a small part
+        (const Rect.fromLTWH(.1, .2, .4, .5), 60), // as it is
+        (const Rect.fromLTWH(0, 0, 1, 1), 40),
+      ]) {
+        final once = await cropMoving(bytes, area, width: size, height: size);
+        expect(img.decodeGif(once)!.numFrames, frames);
+        expect(await cropMoving(bytes, area, width: size, height: size, phoneKeeps: 24 * 24 * 4 * 2), once, reason: '$frames of $area');
+      }
+    }
+  });
+
+  test('a phone crops a GIF of any length, a computer leaves one alone past what the image package unpacks', () async {
+    // 12000 x 12000: 144 MB for each of its frames, if they were unpacked.
+    final bytes = _gifOf(12000, 12000, [0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255], [
+      for (var f = 0; f < 20; f++)
+        (x: 0, y: 0, w: 24, h: 24, disposal: 1, time: 10, colors: null, through: null, pixel: (_) => f % 4),
+    ]);
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    Future<Uint8List> crop() => cropMoving(bytes, const Rect.fromLTWH(0, 0, .002, .002), width: 12, height: 12);
+    for (final phone in [TargetPlatform.iOS, TargetPlatform.android]) {
+      debugDefaultTargetPlatformOverride = phone;
+      final gif = img.decodeGif(await crop())!;
+      expect((gif.width, gif.height, gif.numFrames), (12, 12, 20));
+      expect([for (final frame in gif.frames.take(4)) frame.getPixel(6, 6).index], [0, 1, 2, 3]);
+    }
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    await expectLater(crop(), throwsA(isA<img.ImageException>()));
+  });
+
   test('shared GIF output matches the package through LZW resets, transparency and short delays', () {
     final random = Random(53);
     final frames = List.generate(4, (i) {
@@ -33,7 +155,7 @@ void main() {
       mapper.map(frame, image.toUint8List());
       encoder.addFrame(image, duration: frame.frameDuration < 20 ? 10 : frame.frameDuration ~/ 10);
     }
-    final bytes = encodeMappedGif(frames, mapper);
+    final bytes = encodeMappedGif(frames, mapper, width: 191, height: 93);
     expect(bytes, encoder.finish());
     expect(img.decodeGif(bytes)!.numFrames, frames.length);
   });
