@@ -330,9 +330,10 @@ class _Server {
   late final _dms = [for (final dm in ['dm1-', 'dm2-']) messages.keys.firstWhere((id) => id.startsWith(dm))];
 
   int _asked = 0;
+  bool gone = false; // nothing is answered anymore
 
   late final client = MockClient((request) async {
-    Future<void> way() => Future<void>.delayed(Duration(milliseconds: _net.nextInt(60)));
+    Future<void> way() => Future<void>.delayed(Duration(milliseconds: _net.nextInt(_slowest)));
     final who = '${request.headers['authorization']} #${++_asked}';
     _log(() => '$who asks ${request.method} ${request.url} ${request.body}');
     await way();
@@ -356,6 +357,7 @@ class _Server {
     if (said == null) return http.Response('{"error":"Not here"}', 404, headers: _json);
     final text = jsonEncode(_named(said)), tag = '"${text.hashCode}"';
     await way();
+    if (gone) await Completer<void>().future;
     _log(() => '$who gets ${request.headers['if-none-match'] == tag ? 'the same: ' : ''}$text');
     return request.headers['if-none-match'] == tag
         ? http.Response('', 304, headers: {'etag': tag})
@@ -446,6 +448,10 @@ const _seed = int.fromEnvironment('SEED', defaultValue: 2), _seeds = int.fromEnv
 const _fonts = ['bangers', 'caveat']; // that people pick for their names
 const _steps = int.fromEnvironment('STEPS', defaultValue: 10);
 
+// On a slow connection answers overtake each other more, and more happens at once then: --dart-define=NET=400 is how long
+// a request, and its answer, can take in milliseconds. [_longer]: what's waited for them on top of what's usual.
+const _slowest = int.fromEnvironment('NET', defaultValue: 60), _longer = (_slowest - 60) * 4;
+
 // Everything that happens, is asked and is answered, to see how it went wrong: --dart-define=LOG=true
 const _logs = bool.fromEnvironment('LOG');
 void _log(String Function() what) {
@@ -519,10 +525,10 @@ Future<void> _run(WidgetTester tester, _Server server, Size screen) async {
       ),
     );
     await show();
-    await wait(1500);
+    await wait(1500 + _longer);
     final theirs = _theirs(server, state), yours = {...theirs, ..._yours(server, app)}, story = <String>[];
     Future<void> events() async {
-      for (var n = server.pick([1, 1, 2, 4]); n > 0; n--) {
+      for (var n = server.pick(_longer == 0 ? [1, 1, 2, 4] : [3, 5, 8]); n > 0; n--) {
         // Nobody taps in a window they don't see, nor leaves a chat before its messages are there.
         final events = windowShown.value && (state.chat?.loaded ?? true) ? yours : theirs;
         final event = server.pick(events.keys);
@@ -535,25 +541,25 @@ Future<void> _run(WidgetTester tester, _Server server, Size screen) async {
         await wait(server.pick([300, 3000, 40000]));
         windowShown.value = true;
       }
-      await wait(2000);
+      await wait(2000 + _longer);
       // On a phone the open chat shows new names and colours with the next thing said in it.
       if (screen.width < 820 && state.chat != null) server.write(state.chat!.channelId, 3, 'and then ${server.turn}');
       // The lists of servers and DMs are otherwise only asked for every 15 and 8 seconds.
       unawaited(state.refreshGroups(poll: true));
       unawaited(state.loadDms(poll: true));
-      await wait(500);
+      await wait(500 + _longer);
     }
 
     /// An app opened now next to it, at the same place.
     Future<void> compare(_App other) async {
       await show(other);
-      await wait(1500);
+      await wait(1500 + _longer);
       final open = state.chat?.channelId;
       if (!state.showFriends && other.state.showFriends) await other.state.openGroup(state.group!.id);
       if (other.state.chat?.channelId != open) other.go(open);
       state.chat?.clearUnread();
       other.state.chat?.clearUnread();
-      await wait(1000);
+      await wait(1000 + _longer);
       final here = app.shows, there = other.shows, onlyHere = [...here], onlyThere = [...there];
       there.forEach(onlyHere.remove);
       here.forEach(onlyThere.remove);
@@ -573,6 +579,7 @@ Future<void> _run(WidgetTester tester, _Server server, Size screen) async {
         }
       }
     } finally {
+      server.gone = true;
       await tester.pumpWidget(const SizedBox());
       app.close();
       await tester.pump(const Duration(minutes: 1));
