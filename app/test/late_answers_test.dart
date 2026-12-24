@@ -55,13 +55,18 @@ class _Server {
       case ('GET', ['me']):
         return {'user': {'id': 'u0', 'username': 'person0#0001', 'status': 'online'}};
       case ('GET', ['groups']):
-        return {'groups': [{'id': 'team', 'name': 'Team', 'isOwner': false, 'unread': newest.keys.any((c) => newest[c]! > read[c]!)}]};
-      case ('GET', ['groups', 'team']):
+        return {
+          'groups': [
+            {'id': 'team', 'name': 'Team', 'isOwner': false, 'unread': newest.keys.any((c) => newest[c]! > read[c]!)},
+            {'id': 'other', 'name': 'Other', 'isOwner': false, 'unread': false},
+          ],
+        };
+      case ('GET', ['groups', final id]):
         return {
           'group': {
-            'id': 'team', 'name': 'Team', 'inviteCode': 'code', 'rooms': <_Json>[],
+            'id': id, 'name': 'Team', 'inviteCode': 'code', 'rooms': <_Json>[],
             'members': [for (final (i, s) in status.indexed) {'id': 'u$i', 'username': 'person$i#0001', 'status': s}],
-            'channels': [for (final c in newest.keys) {'id': c, 'name': c, 'unread': newest[c]! > read[c]! ? 1 : 0}],
+            'channels': [for (final c in newest.keys) if (id == 'team') {'id': c, 'name': c, 'unread': newest[c]! > read[c]! ? 1 : 0}],
           },
           'mark': 'b007.$_version',
         };
@@ -107,7 +112,7 @@ class _Server {
       return say({'marks': marks()});
     }
     final what = switch (path) {
-      ['groups', _] => 'server',
+      ['groups', 'team'] => 'server',
       ['channels', _, final what] => what,
       _ => path.join('/'),
     };
@@ -132,7 +137,7 @@ void main() {
     await http.runWithClient(() async {
       final state = AppState(await SharedPreferences.getInstance(), Api('https://test.invalid', token: 'one'))
         ..user = User('u0', 'person0#0001')
-        ..groups = [GroupSummary('team', 'Team', false)]
+        ..groups = [GroupSummary('team', 'Team', false), GroupSummary('other', 'Other', false)]
         ..wideLayout = false;
       unawaited(state.openGroup('team'));
       await tester.pump(const Duration(seconds: 1));
@@ -222,6 +227,78 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
       expect(dots(state), [false, true]);
       expect(server.asked.where((what) => what == 'server'), hasLength(2));
+    });
+  });
+
+  for (final (since, again) in [('nothing new since', false), ('something new since', true)]) {
+    for (final (last, heard) in [('that', false), ('the server heard so', true)]) {
+      testWidgets('a channel you read and left gets no dot by an answer from before $last, $since', (tester) async {
+        final server = _Server();
+        await open(tester, server, (state) async {
+          state.openChannel(state.group!.channels.first);
+          await tester.pump(const Duration(seconds: 1));
+          // Someone writes there. You see it, but the server hasn't heard so when it's asked how things are.
+          final read = server.hold('read');
+          server.write('c0');
+          await tester.pump(const Duration(milliseconds: 100));
+          expect(state.chat!.messages.last.seq, server.newest['c0']);
+          final slow = server.hold('server');
+          server.change(1, 'dnd');
+          await tester.pump(const Duration(milliseconds: 100));
+          state.openChannel(state.group!.channels.last);
+          await tester.pump(const Duration(milliseconds: 100));
+          if (again) server.write('c0');
+          for (final held in heard ? [read, slow] : [slow, read]) {
+            expect(dots(state), [false, false]);
+            server.asked.clear();
+            held.complete();
+            await tester.pump(const Duration(milliseconds: 100));
+          }
+          expect([status(state), dots(state)], ['dnd', [again, false]]);
+          expect(server.asked.where((what) => what == 'server'), hasLength(1), reason: 'asked once more, to be sure');
+          server.asked.clear();
+          await tester.pump(const Duration(seconds: 10));
+          expect([dots(state), server.asked.where((what) => what == 'server')], [[again, false], isEmpty]);
+          await tester.pump(const Duration(seconds: 60));
+          expect(dots(state), [again, false]);
+        });
+      });
+    }
+  }
+
+  testWidgets('nor does its server in the list when you went to another one', (tester) async {
+    final server = _Server();
+    await open(tester, server, (state) async {
+      state.openChannel(state.group!.channels.first);
+      await tester.pump(const Duration(seconds: 1));
+      final read = server.hold('read');
+      server.write('c0');
+      await tester.pump(const Duration(milliseconds: 100));
+      unawaited(state.openGroup('other'));
+      // A slow connection: the server hears about it after a while.
+      await tester.pump(const Duration(seconds: 3));
+      expect([for (final g in state.groups) g.unread], [false, false]);
+      read.complete();
+      await tester.pump(const Duration(seconds: 1));
+      expect([for (final g in state.groups) g.unread], [false, false]);
+      server.write('c0');
+      await tester.pump(const Duration(seconds: 16));
+      expect([for (final g in state.groups) g.unread], [true, false]);
+    });
+  });
+
+  testWidgets('leaving a channel you read asks for nothing more', (tester) async {
+    final server = _Server();
+    await open(tester, server, (state) async {
+      for (final (i, id) in ['c0', 'c1', 'c0', 'c1'].indexed) {
+        state.openChannel(state.group!.channels[i % 2]);
+        await tester.pump(const Duration(milliseconds: 500));
+        server.write(id);
+        await tester.pump(const Duration(milliseconds: 500));
+        expect(server.read[id], server.newest[id]);
+      }
+      expect(server.asked.where((what) => what == 'server'), isEmpty);
+      expect(dots(state), [false, false]);
     });
   });
 }

@@ -1980,6 +1980,7 @@ class AppState extends ChangeNotifier {
     _openingTarget = null;
     _dmChannels = {};
     _dmReadTicket.clear();
+    _channelsLeft.clear();
     _moved.clear();
     _lastMoveId = null;
     _readDms.clear();
@@ -2402,6 +2403,7 @@ class AppState extends ChangeNotifier {
   // Full server details can include thousands of members. Keep the current
   // server and voice room's group warm while cycling through recent servers.
   void _rememberGroup(Group fresh) {
+    _keepRead(fresh);
     _seen.remove(fresh.id);
     _seen[fresh.id] = fresh;
     while (_seen.length > _groupLimit) {
@@ -2648,8 +2650,9 @@ class AppState extends ChangeNotifier {
       groups = [...groups]..[i] = GroupSummary(old.id, old.name, old.isOwner, voice: old.voice, icon: old.icon);
     }
     // After the read the channel just sent (a moment's head start), the server's own answer.
+    final telling = [for (final c in left.channels) ?_channelsLeft[c.id]?.telling];
     unawaited(() async {
-      await Future<void>.delayed(const Duration(seconds: 1));
+      await Future.wait([Future<void>.delayed(const Duration(seconds: 1)), ...telling]);
       if (signedIn) await _refreshGroups(quiet: true).catchError((Object _) {});
     }());
   }
@@ -3077,6 +3080,17 @@ class AppState extends ChangeNotifier {
     if (!open.isServer) return _leaveDm(open);
     // What arrived while you were looking is read: the server hears it now (not only at the chat's next page).
     open.markRead();
+    final left = _channelsLeft[open.channelId] = _LeftChannel(open.tellingRead);
+    void known() {
+      left.asked = api.serversAsked;
+      if (left.unsure && (group?.channels.any((c) => c.id == open.channelId) ?? false)) unawaited(reloadGroup(quiet: true));
+    }
+
+    if (left.telling case final telling?) {
+      unawaited(telling.then((_) => known()));
+    } else {
+      known();
+    }
     open.dispose();
     for (final g in {group, ..._seen.values}.nonNulls) {
       final i = g.channels.indexWhere((c) => c.id == open.channelId);
@@ -3084,6 +3098,30 @@ class AppState extends ChangeNotifier {
       g.channels[i] = g.channels[i].read();
       g.changedHere(); // a new message can bring back the answer from before this
     }
+  }
+
+  /// The channels you just left, by id, until their server was asked for once more.
+  final _channelsLeft = <String, _LeftChannel>{};
+
+  /// [fresh] can be from before the server heard that you read a channel you left since: its dot doesn't come back for
+  /// that. There may just be something new in it too, so the server is then asked again, once it knows.
+  void _keepRead(Group fresh) {
+    if (_channelsLeft.isEmpty) return;
+    var again = false;
+    for (final (i, channel) in fresh.channels.indexed) {
+      final left = _channelsLeft[channel.id];
+      if (left == null) continue;
+      final known = left.asked;
+      if (known != null && (fresh.asked ?? known + 1) > known) {
+        _channelsLeft.remove(channel.id);
+      } else if (channel.unread > 0 || channel.mentions > 0) {
+        fresh.channels[i] = channel.read();
+        fresh.changedHere();
+        left.unsure = true;
+        again = again || known != null;
+      }
+    }
+    if (again && group?.id == fresh.id) unawaited(reloadGroup(quiet: true));
   }
 
   void _leaveDm(ChannelChat open) {
@@ -3450,6 +3488,21 @@ class AppState extends ChangeNotifier {
     await api.addToGroup(groupId, userId);
     if (group?.id == groupId) await reloadGroup(quiet: true);
   }
+}
+
+/// A channel you left (see [AppState._keepRead]).
+class _LeftChannel {
+  _LeftChannel(this.telling);
+
+  /// Until its server knows what you've read in it (null: it did already).
+  final Future<void>? telling;
+
+  /// How many times servers had been asked for when its server knew what you had read in it: an answer to one of those
+  /// can be from before that. Null while it's still being told.
+  int? asked;
+
+  /// Whether an answer from before it knew had something new in it.
+  bool unsure = false;
 }
 
 /// What [AppState.resumeSession] asks for beside who you are (see [AppState._askEarly]). Handed on from there rather

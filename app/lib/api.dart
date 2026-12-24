@@ -1696,6 +1696,7 @@ class Group {
   // [Api._serverPage]): which of two answers is the later one. Null when it came another way, like what an edit gave.
   (String, int)? _said;
   String? get mark => _said?.$1;
+  int? get asked => _said?.$2;
 
   /// Whether this was said before [other] was, which got here first.
   bool isBefore(Group other) => switch ((_said, other._said)) {
@@ -2990,6 +2991,9 @@ class Api {
   // and the answer).
   final _meanwhile = <List<(int, String, String)>>[];
   int _serverTurn = 0;
+
+  /// How many times servers have been asked for (see [Group.asked]).
+  int get serversAsked => _serverTurn;
   final _chat = _Poll<_ChatPage>();
   final _com = _Poll<ComState>();
   final _friends = _Poll<(Friends, String)>();
