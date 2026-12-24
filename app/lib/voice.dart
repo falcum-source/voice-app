@@ -14,6 +14,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart'
         Helper,
         MediaStream,
         MediaStreamTrack,
+        RTCPeerConnection,
         RTCRtpCodecCapability,
         RTCRtpEncoding,
         RTCRtpTransceiver,
@@ -4575,7 +4576,7 @@ class VoiceController extends ChangeNotifier {
       debugPrint('Leftover screens: $e');
     }
     // ignore: invalid_use_of_internal_member
-    if (dropped) await _freeEndedVideos(local.room);
+    if (dropped) unawaited(_freeEndedVideos(local.room));
   }
 
   /// Whether the voice server lets a connection with a stopped place in it go on after a short drop. LiveKit does since
@@ -4588,13 +4589,25 @@ class VoiceController extends ChangeNotifier {
     return major > 1 || major == 1 && int.parse(parts[2]!) >= 14;
   }
 
+  /// The connection whose ended videos are being let go of, and whether one ended since they were last counted.
+  Object? _freeing;
+  bool _endedMeanwhile = false;
+
+  /// This many ended videos may wait for a quiet moment. One more, and one of them goes at once: they hold about 50 MB
+  /// each (a camera) to 100 MB (a 1080p screen).
+  static const _mostEndedVideos = 3;
+
   /// Lets go of the encoder and the pictures of every video you no longer send (about 50 MB for a camera, 100 MB for a
   /// 1080p screen). LiveKit only takes the track out: WebRTC then keeps the video's place in the connection ready to
   /// send again, until you leave the call. A stopped place goes, and the next thing you send gets it.
   ///
+  /// While WebRTC shuts the encoder down nobody's voice comes through, yours neither: the thread all sound goes over
+  /// waits for it. The phone or the graphics card decides how long that takes, and WebRTC sets no limit. So one goes at a
+  /// time, when nobody would hear it (see [_mayFreeVideo]). Don't await this: it can take as long as people talk.
+  ///
   /// By what the connection itself says, once LiveKit is done with the video, and not by the place LiveKit remembers:
   /// that one never learns its name (`mid`), by which iOS finds the one to stop, and Android has mostly let go of it.
-  static Future<void> _freeEndedVideos(Room room) async {
+  Future<void> _freeEndedVideos(Room room) async {
     // ignore: invalid_use_of_internal_member
     final engine = room.engine;
     // ignore: invalid_use_of_internal_member
@@ -4603,41 +4616,93 @@ class VoiceController extends ChangeNotifier {
     // With one connection for everything ([singleConnection], a try-out) what you receive could get the place: untested.
     // ignore: invalid_use_of_internal_member
     if (engine.signalClient.useV1SignalPath) return;
-    for (var tries = 0; tries < 5; tries++) {
-      if (tries > 0) {
-        await Future<void>.delayed(const Duration(seconds: 1));
-        // You left, or it's a new connection: the old one took all it had with it. One that's lost for a moment is
-        // looked at again once it's back.
+    _endedMeanwhile = true;
+    if (_freeing == pc) return;
+    _freeing = pc;
+    // You left, or it's a new connection: the old one took all it had with it. One that's lost for a moment is looked
+    // at again once it's back.
+    bool over() =>
         // ignore: invalid_use_of_internal_member
-        if (engine.publisher?.pc != pc || room.connectionState != ConnectionState.connected) return;
-      }
-      var freed = false, looked = false;
-      try {
-        final sdp = (await pc.getLocalDescription())?.sdp ?? '';
-        // Everything you send goes through the connection of its first section. With that one stopped WebRTC would set
-        // up a new connection, which the voice server doesn't expect: nobody would hear you any more. It's for
-        // messages, unless a video was the first thing you sent.
-        final first = RegExp(r'^a=mid:(\S+)', multiLine: true).firstMatch(sdp)?[1];
-        if (first == null) return;
-        for (final place in await pc.getTransceivers()) {
-          if (place.receiver.track?.kind != 'video' || place.sender.track != null) continue;
-          // Only taking it down makes it inactive: one that is paused, or gets another picture, isn't.
-          if (await place.getDirection() != rtc.TransceiverDirection.Inactive) continue;
-          if (place.mid.isEmpty || place.mid == first) continue;
-          await place.stop();
-          freed = true;
+        _room != room || reconnecting || engine.publisher?.pc != pc || room.connectionState != ConnectionState.connected;
+    try {
+      var waiting = 0; // as last counted
+      for (var failed = 0;;) {
+        final may = waiting > 0 && await _mayFreeVideo(room, waiting);
+        if (over()) return;
+        if (may || _endedMeanwhile) {
+          _endedMeanwhile = false;
+          var freed = false;
+          try {
+            // Listed again right before one goes: Android lets go of the places it listed before.
+            final ended = await _endedVideos(pc);
+            waiting = ended.length;
+            if (waiting == 0 && !_endedMeanwhile) return;
+            if (!may || waiting == 0) continue; // now it's known how many there are
+            if (over()) return;
+            await ended.first.stop();
+            freed = true;
+            waiting--;
+            failed = 0;
+          } catch (e) {
+            // The Windows app can't list the places while one that was just stopped waits for the voice server's answer
+            // (its plugin misspells that state), so a video that ended right after another is looked for again.
+            debugPrint('Ended video: $e');
+            _endedMeanwhile = true;
+            failed++;
+          }
+          // It goes once the voice server knows. LiveKit asks a moment later, so together with what it just took down.
+          // ignore: invalid_use_of_internal_member
+          if (freed) await engine.negotiate();
+          if (waiting == 0 && !_endedMeanwhile) return;
         }
-        looked = true;
-      } catch (e) {
-        // The Windows app can't list the places while one that was just stopped waits for the voice server's answer
-        // (its plugin misspells that state), so a video that ended right after another is looked for again.
-        debugPrint('Ended video: $e');
+        // Less often while it keeps failing, but it isn't given up: the others that wait would stay until you leave.
+        await Future<void>.delayed(Duration(seconds: failed < 5 ? 1 : 10));
       }
-      // It goes once the voice server knows. LiveKit asks a moment later, so together with what it just took down.
-      // ignore: invalid_use_of_internal_member
-      if (freed) await engine.negotiate();
-      if (looked) return;
+    } finally {
+      if (_freeing == pc) _freeing = null;
     }
+  }
+
+  /// The places in the connection of the videos you no longer send.
+  static Future<List<rtc.RTCRtpTransceiver>> _endedVideos(rtc.RTCPeerConnection pc) async {
+    final sdp = (await pc.getLocalDescription())?.sdp ?? '';
+    // Everything you send goes through the connection of its first section. With that one stopped WebRTC would set
+    // up a new connection, which the voice server doesn't expect: nobody would hear you any more. It's for
+    // messages, unless a video was the first thing you sent.
+    final first = RegExp(r'^a=mid:(\S+)', multiLine: true).firstMatch(sdp)?[1];
+    if (first == null) return const [];
+    return [
+      for (final place in await pc.getTransceivers())
+        if (place.receiver.track?.kind == 'video' && place.sender.track == null && place.mid.isNotEmpty && place.mid != first)
+          // Only taking it down makes it inactive: one that is paused, or gets another picture, isn't.
+          if (await place.getDirection() == rtc.TransceiverDirection.Inactive) place,
+    ];
+  }
+
+  /// Whether one of the [waiting] ended videos may go now: when nobody would hear the gap it makes in every voice, or
+  /// when too many wait.
+  Future<bool> _mayFreeVideo(Room room, int waiting) async {
+    if (waiting > _mostEndedVideos || room.remoteParticipants.isEmpty) return true;
+    // A stream stops for that moment too, and is seldom without sound: a single video stays until it's over.
+    if (waiting == 1 && (_watching.isNotEmpty || sharingScreen)) return false;
+    // Two looks: a single one is often just between two words.
+    if (!await _nothingToHear(room)) return false;
+    await Future<void>.delayed(const Duration(seconds: 1));
+    return _nothingToHear(room);
+  }
+
+  /// Whether nobody speaks and no stream plays, for you and for the others. The soundboard and the app's own sounds don't
+  /// go through the call's connection, so they don't count.
+  Future<bool> _nothingToHear(Room room) async {
+    if (youSpeaking || !deafened && room.remoteParticipants.keys.any(speakingNow)) return false;
+    // The voice server says who speaks a third of a second late (up to two thirds): the connections know at once.
+    final yours = sending || sharingScreen, theirs = !deafened;
+    for (final report in await _allStats(room, outgoing: yours, incoming: theirs)) {
+      if (!(yours && report.type == 'media-source' || theirs && report.type == 'inbound-rtp')) continue;
+      final level = report.values['audioLevel'];
+      if (level is num && level >= _loudEnough * 2) return false;
+    }
+    return true;
   }
 
   /// A shared screen or window with its sound (the Windows app and the website). Windows: a whole screen sends
