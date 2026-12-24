@@ -97,6 +97,11 @@ Two answers from the server can overtake each other. Each of these was played in
 | The second of two people blocked shortly after each other shown as not blocked | over 2 minutes | 0 |
 | An older status in your DMs and friends | 14 s | 0 |
 | A DM you had read and left counted again | 8 s | 0 |
+| The unread number of a DM you opened and left before its new messages came, gone although nobody saw them | until someone wrote there again | 0 |
+| Friends and the friend request number old after one lost request | until the Friends page was opened | up to 50 s |
+| A status chosen while the app was still asking who you are, put back on your own screen | until the next start | 0 |
+
+One gap is left: a friend change in the well under a second between your friends' list and the first answer about calls after signing in is only seen with the next change. Closing it needs the server to send its friends mark with `/api/friends`.
 
 `home_random_test.dart` plays random orders of messages, taps and answers and compares the result with an app opened just then. `--dart-define=NET=400` gives it a slow connection, `--dart-define=LOG=true` prints what happened.
 
@@ -133,9 +138,11 @@ A push that builds the website, the server and the Windows test app took 8.4 min
 - A video's place in the connection is stopped in `_freeEndedVideos` only: never the connection's first place (nobody would hear you any more), and only with a voice server from 1.14.0 on. WebRTC lets no voice through while the video's encoder shuts down, for as long as the phone, graphics card or browser takes. So one goes at a time, after two looks a second apart that found nobody speaking and no stream's sound (`_mayFreeVideo`), and a single one not before the stream you watch or share is over. Until then up to three stay (about 50 MB for a camera, 100 MB for a 1080p screen); a fourth makes one go at once. Nothing may await `_freeEndedVideos`.
 - Add-ons are changed while building: `app/android/patch_webrtc.py`, `.github/ios-webrtc-detach-fix.sh`, `.github/picked-gif-as-is.py`, `.github/lighter-replies.ps1`. After updating flutter_webrtc or image_picker, look for their warnings in the build. In the Android camera code CLOSED is not a failure: the library may still be trying again.
 - What the Windows build changes in an add-on must be noted by `.github/same-sources.ps1`, whose list of folders names flutter_webrtc and pasteboard. A script that changes a third add-on has to add it there, or old code can stay in the test app.
-- A chosen picture file is read through `readPicture` in `pictures.dart`, not with `readAsBytes`: a GIF over the limit is refused by its length.
+- A chosen picture file is read through `readPicture` in `pictures.dart`, not with `readAsBytes`: a GIF over the limit is refused by its length. Profile pictures, banners and emojis are the exception: they are cropped first, so a GIF of 29 MB can end up small enough, and are read whole on purpose.
 - A GIF comes from a phone's photos as it was chosen, so whatever takes one needs its own size limit and may not unpack all of its frames.
 - `app/windows/CMakeLists.txt` says that two add-ons wait for the video player's download. A new add-on that downloads headers needs the same.
 - An answer about the open server goes in through `_groupCame`, what a change of yours answers through `setGroup`. A call that gives a `Group` back makes it with `_groupFrom` or `_groupFromBytes`, so that it gets its turn. An answer that is left out must not be what the app goes on following the server from, and one that says the same as the last still counts for the order. A list that can be asked for twice at once needs a ticket, as `loadBlocked` has.
+- Whether a DM counts as read when you leave it goes by `ChannelChat.readUpTo`. Whatever changes a DM's number while a chat beside the page closes has to call `notifyListeners` itself, as nothing else redraws then.
+- What is asked for once as the app opens, or once because the server says it changed, goes through `_loadOnce` or `_loadLater`, so that a lost request is asked again.
 - `MemoryTrim.siteAway` says that nobody sees the website's tab, `MemoryTrim.hidden` says it for the apps. It comes after the last hidden frame, the drawing's cache is emptied before it.
 - `app/web/background.js` puts the sound engines of the audio players to rest and never closes one. It and `playCallSound` in `track_volume_web.dart` go by the same check of the browser: change them together.
