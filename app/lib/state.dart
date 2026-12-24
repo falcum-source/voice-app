@@ -1912,13 +1912,24 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  Future<void>? _customSent;
+
   /// Your custom status (no emoji and no text clears it), clearing itself after [clearAfter] if given.
   Future<void> setCustomStatus({String? emoji, String text = '', Duration? clearAfter}) async {
     if (user == null) return;
-    final now = await api.setCustomStatus(emoji: emoji, text: text, clearAfter: clearAfter);
-    user = user?.withCustomStatus(now);
-    _save();
-    notifyListeners();
+    // One after the other: two on their way at once can get there, or be answered, the other way round.
+    final session = api.token, before = _customSent, sent = Completer<void>();
+    _customSent = sent.future;
+    try {
+      await before;
+      if (session != api.token) return;
+      final now = await api.setCustomStatus(emoji: emoji, text: text, clearAfter: clearAfter);
+      user = user?.withCustomStatus(now);
+      _save();
+      notifyListeners();
+    } finally {
+      sent.complete();
+    }
   }
 
   /// Closes pages belonging to the previous account, even on an expired session.
@@ -1980,9 +1991,11 @@ class AppState extends ChangeNotifier {
     _openingTarget = null;
     _dmChannels = {};
     _dmReadTicket.clear();
+    _channelsLeft.clear();
     _moved.clear();
     _lastMoveId = null;
     _readDms.clear();
+    _readDmsUntil.clear();
     _opening = null;
     _watchedGroup = null;
     live.stop();
@@ -1993,6 +2006,7 @@ class AppState extends ChangeNotifier {
     voice.blocked = {};
     friends = Friends.empty();
     _statuses.clear();
+    _statusTurn.clear();
     _customStatuses.clear();
     away = false;
     recentEmojis = defaultEmojis;
@@ -2402,6 +2416,7 @@ class AppState extends ChangeNotifier {
   // Full server details can include thousands of members. Keep the current
   // server and voice room's group warm while cycling through recent servers.
   void _rememberGroup(Group fresh) {
+    _keepRead(fresh);
     _seen.remove(fresh.id);
     _seen[fresh.id] = fresh;
     while (_seen.length > _groupLimit) {
@@ -2483,10 +2498,13 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _show(Group g, {String? mark, bool restoreChannel = true}) async {
+    // (Asked for as a notification was tapped: what's here can be from after that.)
+    if (_seen[g.id] case final seen? when g.isBefore(seen)) (g, mark) = (seen, seen.mark);
     // A DM, or another server's channel, closes when a server opens.
     if (group?.id != g.id || !(chat?.isServer ?? true)) closeChannel(notify: false);
     final left = group;
     group = g;
+    _groupShown = api.serversAsked;
     _rememberGroup(g);
     if (left != null && left.id != g.id) _leftGroup(left);
     showFriends = false;
@@ -2553,11 +2571,13 @@ class AppState extends ChangeNotifier {
           if (open() && (!identical(group, shown) || shown.changes != changes)) (fresh, mark, raw) = await ask();
           if (!open()) return null;
         }
-        // The check every 25 seconds mostly finds nothing new, like the first one after coming back to a server: then
-        // nothing is redrawn (the whole window would be, that first time while its channels still slide in).
-        if (!group!.isStill(raw)) _applyGroup(id, fresh..cameAs(raw));
+        _groupCame(fresh, raw);
         unawaited(_checkGroup(id));
-        return mark;
+        // (What's shown can be a later answer than this one: then it's followed from there. When that is what a change
+        // of yours gave, it doesn't say from where, and this one can have what others changed after that: it's asked for
+        // again at once.)
+        final now = group;
+        return now?.mark ?? (now != null && fresh.isBefore(now) ? '' : mark);
       } on ApiException catch (e) {
         if (e.status == 404 && session == api.token) await _groupGone(id);
         return null;
@@ -2577,7 +2597,7 @@ class AppState extends ChangeNotifier {
     _checking = id;
     try {
       final (fresh, _, raw) = await api.groupWhenChanged(id, '');
-      if (session == api.token && group?.id == id && !group!.isStill(raw)) _applyGroup(id, fresh..cameAs(raw));
+      if (session == api.token && group?.id == id) _groupCame(fresh, raw);
     } on ApiException catch (e) {
       if (e.status == 404 && session == api.token) await _groupGone(id);
     } catch (_) {
@@ -2647,8 +2667,9 @@ class AppState extends ChangeNotifier {
       groups = [...groups]..[i] = GroupSummary(old.id, old.name, old.isOwner, voice: old.voice, icon: old.icon);
     }
     // After the read the channel just sent (a moment's head start), the server's own answer.
+    final telling = [for (final c in left.channels) ?_channelsLeft[c.id]?.telling];
     unawaited(() async {
-      await Future<void>.delayed(const Duration(seconds: 1));
+      await Future.wait([Future<void>.delayed(const Duration(seconds: 1)), ...telling]);
       if (signedIn) await _refreshGroups(quiet: true).catchError((Object _) {});
     }());
   }
@@ -2680,6 +2701,8 @@ class AppState extends ChangeNotifier {
   int _dmsShown = 0;
   // Until the server receives our read receipt, a poll may still include the messages we just read.
   final _readDms = <String, (int?, int)>{};
+  // The last list that can be from before that, once the server has heard it.
+  final _readDmsUntil = <String, int>{};
 
   DmChat _applyDmRead(DmChat dm) {
     final read = _readDms[dm.id];
@@ -2739,7 +2762,7 @@ class AppState extends ChangeNotifier {
     }
     // Loads overlap (the poll, a call or message waking the app, opening Home): an older answer that comes back last
     // is dropped, so it can't put back older unread counts (and play a new message's sound a second time).
-    final ticket = ++_dmsAsked;
+    final ticket = ++_dmsAsked, turn = ++_peopleAsked;
     final session = api.token;
     final early = _earlyDms;
     _earlyDms = null;
@@ -2761,11 +2784,18 @@ class AppState extends ChangeNotifier {
     final same = answer == _dmsAnswer;
     _dmsAnswer = answer;
     // The encrypted response can be unchanged even though a key arrived and opened a preview.
-    if (poll && same && _samePreviews(loaded, dms) && _samePreviews(requests, dmRequests) && _samePreviews(restrictedDms, dmRestricted)) {
+    if (poll && same && _readDmsUntil.isEmpty && _samePreviews(loaded, dms) && _samePreviews(requests, dmRequests) && _samePreviews(restrictedDms, dmRestricted)) {
       alerts.dmsLoaded(dms);
       _deliverNotification(freshDms: true);
+      // (The friends list can have shown someone's status from before this in the meantime.)
+      if (_noteStatuses([for (final d in dms) ...d.members], turn)) notifyListeners();
       return;
     }
+    _readDmsUntil.removeWhere((id, asked) {
+      if (asked >= ticket) return false;
+      _readDms.remove(id);
+      return true;
+    });
     if (_readDms.isNotEmpty) {
       final shown = loaded.map((d) => d.id).toSet();
       _readDms.removeWhere((id, _) => !shown.contains(id));
@@ -2783,7 +2813,7 @@ class AppState extends ChangeNotifier {
     _updateStories(loadedStories);
     alerts.dmsLoaded(dms);
     _deliverNotification(freshDms: true);
-    _noteStatuses([for (final d in dms) ...d.members]);
+    _noteStatuses([for (final d in dms) ...d.members], turn);
     final open = chat;
     if (open != null && !open.isServer) {
       final dm = dmWith(open.channelId);
@@ -2975,6 +3005,7 @@ class AppState extends ChangeNotifier {
     final current = dms.where((d) => d.id == dm.id).firstOrNull;
     if (current != null && current.unread > 0) {
       _readDms[dm.id] = (current.lastAt, current.unread);
+      _readDmsUntil.remove(dm.id);
     }
     alerts.readDm(dm.id);
     dms = [for (final d in dms) d.id == dm.id && d.unread > 0 ? d.read() : d];
@@ -3076,6 +3107,17 @@ class AppState extends ChangeNotifier {
     if (!open.isServer) return _leaveDm(open);
     // What arrived while you were looking is read: the server hears it now (not only at the chat's next page).
     open.markRead();
+    final left = _channelsLeft[open.channelId] = _LeftChannel(open.tellingRead);
+    void known() {
+      left.asked = api.serversAsked;
+      if (left.unsure && (group?.channels.any((c) => c.id == open.channelId) ?? false)) unawaited(reloadGroup(quiet: true));
+    }
+
+    if (left.telling case final telling?) {
+      unawaited(telling.then((_) => known()));
+    } else {
+      known();
+    }
     open.dispose();
     for (final g in {group, ..._seen.values}.nonNulls) {
       final i = g.channels.indexWhere((c) => c.id == open.channelId);
@@ -3085,9 +3127,41 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// The channels you just left, by id, until their server was asked for once more.
+  final _channelsLeft = <String, _LeftChannel>{};
+
+  /// [fresh] can be from before the server heard that you read a channel you left since: its dot doesn't come back for
+  /// that. There may just be something new in it too, so the server is then asked again, once it knows.
+  void _keepRead(Group fresh) {
+    if (_channelsLeft.isEmpty) return;
+    var again = false;
+    for (final (i, channel) in fresh.channels.indexed) {
+      final left = _channelsLeft[channel.id];
+      if (left == null) continue;
+      final known = left.asked;
+      if (known != null && (fresh.asked ?? known + 1) > known) {
+        _channelsLeft.remove(channel.id);
+      } else if (channel.unread > 0 || channel.mentions > 0) {
+        fresh.channels[i] = channel.read();
+        fresh.changedHere();
+        left.unsure = true;
+        again = again || known != null;
+      }
+    }
+    if (again && group?.id == fresh.id) unawaited(reloadGroup(quiet: true));
+  }
+
   void _leaveDm(ChannelChat open) {
     open.markRead();
     final seen = open.visible && !open.markedUnread;
+    // A list asked for before the server has heard that you read this (or couldn't be told) can go on counting it: as
+    // long as there's nothing newer in the DM, that isn't shown.
+    if ((dmWith(open.channelId), open.tellingRead) case (final dm?, final telling?) when seen) {
+      final read = _readDms[dm.id] = (open.newestAt?.millisecondsSinceEpoch, 0x7fffffff);
+      unawaited(telling.then((_) {
+        if (_readDms[dm.id] == read) _readDmsUntil[dm.id] = _dmsAsked;
+      }));
+    }
     open.dispose();
     // The DM's count in the list goes at once instead of flashing until the list's next check.
     if (!seen) return;
@@ -3114,8 +3188,8 @@ class AppState extends ChangeNotifier {
     try {
       final (fresh, _, raw) = await (quiet ? api.groupUpdate(id) : api.groupWhenChanged(id, ''));
       if (session != api.token || group?.id != id) return;
-      // What changed (you joined a room, say) usually came through _watchGroup already: then nothing is redrawn.
-      if (!group!.isStill(raw)) _applyGroup(id, fresh..cameAs(raw));
+      // (What changed, you joined a room, say, usually came through _watchGroup already.)
+      _groupCame(fresh, raw);
       unawaited(_checkGroup(id));
     } on ApiException catch (e) {
       if (session != api.token) return;
@@ -3131,7 +3205,16 @@ class AppState extends ChangeNotifier {
 
   /// Shows a server as the server just sent it back after a change.
   /// (It came without its text, so the next answer is applied whatever it is.)
-  void setGroup(Group fresh) => _applyGroup(fresh.id, fresh);
+  void setGroup(Group fresh) {
+    // What came to the screen since that change was asked for can have something newer, whichever was asked for first:
+    // only the server knows how it is with both.
+    final overtaken = group?.id == fresh.id && _groupShown >= (fresh.asked ?? _groupShown + 1);
+    _applyGroup(fresh.id, fresh);
+    if (overtaken) unawaited(reloadGroup(quiet: true));
+  }
+
+  // How many times servers had been asked for when what's shown of the open one came.
+  int _groupShown = 0;
 
   final Map<String, ({String roomId, DateTime at})> _moved = {};
 
@@ -3173,11 +3256,22 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// What the server just said about the open one, and how it came ([raw]). It's asked in several ways, also at once,
+  /// and answers can overtake each other: one from before what's on screen leaves that as it is. So does one with
+  /// nothing new, which is what the check every 25 seconds mostly finds, and the first one after coming back to a
+  /// server: the whole window would be drawn for it, that first time while its channels still slide in.
+  void _groupCame(Group fresh, String raw) {
+    if (group!.givesWayTo(fresh, raw)) _applyGroup(fresh.id, fresh..cameAs(raw));
+  }
+
   void _applyGroup(String id, Group fresh) {
     int mentions() => groups.where((g) => g.id == id).fold(0, (n, g) => n + mentionsIn(g));
     final list = groups, reading = chat, counted = mentions();
     _rememberGroup(fresh);
-    if (group?.id == id) group = fresh;
+    if (group?.id == id) {
+      group = fresh;
+      _groupShown = api.serversAsked;
+    }
     // A new name or icon shows in the server list too.
     final i = groups.indexWhere((g) => g.id == id);
     if (i >= 0 && (groups[i].icon != fresh.icon || groups[i].name != fresh.name)) {
@@ -3271,14 +3365,19 @@ class AppState extends ChangeNotifier {
     unawaited(reloadGroup(quiet: true));
   }
 
+  int _blockedAsked = 0, _blockedShown = 0;
+
   Future<void> loadBlocked() async {
     final session = api.token;
+    final ticket = ++_blockedAsked;
     final [loaded, restrictedNow] = await Future.wait([
       api.blocked(),
       // A server from before restricting has no list of them: none.
       api.restricted().catchError((Object error) => error is ApiException && error.temporary ? throw error : <User>[]),
     ]);
-    if (api.token != session) return;
+    // (One asked for since can be here already: this may lack who you blocked in between, and they'd be heard again.)
+    if (api.token != session || ticket < _blockedShown) return;
+    _blockedShown = ticket;
     blocked = loaded;
     restricted = restrictedNow;
     voice.blocked = blocked.map((u) => u.id).toSet();
@@ -3339,28 +3438,42 @@ class AppState extends ChangeNotifier {
     _pollFriends = true;
     _syncListPoll();
     final session = api.token;
-    final ticket = ++_friendRequest;
+    final ticket = ++_friendRequest, turn = ++_peopleAsked;
     final (loaded, raw) = await api.friends();
     if (api.token != session || ticket < _friendsShownThrough) return;
     _friendsShownThrough = ticket;
     final answer = (session, raw);
     final same = answer == _friendsAnswer;
-    if (poll && same) return;
+    if (poll && same) {
+      if (_noteStatuses(friends.friends, turn)) notifyListeners();
+      return;
+    }
     _friends = loaded;
     _noteFriendRequests();
     _friendsAnswer = answer;
-    _noteStatuses(friends.friends);
+    _noteStatuses(friends.friends, turn);
     notifyListeners();
   }
 
-  // The newest status seen for each person, from whichever list was loaded last (DMs or friends), so both lists
-  // show the same dot instead of each its own older copy.
+  // The newest status seen for each person, from whichever list was asked for last (DMs or friends: one can overtake the
+  // other), so both lists show the same dot instead of each its own older copy.
   final _statuses = <String, String>{};
-  void _noteStatuses(Iterable<User> users) {
+  final _statusTurn = <String, int>{};
+  int _peopleAsked = 0;
+
+  /// Whether anyone's is another one now.
+  bool _noteStatuses(Iterable<User> users, int turn) {
+    var changed = false;
+    (String?, String?, DateTime?) shown(String id) => (_statuses[id], _customStatuses[id]?.label, _customStatuses[id]?.until);
     for (final u in users) {
+      if ((_statusTurn[u.id] ?? 0) > turn) continue;
+      _statusTurn[u.id] = turn;
+      final before = shown(u.id);
       if (u.status case final status?) _statuses[u.id] = status;
       _customStatuses[u.id] = u.customStatus;
+      changed = changed || shown(u.id) != before;
     }
+    return changed;
   }
 
   /// [user]'s status: the newest one seen anywhere.
@@ -3441,6 +3554,21 @@ class AppState extends ChangeNotifier {
     await api.addToGroup(groupId, userId);
     if (group?.id == groupId) await reloadGroup(quiet: true);
   }
+}
+
+/// A channel you left (see [AppState._keepRead]).
+class _LeftChannel {
+  _LeftChannel(this.telling);
+
+  /// Until its server knows what you've read in it (null: it did already).
+  final Future<void>? telling;
+
+  /// How many times servers had been asked for when its server knew what you had read in it: an answer to one of those
+  /// can be from before that. Null while it's still being told.
+  int? asked;
+
+  /// Whether an answer from before it knew had something new in it.
+  bool unsure = false;
 }
 
 /// What [AppState.resumeSession] asks for beside who you are (see [AppState._askEarly]). Handed on from there rather

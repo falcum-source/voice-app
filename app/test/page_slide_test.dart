@@ -147,6 +147,35 @@ void main() {
     });
   }, variant: phones);
 
+  testWidgets('a chat opened again while its page still slides away is only built in its new page', (tester) async {
+    await withHome(tester, busy(), size: _phone, (state) async {
+      await frames(tester, 40);
+      openChannel(home(tester), state, state.group!.channels.first);
+      await slide(tester);
+      await frames(tester, 20);
+      final counts = await built({'ChatView'}, () async {
+        back(tester);
+        for (var n = 0; n < 5; n++) {
+          await refresh(tester);
+        }
+        openChannel(home(tester), state, state.group!.channels.first);
+        await slide(tester);
+      });
+      expect(counts, {'ChatView': 1});
+      expect(find.byType(ChatScreen), findsOneWidget);
+      // Left at once for another one: the page on its way out isn't given a chat that's closed.
+      back(tester);
+      await refresh(tester);
+      openChannel(home(tester), state, state.group!.channels.first);
+      await refresh(tester);
+      back(tester);
+      openChannel(home(tester), state, state.group!.channels[1]);
+      await slide(tester);
+      expect(tester.widget<ChatScreen>(find.byType(ChatScreen)).chat, state.chat);
+      expect(state.chat!.channelId, 'c1');
+    });
+  }, variant: phones);
+
   testWidgets('a finger that swipes a chat away moves it at once, and one that rests sees what is new', (tester) async {
     final server = busy();
     await withHome(tester, server, size: _phone, (state) async {

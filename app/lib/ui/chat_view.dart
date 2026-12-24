@@ -161,7 +161,8 @@ class _ChatScreenState extends State<ChatScreen> {
       final open = widget.state.chat;
       if (open == chat) return;
       if (open != null && open.channelId == chat.channelId) {
-        setState(() => chat = open);
+        // (Not on its way out: a page of its own has that one then, and all of the chat would be built twice.)
+        if (route?.isActive ?? true) setState(() => chat = open);
         return;
       }
       if (route == null || !route.isCurrent) return;

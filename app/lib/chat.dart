@@ -671,6 +671,9 @@ class ChannelChat extends ChangeNotifier {
 
   // Wait for earlier receipts before moving the read cursor backwards.
   final _pendingReads = <Future<void>>{};
+
+  /// Until the server knows what you've read here, or couldn't be told. Null when it does.
+  Future<void>? get tellingRead => _pendingReads.isEmpty ? null : Future.wait(_pendingReads);
   bool _markingUnread = false;
   // Hold through the current newest message until another arrives or the chat reopens.
   int _heldUnread = 0;
