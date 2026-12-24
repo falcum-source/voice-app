@@ -1912,13 +1912,24 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  Future<void>? _customSent;
+
   /// Your custom status (no emoji and no text clears it), clearing itself after [clearAfter] if given.
   Future<void> setCustomStatus({String? emoji, String text = '', Duration? clearAfter}) async {
     if (user == null) return;
-    final now = await api.setCustomStatus(emoji: emoji, text: text, clearAfter: clearAfter);
-    user = user?.withCustomStatus(now);
-    _save();
-    notifyListeners();
+    // One after the other: two on their way at once can get there, or be answered, the other way round.
+    final session = api.token, before = _customSent, sent = Completer<void>();
+    _customSent = sent.future;
+    try {
+      await before;
+      if (session != api.token) return;
+      final now = await api.setCustomStatus(emoji: emoji, text: text, clearAfter: clearAfter);
+      user = user?.withCustomStatus(now);
+      _save();
+      notifyListeners();
+    } finally {
+      sent.complete();
+    }
   }
 
   /// Closes pages belonging to the previous account, even on an expired session.

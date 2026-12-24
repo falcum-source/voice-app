@@ -18,7 +18,7 @@ typedef _Json = Map<String, dynamic>;
 class _Server {
   String name = 'Team';
   final status = ['online', 'online', 'online'];
-  final blocked = <String>[];
+  final blocked = <String>[], words = <String>[];
   final newest = {'c0': 10, 'c1': 20, 'dm': 30}, read = {'c0': 10, 'c1': 20, 'dm': 30};
   int _version = 7;
   final _channels = {'c0': 7, 'c1': 7, 'dm': 7};
@@ -96,6 +96,9 @@ class _Server {
       case ('POST', ['blocks', final id]):
         blocked.add(id);
         return <String, Object>{};
+      case ('PUT', ['me', 'custom-status']):
+        words.add(body['text'] as String);
+        return words.last.isEmpty ? null : {'customStatus': {'text': words.last}};
       case ('GET', ['friends']):
         return {'friends': [{'id': 'u1', 'username': 'person1#0001', 'status': status[1]}]};
       case ('PATCH', ['groups', final id, 'settings']):
@@ -495,6 +498,24 @@ void main() {
       slow.complete();
       await first;
       expect([state.isBlocked('u1'), state.isBlocked('u2')], [true, true]);
+    });
+  });
+
+  testWidgets('your own words are the last ones you set', (tester) async {
+    final server = _Server();
+    await open(tester, server, (state) async {
+      final slow = server.hold('me/custom-status');
+      final both = [for (final words in ['lunch', 'back at two']) state.setCustomStatus(text: words)];
+      await tester.pump(const Duration(seconds: 1));
+      expect(server.words, ['lunch'], reason: 'the other could get there first');
+      slow.complete();
+      await Future.wait(both);
+      expect([server.words.last, state.user!.customStatus!.text], ['back at two', 'back at two']);
+      // One that fails doesn't stop the next.
+      final failed = expectLater(state.setCustomStatus(), throwsA(isA<ApiException>()));
+      await state.setCustomStatus(text: 'here');
+      await failed;
+      expect([server.words.last, state.user!.customStatus!.text], ['here', 'here']);
     });
   });
 
