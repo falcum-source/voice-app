@@ -159,6 +159,42 @@ test('both Windows packages patch their plugins after fetching them and before b
   }
 });
 
+test('Windows frees the lists the WebRTC library hands over, and builds on without when the header has changed', () => {
+  const script = readFileSync('.github/lighter-replies.ps1', 'utf8');
+  // Used after this library is in place: it brings the header.
+  assert.match(readFileSync('.github/use-webrtc-h264.ps1', 'utf8'), /Move-Item \$from \(Join-Path \$thirdParty 'libwebrtc'\)/);
+  const part = script.slice(script.indexOf("'third_party\\libwebrtc\\include\\base\\portable.h'"));
+  const changes = [...part.matchAll(/Old = "(.*)"\s+New = "(.*)" }/g)].map(m => [m[1], m[2]].map(t => t.replaceAll('`n', '\n')));
+  assert.equal(changes.length, 2);
+  // The library's text in these two places (libwebrtc's include/base/portable.h).
+  let header = `  vector(move_ref mr) : m_array(mr.m_ref.m_array), m_size(mr.m_ref.m_size) {}
+  vector<T>& operator=(move_ref mr) {
+  void destroy_all() {
+    for (size_t i = 0; i < m_size; ++i) {
+      destroy(&m_array[i]);
+    }
+    m_size = 0;
+  }
+`;
+  for (const [from, to] of changes) {
+    assert.equal(header.split(from).length, 2);
+    header = header.replace(from, to);
+  }
+  assert.equal(header, `  vector(move_ref mr) : m_array(mr.m_ref.m_array), m_size(mr.m_ref.m_size) {
+    mr.m_ref.m_array = 0;
+    mr.m_ref.m_size = 0;
+  }
+  vector<T>& operator=(move_ref mr) {
+  void destroy_all() {
+    if (m_size != 0) delete[] m_array;
+    m_array = 0;
+    m_size = 0;
+  }
+`);
+  assert.doesNotMatch(part, /throw/);
+  assert.match(part, /::warning::/);
+});
+
 test('iOS reuses only matching audio outputs and keeps the Swift check on cache hits', () => {
   const ios = job('ios');
   assert.ok(ios.includes('rust-cache-key.sh app/native/dfn app/native/core app/native/broadcast'));
