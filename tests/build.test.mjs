@@ -5,6 +5,7 @@ import { copyFileSync, cpSync, existsSync, globSync, mkdirSync, mkdtempSync, rea
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { appTestParts } from '../.github/app-test-parts.mjs';
 
 const workflow = readFileSync('.github/workflows/build.yml', 'utf8');
@@ -855,5 +856,78 @@ test('iPhone screen frames are decoded the lighter way only where the Mac found 
     const review = patch('0');
     assert.notEqual(review.run.status, 0);
     assert.equal(review.source, changed);
+  }
+});
+
+test('the phones\' photo picker gives a GIF as it is, unless the add-on\'s code has changed', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'picked gif-'));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const addOns = {
+    ios: {
+      name: 'image_picker_ios', file: 'ios/image_picker_ios/Sources/image_picker_ios/ImagePickerPhotoAssetUtil.swift',
+      code: `    if type == .gif, let originalImageData {
+      let gifInfo = ImagePickerImageUtil.scaledGIFImage(
+        originalImageData, maxWidth: maxWidth, maxHeight: maxHeight)
+      return saveImage(withMetaData: metaData, gifInfo: gifInfo, suffix: suffix)
+    } else {
+      return saveImage(
+`,
+      patched: `    if type == .gif, let originalImageData {
+      return createFile(originalImageData, atPath: temporaryFilePath(suffix))
+    } else {
+      return saveImage(
+`,
+    },
+    android: {
+      name: 'image_picker_android', file: 'android/src/main/java/io/flutter/plugins/imagepicker/ImageResizer.java',
+      code: `    boolean shouldScale = maxWidth != null || maxHeight != null || imageQuality < 100;
+    if (!shouldScale) {
+      return imagePath;
+`,
+      patched: `    BitmapFactory.Options kind = new BitmapFactory.Options();
+    kind.inJustDecodeBounds = true;
+    decodeFile(imagePath, kind);
+    boolean shouldScale =
+        !"image/gif".equals(kind.outMimeType)
+            && (maxWidth != null || maxHeight != null || imageQuality < 100);
+    if (!shouldScale) {
+      return imagePath;
+`,
+    },
+  };
+  mkdirSync(join(dir, '.dart_tool'));
+  const config = join(dir, '.dart_tool/package_config.json');
+  const patch = platform => {
+    const run = spawnSync('python3', [resolve('.github/picked-gif-as-is.py'), platform], { cwd: dir, encoding: 'utf8' });
+    assert.equal(run.status, 0, run.stderr);
+    return run.stdout;
+  };
+  for (const [platform, { name, file, code, patched }] of Object.entries(addOns)) {
+    const source = join(dir, name, file);
+    mkdirSync(join(source, '..'), { recursive: true });
+    writeFileSync(config, JSON.stringify({ packages: [{ name, rootUri: pathToFileURL(join(dir, name)).href }] }));
+    writeFileSync(source, code);
+    assert.match(patch(platform), /^Patched /);
+    assert.equal(readFileSync(source, 'utf8'), patched);
+    // The package cache may still hold the last build's file.
+    assert.equal(patch(platform), '');
+    assert.equal(readFileSync(source, 'utf8'), patched);
+    // A new version of the add-on that does it another way is built as it is, and the build says so.
+    const other = code.replaceAll('originalImageData', 'data').replaceAll('imageQuality', 'quality');
+    writeFileSync(source, other);
+    assert.match(patch(platform), new RegExp(`^::warning::${name}'s code`));
+    assert.equal(readFileSync(source, 'utf8'), other);
+    writeFileSync(config, '{"packages": []}');
+    assert.match(patch(platform), /^::warning::/);
+  }
+  // Every build of the iPhone app: here and on Codemagic, once the add-ons are there.
+  const fix = /flutter pub get && \.\.\/\.github\/ios-webrtc-detach-fix\.sh[^]*?python3 \.\.\/\.github\/picked-gif-as-is\.py ios\n[^]*?flutter build ios/;
+  assert.match(job('ios'), fix);
+  assert.match(readFileSync('codemagic.yaml', 'utf8'), fix);
+  // But not a release from before the script, which a run of its own (ios_release) builds with main's workflow.
+  assert.match(job('ios'), /if: .* && hashFiles\('\.github\/picked-gif-as-is\.py'\) != ''\n +run: python3 \.\.\/\.github\/picked-gif-as-is\.py ios\n/);
+  // And both of the Android one, for the site and for Google Play.
+  for (const name of ['android', 'play']) {
+    assert.match(job(name), /flutter pub get\n[^]*?python3 \.\.\/\.github\/picked-gif-as-is\.py android\b[^]*?flutter build (apk|appbundle)/);
   }
 });

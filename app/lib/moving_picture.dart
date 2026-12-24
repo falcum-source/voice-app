@@ -13,24 +13,35 @@ import 'gif_palette_stub.dart' if (dart.library.ffi) 'gif_palette_io.dart';
 /// [bytes] cropped to [area] (fractions of the picture's width and height, as the framing dialog gives it) and made
 /// at most [width] x [height] (never bigger than the part kept), every frame: a GIF. Done away from the screen's
 /// thread where the platform allows, as a long GIF takes a moment.
+///
+/// A phone closes an app that takes too much memory, so there no more than [phoneKeeps] bytes of small full colour
+/// frames are kept to go through them once (a banner's 100 are 200 MB): of a GIF with more they're drawn a second time
+/// instead, which takes longer. A browser and Windows keep them all.
 Future<Uint8List> cropMoving(
   Uint8List bytes,
   Rect area, {
   required int width,
   required int height,
-}) => compute(_crop, (
-  bytes,
-  [area.left, area.top, area.width, area.height],
-  width,
-  height,
-));
+  @visibleForTesting int phoneKeeps = 128 << 20,
+}) {
+  final phone =
+      !kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.iOS ||
+          defaultTargetPlatform == TargetPlatform.android);
+  return compute(_crop, (
+    bytes,
+    [area.left, area.top, area.width, area.height],
+    width,
+    height,
+    phone ? phoneKeeps : null,
+  ));
+}
 
-Uint8List _crop((Uint8List, List<double>, int, int) job) {
-  final (bytes, a, width, height) = job;
-  // A GIF whose frames have colour tables of their own is put together frame by frame in full colour (see _frames):
-  // the image package draws each frame over the last in the new frame's colours only, which turned whole pictures
-  // the wrong colours.
-  final frames = _frames(bytes);
+Uint8List _crop((Uint8List, List<double>, int, int, int?) job) {
+  final (bytes, a, width, height, keeps) = job;
+  // A moving GIF is put together frame by frame here: the image package unpacks every frame first, at the picture's own
+  // size, which for a screen recording is more memory than a phone gives an app.
+  final frames = _frames(bytes, anyLength: keeps != null);
   if (frames != null) {
     final (w, h) = (frames.width, frames.height);
     final (x, y, cw, ch) = _area(a, w, h);
@@ -39,42 +50,52 @@ Uint8List _crop((Uint8List, List<double>, int, int) job) {
       max(1, (cw * scale).round()),
       max(1, (ch * scale).round()),
     );
-    final sized = <img.Image>[];
-    // A small selection needs only its own pixels. For large selections
-    // use the shared Rust compositor when no direct resize is available.
-    withGifCanvas(cw, ch, sw, sh, (pixels, resize) {
-      if (resize != null || cw * ch * 2 < w * h) {
-        final canvas = pixels == null
-            ? img.Image(width: cw, height: ch, numChannels: 4)
-            : null;
-        frames.eachCrop(x, y, cw, ch, pixels ?? canvas!.toUint8List(), (
-          duration,
-        ) {
-          final img.Image frame;
-          if (resize != null) {
-            frame = img.Image(width: sw, height: sh, numChannels: 4);
-            frame.toUint8List().setAll(0, resize());
-          } else if (sw == cw && sh == ch) {
-            frame = canvas!.clone();
-          } else {
-            frame = img.copyResize(
-              canvas!,
-              width: sw,
-              height: sh,
-              interpolation: img.Interpolation.average,
-            );
+    if (frames.same) return _cropSame(frames, (x, y, cw, ch), sw, sh);
+    return withGifCanvas(cw, ch, sw, sh, (pixels, resize) {
+      // Every [step]th frame, cut and made small, one at a time.
+      Iterable<img.Image> small([int step = 1]) sync* {
+        var i = 0;
+        // A small selection needs only its own pixels. For large selections
+        // use the shared Rust compositor when no direct resize is available.
+        if (resize != null || cw * ch * 2 < w * h) {
+          final canvas = pixels == null
+              ? img.Image(width: cw, height: ch, numChannels: 4)
+              : null;
+          final drawn = frames.eachCrop(x, y, cw, ch, pixels ?? canvas!.toUint8List());
+          for (final duration in drawn) {
+            if (i++ % step != 0) continue;
+            final img.Image frame;
+            if (resize != null) {
+              frame = img.Image(width: sw, height: sh, numChannels: 4);
+              frame.toUint8List().setAll(0, resize());
+            } else if (sw == cw && sh == ch) {
+              frame = canvas!.clone();
+            } else {
+              frame = img.copyResize(
+                canvas!,
+                width: sw,
+                height: sh,
+                interpolation: img.Interpolation.average,
+              );
+            }
+            yield frame..frameDuration = duration;
           }
-          sized.add(frame..frameDuration = duration);
-        });
-        return;
+          return;
+        }
+        final crop = GifCrop(x, y, cw, ch, sw, sh);
+        for (final (canvas, duration) in frames.each()) {
+          if (i++ % step == 0) yield crop.resize(canvas)..frameDuration = duration;
+        }
       }
-      final crop = GifCrop(x, y, cw, ch, sw, sh);
-      frames.each((canvas, duration) {
-        final frame = crop.resize(canvas);
-        sized.add(frame..frameDuration = duration);
-      });
+
+      final count = frames.count;
+      if (keeps != null && sw * sh * 4 * count > keeps) {
+        // First only the ones the colours are learnt from, then each on its way into the GIF.
+        return _encodeShared(_colours(small((count + 15) ~/ 16).toList()), small(), sw, sh);
+      }
+      final sized = small().toList();
+      return _encodeShared(_colours(sized), sized, sw, sh);
     });
-    return _encodeShared(sized);
   }
   // Only GIFs and moving WebPs come here. img.decodeImage knows ten more formats, which would all stay in the app.
   final gif = img.GifDecoder();
@@ -98,7 +119,7 @@ Uint8List _crop((Uint8List, List<double>, int, int) job) {
   }
   // A moving WebP comes in full colour: one colour table for every frame, so the colours don't flicker.
   if (!sized.hasPalette && sized.numFrames > 1) {
-    return _encodeShared([...sized.frames]);
+    return _encodeShared(_colours(sized.frames), sized.frames, sized.width, sized.height);
   }
   return img.encodeGif(sized);
 }
@@ -115,9 +136,51 @@ Uint8List _crop((Uint8List, List<double>, int, int) job) {
   );
 }
 
-/// A GIF's frames drawn one over the other in full colour, as browsers show them; null when it isn't a moving GIF,
-/// or when every frame uses the same colours (then the image package's own reading is exact).
-_GifFrames? _frames(Uint8List bytes) {
+/// A GIF whose frames all have the same colours, its part [area] (x, y, width, height) made [sw] x [sh], the pixels
+/// staying the numbers they are. Just what the image package makes of it, but only the pixels that are kept are drawn,
+/// one frame at a time.
+Uint8List _cropSame(_GifFrames frames, (int, int, int, int) area, int sw, int sh) {
+  final (x, y, w, h) = area;
+  final columns = [for (var i = 0; i < sw; i++) x + i * w ~/ sw];
+  final palette = frames.colors.getPalette();
+  final drawn = [for (var i = 0; i < 256; i++) i < palette.numColors && palette.getAlpha(i) != 0];
+  final clear = frames.clear;
+  var canvas = Uint8List(sw * sh)..fillRange(0, sw * sh, clear);
+  final encoder = img.GifEncoder()..repeat = frames.loops;
+  for (var i = 0; i < frames.count; i++) {
+    final frame = frames.gif.decodeFrame(i)!, desc = frames.info.frames[i];
+    final pixels = frame.toUint8List();
+    // The columns and rows of what's kept that this frame has pixels for.
+    final left = columns.where((c) => c < desc.x).length;
+    final right = columns.where((c) => c < desc.x + frame.width).length;
+    final rows = [
+      for (var row = 0; row < sh; row++)
+        if (y + row * h ~/ sh - desc.y case final r when r >= 0 && r < frame.height) (row * sw, r * frame.width - desc.x),
+    ];
+    final before = desc.disposal == 3 ? Uint8List.fromList(canvas) : null;
+    for (final (to, from) in rows) {
+      for (var c = left; c < right; c++) {
+        final number = pixels[from + columns[c]];
+        if (drawn[number]) canvas[to + c] = number;
+      }
+    }
+    final out = img.Image(width: sw, height: sh, numChannels: 1, palette: palette)..toUint8List().setAll(0, canvas);
+    // The image package gives one that's left on its own no time.
+    encoder.addFrame(out, duration: frames.count > 1 ? desc.duration : null);
+    if (before != null) {
+      canvas = before;
+    } else if (desc.disposal == 2) {
+      for (final (to, _) in rows) {
+        canvas.fillRange(to + left, to + right, clear);
+      }
+    }
+  }
+  return encoder.finish()!;
+}
+
+/// A GIF's frames drawn one over the other, as browsers show them; null when it isn't a moving GIF, or one the image
+/// package is to say no to: past its own limit, unless it's to be of [anyLength].
+_GifFrames? _frames(Uint8List bytes, {required bool anyLength}) {
   final gif = img.GifDecoder();
   if (gif.startDecode(bytes) == null || gif.numFrames() < 2) return null;
   final info = gif.info!;
@@ -131,7 +194,9 @@ _GifFrames? _frames(Uint8List bytes) {
     final p = info.frames[i].colorMap ?? info.globalColorMap;
     same = _equal(p?.getPalette().toUint8List(), colours);
   }
-  return same ? null : _GifFrames(gif, info);
+  final frames = _GifFrames(gif, info, bytes, same: same);
+  final long = info.width * info.height * gif.numFrames() > img.Decoder.defaultMaxPixels;
+  return frames.count == 0 || same && long && !anyLength ? null : frames;
 }
 
 bool _equal(Uint8List? a, Uint8List b) {
@@ -143,23 +208,56 @@ bool _equal(Uint8List? a, Uint8List b) {
 }
 
 class _GifFrames {
-  _GifFrames(this.gif, this.info);
+  _GifFrames(this.gif, this.info, this.bytes, {required this.same});
   final img.GifDecoder gif;
   final img.GifInfo info;
+  final Uint8List bytes;
+
+  /// Whether every frame uses the same colours. With colours of their own they can only be drawn over each other in
+  /// full colour: the image package does it in the new frame's, which turned whole pictures the wrong colours.
+  final bool same;
   int get width => info.width;
   int get height => info.height;
 
-  /// Draw just the selected rectangle. GIF disposal and transparency affect
-  /// only the same pixel in the following frame, so pixels outside never enter.
-  void eachCrop(
+  /// How many frames can be drawn: the decoder stops at one that sticks out of the picture.
+  late final count = info.frames.takeWhile((f) => f.x + f.width <= width && f.y + f.height <= height).length;
+
+  /// How often it plays, 0 for on and on. The image package gives it only together with every frame.
+  int get loops {
+    const tag = [0x21, 0xff, 11, 78, 69, 84, 83, 67, 65, 80, 69, 50, 46, 48, 3, 1]; // NETSCAPE2.0
+    for (var i = bytes.indexOf(0x21); i >= 0 && i + tag.length + 2 <= bytes.length; i = bytes.indexOf(0x21, i + 1)) {
+      var n = 1;
+      while (n < tag.length && bytes[i + n] == tag[n]) {
+        n++;
+      }
+      if (n == tag.length) return bytes[i + n] | bytes[i + n + 1] << 8;
+    }
+    return 0;
+  }
+
+  /// With the [same] colours in every frame: those.
+  late final colors = (info.frames.first.colorMap ?? info.globalColorMap)!;
+
+  /// The number of the colour of [colors] for where nothing is drawn: the see-through one, or the background's.
+  int get clear {
+    final through = colors.transparent, all = info.globalColorMap, back = info.backgroundColor?.r.toInt() ?? 0;
+    if (through != null && through < colors.numColors) return through;
+    if (all == null || back >= all.numColors) return 0;
+    return colors.findColor(all.red(back), all.green(back), all.blue(back), 255);
+  }
+
+  /// Draw just the selected rectangle in [rgba], frame by frame, and give how
+  /// long each shows (ms). GIF disposal and transparency affect only the same
+  /// pixel in the following frame, so pixels outside never enter.
+  Iterable<int> eachCrop(
     int left,
     int top,
     int w,
     int h,
     Uint8List rgba,
-    void Function(int duration) use,
-  ) {
-    final pixels = Uint32List.view(rgba.buffer, rgba.offsetInBytes, w * h);
+  ) sync* {
+    final pixels = Uint32List.view(rgba.buffer, rgba.offsetInBytes, w * h)
+      ..fillRange(0, w * h, 0);
     final colors = Uint32List(256);
     final bytes = Uint8List.view(colors.buffer);
     for (var i = 0; i < gif.numFrames(); i++) {
@@ -171,11 +269,12 @@ class _GifFrames {
       final y0 = max(top, desc.y);
       final y1 = min(top + h, desc.y + frame.height);
       if (x1 <= x0 || y1 <= y0) {
-        use(desc.duration * 10);
+        yield desc.duration * 10;
         continue;
       }
       final before = desc.disposal == 3 ? Uint32List.fromList(pixels) : null;
       final palette = frame.palette!;
+      colors.fillRange(palette.numColors, 256, 0);
       for (var c = 0; c < palette.numColors; c++) {
         if (palette.getAlpha(c) == 0) {
           colors[c] = 0;
@@ -191,11 +290,11 @@ class _GifFrames {
         var src = (y - desc.y) * frame.width + x0 - desc.x;
         var dst = (y - top) * w + x0 - left;
         for (var x = x0; x < x1; x++, dst++) {
-          final c = indices[src++];
-          if (c < palette.numColors && colors[c] != 0) pixels[dst] = colors[c];
+          final color = colors[indices[src++]];
+          if (color != 0) pixels[dst] = color;
         }
       }
-      use(desc.duration * 10);
+      yield desc.duration * 10;
       if (before != null) {
         pixels.setAll(0, before);
       } else if (desc.disposal == 2) {
@@ -207,9 +306,9 @@ class _GifFrames {
     }
   }
 
-  /// Calls [use] with each frame as shown (a full colour picture of the whole GIF, reused for the next frame: copy
-  /// what's kept) and how long it shows (ms). One frame at a time, so a long GIF doesn't need them all in memory.
-  void each(void Function(img.Image canvas, int duration) use) {
+  /// Each frame as shown (a full colour picture of the whole GIF, reused for the next frame: copy what's kept) and how
+  /// long it shows (ms). One frame at a time, so a long GIF doesn't need them all in memory.
+  Iterable<(img.Image, int)> each() sync* {
     var canvas = img.Image(
       width: width,
       height: height,
@@ -250,7 +349,7 @@ class _GifFrames {
           }
         }
       }
-      use(canvas, desc.duration * 10);
+      yield (canvas, desc.duration * 10);
       last = desc;
     }
   }
@@ -266,10 +365,12 @@ class _GifFrames {
   }
 }
 
-/// Full colour [frames] as a GIF with one colour table for all of them (learnt from up to 16 of them), so the
+/// The colours for a GIF of full colour [frames], learnt from up to 16 of them.
+img.NeuralQuantizer _colours(List<img.Image> frames) => img.NeuralQuantizer(gifSample(frames), numberOfColors: 255);
+
+/// Full colour [frames] ([width] x [height]) as a GIF with one colour table for all of them (see [_colours]), so the
 /// colours stay right and don't flicker from frame to frame. The last colour is see-through.
-Uint8List _encodeShared(List<img.Image> frames) {
-  final quantizer = img.NeuralQuantizer(gifSample(frames), numberOfColors: 255);
+Uint8List _encodeShared(img.NeuralQuantizer quantizer, Iterable<img.Image> frames, int width, int height) {
   final palette = img.PaletteUint8(256, 4);
   for (var i = 0; i < 255; i++) {
     final n = min(i, quantizer.palette.numColors - 1);
@@ -284,7 +385,12 @@ Uint8List _encodeShared(List<img.Image> frames) {
   palette.setRgba(255, 0, 0, 0, 0);
   return withGifMapper(
     quantizer.palette.toUint8List(),
-    (map) => encodeMappedGif(frames, GifMapper(palette, quantizer, map)),
+    (map) => encodeMappedGif(
+      frames,
+      GifMapper(palette, quantizer, map),
+      width: width,
+      height: height,
+    ),
   );
 }
 

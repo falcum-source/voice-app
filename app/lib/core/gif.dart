@@ -214,10 +214,14 @@ class GifCompositor {
 
 /// Shared-palette animation. The Rust path compresses one indexed frame
 /// at a time, retaining only its compressed bytes. Keep GIF89a control
-/// fields, local tables and timing identical to the image package.
-Uint8List encodeMappedGif(List<img.Image> frames, GifMapper mapper) {
-  final width = frames.first.width;
-  final height = frames.first.height;
+/// fields, local tables and timing identical to the image package. [frames]
+/// ([width] x [height]) may be drawn only as they're asked for.
+Uint8List encodeMappedGif(
+  Iterable<img.Image> frames,
+  GifMapper mapper, {
+  required int width,
+  required int height,
+}) {
   final pixels = width * height;
   int delay(img.Image frame) {
     final ticks = frame.frameDuration ~/ 10;
@@ -278,7 +282,7 @@ Uint8List encodeMappedGif(List<img.Image> frames, GifMapper mapper) {
 }
 
 Uint8List _encodeFallback(
-  List<img.Image> frames,
+  Iterable<img.Image> frames,
   GifMapper mapper,
   int Function(img.Image) delay,
 ) {

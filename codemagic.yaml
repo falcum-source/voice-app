@@ -164,6 +164,8 @@ workflows:
           flutter config --no-enable-swift-package-manager
           # A crash in flutter_webrtc when the app's screen is closed after a call (see the script).
           flutter pub get && ../.github/ios-webrtc-detach-fix.sh
+          # The photo picker would unpack all of a GIF's frames at once and write it anew (see the script).
+          python3 ../.github/picked-gif-as-is.py ios
           flutter build ios --release --config-only --no-codesign --build-name="$IOS_VERSION" --build-number="$APP_BUILD" \
             --dart-define=API_URL="$API_URL" --dart-define=APP_VERSION="$APP_VERSION" --dart-define=APP_BUILD="$APP_BUILD" \
             --dart-define=TEST_APP="$TEST_APP"

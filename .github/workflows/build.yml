@@ -754,6 +754,7 @@ jobs:
         run: |
           flutter pub get
           if [ -f android/livekit_arm.py ]; then python3 android/livekit_arm.py; fi
+          python3 ../.github/picked-gif-as-is.py android # or the photo picker makes a still picture of a GIF
       - &android-tools
         name: Android tools
         shell: bash
@@ -1414,6 +1415,7 @@ jobs:
         run: |
           flutter pub get
           if [ -f android/livekit_arm.py ]; then python3 android/livekit_arm.py; fi
+          python3 ../.github/picked-gif-as-is.py android # or the photo picker makes a still picture of a GIF
       - *android-tools
       - run: flutter build appbundle --release --no-pub --target-platform android-arm,android-arm64 --build-name=${{ env.BUILD_NAME }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }} --dart-define=API_URL=${{ env.API_URL }} --dart-define=TEST_APP=false --dart-define=STORE_APP=true
         env: { ORG_GRADLE_PROJECT_testApp: 'false' }
@@ -1711,6 +1713,11 @@ jobs:
       - name: Fix flutter_webrtc closing crash
         if: steps.claim.outputs.won == 'true'
         run: flutter pub get && ../.github/ios-webrtc-detach-fix.sh
+      # The photo picker would unpack all of a GIF's frames at once and write it anew (see the script). Not in a release
+      # from before the script, whose iPhone app a run of its own builds (ios_release).
+      - name: Leave picked GIFs as they are
+        if: steps.claim.outputs.won == 'true' && hashFiles('.github/picked-gif-as-is.py') != ''
+        run: python3 ../.github/picked-gif-as-is.py ios
       # Archive builds create fresh products. Keep dependencies and compiler
       # modules, without copying the entire DerivedData tree for each run.
       # Not CocoaPods' own store of downloads too: it holds what's in Pods once more.
