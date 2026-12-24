@@ -878,6 +878,22 @@ test('the phones\' photo picker gives a GIF as it is, unless the add-on\'s code 
       return saveImage(
 `,
     },
+    android: {
+      name: 'image_picker_android', file: 'android/src/main/java/io/flutter/plugins/imagepicker/ImageResizer.java',
+      code: `    boolean shouldScale = maxWidth != null || maxHeight != null || imageQuality < 100;
+    if (!shouldScale) {
+      return imagePath;
+`,
+      patched: `    BitmapFactory.Options kind = new BitmapFactory.Options();
+    kind.inJustDecodeBounds = true;
+    decodeFile(imagePath, kind);
+    boolean shouldScale =
+        !"image/gif".equals(kind.outMimeType)
+            && (maxWidth != null || maxHeight != null || imageQuality < 100);
+    if (!shouldScale) {
+      return imagePath;
+`,
+    },
   };
   mkdirSync(join(dir, '.dart_tool'));
   const config = join(dir, '.dart_tool/package_config.json');
@@ -897,7 +913,7 @@ test('the phones\' photo picker gives a GIF as it is, unless the add-on\'s code 
     assert.equal(patch(platform), '');
     assert.equal(readFileSync(source, 'utf8'), patched);
     // A new version of the add-on that does it another way is built as it is, and the build says so.
-    const other = code.replaceAll('originalImageData', 'data');
+    const other = code.replaceAll('originalImageData', 'data').replaceAll('imageQuality', 'quality');
     writeFileSync(source, other);
     assert.match(patch(platform), new RegExp(`^::warning::${name}'s code`));
     assert.equal(readFileSync(source, 'utf8'), other);
@@ -910,4 +926,8 @@ test('the phones\' photo picker gives a GIF as it is, unless the add-on\'s code 
   assert.match(readFileSync('codemagic.yaml', 'utf8'), fix);
   // But not a release from before the script, which a run of its own (ios_release) builds with main's workflow.
   assert.match(job('ios'), /if: .* && hashFiles\('\.github\/picked-gif-as-is\.py'\) != ''\n +run: python3 \.\.\/\.github\/picked-gif-as-is\.py ios\n/);
+  // And both of the Android one, for the site and for Google Play.
+  for (const name of ['android', 'play']) {
+    assert.match(job(name), /flutter pub get\n[^]*?python3 \.\.\/\.github\/picked-gif-as-is\.py android\b[^]*?flutter build (apk|appbundle)/);
+  }
 });

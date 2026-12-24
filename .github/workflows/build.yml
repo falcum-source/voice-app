@@ -754,6 +754,7 @@ jobs:
         run: |
           flutter pub get
           if [ -f android/livekit_arm.py ]; then python3 android/livekit_arm.py; fi
+          python3 ../.github/picked-gif-as-is.py android # or the photo picker makes a still picture of a GIF
       - &android-tools
         name: Android tools
         shell: bash
@@ -1414,6 +1415,7 @@ jobs:
         run: |
           flutter pub get
           if [ -f android/livekit_arm.py ]; then python3 android/livekit_arm.py; fi
+          python3 ../.github/picked-gif-as-is.py android # or the photo picker makes a still picture of a GIF
       - *android-tools
       - run: flutter build appbundle --release --no-pub --target-platform android-arm,android-arm64 --build-name=${{ env.BUILD_NAME }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }} --dart-define=API_URL=${{ env.API_URL }} --dart-define=TEST_APP=false --dart-define=STORE_APP=true
         env: { ORG_GRADLE_PROJECT_testApp: 'false' }

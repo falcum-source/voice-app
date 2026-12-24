@@ -3,10 +3,14 @@ import 'dart:math';
 import 'dart:typed_data';
 import 'dart:ui' show Rect;
 
+import 'package:destinova/api.dart';
+import 'package:destinova/avatars.dart' as avatars show preparePicture;
 import 'package:destinova/avatars.dart' show squareGif;
+import 'package:destinova/banners.dart' show prepareBanner;
 import 'package:destinova/core/core.dart';
 import 'package:destinova/core/gif.dart';
 import 'package:destinova/moving_picture.dart';
+import 'package:destinova/pictures.dart' show preparePicture;
 import 'package:flutter/foundation.dart' show TargetPlatform, debugDefaultTargetPlatformOverride;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
@@ -131,6 +135,29 @@ void main() {
     }
     debugDefaultTargetPlatformOverride = TargetPlatform.windows;
     await expectLater(crop(), throwsA(isA<img.ImageException>()));
+  });
+
+  // The phones' pickers hand a GIF over as it was picked (.github/picked-gif-as-is.py), however big it is.
+  test('a GIF goes to each place as it is up to what may be sent there, and no bigger', () async {
+    final gif = _gifOf(4000, 3000, [0, 0, 0, 255, 255, 255], [
+      for (var f = 0; f < 2; f++)
+        (x: 0, y: 0, w: 20, h: 20, disposal: 1, time: 10, colors: null, through: null, pixel: (i) => (i + f) % 2),
+    ]);
+    Uint8List of(int size) => Uint8List(size)..setAll(0, gif);
+    final sent = <(int, Future<Uint8List> Function(Uint8List))>[
+      (20, (bytes) async {
+        final picture = await preparePicture(bytes);
+        expect((picture.type, picture.width, picture.height), ('image/gif', 4000, 3000));
+        return picture.bytes;
+      }),
+      (5, (bytes) async => (await avatars.preparePicture(bytes)).$1),
+      (10, (bytes) async => (await prepareBanner(bytes)).$1),
+    ];
+    for (final (mb, send) in sent) {
+      final most = of(mb << 20);
+      expect(await send(most), same(most));
+      await expectLater(send(of((mb << 20) + 1)), throwsA(isA<ApiException>().having((e) => e.message, 'message', contains('$mb MB'))));
+    }
   });
 
   test('shared GIF output matches the package through LZW resets, transparency and short delays', () {
