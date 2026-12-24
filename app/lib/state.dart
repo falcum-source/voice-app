@@ -266,7 +266,7 @@ class AppState extends ChangeNotifier {
   }
 
   /// The channel of each of your newest DMs, by its id: a tapped notification names the DM, and its messages are asked
-  /// for by channel before the list is there.
+  /// for by channel before the list is there. So are those of the DM a computer opens on (see [_askLastChat]).
   late Map<String, String> _dmChannels = () {
     try {
       return (jsonDecode(_prefs.getString('saved.dmChannels') ?? '{}') as Map).cast<String, String>();
@@ -276,7 +276,7 @@ class AppState extends ChangeNotifier {
   }();
 
   void _keepDmChannels() {
-    if (!Push.available) return;
+    if (kIsWeb) return;
     final now = {for (final d in dms.take(50)) d.id: d.channelId};
     if (mapEquals(now, _dmChannels)) return;
     _dmChannels = now;
@@ -587,7 +587,12 @@ class AppState extends ChangeNotifier {
       // And the chat of a notification that opened the app. (Not waited for: the phone may be slow to say, or never do.)
       if (_pendingNotification case final waiting? when waiting.answer != false) _askForTap(waiting.target);
       unawaited(push.launchTarget().then((tap) {
-        if (tap != null && session == api.token) _tapWaits(tap);
+        if (session != api.token) return;
+        if (tap != null) {
+          _tapWaits(tap);
+        } else {
+          _askLastChat(early?.openId);
+        }
       }));
       final asking = api.meAndAdmin();
       // And your DMs, used like the servers. (Last, so that the server isn't busy with them before it says who you are.)
@@ -657,6 +662,22 @@ class AppState extends ChangeNotifier {
       openId: opens,
       open: opens == null ? null : (_fetchGroup(opens)..ignore()),
     );
+  }
+
+  /// And on a PC or tablet, for the newest messages of the chat that [_openLastChat] opens then, in [server] or your DMs:
+  /// what's new in it is there as it opens, instead of a moment after. Only for one that opens for sure, as far as this
+  /// device can tell: not in a narrow window, for a notification that was tapped, or in a server with COM.
+  void _askLastChat(String? server) {
+    if (user == null || chat != null || _checked || _askedForTap != null || _pendingNotification != null) return;
+    // (The Windows app's window isn't there yet: it opens as wide as it was.)
+    if (!(_layoutKnown ? wideLayout : _prefs.getBool('saved.wide') ?? false)) return;
+    final view = _prefs.getString('lastView') ?? '';
+    final channel = view.startsWith('dm:')
+        ? _dmChannels[view.substring(3)]
+        : server != null && _prefs.getString('saved.opensLast') == server
+        ? _prefs.getString('lastChannel.$server')
+        : null;
+    if (channel != null) api.askMessagesEarly(channel);
   }
 
   Future<(Group, String, String)>? _takeTapServer(String id) {
@@ -1286,6 +1307,7 @@ class AppState extends ChangeNotifier {
 
   set wideLayout(bool wide) {
     _wideLayout = wide;
+    if (Desktop.available && _prefs.getBool('saved.wide') != wide) unawaited(_prefs.setBool('saved.wide', wide));
     if (_layoutKnown) return;
     _layoutKnown = true;
     // Your server or the DMs can be there before the home screen is, which then opens your last chat.
@@ -1990,6 +2012,7 @@ class AppState extends ChangeNotifier {
         'saved.groups',
         'saved.sidebar',
         'saved.dmChannels',
+        'saved.opensLast',
         'tutorialPending',
       ])
         _prefs.remove(key),
@@ -2478,10 +2501,14 @@ class AppState extends ChangeNotifier {
     // Launch both writes before yielding. A later selection must own the poll
     // and the saved view, even if a platform write takes several frames.
     final sidebar = [g.id, min(g.channels.length, 12).toString(), min(g.rooms.length, 6).toString()];
+    // Whether it opens on the channel you had open last (see [_openLastChat]): one with COM opens on Play.
+    final opensLast = g.channels.any((c) => c.isCom || c.isComChat) ? '' : g.id;
     await Future.wait([
       if (_prefs.getString('lastGroup') != g.id) _prefs.setString('lastGroup', g.id),
       _keepView('server'),
       if (!listEquals(_prefs.getStringList('saved.sidebar'), sidebar)) _prefs.setStringList('saved.sidebar', sidebar),
+      if ((wideLayout || Desktop.available) && _prefs.getString('saved.opensLast') != opensLast)
+        _prefs.setString('saved.opensLast', opensLast),
     ]);
   }
 

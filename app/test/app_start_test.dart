@@ -125,6 +125,9 @@ class _Server {
     for (final id in ['g', 'h']) id: ['main', 'other'],
   };
 
+  /// The ones that aren't text channels.
+  final kinds = <String, String>{};
+
   /// Who's in them.
   var people = <Map<String, dynamic>>[];
 
@@ -178,7 +181,7 @@ class _Server {
         // What you may do there is your own.
         'permissions': [if (me.id == 'ana') 'manage_channels'],
         'channels': [
-          for (final channel in channels[id]!) {'id': '$id-$channel', 'name': channel, 'kind': 'text'},
+          for (final channel in channels[id]!) {'id': '$id-$channel', 'name': channel, 'kind': kinds['$id-$channel'] ?? 'text'},
         ],
       },
     };
@@ -810,6 +813,231 @@ void main() {
     await until(() => app.groups[1].mentions == 2);
     expect(drawn, greaterThan(0));
     expect(app.alerts.count, unread + 2);
+  });
+
+  group('your last chat on a computer or tablet', () {
+    setUp(() {
+      server.chats.addAll({
+        for (final g in ['g', 'h'])
+          for (final c in ['main', 'other', 'play']) '$g-$c': {'id': 'm-$g-$c', 'text': 'hello in $g-$c'},
+        'dm-channel-ana': {'id': 'm-dm', 'text': '', 'cipher': ana.preview, 'enc': 1},
+      });
+    });
+    tearDown(ChatCache.clear);
+
+    String messages(String channel) => 'GET /api/channels/$channel/messages';
+    int allMessages() => server.asked.where((a) => a.endsWith('/messages')).length;
+
+    /// Closes the app and opens it again with what it kept on the device, while the server doesn't say yet who you are.
+    /// (The Windows app's home screen isn't there yet either.)
+    Future<AppState> reopen(AppState app, {Map<String, Object> changed = const {}}) async {
+      final kept = {for (final k in app.prefs.getKeys()) k: app.prefs.get(k)!, ...changed};
+      app.dispose();
+      state = null;
+      server
+        ..asked.clear()
+        ..hold('GET /api/me');
+      FlutterSecureStorage.setMockInitialValues({'token': ana.token, 'e2ee.key': ana.saved});
+      SharedPreferences.resetStatic();
+      SharedPreferences.setMockInitialValues(kept);
+      return state = await AppState.load();
+    }
+
+    Future<void> ready(AppState app) async {
+      await until(() => !app.starting && app.dms.isNotEmpty && (app.chat?.loaded ?? true), reason: 'the app opened');
+      await settle();
+    }
+
+    run('a server’s chat is asked for with who you are, once, and opens with what’s new in it', () async {
+      var app = await open(account: ana);
+      await ready(app);
+      app.openChannel(app.group!.channels.last);
+      await ready(app);
+      server.chats['g-other'] = {'id': 'm-new', 'text': 'written meanwhile'};
+      app = await reopen(app);
+      await until(() => server.count(messages('g-other')) == 1, reason: 'the chat was asked for early');
+      await settle();
+      expect(app.chat, isNull); // nothing of it before the server says who you are
+      server.release('GET /api/me');
+      await until(() => app.group != null);
+      app.wideLayout = true; // (the home screen)
+      await until(() => app.chat?.messages.lastOrNull?.text == 'written meanwhile');
+      expect(app.chat?.channelId, 'g-other');
+      await ready(app);
+      expect(allMessages(), 1);
+      await until(() => server.waitedOn.any((m) => m['channel:g-other'] == 'page-g-other')); // and it goes on from there
+    });
+
+    run('a DM is asked for with who you are, once, and opens with what’s new in it', () async {
+      var app = await open(account: ana);
+      await ready(app);
+      app.openDmChat(app.dms.single);
+      await ready(app);
+      app = await reopen(app);
+      await until(() => server.count(messages('dm-channel-ana')) == 1, reason: 'the chat was asked for early');
+      app.wideLayout = true;
+      await settle();
+      expect(app.chat, isNull);
+      server.release('GET /api/me');
+      await until(() => app.chat?.messages.lastOrNull?.text == 'Hello ana');
+      await ready(app);
+      expect(allMessages(), 1);
+      // A DM that has gone from the list isn't asked for again.
+      app.closeChannel();
+      server.accounts[ana.token] = joe; // (a list without it)
+      await app.loadDms();
+      await settle();
+      expect(jsonDecode(app.prefs.getString('saved.dmChannels')!), isNot(contains('dm-ana')));
+    });
+
+    run('it isn’t asked for where it doesn’t open: a server with COM, one you left, a narrow window', () async {
+      var app = await open(account: ana);
+      await ready(app);
+      expect(app.chat?.channelId, 'g-main');
+
+      // Narrow: a phone's layout, which opens on the server's channels.
+      app.wideLayout = false;
+      app = await reopen(app);
+      await settle();
+      expect(allMessages(), 0);
+      app.wideLayout = false;
+      server.release('GET /api/me');
+      await ready(app);
+      expect(allMessages(), 0);
+
+      // Wide again, and a server you're no longer in.
+      app.wideLayout = true;
+      final both = server.groups;
+      server.groups = [both.last];
+      app = await reopen(app, changed: {'saved.groups': jsonEncode(server.groups)});
+      await settle();
+      expect(allMessages(), 0);
+      app.wideLayout = true;
+      server.release('GET /api/me');
+      await until(() => app.chat?.channelId == 'h-main');
+      await ready(app);
+      expect(allMessages(), 1);
+
+      // COM opens on Play, whatever was open last.
+      server.groups = both;
+      server.channels['h'] = ['main', 'play'];
+      server.kinds['h-play'] = 'com';
+      app = await reopen(app);
+      app.wideLayout = true;
+      server.release('GET /api/me');
+      await until(() => app.chat?.channelId == 'h-play');
+      await ready(app);
+      app.openChannel(app.group!.channels.first);
+      await ready(app);
+      expect(app.prefs.getString('lastChannel.h'), 'h-main');
+      app = await reopen(app);
+      await settle();
+      expect(allMessages(), 0);
+      app.wideLayout = true;
+      server.release('GET /api/me');
+      await until(() => app.chat?.channelId == 'h-play');
+      await ready(app);
+      expect(allMessages(), 1);
+
+      // And the server without it again.
+      await app.openGroup('g');
+      await ready(app);
+      app = await reopen(app);
+      await until(() => server.count(messages('g-main')) == 1, reason: 'the chat was asked for early');
+      expect(allMessages(), 1);
+    });
+
+    run('a chat asked for early is never shown once you signed out, or when the sign-in is over', () async {
+      for (final over in [false, true]) {
+        var app = await open(account: ana);
+        await ready(app);
+        server.hold(messages('g-main'));
+        app = await reopen(app);
+        app.wideLayout = true;
+        await until(() => server.count(messages('g-main')) == 1, reason: 'the chat was asked for early');
+        if (over) {
+          server.accounts.remove(ana.token);
+          server.release('GET /api/me');
+          await until(() => !app.signedIn);
+        } else {
+          await app.signOut();
+          server.release('GET /api/me');
+        }
+        expect(app.prefs.containsKey('saved.opensLast'), isFalse);
+        server.chats['g-main'] = {'id': 'm-joe', 'text': 'for joe'};
+        await app.signIn('joe', _password);
+        await until(() => server.count('token-joe ${messages('g-main')}') == 1);
+        server.release(messages('g-main')); // both answers now
+        await until(() => app.chat?.loaded ?? false);
+        await ready(app);
+        expect(app.chat!.messages.single.text, 'for joe');
+        app.dispose();
+        state = null;
+        server = _Server([ana, joe])..chats['g-main'] = {'id': 'm-g', 'text': 'hello'};
+      }
+    });
+
+    run('a chat asked for early that fails is asked for again as it opens', () async {
+      var app = await open(account: ana);
+      await ready(app);
+      server.failOnce['/api/channels/g-main/messages'] = 502;
+      app = await reopen(app);
+      app.wideLayout = true;
+      await until(() => allMessages() == 1);
+      server.release('GET /api/me');
+      await until(() => app.chat?.messages.lastOrNull?.text == 'hello in g-main');
+      expect(allMessages(), 2);
+    });
+
+    for (final wide in [true, false]) {
+      test(wide ? 'a tablet asks for it, but not when a notification opened the app' : 'a phone doesn’t ask for it', () async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.android;
+        final view = binding.platformDispatcher.views.first;
+        if (wide) view.physicalSize = view.physicalSize * 2;
+        const push = MethodChannel('destinova/push');
+        String? tapped;
+        binding.defaultBinaryMessenger.setMockMethodCallHandler(
+            push, (call) async => call.method == 'takeOpened' ? tapped : null);
+        binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          const MethodChannel('flutter.baseflow.com/permissions/methods'),
+          (call) async => call.method == 'requestPermissions' ? {17: 1} : 1,
+        );
+        try {
+          await http.runWithClient(() async {
+            var app = await open(account: ana, wide: null);
+            expect(app.wideLayout, wide);
+            await ready(app);
+            if (!wide) {
+              app.openChannel(app.group!.channels.first);
+              await ready(app);
+              app.closeChannel();
+            }
+            app = await reopen(app);
+            await settle();
+            expect(allMessages(), wide ? 1 : 0);
+            server.release('GET /api/me');
+            await ready(app);
+            expect(app.chat?.channelId, wide ? 'g-main' : null);
+            expect(allMessages(), wide ? 1 : 0);
+            if (!wide) return;
+
+            tapped = 'group:h:h-other:m-h-other';
+            app = await reopen(app);
+            app.showFromNotification = app.openTarget;
+            await until(() => allMessages() > 0);
+            server.release('GET /api/me');
+            await until(() => app.chat?.channelId == 'h-other');
+            await ready(app);
+            expect(server.count(messages('g-main')), 0);
+            expect(allMessages(), 1);
+          }, () => server.client);
+        } finally {
+          debugDefaultTargetPlatformOverride = null;
+          view.resetPhysicalSize();
+          binding.defaultBinaryMessenger.setMockMethodCallHandler(push, null);
+        }
+      });
+    }
   });
 
   group('a tapped notification opens the app', () {
