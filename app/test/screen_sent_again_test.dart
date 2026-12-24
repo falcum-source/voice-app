@@ -292,4 +292,46 @@ void main() {
       BroadcastManager().broadcastStateChanged(false);
     });
   });
+
+  // A share that starts or ends takes down what's left of an earlier one.
+  for (final platform in [TargetPlatform.iOS, TargetPlatform.android, TargetPlatform.windows, TargetPlatform.linux]) {
+    for (final first in [true, false]) {
+      for (final stop in [true, false]) {
+        final what = 'your camera is sent ${first ? 'for the first time' : 'again'} as you ${stop ? 'stop' : 'start'} sharing';
+        test('$what (${platform == TargetPlatform.linux ? 'website' : platform.name})', () {
+          final call = FakeCall(platform)
+            ..sends = true
+            ..fast = true;
+          return call.run(() async {
+            Future<void> share(bool on) async {
+              unawaited(call.voice.setScreenShare(on, sourceId: '1'));
+              await call.pass(const Duration(seconds: 1));
+            }
+
+            await call.pass(const Duration(seconds: 1));
+            if (stop) await share(true);
+            if (!first) unawaited(call.voice.setCamera(true));
+            await call.pass(const Duration(seconds: 1));
+            final answer = Completer<void>();
+            call.taking = (source) async {
+              if (source == TrackSource.camera) await answer.future;
+            };
+            if (first) {
+              unawaited(call.voice.setCamera(true));
+              await call.pass(moment);
+            } else {
+              await call.reconnect(full: true);
+            }
+            await share(!stop);
+            answer.complete();
+            await call.pass(const Duration(seconds: 3));
+            expect(call.voice.cameraOn, isTrue);
+            expect(call.on, hasLength(1), reason: 'it films');
+            expect(call.out, contains(call.on.single), reason: 'and they see it');
+            expect(call.voice.sharingScreen, !stop);
+          });
+        });
+      }
+    }
+  }
 }

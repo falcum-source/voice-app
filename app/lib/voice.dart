@@ -4503,7 +4503,7 @@ class VoiceController extends ChangeNotifier {
   /// Takes down every screen (and screen sound) you publish. LiveKit's setScreenShareEnabled(false) takes down only
   /// the first, and only when it isn't muted, so a screen left over from an earlier share would stay up beside the
   /// new one (viewers then see your screen twice or more).
-  static Future<void> _unpublishOwnScreens(LocalParticipant local) async {
+  Future<void> _unpublishOwnScreens(LocalParticipant local) async {
     // Stop audio first so the video-ended listener doesn't race us to unpublish it.
     final screens = [
       for (final source in [TrackSource.screenShareAudio, TrackSource.screenShareVideo])
@@ -4527,15 +4527,15 @@ class VoiceController extends ChangeNotifier {
   /// Stops and takes down any screen still being sent that LiveKit no longer lists as yours. LiveKit only takes down
   /// what's in its list, but a share can fall out of it and keep going out (a publish that failed halfway, or a
   /// reconnect while switching): viewers then see your screen twice, and still see it after you stop, even after
-  /// they leave and rejoin. Every video you send is a screen (a camera goes out as one), so any video sender no
-  /// publication owns is such a leftover; sounds only when they were a screen's.
-  static Future<void> _dropLostScreens(LocalParticipant local) async {
+  /// they leave and rejoin. Any video sender no publication owns is such a leftover, but for your camera while it's on
+  /// its way (see [_camera]); sounds only when they were a screen's.
+  Future<void> _dropLostScreens(LocalParticipant local) async {
     // ignore: invalid_use_of_internal_member
     final engine = local.room.engine;
     // ignore: invalid_use_of_internal_member
     final pc = engine.publisher?.pc;
     if (pc == null) return;
-    final owned = <String>{};
+    final owned = {?_camera?.mediaStreamTrack.id};
     for (final pub in local.trackPublications.values) {
       final track = pub.track;
       if (track == null) continue;
