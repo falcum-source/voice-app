@@ -68,6 +68,7 @@ On phones the voice engine starts once the app has opened, not before its first 
 - Noise removal on Windows: 0.31 to 0.14 ms for each 10 ms of sound (measured on Linux).
 - A camera shown small arrives at 0.70 Mbps instead of about 2 from an iPhone. Cameras nobody can see stop after 20 seconds.
 - A camera that failed, or was still starting when you left, went on filming on Android, Windows and the website: in 123 of 300 random runs, now in none of 1,200.
+- Muting while a call reconnects with your camera on, Chrome with a real voice server: you were heard for another 351 to 561 ms, now 90 to 199 ms, as with any mute. After such a reconnect two microphones could be open.
 - Android: turning a camera on, off or round held the whole app still until it answered (about half a second with a pretend camera, for good when another app had taken it). Now it goes on.
 - An iPhone's shared screen that nobody watches makes no pictures. It made 20 to 30 a second.
 
@@ -100,7 +101,9 @@ A push that builds the website, the server and the Windows test app took 8.4 min
 - What `_newTheme` in `theme.dart` reads and can change belongs in the list in `buildTheme()`. What a member row reads belongs in `from` in `_MembersViewState.build`, or in `shows` or `_mayLack`.
 - On phones nothing may touch flutter_webrtc or LiveKit's `Hardware` before the app has opened: the first call starts the voice engine on the thread that draws. What needs it at once calls `wantAudioEngine()`. The two `voice_engine_start` tests watch over it.
 - Every camera goes through `_startCamera`, `_closeCamera` and `_changeCamera` in `voice.dart`, because LiveKit only stops what it lists as sent. Not through `setCameraEnabled`.
+- The same goes for the microphone and a shared screen: the app keeps what it opened in `_mic`, `_camera`, `_screen` and `_screenSound`, and closes it through `_closeTrack`, `_closeCamera` or `_closeScreen`. While a call reconnects, what LiveKit doesn't list isn't gone: it may be on its way again.
 - A video's place in the connection is stopped in `_freeEndedVideos` only: never the connection's first place (nobody would hear you any more), and only with a voice server from 1.14.0 on.
 - Add-ons are changed while building: `app/android/patch_webrtc.py`, `.github/ios-webrtc-detach-fix.sh`, `.github/picked-gif-as-is.py`, `.github/lighter-replies.ps1`. After updating flutter_webrtc or image_picker, look for their warnings in the build. In the Android camera code CLOSED is not a failure: the library may still be trying again.
+- A chosen picture file is read through `readPicture` in `pictures.dart`, not with `readAsBytes`: a GIF over the limit is refused by its length.
 - A GIF comes from a phone's photos as it was chosen, so whatever takes one needs its own size limit and may not unpack all of its frames.
 - `app/windows/CMakeLists.txt` says that two add-ons wait for the video player's download. A new add-on that downloads headers needs the same.
