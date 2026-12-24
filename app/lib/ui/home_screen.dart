@@ -14,6 +14,7 @@ import 'package:material_ui/material_ui.dart';
 import '../l10n/language.dart';
 import '../api.dart';
 import '../audio_mode.dart';
+import '../avatars.dart' show Avatars;
 import '../banners.dart' show bannerAspect;
 import '../chat.dart' show ChannelChat;
 import '../incoming_links.dart';
@@ -4422,23 +4423,54 @@ class _MembersViewState extends State<MembersView> {
   bool get compact => widget.compact;
 
   // The rows as last built, by member, with what they showed of what comes and goes: someone's status changing in a
-  // big server builds their row again, not every row on screen. Anything else that changed starts over.
+  // big server builds their row again, not every row on screen. They start over when something in [_from] is another
+  // one: everything else a row shows, but for what it listens to itself (its picture, the language, the colours, the
+  // size). Something new a row reads has to be added there or in [_row].
   final _rows = <String, (String, Widget)>{};
   List<Object?> _from = const [];
   final _settled = GroupTurn();
 
-  Widget _row(User m) {
+  // Someone's own words can end at a time: the list is built again when the next ones do, so they go away by themselves.
+  Timer? _ends;
+
+  @override
+  void dispose() {
+    _ends?.cancel();
+    super.dispose();
+  }
+
+  /// A member's custom status (yours as you just set it), if they have one now.
+  CustomStatus? _customStatus(User m) {
     final custom = m.id == state.user?.id ? state.customStatusOf(m) : m.customStatus;
-    final shows = jsonEncode([m.status, custom, m.activity, m.streaming, m.live, m.listening]);
+    return custom == null || custom.expired ? null : custom;
+  }
+
+  Widget _row(User m) {
+    final custom = _customStatus(m);
+    final shows = jsonEncode([
+      m.status, custom, m.activity, m.streaming, m.live, m.listening, //
+      if (_mayLack(m, custom)) state.rev,
+    ]);
     final kept = _rows[m.id];
-    // Their own words can end at a time: that shows whenever the list is built, so such a row isn't kept.
-    if (kept != null && kept.$1 == shows && custom?.until == null) return kept.$2;
+    if (kept != null && kept.$1 == shows) {
+      Avatars.instance.of(m.username); // as building it does: asks whether they have another picture, now and then
+      return kept.$2;
+    }
     final away = m.status == 'offline', parts = away && _fadesInParts(m, custom);
     final tile = _MemberTile(this, m, faded: parts);
     final row = away && !parts ? Opacity(opacity: _awayStrength, child: tile) : tile;
     _rows[m.id] = (shows, row);
     return row;
   }
+
+  /// Whether a picture in [m]'s row may still have to be fetched, besides their still profile picture: a program's icon,
+  /// an emoji, a role's icon, a profile picture that always moves. One that couldn't be had is only asked for again when
+  /// the row is built, so those rows are built whenever something changed in the app.
+  bool _mayLack(User m, CustomStatus? custom) =>
+      m.activity?.iconId != null ||
+      (custom?.label.contains('<:') ?? false) ||
+      group.iconRoleOf(m.id)?.iconPicture != null ||
+      Appearance.picturesAlwaysMove.value && Avatars.instance.moves(m.username);
 
   /// Whether the parts of an offline person's row can each be see-through, instead of the row as a whole. A whole row is
   /// drawn on a surface of its own first, in every frame in which the list moves, and in a big server most rows are
@@ -4468,7 +4500,7 @@ class _MembersViewState extends State<MembersView> {
         appFontFamily == 'Inter' &&
         !MediaQuery.boldTextOf(context) &&
         MediaQuery.textScalerOf(context).scale(12) * MediaQuery.devicePixelRatioOf(context) >= 24;
-    final from = [state.rev, namesTurn, _settled.of(group), compact, _sharp];
+    final from = [state.user?.id, state.blocked, namesTurn, _settled.of(group), compact, _sharp, MembersView.wholeRows];
     if (!listEquals(from, _from)) {
       _from = from;
       _rows.clear();
@@ -4508,6 +4540,7 @@ class _MembersViewState extends State<MembersView> {
         style: const TextStyle(color: mutedText, fontWeight: FontWeight.w600, fontSize: 13),
       ),
     ];
+    _endWords();
     // The ordering belongs to this server snapshot. Keep only the data so
     // theme, status expiry and menu actions still reflect the current view.
     final rows = _ordered[group] ??= [
@@ -4530,6 +4563,18 @@ class _MembersViewState extends State<MembersView> {
   }
 
   static final _ordered = Expando<List<Object>>();
+  static final _ending = Expando<List<User>>(); // (who has a custom status with an end)
+
+  /// Sets [_ends] for the next custom status that ends, if any does.
+  void _endWords() {
+    _ends?.cancel();
+    final ending = _ending[group] ??= [for (final m in group.members) if (m.customStatus?.until != null) m];
+    final ends = [for (final m in [?group.memberById(state.user?.id ?? ''), ...ending]) ?_customStatus(m)?.until]..sort();
+    final left = ends.firstOrNull?.difference(DateTime.now());
+    // (Looked at again after a day: a browser can't wait for more than 24 of them, its timer would go off at once.)
+    const day = Duration(days: 1);
+    _ends = left == null ? null : Timer(left > day ? day : left, () => setState(() {}));
+  }
 
   Widget _heading((String, Color?, int, Role?) section) {
     final (title, color, count, role) = section;
@@ -4610,13 +4655,6 @@ class _MemberTile extends StatelessWidget {
   /// Each part of it see-through by itself, for someone offline ([_MembersViewState._fadesInParts]).
   final bool faded;
 
-  // A member's custom status (yours as you just set it), if they have one now.
-  CustomStatus? _customStatus(User m) {
-    final state = list.state;
-    final custom = m.id == state.user?.id ? state.customStatusOf(m) : m.customStatus;
-    return custom == null || custom.expired ? null : custom;
-  }
-
   // The server and the member as they are when the row is pressed: it may have been built a while ago.
   User get _now => list.group.memberById(m.id) ?? m;
   void _open() => personMenu(list.context, list.state, _now, server: list.group);
@@ -4626,6 +4664,7 @@ class _MemberTile extends StatelessWidget {
     final state = list.state;
     final group = list.group;
     final compact = list.compact;
+    final custom = list._customStatus(m);
     Color seen(Color color) => faded ? color.withValues(alpha: _awayStrength) : color;
     final picture = Avatar(m.username, size: compact ? 30 : 36, status: m.status, statusRing: surfaceColor);
     return GestureDetector(
@@ -4678,10 +4717,10 @@ class _MemberTile extends StatelessWidget {
                         userId: m.id,
                         api: state.api,
                       )
-                    : _customStatus(m) == null
+                    : custom == null
                     ? null
                     : CustomStatusLine(
-                        _customStatus(m),
+                        custom,
                         style: faded ? TextStyle(color: seen(mutedText), fontSize: 12, height: 1.2) : null,
                       ),
                 trailing: m.id == state.user?.id || compact ? null : Icon(Icons.more_vert, color: seen(mutedText)),

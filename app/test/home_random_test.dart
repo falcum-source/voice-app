@@ -11,6 +11,7 @@ import 'package:destinova/l10n/language.dart';
 import 'package:destinova/main.dart' show AppScope;
 import 'package:destinova/state.dart';
 import 'package:destinova/ui/dms_view.dart' show openDm;
+import 'package:destinova/ui/font_choices.dart' show loadNameFont, nameFontById;
 import 'package:destinova/ui/home_screen.dart' show HomeScreen, openChannel;
 import 'package:destinova/ui/theme.dart' show Avatar, buildTheme;
 import 'package:destinova/ui/window_active.dart';
@@ -41,7 +42,7 @@ class _Server {
         'members': [for (var i = 0; i < people; i++) _person(i)],
         'roles': [
           for (final (i, color) in [0xff0000, 0x00ff00].indexed)
-            {'id': 'role$i', 'name': 'Role $i', 'color': color, 'auto': false, 'permissions': <String>[]},
+            <String, dynamic>{'id': 'role$i', 'name': 'Role $i', 'color': color, 'auto': false, 'permissions': <String>[]},
         ],
         'categories': <Json>[],
         'channels': [for (var i = 0; i < 3; i++) _channel(id, 'channel$i')],
@@ -61,10 +62,13 @@ class _Server {
   final messages = <String, List<Json>>{}; // by channel, as [reads]: how far each person has read
   final reads = <String, Map<String, Json>>{};
   final typing = <String, Set<String>>{};
+  final names = <String, Json>{}; // the display names and name fonts people picked, by username
+  final blocked = <String>{}; // by you
   final _marks = <String, int>{};
   final _then = <String, Object>{}; // what was answered at each mark
   final _waiting = <void Function()>[];
   int turn = 0;
+  Json? mine; // your custom status
 
   T pick<T>(Iterable<T> from) => from.elementAt(random.nextInt(from.length));
 
@@ -88,6 +92,16 @@ class _Server {
   }
 
   static String _name(int i) => 'person$i#${1000 + i}';
+
+  /// [said] with the [names] of everyone in it.
+  Object? _named(Object? said) => switch (said) {
+    Json() => <String, dynamic>{for (final e in said.entries) e.key: _named(e.value), ...?names[said['username']]},
+    List() => [for (final one in said) _named(one)],
+    _ => said,
+  };
+
+  /// Someone's name, or your own words, which are everywhere.
+  void changeAll() => [...groups.keys.map((id) => 'group:$id'), ...messages.keys.map((id) => 'channel:$id'), 'calls'].forEach(change);
 
   Json _read(int who, int seq) => {'userId': 'u$who', 'username': _name(who), 'seq': seq, 'at': 1700000000000 + turn};
 
@@ -182,11 +196,24 @@ class _Server {
     final path = url.pathSegments.skip(1).toList();
     switch ((method, path)) {
       case ('GET', ['me']):
-        return {'user': _person(0)};
+        return {'user': {..._person(0), 'customStatus': ?mine}};
       case ('GET', ['me', 'keys']) || ('GET', ['me', 'chat-keys']):
         return {'chats': <Json>[]};
       case ('GET', ['blocks']):
-        return {'blocked': <Json>[]};
+        return {'blocked': [for (final id in blocked) _person(int.parse(id.substring(1)))]};
+      case ('POST', ['blocks', final id]):
+        blocked.add(id);
+        return <String, Object>{};
+      case ('DELETE', ['blocks', final id]):
+        blocked.remove(id);
+        return <String, Object>{};
+      case ('PUT', ['me', 'custom-status']):
+        mine = {'text': body['text']};
+        for (final g in groups.values) {
+          _of(g, 'members').first['customStatus'] = mine;
+        }
+        changeAll();
+        return {'customStatus': mine};
       case ('GET', ['restricts']):
         return {'restricted': <Json>[]};
       case ('GET', ['friends']):
@@ -222,7 +249,7 @@ class _Server {
           ],
         };
       case ('GET', ['groups', final id]):
-        final key = 'group:$id', group = _group(groups[id]!, dots: url.queryParameters['dots'] == '1');
+        final key = 'group:$id', group = _named(_group(groups[id]!, dots: url.queryParameters['dots'] == '1')) as Json;
         final rows = (group['members'] as List).cast<Json>();
         // With the members as they were at the mark it has, only the ones who changed.
         final before = _then['$key ${url.queryParameters['have']}'] as Map<String, String>?;
@@ -248,7 +275,7 @@ class _Server {
             'groupId': dm ? 'chat${id[2]}' : group!['id'],
             'name': dm ? 'person${id[2]}' : here!['name'],
           },
-          'messages': [for (final m in messages[id]!) _shown(m)],
+          'messages': [for (final m in messages[id]!) _named(_shown(m))],
           'more': false,
         };
         final receipts = {
@@ -310,7 +337,7 @@ class _Server {
     final body = request.body.isEmpty ? <String, dynamic>{} : jsonDecode(request.body) as Json;
     final said = _answer(request.method, request.url, body, quiet: request.headers['authorization'] == 'Bearer fresh');
     if (said == null) return http.Response('{"error":"Not here"}', 404, headers: _json);
-    final text = jsonEncode(said), tag = '"${text.hashCode}"';
+    final text = jsonEncode(_named(said)), tag = '"${text.hashCode}"';
     await way();
     return request.headers['if-none-match'] == tag
         ? http.Response('', 304, headers: {'etag': tag})
@@ -377,7 +404,8 @@ class _App {
     void look(Element e) {
       final box = e.renderObject;
       final what = switch (e.widget) {
-        RichText(:final text) => '"${text.toPlainText()}" ${text.style?.color} ${text.style?.fontWeight}',
+        RichText(:final text) =>
+          '"${text.toPlainText()}" ${text.style?.color} ${text.style?.fontWeight} ${text.style?.fontFamily}',
         Avatar(:final name, :final status) => '$name $status',
         DecoratedBox(decoration: BoxDecoration(:final color?)) => 'a box in $color',
         _ => null,
@@ -397,9 +425,15 @@ class _App {
 
 // Others, and more of them: --dart-define=SEED=3 --dart-define=SEEDS=16 --dart-define=STEPS=16
 const _seed = int.fromEnvironment('SEED', defaultValue: 2), _seeds = int.fromEnvironment('SEEDS', defaultValue: 1);
+const _fonts = ['bangers', 'caveat']; // that people pick for their names
 const _steps = int.fromEnvironment('STEPS', defaultValue: 10);
 
 void main() {
+  // (No text is laid out again in a test when its font comes in.)
+  setUpAll(() async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    await Future.wait([for (final font in _fonts) loadNameFont(nameFontById(font)!)]);
+  });
   for (var seed = _seed; seed < _seed + _seeds; seed++) {
     for (final (name, screen, platform) in const [
       ('a wide window', Size(1300, 800), TargetPlatform.windows),
@@ -563,9 +597,34 @@ Map<String, void Function()> _theirs(_Server server, AppState state) {
     },
     'status': () => member((m) => m['status'] = server.pick(['online', 'idle', 'dnd', 'offline'])),
     'custom status': () => member((m) => m['customStatus'] = {'text': 'busy ${server.turn}'}),
+    // (over an hour from now, or an hour ago)
+    'words with an end': () => member((m) => m['customStatus'] = {
+      'text': 'busy for now ${server.turn}',
+      'until': DateTime.now().add(Duration(hours: server.pick([1, -1]))).millisecondsSinceEpoch,
+    }),
+    'game': () => member((m) => m['activity'] = server.pick([
+      null,
+      {'kind': 'playing', 'name': 'Game ${server.turn}', 'since': 1700000000000},
+      {'kind': 'using', 'name': 'App ${server.turn}', 'since': 1700000000000, 'icon': 'icon${server.turn}'},
+    ])),
+    'streaming': () => member((m) => m['streaming'] = server.pick([null, {'since': 1700000000000}])),
+    'live': () => member((m) => m['live'] = [
+      if (random.nextBool()) {'on': 'twitch', 'url': 'https://www.twitch.tv/a', 'channel': 'a'},
+    ]),
+    'music': () => member((m) => m['listening'] = server.pick([
+      null,
+      {'on': 'spotify', 'kind': 'track', 'title': 'Song ${server.turn}', 'artist': 'Band'},
+    ])),
+    'name': () {
+      final font = server.pick([null, ..._fonts]);
+      server.names[_Server._name(someone())] = {'displayName': 'Name ${++server.turn}', 'nameFont': ?font};
+      server.changeAll();
+    },
     'nickname': () => member((m) => m['nickname'] = 'Nick ${++server.turn}'),
     'roles': () => member((m) => m['roleIds'] = [for (final r in ['role0', 'role1']) if (random.nextBool()) r]),
     'role colour': () => change((g) => server.pick(_of(g, 'roles'))['color'] = 0x100000 + random.nextInt(0xefffff)),
+    'role icon': () => change((g) => server.pick(_of(g, 'roles'))['icon'] = server.pick([null, '🎮', '🎲'])),
+    'owner': () => change((g) => g['ownerId'] = 'u${someone()}'),
     'channel name': () => change((g) {
       final c = server.pick(_of(g, 'channels'))..['name'] = 'name${++server.turn}';
       server.change('channel:${c['id']}');
@@ -626,6 +685,11 @@ Map<String, void Function()> _yours(_Server server, _App app) {
       if (chat.isServer) await chat.edit(m, 'mine, edited ${server.turn}');
     }),
     'delete mine': () => own((chat, m) => chat.delete(m, forEveryone: true)),
+    'your words': () => later(state.setCustomStatus(text: server.pick(['', 'mine ${server.turn}']))),
+    'block': () {
+      final who = 'u${1 + server.random.nextInt(8)}';
+      later(state.setBlocked(who, !state.isBlocked(who)));
+    },
     'members': () {
       if (app.screen.width > 820) later(state.toggleMembers());
     },
