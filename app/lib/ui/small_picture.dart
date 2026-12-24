@@ -250,7 +250,7 @@ bool mayAnimate(Uint8List bytes) {
     case 'image/jpeg':
       return false;
     case 'image/webp':
-      return bytes.length > 20 && bytes[12] == 0x56 && bytes[15] == 0x58 && (bytes[20] & 2) != 0;
+      return isMovingWebp(bytes);
     case 'image/png':
       final data = ByteData.sublistView(bytes);
       for (var i = 8; i + 8 <= bytes.length && i < 4096; i += data.getUint32(i) + 12) {

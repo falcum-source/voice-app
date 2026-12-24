@@ -15,8 +15,8 @@ import 'gif_palette_stub.dart' if (dart.library.ffi) 'gif_palette_io.dart';
 /// thread where the platform allows, as a long GIF takes a moment.
 ///
 /// A phone closes an app that takes too much memory, so there no more than [phoneKeeps] bytes of small full colour
-/// frames are kept to go through them once (a banner's 100 are 200 MB): of a GIF with more they're drawn a second time
-/// instead, which takes longer. A browser and Windows keep them all.
+/// frames are kept to go through them once (a banner's 100 are 200 MB): of a picture with more they're drawn a second
+/// time instead, which takes longer. A browser and Windows keep them all.
 Future<Uint8List> cropMoving(
   Uint8List bytes,
   Rect area, {
@@ -39,9 +39,10 @@ Future<Uint8List> cropMoving(
 
 Uint8List _crop((Uint8List, List<double>, int, int, int?) job) {
   final (bytes, a, width, height, keeps) = job;
-  // A moving GIF is put together frame by frame here: the image package unpacks every frame first, at the picture's own
-  // size, which for a screen recording is more memory than a phone gives an app.
-  final frames = _frames(bytes, anyLength: keeps != null);
+  // A moving picture is put together frame by frame here: the image package unpacks every frame first, at the picture's
+  // own size, which for a screen recording is more memory than a phone gives an app.
+  final gif = _gifFrames(bytes, anyLength: keeps != null);
+  final frames = gif ?? _webpFrames(bytes);
   if (frames != null) {
     final (w, h) = (frames.width, frames.height);
     final (x, y, cw, ch) = _area(a, w, h);
@@ -50,14 +51,14 @@ Uint8List _crop((Uint8List, List<double>, int, int, int?) job) {
       max(1, (cw * scale).round()),
       max(1, (ch * scale).round()),
     );
-    if (frames.same) return _cropSame(frames, (x, y, cw, ch), sw, sh);
-    return withGifCanvas(cw, ch, sw, sh, (pixels, resize) {
+    if (gif != null && gif.same) return _cropSame(gif, (x, y, cw, ch), sw, sh);
+    final made = withGifCanvas(cw, ch, sw, sh, (pixels, resize) {
       // Every [step]th frame, cut and made small, one at a time.
       Iterable<img.Image> small([int step = 1]) sync* {
         var i = 0;
         // A small selection needs only its own pixels. For large selections
-        // use the shared Rust compositor when no direct resize is available.
-        if (resize != null || cw * ch * 2 < w * h) {
+        // of a GIF use the shared Rust compositor when no direct resize is available.
+        if (gif == null || resize != null || cw * ch * 2 < w * h) {
           final canvas = pixels == null
               ? img.Image(width: cw, height: ch, numChannels: 4)
               : null;
@@ -83,7 +84,7 @@ Uint8List _crop((Uint8List, List<double>, int, int, int?) job) {
           return;
         }
         final crop = GifCrop(x, y, cw, ch, sw, sh);
-        for (final (canvas, duration) in frames.each()) {
+        for (final (canvas, duration) in gif.each()) {
           if (i++ % step == 0) yield crop.resize(canvas)..frameDuration = duration;
         }
       }
@@ -91,15 +92,18 @@ Uint8List _crop((Uint8List, List<double>, int, int, int?) job) {
       final count = frames.count;
       if (keeps != null && sw * sh * 4 * count > keeps) {
         // First only the ones the colours are learnt from, then each on its way into the GIF.
-        return _encodeShared(_colours(small((count + 15) ~/ 16).toList()), small(), sw, sh);
+        final some = small((count + 15) ~/ 16).toList();
+        return gif == null && some.length < 2 ? null : _encodeShared(_colours(some), small(), sw, sh);
       }
       final sized = small().toList();
-      return _encodeShared(_colours(sized), sized, sw, sh);
+      return gif == null && sized.length < 2 ? null : _encodeShared(_colours(sized), sized, sw, sh);
     });
+    // Nothing: a damaged WebP with not even two frames that can be read.
+    if (made != null) return made;
   }
   // Only GIFs and moving WebPs come here. img.decodeImage knows ten more formats, which would all stay in the app.
-  final gif = img.GifDecoder();
-  final source = (gif.isValidFile(bytes) ? gif : img.WebPDecoder()).decode(bytes);
+  final still = img.GifDecoder();
+  final source = (still.isValidFile(bytes) ? still : img.WebPDecoder()).decode(bytes);
   if (source == null) throw 'That moving picture couldn’t be read.';
   final (w, h) = (source.width, source.height);
   final (x, y, cw, ch) = _area(a, w, h);
@@ -116,10 +120,6 @@ Uint8List _crop((Uint8List, List<double>, int, int, int?) job) {
   // The image package gives every frame it makes the first one's time.
   for (var i = 0; i < sized.numFrames; i++) {
     sized.frames[i].frameDuration = source.frames[i].frameDuration;
-  }
-  // A moving WebP comes in full colour: one colour table for every frame, so the colours don't flicker.
-  if (!sized.hasPalette && sized.numFrames > 1) {
-    return _encodeShared(_colours(sized.frames), sized.frames, sized.width, sized.height);
   }
   return img.encodeGif(sized);
 }
@@ -178,9 +178,81 @@ Uint8List _cropSame(_GifFrames frames, (int, int, int, int) area, int sw, int sh
   return encoder.finish()!;
 }
 
-/// A GIF's frames drawn one over the other, as browsers show them; null when it isn't a moving GIF, or one the image
-/// package is to say no to: past its own limit, unless it's to be of [anyLength].
-_GifFrames? _frames(Uint8List bytes, {required bool anyLength}) {
+/// A moving picture's frames drawn one over the other, as browsers show them.
+abstract class _Frames {
+  int get width;
+  int get height;
+
+  /// How many frames there are to draw.
+  int get count;
+
+  /// Draws just the selected rectangle in [rgba], frame by frame, and gives how long each shows (ms). What a frame does
+  /// affects only the same pixel in the following one, so pixels outside never enter.
+  Iterable<int> eachCrop(int left, int top, int w, int h, Uint8List rgba);
+}
+
+/// Null when it isn't a moving WebP, or one the image package is to say no to: past its own limit.
+_WebpFrames? _webpFrames(Uint8List bytes) {
+  final webp = img.WebPDecoder(), info = webp.startDecode(bytes);
+  if (info == null || !info.hasAnimation || info.frames.length < 2) return null;
+  final long = info.width * info.height * info.frames.length > img.Decoder.defaultMaxPixels;
+  return long ? null : _WebpFrames(webp, info);
+}
+
+class _WebpFrames implements _Frames {
+  _WebpFrames(this.webp, this.info);
+  final img.WebPDecoder webp;
+  final img.WebPInfo info;
+  @override
+  int get width => info.width;
+  @override
+  int get height => info.height;
+  @override
+  int get count => info.frames.length;
+
+  /// Just what the image package makes of them all at once.
+  @override
+  Iterable<int> eachCrop(int left, int top, int w, int h, Uint8List rgba) sync* {
+    final pixels = Uint32List.view(rgba.buffer, rgba.offsetInBytes, w * h)..fillRange(0, w * h, 0);
+    final mixed = img.Image(width: 1, height: 1, numChannels: 4), mixedPixel = Uint32List.sublistView(mixed.toUint8List());
+    for (var i = 0; i < count; i++) {
+      final frame = webp.decodeFrame(i);
+      if (frame == null) continue; // damaged: left out
+      final desc = info.frames[i], from = Uint32List.sublistView(frame.toUint8List());
+      final x0 = max(left, desc.x), x1 = min(left + w, desc.x + frame.width);
+      final y0 = max(top, desc.y), y1 = min(top + h, desc.y + frame.height);
+      if (x1 <= x0 || y1 <= y0) {
+        yield desc.duration;
+        continue;
+      }
+      for (var y = y0; y < y1; y++) {
+        var src = (y - desc.y) * frame.width + x0 - desc.x;
+        var dst = (y - top) * w + x0 - left;
+        for (var x = x0; x < x1; x++, src++, dst++) {
+          final color = from[src], alpha = color >> 24;
+          if (alpha == 255 || !desc.blendFrame) {
+            pixels[dst] = color;
+          } else if (alpha != 0) {
+            // Partly see-through, over what's there: the image package mixes the two.
+            mixedPixel[0] = pixels[dst];
+            img.drawPixel(mixed, 0, 0, frame.getPixel(x - desc.x, y - desc.y));
+            pixels[dst] = mixedPixel[0];
+          }
+        }
+      }
+      yield desc.duration;
+      if (!desc.clearFrame) continue;
+      for (var y = y0; y < y1; y++) {
+        final start = (y - top) * w + x0 - left;
+        pixels.fillRange(start, start + x1 - x0, 0);
+      }
+    }
+  }
+}
+
+/// Null when it isn't a moving GIF, or one the image package is to say no to: past its own limit, unless it's to be of
+/// [anyLength].
+_GifFrames? _gifFrames(Uint8List bytes, {required bool anyLength}) {
   final gif = img.GifDecoder();
   if (gif.startDecode(bytes) == null || gif.numFrames() < 2) return null;
   final info = gif.info!;
@@ -207,7 +279,7 @@ bool _equal(Uint8List? a, Uint8List b) {
   return true;
 }
 
-class _GifFrames {
+class _GifFrames implements _Frames {
   _GifFrames(this.gif, this.info, this.bytes, {required this.same});
   final img.GifDecoder gif;
   final img.GifInfo info;
@@ -216,10 +288,13 @@ class _GifFrames {
   /// Whether every frame uses the same colours. With colours of their own they can only be drawn over each other in
   /// full colour: the image package does it in the new frame's, which turned whole pictures the wrong colours.
   final bool same;
+  @override
   int get width => info.width;
+  @override
   int get height => info.height;
 
-  /// How many frames can be drawn: the decoder stops at one that sticks out of the picture.
+  /// Not all that are in it: the decoder stops at one that sticks out of the picture.
+  @override
   late final count = info.frames.takeWhile((f) => f.x + f.width <= width && f.y + f.height <= height).length;
 
   /// How often it plays, 0 for on and on. The image package gives it only together with every frame.
@@ -246,9 +321,7 @@ class _GifFrames {
     return colors.findColor(all.red(back), all.green(back), all.blue(back), 255);
   }
 
-  /// Draw just the selected rectangle in [rgba], frame by frame, and give how
-  /// long each shows (ms). GIF disposal and transparency affect only the same
-  /// pixel in the following frame, so pixels outside never enter.
+  @override
   Iterable<int> eachCrop(
     int left,
     int top,

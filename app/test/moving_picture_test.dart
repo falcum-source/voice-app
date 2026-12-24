@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io' show ProcessInfo;
 import 'dart:math';
 import 'dart:typed_data';
 import 'dart:ui' show Rect;
@@ -54,6 +55,30 @@ Uint8List _gifOf(int width, int height, List<int> colors, List<_Part> parts, {in
     out.addByte(0);
   }
   return (out..addByte(0x3b)).takeBytes();
+}
+
+/// A moving WebP put together by hand, with what image's own encoder never writes: frames that are only a part of the
+/// picture (at even places, as the format has it), drawn over what's there or instead of it, and left there or taken
+/// away. [lossy]: as a photo's; without a see-through pixel it then has no alpha at all.
+Uint8List _webpOf(int width, int height, List<({img.Image picture, int x, int y, int time, bool blend, bool clear, bool lossy})> frames) {
+  List<int> bytes(int n, int count) => [for (var i = 0; i < count; i++) n >> 8 * i & 255];
+  List<int> chunk(String tag, List<int> data) => [...tag.codeUnits, ...bytes(data.length, 4), ...data, if (data.length.isOdd) 0];
+  final all = [
+    ...'WEBP'.codeUnits,
+    ...chunk('VP8X', [0x12, 0, 0, 0, ...bytes(width - 1, 3), ...bytes(height - 1, 3)]),
+    ...chunk('ANIM', [255, 255, 255, 255, 0, 0]),
+    for (final f in frames)
+      ...chunk('ANMF', [
+        ...bytes(f.x ~/ 2, 3), ...bytes(f.y ~/ 2, 3), ...bytes(f.picture.width - 1, 3), ...bytes(f.picture.height - 1, 3),
+        ...bytes(f.time, 3), (f.blend ? 0 : 2) | (f.clear ? 1 : 0),
+        // A picture of its own, without the front of the file.
+        ...() {
+          final still = img.WebPEncoder(lossless: !f.lossy, method: 0).encode(f.picture);
+          return still.sublist(String.fromCharCodes(still, 12, 16) == 'VP8X' ? 30 : 12);
+        }(),
+      ]),
+  ];
+  return Uint8List.fromList([...'RIFF'.codeUnits, ...bytes(all.length, 4), ...all]);
 }
 
 void main() {
@@ -327,6 +352,154 @@ void main() {
     }
     final still = img.encodePng(img.Image(width: 8, height: 8));
     await expectLater(cropMoving(still, const Rect.fromLTWH(0, 0, 1, 1), width: 8, height: 8), throwsA(isA<String>()));
+  });
+
+  // [frames] frames of grain, some of it (partly) see-through, each a part of a [w] x [h] picture.
+  Uint8List grainyWebp(Random random, int w, int h, int frames) => _webpOf(w, h, [
+    for (var f = 0; f < frames; f++)
+      () {
+        final whole = f == 0 || random.nextInt(4) == 0;
+        final x = whole ? 0 : random.nextInt(w ~/ 2) * 2, y = whole ? 0 : random.nextInt(h ~/ 2) * 2;
+        final picture = img.Image(
+          width: whole ? w : 1 + random.nextInt(w - x), height: whole ? h : 1 + random.nextInt(h - y),
+          numChannels: 3 + random.nextInt(2),
+        );
+        for (final p in picture) {
+          p.setRgba(random.nextInt(256), random.nextInt(256), random.nextInt(256), const [0, 0, 1, 90, 200, 254, 255, 255][random.nextInt(8)]);
+        }
+        return (
+          picture: picture, x: x, y: y, time: 10 + random.nextInt(400),
+          blend: random.nextInt(3) > 0, clear: random.nextInt(3) == 0, lossy: random.nextBool(),
+        );
+      }(),
+  ]);
+
+  // What was made of one when the image package unpacked all its frames first.
+  Uint8List unpackedFirst(Uint8List bytes, Rect area, int width, int height) {
+    final whole = img.WebPDecoder().decode(bytes)!;
+    final (w, h) = (whole.width, whole.height);
+    final (x, y) = ((area.left * w).round(), (area.top * h).round());
+    final cut = img.copyCrop(whole, x: x, y: y, width: max(1, min((area.width * w).round(), w - x)), height: max(1, min((area.height * h).round(), h - y)));
+    final scale = min(1.0, min(width / cut.width, height / cut.height));
+    final small = scale >= 1
+        ? cut
+        : img.copyResize(cut, width: max(1, (cut.width * scale).round()), height: max(1, (cut.height * scale).round()), interpolation: img.Interpolation.average);
+    for (var i = 0; i < small.numFrames; i++) {
+      small.frames[i].frameDuration = whole.frames[i].frameDuration;
+    }
+    final q = img.NeuralQuantizer(gifSample(small.frames), numberOfColors: 255), palette = img.PaletteUint8(256, 4);
+    for (var i = 0; i < 255; i++) {
+      palette.setRgba(i, q.palette.getRed(i), q.palette.getGreen(i), q.palette.getBlue(i), 255);
+    }
+    return encodeMappedGif(small.frames, GifMapper(palette, q), width: small.width, height: small.height);
+  }
+
+  test('a moving WebP is cropped into just what the image package makes of all its frames at once', () async {
+    final random = Random(12);
+    for (var round = 0; round < 40; round++) {
+      final w = 20 + random.nextInt(60), h = 20 + random.nextInt(60);
+      final bytes = grainyWebp(random, w, h, 2 + round % 7);
+      final area = round % 5 == 0
+          ? const Rect.fromLTWH(0, 0, 1, 1)
+          : Rect.fromLTWH(random.nextDouble() * .6, random.nextDouble() * .6, .1 + random.nextDouble() * .3, .1 + random.nextDouble() * .3);
+      final (width, height) = (5 + random.nextInt(80), 5 + random.nextInt(80));
+      expect(await cropMoving(bytes, area, width: width, height: height), unpackedFirst(bytes, area, width, height), reason: 'round $round');
+    }
+  });
+
+  test('a moving WebP is sent as it is up to what a story takes, a still one only when it’s small', () async {
+    // [length] bytes, by a chunk no one knows.
+    Uint8List long(Uint8List webp, int length) {
+      final out = Uint8List(length)..setAll(0, webp)..setAll(webp.length, 'JUNK'.codeUnits);
+      ByteData.sublistView(out)
+        ..setUint32(4, length - 8, Endian.little)
+        ..setUint32(webp.length + 4, length - webp.length - 8, Endian.little);
+      return out;
+    }
+
+    final moving = grainyWebp(Random(6), 60, 40, 3);
+    for (final bytes in [moving, long(moving, 3 << 20), long(moving, 10 << 20)]) {
+      final sent = await preparePicture(bytes);
+      expect((sent.type, sent.width, sent.height), ('image/webp', 60, 40));
+      expect(identical(sent.bytes, bytes), isTrue);
+    }
+    // Bigger, or very wide: a still picture of it, as ever.
+    final wide = _webpOf(2600, 20, [
+      for (var f = 0; f < 2; f++)
+        (picture: img.Image(width: 2600, height: 20), x: 0, y: 0, time: 50, blend: true, clear: false, lossy: false),
+    ]);
+    for (final (bytes, width) in [(long(moving, (10 << 20) + 2), 60), (wide, 1600)]) {
+      final sent = await preparePicture(bytes);
+      expect((sent.type, sent.width), ('image/png', width));
+      expect(sent.length, lessThan(100000));
+    }
+    // One that stands still, the same kind of file or not.
+    final plain = img.WebPEncoder().encode(img.Image(width: 60, height: 40)..clear(img.ColorRgb8(9, 8, 7)));
+    final extended = img.WebPEncoder(lossless: false).encode(img.Image(width: 60, height: 40, numChannels: 4));
+    expect([for (final still in [plain, extended]) String.fromCharCodes(still, 12, 16)], ['VP8L', 'VP8X']);
+    for (final still in [plain, extended]) {
+      expect((await preparePicture(still)).type, 'image/webp');
+      expect((await preparePicture(long(still, 2 << 20))).type, 'image/webp');
+      expect((await preparePicture(long(still, (2 << 20) + 2))).type, isNot('image/webp'));
+    }
+  });
+
+  test('a WebP’s frames aren’t unpacked all at once', () async {
+    // 12000 x 5000: 240 MB for each of its frames, if they were unpacked.
+    final bytes = _webpOf(12000, 5000, [
+      for (var f = 0; f < 4; f++)
+        (picture: img.Image(width: 24, height: 24)..clear(img.ColorRgb8(60 * f, 0, 0)), x: 0, y: 0, time: 50, blend: true, clear: false, lossy: false),
+    ]);
+    final before = ProcessInfo.maxRss;
+    final gif = img.decodeGif(await cropMoving(bytes, const Rect.fromLTWH(0, 0, .002, .0048), width: 24, height: 24))!;
+    expect(ProcessInfo.maxRss - before, lessThan(200 << 20));
+    expect((gif.width, gif.height), (24, 24));
+    expect([for (final frame in gif.frames) frame.getPixel(6, 6).r], [0, 60, 120, 180]);
+  });
+
+  test('a phone draws a WebP too long to keep all its small frames a second time', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    const area = Rect.fromLTWH(.1, .2, .6, .5);
+    for (final frames in [3, 16, 17, 49]) {
+      final bytes = grainyWebp(Random(frames), 90, 70, frames);
+      final once = unpackedFirst(bytes, area, 24, 24);
+      expect(img.decodeGif(once)!.numFrames, frames);
+      expect(await cropMoving(bytes, area, width: 24, height: 24, phoneKeeps: 24 * 24 * 4 * 2), once, reason: '$frames');
+    }
+  });
+
+  test('a damaged frame of a WebP is left out, and one past what the image package unpacks is refused, as before', () async {
+    final random = Random(4), bytes = grainyWebp(random, 40, 30, 5);
+    // Where each frame's own picture starts.
+    final starts = [
+      for (var i = 0; i < bytes.length - 4; i++)
+        if (const {'VP8 ', 'VP8L'}.contains(String.fromCharCodes(bytes, i, i + 4))) i,
+    ];
+    expect(starts.length, 5);
+    const area = Rect.fromLTWH(0, 0, 1, 1);
+    for (final spoilt in [[1], [0], [4], [0, 1, 3]]) {
+      final damaged = Uint8List.fromList(bytes);
+      for (final i in spoilt) {
+        damaged.setAll(starts[i], 'NONE'.codeUnits);
+      }
+      expect(img.WebPDecoder().decode(damaged)!.numFrames, 5 - spoilt.length);
+      final out = await cropMoving(damaged, area, width: 40, height: 30);
+      expect(out, unpackedFirst(damaged, area, 40, 30), reason: '$spoilt');
+    }
+    // A single one left: a picture that stands still. None: no picture.
+    for (final i in [0, 1, 2, 3]) {
+      bytes.setAll(starts[i], 'NONE'.codeUnits);
+    }
+    expect(img.decodeGif(await cropMoving(bytes, area, width: 40, height: 30))!.numFrames, 1);
+    bytes.setAll(starts[4], 'NONE'.codeUnits);
+    await expectLater(cropMoving(bytes, area, width: 40, height: 30), throwsA(isA<String>()));
+
+    final dot = img.Image(width: 1, height: 1);
+    final long = _webpOf(12000, 12000, [
+      for (var f = 0; f < 2; f++) (picture: dot, x: 0, y: 0, time: 50, blend: true, clear: false, lossy: false),
+    ]);
+    await expectLater(cropMoving(long, area, width: 40, height: 30), throwsA(isA<img.ImageException>()));
   });
 
   // Six 16x10 frames with local palettes. A temporary patch on blue uses

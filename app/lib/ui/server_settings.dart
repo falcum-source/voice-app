@@ -7,9 +7,10 @@ import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
-import '../avatars.dart' show isGif, squareGif, squarePicture;
+import '../avatars.dart' show isGif, mostForSquareGif, squareGif, squarePicture;
 import '../banners.dart';
 import '../main.dart';
+import '../pictures.dart' show readPicture;
 import '../state.dart';
 import 'app_links.dart' show InviteActionButton;
 import 'custom_emoji.dart';
@@ -167,10 +168,11 @@ Future<(Uint8List, String, String)?> pickServerPicture(
   }
   if (file == null) return null;
   picked?.call();
-  final bytes = await file.readAsBytes();
+  final tooBig = 'That GIF is too big. It can be up to $maxMb MB.';
+  final bytes = await readPicture(file, most: mostForSquareGif(maxMb));
   try {
+    if (bytes == null) throw tooBig;
     if (isGif(bytes)) {
-      final tooBig = 'That GIF is too big. It can be up to $maxMb MB.';
       return (await squareGif(bytes, size: size, maxMb: maxMb, tooBig: tooBig), 'image/gif', file.name);
     }
     return (await squarePicture(bytes, size: size), 'image/png', file.name);
@@ -2085,9 +2087,9 @@ class _RolePageState extends State<_RolePage> {
     if (file == null || !mounted) return;
     setState(() => _preparing = true);
     try {
-      final bytes = await file.readAsBytes();
-      // GIFs stay animated; anything is made a small square.
       const tooBig = 'That GIF is too big. Role icons can be up to 1 MB.';
+      final bytes = await readPicture(file, most: mostForSquareGif(1)) ?? (throw tooBig);
+      // GIFs stay animated; anything is made a small square.
       final (Uint8List out, String type) = isGif(bytes)
           ? (await squareGif(bytes, size: 128, maxMb: 1, tooBig: tooBig), 'image/gif')
           : (await squarePicture(bytes, size: 128), 'image/png');

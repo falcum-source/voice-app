@@ -5,10 +5,13 @@ import 'dart:math';
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
+import 'package:image_picker/image_picker.dart' show XFile;
 
 import 'core/core.dart';
 import 'api.dart';
+import 'avatars.dart' show isGif;
 import 'moving_picture.dart' show jpegOf;
+import 'picked_files.dart' show startOf;
 import 'ui/settled.dart';
 
 /// The pictures loaded lately, by id, and copies of them at the width a chat shows them, by id and width (the newest
@@ -228,7 +231,7 @@ const shownPictureTypes = {'image/png', 'image/jpeg', 'image/webp', 'image/gif'}
 
 /// The most a picture sent as a file can be to show in the chat by itself (as pictures are); a bigger one stays a
 /// file to download.
-const maxShownFileBytes = _maxBytes;
+const maxShownFileBytes = maxPictureBytes;
 
 /// The width and height of a picture sent as a file, or null when it can't be shown in the chat: not a picture
 /// whatever its name says, or so many pixels (sent as it is, not made smaller) that opening it could use up a
@@ -272,11 +275,29 @@ String? pictureType(Uint8List bytes) {
   return null;
 }
 
-const _maxBytes = 20 * 1024 * 1024; // what the server takes
+/// Whether a picture is a WebP that moves: an extended one (VP8X) says so in its flags.
+bool isMovingWebp(Uint8List bytes) =>
+    bytes.length > 20 && pictureType(bytes) == 'image/webp' && String.fromCharCodes(bytes, 12, 16) == 'VP8X' && bytes[20] & 2 != 0;
+
+/// The most a picture sent can be.
+const maxPictureBytes = 20 * 1024 * 1024; // what the server takes
 const _keepAsIs = 2 * 1024 * 1024;
+const _keepMoving = 10 * 1024 * 1024; // what a story takes
+
+ApiException pictureTooBig() => ApiException(413, 'That picture is too big (20 MB at most).');
+
+/// Whether a file is a GIF, from how it starts ([startOf]).
+bool startsAsGif(Uint8List start) => isGif(start) && pictureSizeOf(start) != null;
+
+/// What's in [file], a picture that was chosen. Null for a GIF of more than [most] bytes, which isn't read: a GIF goes up
+/// as it is, so that one can't, and a phone may not have the memory for it. Anything else is made smaller first, however
+/// big it is.
+Future<Uint8List?> readPicture(XFile file, {int most = maxPictureBytes}) async =>
+    await file.length() > most && startsAsGif(await startOf(file)) ? null : await file.readAsBytes();
 
 /// Gets a picture ready to send. Small enough ones (and GIFs, so they stay animated) are sent as they are; bigger
-/// ones are drawn again: photos as a JPEG at most 2048 pixels across, the rest as a PNG of at most 1600.
+/// ones are drawn again: photos as a JPEG at most 2048 pixels across, the rest as a PNG of at most 1600. A WebP that moves
+/// may be longer before it's drawn again, as only a still picture is left of it then.
 ///
 /// Other kinds the app can open (a BMP, which is how Windows' clipboard hands over a screenshot) are turned into a PNG.
 Future<OutgoingPicture> preparePicture(Uint8List bytes) async {
@@ -285,8 +306,9 @@ Future<OutgoingPicture> preparePicture(Uint8List bytes) async {
   // From its header when it has one: decoding the whole photo just to learn its size took the phone a moment and
   // tens of MB for nothing.
   final (width, height) = (type == null ? null : pictureSizeOf(bytes)) ?? await _sizeOf(bytes, unknown: type == null);
-  if (type != null && (type == 'image/gif' || (bytes.length <= _keepAsIs && max(width, height) <= 2560))) {
-    if (bytes.length > _maxBytes) throw ApiException(413, 'That picture is too big (20 MB at most).');
+  final keep = isMovingWebp(bytes) ? _keepMoving : _keepAsIs;
+  if (type != null && (type == 'image/gif' || (bytes.length <= keep && max(width, height) <= 2560))) {
+    if (bytes.length > maxPictureBytes) throw pictureTooBig();
     return OutgoingPicture(bytes, type, width, height);
   }
   (int, int) within(int side) {
@@ -300,7 +322,7 @@ Future<OutgoingPicture> preparePicture(Uint8List bytes) async {
     try {
       final (w, h) = within(2048);
       final jpeg = await jpegOf(await _drawn(bytes, w, h, ui.ImageByteFormat.rawRgba), w, h, quality: 92);
-      if (jpeg.length <= _maxBytes) return OutgoingPicture(jpeg, 'image/jpeg', w, h);
+      if (jpeg.length <= maxPictureBytes) return OutgoingPicture(jpeg, 'image/jpeg', w, h);
     } catch (_) {
       // As a PNG, then.
     }
@@ -308,9 +330,9 @@ Future<OutgoingPicture> preparePicture(Uint8List bytes) async {
   for (final side in [if (type == null) 2560, 1600, 1280, 1024]) {
     final (w, h) = within(side);
     final png = await _drawn(bytes, w, h, ui.ImageByteFormat.png);
-    if (png.length <= _maxBytes) return OutgoingPicture(png, 'image/png', w, h);
+    if (png.length <= maxPictureBytes) return OutgoingPicture(png, 'image/png', w, h);
   }
-  throw ApiException(413, 'That picture is too big (20 MB at most).');
+  throw pictureTooBig();
 }
 
 /// [bytes] (a picture) drawn at [width] x [height]: a PNG or its plain pixels, as [format] says.
