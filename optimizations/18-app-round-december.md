@@ -62,6 +62,8 @@ On phones the voice engine starts once the app has opened, not before its first 
 | Six favourite GIFs in the picker, download | 64,353 KB | 13,533 KB |
 | All nine paintings as small samples | 68.7 MB | 19.2 MB |
 
+The first two hold once the call has been quiet for a moment. While people talk, up to three ended videos stay (about 150 MB of cameras, 300 MB of 1080p shares), because letting one go cuts into every voice for as long as its encoder takes to shut down.
+
 ## Calls and streams
 
 - Watched video on Windows goes from the decoder's memory straight to a picture: 5.45 to 0.90 ms of processor time a frame at 1440p.
@@ -130,6 +132,7 @@ A push that builds the website, the server and the Windows test app took 8.4 min
 - The same goes for the microphone and a shared screen: the app keeps what it opened in `_mic`, `_camera`, `_screen` and `_screenSound`, and closes it through `_closeTrack`, `_closeCamera` or `_closeScreen`. While a call reconnects, what LiveKit doesn't list isn't gone: it may be on its way again.
 - A video's place in the connection is stopped in `_freeEndedVideos` only: never the connection's first place (nobody would hear you any more), and only with a voice server from 1.14.0 on. WebRTC lets no voice through while the video's encoder shuts down, for as long as the phone, graphics card or browser takes. So one goes at a time, after two looks a second apart that found nobody speaking and no stream's sound (`_mayFreeVideo`), and a single one not before the stream you watch or share is over. Until then up to three stay (about 50 MB for a camera, 100 MB for a 1080p screen); a fourth makes one go at once. Nothing may await `_freeEndedVideos`.
 - Add-ons are changed while building: `app/android/patch_webrtc.py`, `.github/ios-webrtc-detach-fix.sh`, `.github/picked-gif-as-is.py`, `.github/lighter-replies.ps1`. After updating flutter_webrtc or image_picker, look for their warnings in the build. In the Android camera code CLOSED is not a failure: the library may still be trying again.
+- What the Windows build changes in an add-on must be noted by `.github/same-sources.ps1`, whose list of folders names flutter_webrtc and pasteboard. A script that changes a third add-on has to add it there, or old code can stay in the test app.
 - A chosen picture file is read through `readPicture` in `pictures.dart`, not with `readAsBytes`: a GIF over the limit is refused by its length.
 - A GIF comes from a phone's photos as it was chosen, so whatever takes one needs its own size limit and may not unpack all of its frames.
 - `app/windows/CMakeLists.txt` says that two add-ons wait for the video player's download. A new add-on that downloads headers needs the same.
