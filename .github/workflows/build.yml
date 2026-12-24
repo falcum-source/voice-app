@@ -974,19 +974,6 @@ jobs:
         continue-on-error: true
         shell: pwsh
         run: ../.github/same-sources.ps1 save
-      # What the build above spends its time on: when each part's first and last file was written.
-      - name: When each part was ready
-        if: github.event_name == 'push'
-        continue-on-error: true
-        shell: pwsh
-        run: |
-          $since = (Get-Date).AddMinutes(-15)
-          Get-ChildItem build\windows\x64, .dart_tool\flutter_build -Recurse -File -Include *.obj, *.dll, *.exe, app.so, *.dill |
-            Where-Object LastWriteTime -gt $since | Group-Object DirectoryName | ForEach-Object {
-              $times = $_.Group.LastWriteTime | Sort-Object
-              '{0:HH:mm:ss} {1:HH:mm:ss} {2,4} {3}' -f $times[0], $times[-1], $_.Count, (Resolve-Path $_.Name -Relative)
-            } | Sort-Object
-          (Get-Item build\windows\x64\runner\Release\destinova.exe).VersionInfo | Format-List ProductName, ProductVersion, FileVersion, FileVersionRaw
       # An older release's app code (app_tag) gets the WebRTC library it went out with: the webrtc-win-h264 library is
       # rebuilt whenever native/libwebrtc changes, so it's taken from that release's installer (installed silently
       # into a folder of its own here). Only the library's insides changed between builds, not what the app calls.
