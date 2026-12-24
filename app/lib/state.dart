@@ -219,17 +219,18 @@ class AppState extends ChangeNotifier {
 
   void _openFromNotification(String target, {bool? answer}) {
     if (api.token == null || !(target.startsWith('dm:') || target.startsWith('group:'))) return;
+    if (answer ?? false) wantAudioEngine(); // a call answered with the app closed: ready by the time the call is there
     _pendingNotification = (target: target, answer: answer);
     _deliverNotification();
     if (_resuming && _pendingNotification != null && answer != false) _askForTap(target);
   }
 
   // As the app opens, a tapped notification's chat came last: after who you are, all your DMs and, for a mention, the
-  // server once more. What it needs is asked for along with who you are instead. Each answer is used once, by the
-  // sign-in that asked for it.
+  // server once more. What it needs is asked for along with who you are instead, and so are your DMs at every start
+  // (see [resumeSession]). Each answer is used once, by the sign-in that asked for it.
   String? _askedForTap;
   AskedEarly<(Group, String, String)>? _tapServer;
-  AskedEarly<DmInbox>? _tapDms;
+  AskedEarly<DmInbox>? _earlyDms;
   bool _checked = false; // the server has said who you are since [resumeSession] began
 
   void _tapWaits(String target) {
@@ -249,20 +250,24 @@ class AppState extends ChangeNotifier {
       _tapServer = AskedEarly(api.token, id, _fetchGroup(id));
       if (parts.length > 3) api.askMessagesEarly(parts[2]); // (a found match opens Play, which has none)
     } else if (parts.first == 'dm') {
-      if (!_checked) _tapDms = AskedEarly(api.token, '', api.dmsAfter(_unlocking ?? Future.value()));
+      if (!_checked) _askDmsEarly();
       if (_dmChannels[id] case final channel?) api.askMessagesEarly(channel);
     }
   }
 
+  /// Asks for your DMs before the app knows that its saved sign-in still stands. They're read once your keys are open,
+  /// and the first [loadDms] after that takes them.
+  void _askDmsEarly() => _earlyDms ??= AskedEarly(api.token, '', api.dmsAfter(_unlocking ?? Future.value()));
+
   void _forgetTap() {
     _askedForTap = null;
     _tapServer = null;
-    _tapDms = null;
+    _earlyDms = null;
     _checked = false;
   }
 
   /// The channel of each of your newest DMs, by its id: a tapped notification names the DM, and its messages are asked
-  /// for by channel before the list is there.
+  /// for by channel before the list is there. So are those of the DM a computer opens on (see [_askLastChat]).
   late Map<String, String> _dmChannels = () {
     try {
       return (jsonDecode(_prefs.getString('saved.dmChannels') ?? '{}') as Map).cast<String, String>();
@@ -272,7 +277,7 @@ class AppState extends ChangeNotifier {
   }();
 
   void _keepDmChannels() {
-    if (!Push.available) return;
+    if (kIsWeb) return;
     final now = {for (final d in dms.take(50)) d.id: d.channelId};
     if (mapEquals(now, _dmChannels)) return;
     _dmChannels = now;
@@ -539,6 +544,14 @@ class AppState extends ChangeNotifier {
 
   /// True while the app, opened signed in, is still loading your servers, chats and friends.
   bool starting = false;
+
+  /// Whether something the app opens on is still on its way: your server and DMs, a tapped notification's chat, the
+  /// newest messages of the chat on screen.
+  bool get opening =>
+      signedIn &&
+      !reconnecting &&
+      (starting || _dmsShown == 0 || _openingTarget != null || (chat?.coming ?? false));
+
   Timer? _sessionRetry;
   Timer? _groupRetry;
   int _retrySeconds = 3;
@@ -583,9 +596,17 @@ class AppState extends ChangeNotifier {
       // And the chat of a notification that opened the app. (Not waited for: the phone may be slow to say, or never do.)
       if (_pendingNotification case final waiting? when waiting.answer != false) _askForTap(waiting.target);
       unawaited(push.launchTarget().then((tap) {
-        if (tap != null && session == api.token) _tapWaits(tap);
+        if (session != api.token) return;
+        if (tap != null) {
+          _tapWaits(tap);
+        } else {
+          _askLastChat(early?.openId);
+        }
       }));
-      final (me, isAdmin, look) = await api.meAndAdmin();
+      final asking = api.meAndAdmin();
+      // And your DMs, used like the servers. (Last, so that the server isn't busy with them before it says who you are.)
+      if (user != null) _askDmsEarly();
+      final (me, isAdmin, look) = await asking;
       if (api.token != session) return;
       user = me;
       admin = isAdmin;
@@ -650,6 +671,22 @@ class AppState extends ChangeNotifier {
       openId: opens,
       open: opens == null ? null : (_fetchGroup(opens)..ignore()),
     );
+  }
+
+  /// And on a PC or tablet, for the newest messages of the chat that [_openLastChat] opens then, in [server] or your DMs:
+  /// what's new in it is there as it opens, instead of a moment after. Only for one that opens for sure, as far as this
+  /// device can tell: not in a narrow window, for a notification that was tapped, or in a server with COM.
+  void _askLastChat(String? server) {
+    if (user == null || chat != null || _checked || _askedForTap != null || _pendingNotification != null) return;
+    // (The Windows app's window isn't there yet: it opens as wide as it was.)
+    if (!(_layoutKnown ? wideLayout : _prefs.getBool('saved.wide') ?? false)) return;
+    final view = _prefs.getString('lastView') ?? '';
+    final channel = view.startsWith('dm:')
+        ? _dmChannels[view.substring(3)]
+        : server != null && _prefs.getString('saved.opensLast') == server
+        ? _prefs.getString('lastChannel.$server')
+        : null;
+    if (channel != null) api.askMessagesEarly(channel);
   }
 
   Future<(Group, String, String)>? _takeTapServer(String id) {
@@ -1279,6 +1316,7 @@ class AppState extends ChangeNotifier {
 
   set wideLayout(bool wide) {
     _wideLayout = wide;
+    if (Desktop.available && _prefs.getBool('saved.wide') != wide) unawaited(_prefs.setBool('saved.wide', wide));
     if (_layoutKnown) return;
     _layoutKnown = true;
     // Your server or the DMs can be there before the home screen is, which then opens your last chat.
@@ -1983,6 +2021,7 @@ class AppState extends ChangeNotifier {
         'saved.groups',
         'saved.sidebar',
         'saved.dmChannels',
+        'saved.opensLast',
         'tutorialPending',
       ])
         _prefs.remove(key),
@@ -2471,10 +2510,14 @@ class AppState extends ChangeNotifier {
     // Launch both writes before yielding. A later selection must own the poll
     // and the saved view, even if a platform write takes several frames.
     final sidebar = [g.id, min(g.channels.length, 12).toString(), min(g.rooms.length, 6).toString()];
+    // Whether it opens on the channel you had open last (see [_openLastChat]): one with COM opens on Play.
+    final opensLast = g.channels.any((c) => c.isCom || c.isComChat) ? '' : g.id;
     await Future.wait([
       if (_prefs.getString('lastGroup') != g.id) _prefs.setString('lastGroup', g.id),
       _keepView('server'),
       if (!listEquals(_prefs.getStringList('saved.sidebar'), sidebar)) _prefs.setStringList('saved.sidebar', sidebar),
+      if ((wideLayout || Desktop.available) && _prefs.getString('saved.opensLast') != opensLast)
+        _prefs.setString('saved.opensLast', opensLast),
     ]);
   }
 
@@ -2698,8 +2741,8 @@ class AppState extends ChangeNotifier {
     // is dropped, so it can't put back older unread counts (and play a new message's sound a second time).
     final ticket = ++_dmsAsked;
     final session = api.token;
-    final early = _tapDms;
-    _tapDms = null;
+    final early = _earlyDms;
+    _earlyDms = null;
     final (loaded, requests, raw, restrictedDms, loadedStories) =
         await _orAsk(early != null && early.fits(session, '') ? early.answer : null, api.dms);
     // A check nobody waits for, with a list to see already: not in the middle of a page's slide.
