@@ -686,6 +686,12 @@ class ChannelChat extends ChangeNotifier {
   int _heldUnread = 0;
   bool get markedUnread => _heldUnread > 0;
 
+  // When the newest message you've read here was sent (0: none, or the server couldn't be told).
+  int _readAt = 0;
+
+  /// Whether you've read the message sent [at] here, or a newer one, and the server hears so.
+  bool readUpTo(int at) => _readAt >= at;
+
   /// Mark unread from [message] on: the DM list (and the server) count it as unread again, and the "New messages"
   /// line moves above it.
   Future<void> markUnread(ChatMessage message) async {
@@ -703,6 +709,7 @@ class ChannelChat extends ChangeNotifier {
     if (_closed) return;
     _heldUnread = newest;
     _readSent = _readConfirmed = read;
+    _readAt = 0;
     openedReadSeq = read;
     _openedNewestSeq = _heldUnread;
     markRead();
@@ -710,14 +717,16 @@ class ChannelChat extends ChangeNotifier {
   }
 
   /// When the newest message here was sent (null: none, or not loaded yet).
-  DateTime? get newestAt => loaded ? messages.where((m) => m.seq > 0).lastOrNull?.at : null;
+  DateTime? get newestAt => loaded ? _newest?.at : null;
 
-  int get _newestSeq {
+  ChatMessage? get _newest {
     for (var i = messages.length - 1; i >= 0; i--) {
-      if (messages[i].seq > 0) return messages[i].seq;
+      if (messages[i].seq > 0) return messages[i];
     }
-    return 0;
+    return null;
   }
+
+  int get _newestSeq => _newest?.seq ?? 0;
 
   /// Tells the server you've seen the newest message, when the chat is in view.
   void markRead() {
@@ -727,6 +736,7 @@ class ChannelChat extends ChangeNotifier {
       if (newest <= _heldUnread) return;
       _heldUnread = 0;
     }
+    _readAt = max(_readAt, newestAt?.millisecondsSinceEpoch ?? 0);
     if (newest <= _readSent || newest <= _readConfirmed) return;
     _readSent = newest;
     final pending = _saveRead(newest);
@@ -740,7 +750,10 @@ class ChannelChat extends ChangeNotifier {
       if (seq > _readConfirmed) _readConfirmed = seq;
     } catch (_) {
       // Retry on the next refresh or when the window comes back into view.
-      if (_readSent == seq) _readSent = _readConfirmed;
+      if (_readSent == seq) {
+        _readSent = _readConfirmed;
+        _readAt = 0;
+      }
     }
   }
 

@@ -6438,7 +6438,9 @@ class DmChat {
   User? other(String myId) => members.where((m) => m.id != myId).firstOrNull;
 
   /// This conversation with nothing unread (it was just opened).
-  DmChat read() => DmChat(
+  DmChat read() => withUnread(0);
+
+  DmChat withUnread(int unread) => DmChat(
     id: id,
     isGroup: isGroup,
     title: title,
@@ -6447,7 +6449,7 @@ class DmChat {
     isOwner: isOwner,
     members: members,
     channelId: channelId,
-    unread: 0,
+    unread: unread,
     lastText: lastText,
     lastAt: lastAt,
     lastKind: lastKind,

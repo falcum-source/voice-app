@@ -4,7 +4,9 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:destinova/api.dart';
+import 'package:destinova/chat.dart' show ChatCache;
 import 'package:destinova/state.dart';
+import 'package:destinova/ui/window_active.dart' show windowActive;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -439,6 +441,109 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
       await state.loadDms(poll: true);
       expect(state.dms.single.unread, 1);
+    });
+  });
+
+  for (final kept in [false, true]) {
+    testWidgets('a DM left before its new messages came still counts them${kept ? ', with older ones to see' : ''}', (tester) async {
+      final server = _Server();
+      await open(tester, server, (state) async {
+        addTearDown(() {
+          ChatCache.prefs = null;
+          ChatCache.forget('dm');
+        });
+        var told = 0; // (whoever wants to tell you of a message looks first whether you're to be left alone)
+        final quiet = state.alerts.quiet;
+        state.alerts.quiet = () {
+          told++;
+          return quiet();
+        };
+        List<int> numbers() => [state.dms.single.unread, state.alerts.count, told];
+        Future<void> look({required int ms}) async {
+          state.openDmChat(state.dms.single);
+          expect(numbers().take(2), [0, 0]);
+          await tester.pump(Duration(milliseconds: ms));
+          state.closeChannel();
+        }
+
+        await state.loadDms();
+        if (kept) {
+          ChatCache.prefs = state.prefs;
+          await look(ms: 1000);
+        }
+        server.write('dm');
+        server.write('dm');
+        await state.loadDms(poll: true);
+        expect(numbers(), [2, 2, 1]);
+        for (var times = 0; times < 2; times++) {
+          final page = server.hold('messages'), list = server.hold('dms');
+          final asked = state.loadDms(poll: true);
+          await look(ms: 700);
+          expect(state.dms.single.unread, 2);
+          list.complete();
+          await asked;
+          page.complete();
+          await tester.pump(const Duration(milliseconds: 100));
+          expect(numbers(), [2, 2, 1], reason: 'the messages from before are no news');
+        }
+        expect(server.unread('dm'), isTrue);
+        server.write('dm');
+        await state.loadDms(poll: true);
+        expect(numbers(), [3, 3, 2]);
+
+        // Read at last, and looked into once more, with a list from before that on its way all the time.
+        final list = server.hold('dms');
+        final asked = state.loadDms(poll: true);
+        await tester.pump();
+        await look(ms: 1000);
+        expect(server.unread('dm'), isFalse);
+        final page = server.hold('messages');
+        await look(ms: 700);
+        expect(state.dms.single.unread, 0);
+        list.complete();
+        await asked;
+        expect(numbers(), [0, 0, 2]);
+        page.complete();
+        await state.loadDms(poll: true);
+        expect(numbers(), [0, 0, 2]);
+      });
+    });
+  }
+
+  testWidgets('nor does one count as read that closes while you are away', (tester) async {
+    final server = _Server();
+    await open(tester, server, (state) async {
+      addTearDown(() => windowActive.value = true);
+      server.write('dm');
+      await state.loadDms();
+      final page = server.hold('messages');
+      state.openDmChat(state.dms.single);
+      await tester.pump(const Duration(milliseconds: 100));
+      windowActive.value = false;
+      page.complete();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(state.chat!.messages.last.seq, server.newest['dm']);
+      state.closeChannel();
+      await state.loadDms(poll: true);
+      expect([state.dms.single.unread, server.unread('dm')], [1, true]);
+    });
+  });
+
+  testWidgets('and the number of one beside the page you are on is drawn again as that closes', (tester) async {
+    final server = _Server();
+    await open(tester, server, (state) async {
+      server.write('dm');
+      await state.loadDms();
+      final page = server.hold('messages');
+      final chat = state.openBeside(state.dms.single);
+      await tester.pump(const Duration(milliseconds: 100));
+      int? drawn;
+      state.addListener(() => drawn = state.dmUnread);
+      state.closeBeside(chat);
+      expect(drawn, isNull, reason: 'its panel is still being taken away');
+      await tester.pump();
+      expect(drawn, 1);
+      page.complete();
     });
   });
 

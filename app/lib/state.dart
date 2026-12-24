@@ -2699,15 +2699,20 @@ class AppState extends ChangeNotifier {
 
   int _dmsAsked = 0;
   int _dmsShown = 0;
-  // Until the server receives our read receipt, a poll may still include the messages we just read.
+  // Until the server receives our read receipt, a poll may still include the messages we just read. From when the DM is
+  // opened (with its newest message then, and how many it counted) until after it's left ([_allRead]).
   final _readDms = <String, (int?, int)>{};
+  static const _allRead = 0x7fffffff;
   // The last list that can be from before that, once the server has heard it.
   final _readDmsUntil = <String, int>{};
 
   DmChat _applyDmRead(DmChat dm) {
     final read = _readDms[dm.id];
     if (read == null) return dm;
-    if (dm.unread > 0 && dm.lastAt == read.$1 && dm.unread <= read.$2) return dm.read();
+    if (dm.unread > 0 && dm.lastAt == read.$1 && dm.unread <= read.$2) {
+      if (read.$2 != _allRead) _readDms[dm.id] = (dm.lastAt, dm.unread); // what it counts now, should it show again
+      return dm.read();
+    }
     _readDms.remove(dm.id);
     return dm;
   }
@@ -3030,6 +3035,8 @@ class AppState extends ChangeNotifier {
   void closeBeside(ChannelChat open) {
     if (besideChat == open) besideChat = null;
     _leaveDm(open);
+    // Still unread: its number shows again. (Called while the panel is being taken away.)
+    if ((dmWith(open.channelId)?.unread ?? 0) > 0) scheduleMicrotask(notifyListeners);
   }
 
   Future<DmChat> _startDm(List<String> users, {String? name, bool group = false}) async {
@@ -3155,14 +3162,28 @@ class AppState extends ChangeNotifier {
 
   void _leaveDm(ChannelChat open) {
     open.markRead();
-    final seen = open.visible && !open.markedUnread;
+    final dm = dmWith(open.channelId);
+    // What it counted as you opened it, which hid that (null once a list has said something else, or you've read it).
+    final hidden = switch (_readDms[dm?.id]) { (_, final count) when count != _allRead => count, _ => null };
+    if (dm != null && (hidden ?? dm.unread) > 0 && !open.readUpTo(dm.lastAt ?? 0)) {
+      // Left before its newest message came, or while you were away: the server goes on counting it, so this does too.
+      if (hidden != null) {
+        _readDms.remove(dm.id);
+        dms = [for (final d in dms) d.id == dm.id ? d.withUnread(hidden) : d];
+        alerts.stillUnread(dm.id, hidden);
+      }
+      return open.dispose();
+    }
+    final seen = open.visible && !open.markedUnread, telling = open.tellingRead;
     // A list asked for before the server has heard that you read this (or couldn't be told) can go on counting it: as
     // long as there's nothing newer in the DM, that isn't shown.
-    if ((dmWith(open.channelId), open.tellingRead) case (final dm?, final telling?) when seen) {
-      final read = _readDms[dm.id] = (open.newestAt?.millisecondsSinceEpoch, 0x7fffffff);
-      unawaited(telling.then((_) {
+    if (dm != null && (hidden != null || (seen && telling != null))) {
+      final read = _readDms[dm.id] = (open.newestAt?.millisecondsSinceEpoch, _allRead);
+      void heard() {
         if (_readDms[dm.id] == read) _readDmsUntil[dm.id] = _dmsAsked;
-      }));
+      }
+
+      telling == null ? heard() : unawaited(telling.then((_) => heard()));
     }
     open.dispose();
     // The DM's count in the list goes at once instead of flashing until the list's next check.
