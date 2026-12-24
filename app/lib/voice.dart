@@ -18,6 +18,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart'
         RTCRtpEncoding,
         RTCRtpTransceiver,
         StatsReport,
+        TransceiverDirection,
         getRtpReceiverCapabilities,
         getRtpSenderCapabilities,
         navigator;
@@ -4439,6 +4440,70 @@ class VoiceController extends ChangeNotifier {
     } catch (e) {
       debugPrint('Leftover screens: $e');
     }
+    // ignore: invalid_use_of_internal_member
+    if (dropped) await _freeEndedVideos(local.room);
+  }
+
+  /// Whether the voice server lets a connection with a stopped place in it go on after a short drop. LiveKit does since
+  /// 1.14.0. An older one finds that the places don't match and refuses: you'd have to connect all over again, which
+  /// everyone hears.
+  static bool _takesStoppedPlaces(String? version) {
+    final parts = RegExp(r'^(\d+)\.(\d+)').firstMatch(version ?? '');
+    if (parts == null) return false;
+    final major = int.parse(parts[1]!);
+    return major > 1 || major == 1 && int.parse(parts[2]!) >= 14;
+  }
+
+  /// Lets go of the encoder and the pictures of every video you no longer send (about 50 MB for a camera, 100 MB for a
+  /// 1080p screen). LiveKit only takes the track out: WebRTC then keeps the video's place in the connection ready to
+  /// send again, until you leave the call. A stopped place goes, and the next thing you send gets it.
+  ///
+  /// By what the connection itself says, once LiveKit is done with the video, and not by the place LiveKit remembers:
+  /// that one never learns its name (`mid`), by which iOS finds the one to stop, and Android has mostly let go of it.
+  static Future<void> _freeEndedVideos(Room room) async {
+    // ignore: invalid_use_of_internal_member
+    final engine = room.engine;
+    // ignore: invalid_use_of_internal_member
+    final pc = engine.publisher?.pc;
+    if (pc == null || !_takesStoppedPlaces(room.serverVersion)) return;
+    // With one connection for everything ([singleConnection], a try-out) what you receive could get the place: untested.
+    // ignore: invalid_use_of_internal_member
+    if (engine.signalClient.useV1SignalPath) return;
+    for (var tries = 0; tries < 5; tries++) {
+      if (tries > 0) {
+        await Future<void>.delayed(const Duration(seconds: 1));
+        // You left, or it's a new connection: the old one took all it had with it. One that's lost for a moment is
+        // looked at again once it's back.
+        // ignore: invalid_use_of_internal_member
+        if (engine.publisher?.pc != pc || room.connectionState != ConnectionState.connected) return;
+      }
+      var freed = false, looked = false;
+      try {
+        final sdp = (await pc.getLocalDescription())?.sdp ?? '';
+        // Everything you send goes through the connection of its first section. With that one stopped WebRTC would set
+        // up a new connection, which the voice server doesn't expect: nobody would hear you any more. It's for
+        // messages, unless a video was the first thing you sent.
+        final first = RegExp(r'^a=mid:(\S+)', multiLine: true).firstMatch(sdp)?[1];
+        if (first == null) return;
+        for (final place in await pc.getTransceivers()) {
+          if (place.receiver.track?.kind != 'video' || place.sender.track != null) continue;
+          // Only taking it down makes it inactive: one that is paused, or gets another picture, isn't.
+          if (await place.getDirection() != rtc.TransceiverDirection.Inactive) continue;
+          if (place.mid.isEmpty || place.mid == first) continue;
+          await place.stop();
+          freed = true;
+        }
+        looked = true;
+      } catch (e) {
+        // The Windows app can't list the places while one that was just stopped waits for the voice server's answer
+        // (its plugin misspells that state), so a video that ended right after another is looked for again.
+        debugPrint('Ended video: $e');
+      }
+      // It goes once the voice server knows. LiveKit asks a moment later, so together with what it just took down.
+      // ignore: invalid_use_of_internal_member
+      if (freed) await engine.negotiate();
+      if (looked) return;
+    }
   }
 
   /// A shared screen or window with its sound (the Windows app and the website). Windows: a whole screen sends
@@ -4857,6 +4922,8 @@ class VoiceController extends ChangeNotifier {
             if (sharingScreen) _screenViewers.somebody();
             unawaited(_applyScreenLimit());
             _limitCamera();
+            // Anything you turned off meanwhile.
+            unawaited(_freeEndedVideos(room));
             unawaited(_applyMic());
             unawaited(_useChosenOutput());
           },
@@ -5004,6 +5071,7 @@ class VoiceController extends ChangeNotifier {
             _camera = null;
             unawaited(_closeCamera(camera));
           }
+          if (e.publication.kind == TrackType.VIDEO && !reconnecting) unawaited(_freeEndedVideos(room));
           // The picture ended on its own (the browser's "Stop sharing"): its sound goes too.
           final local = room.localParticipant;
           // A fallback lookup by source can also return an unknown microphone.
