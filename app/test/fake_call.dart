@@ -77,6 +77,7 @@ class _Engine extends Engine {
       room: lk.Room(sid: 'RM_room', name: 'room'),
       participant: call._me,
       otherParticipants: [for (final person in call.people.values) person._info],
+      serverVersion: call.serverVersion,
     ),
   ));
 
@@ -98,11 +99,14 @@ class _Publisher extends Fake implements Transport {
   _Publisher(this.call);
   final FakeCall call;
   @override
-  late final rtc.RTCPeerConnection pc = _Connection(call);
+  late final _Connection pc = _Connection(call);
   @override
   void setTrackBitrateInfo(TrackBitrateInfo info) {}
   @override
-  Function(void) get negotiate => (_) {};
+  Function(void) get negotiate => (_) {
+    call.order.add('negotiate');
+    pc.negotiate();
+  };
   @override
   Future<bool> dispose() async => true;
 }
@@ -110,6 +114,51 @@ class _Publisher extends Fake implements Transport {
 class _Connection extends Fake implements rtc.RTCPeerConnection {
   _Connection(this.call);
   final FakeCall call;
+  final _sections = <String>[]; // what each is for, by its mid
+  Timer? _asking;
+  bool _unanswered = false, _again = false;
+
+  /// LiveKit asks the voice server a moment later, once for all that changed meanwhile, and not before it has answered
+  /// the last time.
+  void negotiate() {
+    _asking?.cancel();
+    _asking = Timer(const Duration(milliseconds: 20), _ask);
+  }
+
+  void _ask() {
+    if (_unanswered) {
+      _again = true;
+      return;
+    }
+    _unanswered = true;
+    final data = _sections.isEmpty;
+    if (data && call.dataFirst) _sections.add('application');
+    for (final place in _places.where((p) => p.mid.isEmpty && !p.stopped)) {
+      place.mid = '${_sections.length}';
+      _sections.add(place.kind);
+    }
+    if (data && !call.dataFirst) _sections.add('application');
+    final ending = _places.where((p) => p.stopped).toList();
+    Timer(call.answering, () {
+      _unanswered = false;
+      for (final place in ending) {
+        place.gone = true;
+      }
+      if (_again) _ask();
+      _again = false;
+    });
+  }
+
+  Iterable<FakePlace> get _places => call.places.where((p) => p.connection == this && !p.gone);
+
+  @override
+  Future<rtc.RTCSessionDescription?> getLocalDescription() async => _sections.isEmpty
+      ? null
+      : rtc.RTCSessionDescription([
+          'v=0\r\na=group:BUNDLE ${[for (var i = 0; i < _sections.length; i++) i].join(' ')}\r\n',
+          for (final (mid, kind) in _sections.indexed) 'm=$kind 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:$mid\r\na=sendonly\r\n',
+        ].join(), 'offer');
+
   @override
   Future<rtc.RTCRtpTransceiver> addTransceiver({
     rtc.MediaStreamTrack? track,
@@ -118,23 +167,96 @@ class _Connection extends Fake implements rtc.RTCPeerConnection {
   }) async {
     final sender = FakeSender(track, init?.sendEncodings ?? []);
     if (kind == rtc.RTCRtpMediaType.RTCRtpMediaTypeVideo) call.sent.add(sender);
-    return _Transceiver(sender);
+    final place = FakePlace(this, sender, track!.kind!);
+    call.places.add(place);
+    return _Transceiver(call, place);
   }
 
   @override
-  Future<bool> removeTrack(rtc.RTCRtpSender sender) async => call.sent.remove(sender);
+  Future<bool> removeTrack(rtc.RTCRtpSender sender) async {
+    final place = call.places.firstWhere((p) => p.sender == sender);
+    if (place.stopped) throw 'Unable to RTCPeerConnection::removeTrack: sender not found';
+    call.order.add('remove ${place.sender.track?.id}');
+    place
+      ..sender.track = null
+      ..direction = rtc.TransceiverDirection.Inactive;
+    return call.sent.remove(sender);
+  }
+
+  @override
+  Future<List<rtc.RTCRtpSender>> getSenders() async =>
+      [for (final place in _places) if (!place.stopped) place.sender];
+
+  @override
+  Future<List<rtc.RTCRtpTransceiver>> getTransceivers() async {
+    await call.looking?.call();
+    return [for (final place in _places) _Transceiver(call, place)..state];
+  }
+
   @override
   Future<List<rtc.StatsReport>> getStats([rtc.MediaStreamTrack? track]) async => [];
 }
 
-class _Transceiver extends Fake implements rtc.RTCRtpTransceiver {
-  _Transceiver(this.sender);
-  @override
+/// A place in your connection for something you send. With its track taken out it goes on holding the encoder, until
+/// it's [stopped].
+class FakePlace {
+  FakePlace(this.connection, this.sender, this.kind) : was = sender.track?.id;
+  final Object connection;
   final FakeSender sender;
+  final String kind;
+
+  /// The track it was made for.
+  final String? was;
+  String mid = '';
+  var direction = rtc.TransceiverDirection.SendOnly;
+
+  /// A stopped one is still listed until the voice server has answered: then it's [gone].
+  bool stopped = false, gone = false;
+
+  /// Whether there's still an encoder in it for nothing.
+  bool get leftBehind => kind == 'video' && !stopped && sender.track == null;
+}
+
+class _Transceiver extends Fake implements rtc.RTCRtpTransceiver {
+  _Transceiver(this.call, this._place) : mid = _place.mid;
+  final FakeCall call;
+  final FakePlace _place;
+  @override
+  FakeSender get sender => _place.sender;
+  @override
+  late final rtc.RTCRtpReceiver receiver = _Receiver(_Media('receives-${_place.was}', _place.kind));
+  @override
+  final String mid; // as it was when asked: LiveKit's own never learns it
+  @override
+  Future<rtc.TransceiverDirection> getDirection() async => state;
+
+  /// The Windows plugin calls it "stoped", which its Dart side doesn't know: listing the places fails with it too.
+  rtc.TransceiverDirection get state {
+    if (!_place.stopped) return _place.direction;
+    if (call.platform == TargetPlatform.windows) throw TypeError();
+    return rtc.TransceiverDirection.Stopped;
+  }
+  @override
+  Future<void> stop() async {
+    await call.freeing?.call();
+    // iOS finds it by its mid: the first one that has none, when it had none either.
+    final place = call.platform == TargetPlatform.iOS
+        ? call.places.firstWhere((p) => p.connection == _place.connection && !p.gone && p.mid == mid)
+        : _place;
+    call.order.add('stop ${place.was}');
+    place.stopped = true;
+  }
+
   @override
   Future<void> setCodecPreferences(List<rtc.RTCRtpCodecCapability> codecs) async {
     sender.codec = codecs.first.mimeType;
   }
+}
+
+class _Receiver extends Fake implements rtc.RTCRtpReceiver {
+  _Receiver(this.track);
+  @override
+  final rtc.MediaStreamTrack track;
 }
 
 /// Something you send: a picture in [parameters]' copies.
@@ -280,11 +402,32 @@ class FakeCall {
   bool sends = false;
   final sent = <FakeSender>[];
 
+  /// Every place your connections had for something you send, and what was asked of them, in order: `remove` and `stop`
+  /// with the track's id, and `negotiate`.
+  final places = <FakePlace>[];
+  final order = <String>[];
+
+  /// Whether the connection was made before you sent anything, as the voice server mostly asks for: its first section
+  /// is then for messages. Otherwise it's for the first thing you send.
+  bool dataFirst = true;
+
+  /// The voice server's, which it tells whoever joins.
+  String serverVersion = '1.14.1';
+
+  /// How long the voice server takes to answer a change in what you send.
+  Duration answering = const Duration(milliseconds: 100);
+
+  /// Before the places are listed, and before one is stopped: to hold it back, or to fail (throw).
+  Future<void> Function()? looking, freeing;
+
   /// Before your camera starts, and before the voice server takes it: to hold it back, or to fail (throw).
   Future<void> Function()? filming, publishing;
 
   /// Before a camera has closed: to hold it back. Its picture stops at once.
   Future<void> Function()? closing;
+
+  /// Before your microphone opens: to hold it back, or to fail (throw).
+  Future<void> Function()? hearing;
 
   /// Before the phone lets the app film (or hear): to hold it back.
   Future<void> Function()? permitting;
@@ -481,6 +624,7 @@ class FakeCall {
     await meanwhile?.call();
     if (full) {
       sent.clear(); // went out on the connection that is gone
+      if (sends) _engine.publisher = _Publisher(this);
       _engine._joined();
       await pass();
       _engine.events.emit(const EngineRestartedEvent());
@@ -516,7 +660,7 @@ class FakeCall {
         final args = call.arguments;
         if (name == 'destinova/mic') mic.add(call);
         switch (call.method) {
-          case 'getRtpReceiverCapabilities' when sends:
+          case 'getRtpReceiverCapabilities' || 'getRtpSenderCapabilities' when sends:
             return {
               'codecs': [
                 for (final codec in ['VP8', 'H264']) {'mimeType': 'video/$codec', 'clockRate': 90000, 'channels': 0, 'sdpFmtpLine': ''},
@@ -538,7 +682,17 @@ class FakeCall {
                 {'id': id, 'label': id, 'kind': 'video', 'enabled': true, 'settings': {'width': 1280, 'height': 720}},
               ],
             };
+          case 'getDisplayMedia':
+            final number = _opened++;
+            Map<String, Object> media(String kind, String id) =>
+                {'id': id, 'label': id, 'kind': kind, 'enabled': true, 'settings': <String, Object>{}};
+            return {
+              'streamId': 'stream-screen$number',
+              'audioTracks': [if ((args as Map)['constraints']['audio'] is Map) media('audio', 'sound$number')],
+              'videoTracks': [media('video', 'screen$number')],
+            };
           case 'getUserMedia':
+            await hearing?.call();
             final id = 'mic${_opened++}';
             return {
               'streamId': 'stream-$id',
