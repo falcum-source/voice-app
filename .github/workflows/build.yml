@@ -957,11 +957,22 @@ jobs:
         with:
           path: app/native/dfn/out/windows
           key: ${{ steps.audio.outputs.cache-primary-key }}
+      # The kept C++ build above is used for every file that is still the same (see the script). Only for test builds:
+      # a release compiles everything.
+      - name: Keep the C++ that hasn't changed
+        if: github.event_name == 'push' && hashFiles('.github/same-sources.ps1') != ''
+        shell: pwsh
+        run: ../.github/same-sources.ps1 restore
       # Flutter lets CMake build one project after the other: 100 of the 217 seconds, after the Dart code. With this,
       # projects that don't need each other are built side by side, and those that need nothing of Flutter's beside
       # the Dart code. An older release's code doesn't have what makes that safe (app/windows/CMakeLists.txt).
       - run: flutter build windows --release --no-pub --build-name=${{ env.BUILD_NAME }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }} --dart-define=API_URL=${{ env.API_URL }} --dart-define=TEST_APP=${{ env.TEST_APP }}
         env: { CMAKE_BUILD_PARALLEL_LEVEL: "${{ env.APP_TAG == '' && '4' || '1' }}" }
+      - name: Note what this C++ was built from
+        if: hashFiles('.github/same-sources.ps1') != ''
+        continue-on-error: true
+        shell: pwsh
+        run: ../.github/same-sources.ps1 save
       # What the build above spends its time on: when each part's first and last file was written.
       - name: When each part was ready
         if: github.event_name == 'push'
@@ -974,6 +985,7 @@ jobs:
               $times = $_.Group.LastWriteTime | Sort-Object
               '{0:HH:mm:ss} {1:HH:mm:ss} {2,4} {3}' -f $times[0], $times[-1], $_.Count, (Resolve-Path $_.Name -Relative)
             } | Sort-Object
+          (Get-Item build\windows\x64\runner\Release\destinova.exe).VersionInfo | Format-List ProductName, ProductVersion, FileVersion, FileVersionRaw
       # An older release's app code (app_tag) gets the WebRTC library it went out with: the webrtc-win-h264 library is
       # rebuilt whenever native/libwebrtc changes, so it's taken from that release's installer (installed silently
       # into a folder of its own here). Only the library's insides changed between builds, not what the app calls.

@@ -170,6 +170,24 @@ test('both Windows packages build their projects side by side, with the shared h
   assert.match(after, /foreach\(target IN ITEMS audioplayers_windows_plugin video_player_win_plugin\)[^)]*\)\s+add_dependencies\(\$\{target\} video_player_win_DEPENDENCIES_DOWNLOAD\)/);
 });
 
+test('the kept Windows C++ is used only for what the test build before it was made from', () => {
+  const steps = job('windows');
+  const at = text => { assert.equal(steps.split(text).length, 2, text); return steps.indexOf(text); };
+  // Dates go back only after the kept build is there and the last script has changed an add-on; the note is made
+  // straight after the build, also of a release (its kept build must not be taken for the one noted before).
+  const order = ['run: ../.github/free-pasted-pictures.ps1', 'key: windows-build-', 'run: ../.github/same-sources.ps1 restore',
+    '- run: flutter build windows', 'run: ../.github/same-sources.ps1 save', "name: The older release's WebRTC library"].map(at);
+  assert.deepEqual(order, order.toSorted((a, b) => a - b));
+  assert.doesNotMatch(steps.slice(order[2], order[3]), /run: .*\.ps1(?! restore)/);
+  assert.match(steps, /if: github\.event_name == 'push' && hashFiles[^\n]*\n        shell: pwsh\n        run: \.\.\/\.github\/same-sources\.ps1 restore/);
+  assert.match(steps, /if: hashFiles\('\.github\/same-sources\.ps1'\) != ''\n        continue-on-error: true\n        shell: pwsh\n        run: \.\.\/\.github\/same-sources\.ps1 save/);
+  // The Microsoft Store's package never uses it.
+  assert.doesNotMatch(job('store'), /same-sources/);
+  // The build number is read by the resource file alone, or all of the app's C++ is compiled for every build.
+  assert.doesNotMatch(readFileSync('app/windows/runner/CMakeLists.txt', 'utf8'), /^target_compile_definitions.*FLUTTER_VERSION/m);
+  assert.match(readFileSync('app/windows/runner/Runner.rc', 'utf8'), /#include "flutter_version\.h"/);
+});
+
 test('Windows frees the lists the WebRTC library hands over, and builds on without when the header has changed', () => {
   const script = readFileSync('.github/lighter-replies.ps1', 'utf8');
   // Used after this library is in place: it brings the header.
