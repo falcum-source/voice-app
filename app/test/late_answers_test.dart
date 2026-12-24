@@ -16,6 +16,7 @@ typedef _Json = Map<String, dynamic>;
 /// A server with a few people and two channels, as Destinova answers for it: what's unread for you has no mark of its
 /// own, and what you read is only told to who follows that channel.
 class _Server {
+  String name = 'Team';
   final status = ['online', 'online', 'online'];
   final newest = {'c0': 10, 'c1': 20}, read = {'c0': 10, 'c1': 20};
   int _version = 7;
@@ -47,8 +48,12 @@ class _Server {
     _tell();
   }
 
-  /// The next answer to [what] ('server', 'read') is held back: until this is completed.
+  /// The next answer to [what] ('server', 'read', …) is held back: until this is completed.
   Completer<void> hold(String what) => late[what] = Completer<void>();
+
+  /// The next time [what] is asked for gets there late: when this is completed.
+  Completer<void> holdAsking(String what) => _asking[what] = Completer<void>();
+  final _asking = <String, Completer<void>>{};
 
   Object? _answer(String method, List<String> path, _Json body) {
     switch ((method, path)) {
@@ -64,12 +69,17 @@ class _Server {
       case ('GET', ['groups', final id]):
         return {
           'group': {
-            'id': id, 'name': 'Team', 'inviteCode': 'code', 'rooms': <_Json>[],
+            'id': id, 'name': name, 'inviteCode': 'code', 'rooms': <_Json>[],
             'members': [for (final (i, s) in status.indexed) {'id': 'u$i', 'username': 'person$i#0001', 'status': s}],
             'channels': [for (final c in newest.keys) if (id == 'team') {'id': c, 'name': c, 'unread': newest[c]! > read[c]! ? 1 : 0}],
           },
           'mark': 'b007.$_version',
         };
+      case ('PATCH', ['groups', final id, 'settings']):
+        name = body['name'] as String;
+        _version++;
+        _tell();
+        return {'group': (_answer('GET', ['groups', id], {})! as _Json)['group']};
       case ('GET', ['channels', final id, 'messages']):
         return {
           'channel': {'id': id, 'kind': 'server', 'groupId': 'team', 'name': id},
@@ -117,11 +127,12 @@ class _Server {
       _ => path.join('/'),
     };
     asked.add(what);
+    await _asking.remove(what)?.future;
     // What you did gets there late, an answer comes back late.
     final late = this.late.remove(what);
     if (request.method == 'POST') await late?.future;
     final said = _answer(request.method, path, request.body.isEmpty ? {} : jsonDecode(request.body) as _Json);
-    if (request.method == 'GET') await late?.future;
+    if (request.method != 'POST') await late?.future;
     return said == null ? say({'error': 'Not here'}, 404) : say(said);
   });
 }
@@ -227,6 +238,72 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
       expect(dots(state), [false, true]);
       expect(server.asked.where((what) => what == 'server'), hasLength(2));
+    });
+  });
+
+  testWidgets('nor does what a change of yours answers', (tester) async {
+    final server = _Server();
+    await open(tester, server, (state) async {
+      final slow = server.hold('groups/team/settings');
+      unawaited(state.api.saveServerSettings('team', {'name': 'Mine'}).then(state.setGroup));
+      await tester.pump(const Duration(milliseconds: 100));
+      server.change(1, 'dnd');
+      await tester.pump(const Duration(milliseconds: 100));
+      expect([state.group!.name, status(state)], ['Mine', 'dnd']);
+      server.asked.clear();
+      slow.complete();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect([state.group!.name, status(state)], ['Mine', 'dnd']);
+      expect(server.asked, ['server']);
+    });
+  });
+
+  for (final first in ['your change', 'the server']) {
+    testWidgets('what someone changes right after you shows, $first answered first', (tester) async {
+      final server = _Server();
+      await open(tester, server, (state) async {
+        final asking = server.holdAsking('server');
+        server.change(1, 'idle');
+        await tester.pump(const Duration(milliseconds: 100));
+        final slow = first == 'the server' ? server.hold('groups/team/settings') : null;
+        unawaited(state.api.saveServerSettings('team', {'name': 'Mine'}).then(state.setGroup));
+        await tester.pump(const Duration(milliseconds: 100));
+        server.change(1, 'dnd');
+        await tester.pump(const Duration(milliseconds: 100));
+        expect([state.group!.name, status(state)], first == 'the server' ? ['Team', 'online'] : ['Mine', 'idle']);
+        asking.complete();
+        await tester.pump(const Duration(milliseconds: 100));
+        slow?.complete();
+        await tester.pump(const Duration(milliseconds: 100));
+        expect([state.group!.name, status(state)], ['Mine', 'dnd']);
+        expect(server.asked, ['server', 'groups/team/settings', 'server']);
+      });
+    });
+  }
+
+  testWidgets('a change of yours is not undone by an answer from before it', (tester) async {
+    final server = _Server();
+    await open(tester, server, (state) async {
+      final slow = server.hold('server');
+      unawaited(state.reloadGroup(quiet: true));
+      await tester.pump();
+      final next = server.hold('server');
+      state.setGroup(await state.api.saveServerSettings('team', {'name': 'Mine'}));
+      expect(state.group!.name, 'Mine');
+      slow.complete();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(state.group!.name, 'Mine');
+      next.complete();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect([state.group!.name, server.asked], ['Mine', ['server', 'groups/team/settings', 'server']]);
+      // One change after another, nothing on its way meanwhile: nothing more is asked for than what each brings.
+      server.asked.clear();
+      for (final name in ['One', 'Two', 'Three']) {
+        state.setGroup(await state.api.saveServerSettings('team', {'name': name}));
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(state.group!.name, name);
+      }
+      expect(server.asked, [for (var i = 0; i < 3; i++) ...['groups/team/settings', 'server']]);
     });
   });
 

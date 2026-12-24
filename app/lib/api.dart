@@ -1693,9 +1693,9 @@ class Group {
   bool isStill(String text) => _answer == _key(text);
 
   // How the server stood when it said this, and how many times servers had been asked for when this was (see
-  // [Api._serverPage]): which of two answers is the later one. Null when it came another way, like what an edit gave.
+  // [Api._serverPage]): which of two answers is the later one. What a change of yours gives comes without the former: ''.
   (String, int)? _said;
-  String? get mark => _said?.$1;
+  String? get mark => switch (_said?.$1) { '' => null, final mark => mark };
   int? get asked => _said?.$2;
 
   /// Whether this was said before [other] was, which got here first.
@@ -4383,8 +4383,12 @@ class Api {
   }
   Future<void> renameGroup(String id, String name) => _send('PATCH', '/api/groups/$id', {'name': name});
 
-  Future<Group> _groupFrom(Future<Map<String, dynamic>> request) async =>
-      Group.fromJson((await request)['group'] as Map<String, dynamic>);
+  /// The server as a change of yours left it: from after whatever was asked for before that.
+  Future<Group> _groupFrom(Future<Map<String, dynamic>> request) async {
+    final turn = ++_serverTurn;
+    return Group.fromJson((await request)['group'] as Map<String, dynamic>).._said = ('', turn);
+  }
+
   Future<Group> createRole(
     String groupId,
     String name,
@@ -4453,16 +4457,14 @@ class Api {
   /// A role's icon: an emoji, a picture (PNG, JPEG, WebP or GIF bytes), or none.
   Future<Group> setRoleEmoji(String roleId, String emoji) =>
       _groupFrom(_send('PUT', '/api/roles/$roleId/icon', {'emoji': emoji}));
-  Future<Group> setRolePicture(String roleId, Uint8List bytes, String type) async {
-    final body = await _bytes('PUT', '/api/roles/$roleId/icon', body: bytes, type: type);
-    return Group.fromJson((jsonDecode(utf8.decode(body!)) as Map<String, dynamic>)['group'] as Map<String, dynamic>);
-  }
+  Future<Group> setRolePicture(String roleId, Uint8List bytes, String type) =>
+      _groupFromBytes(_bytes('PUT', '/api/roles/$roleId/icon', body: bytes, type: type));
 
   Future<Group> removeRoleIcon(String roleId) => _groupFrom(_send('DELETE', '/api/roles/$roleId/icon'));
   Future<Uint8List?> roleIcon(String roleId) => _bytes('GET', '/api/roles/$roleId/icon');
 
-  Future<Group> _groupFromBytes(Future<Uint8List?> body) async =>
-      Group.fromJson((jsonDecode(utf8.decode((await body)!)) as Map<String, dynamic>)['group'] as Map<String, dynamic>);
+  Future<Group> _groupFromBytes(Future<Uint8List?> body) =>
+      _groupFrom(body.then((bytes) => jsonDecode(utf8.decode(bytes!)) as Map<String, dynamic>));
   Future<Group> addEmoji(String groupId, String name, Uint8List bytes, String type) => _groupFromBytes(
     _bytes('POST', '/api/groups/$groupId/emojis?name=${Uri.encodeQueryComponent(name)}', body: bytes, type: type),
   );

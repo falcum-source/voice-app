@@ -2491,6 +2491,7 @@ class AppState extends ChangeNotifier {
     if (group?.id != g.id || !(chat?.isServer ?? true)) closeChannel(notify: false);
     final left = group;
     group = g;
+    _groupShown = api.serversAsked;
     _rememberGroup(g);
     if (left != null && left.id != g.id) _leftGroup(left);
     showFriends = false;
@@ -2559,8 +2560,11 @@ class AppState extends ChangeNotifier {
         }
         _groupCame(fresh, raw);
         unawaited(_checkGroup(id));
-        // (What's shown can be a later answer than this one: then it's followed from there.)
-        return group?.mark ?? mark;
+        // (What's shown can be a later answer than this one: then it's followed from there. When that is what a change
+        // of yours gave, it doesn't say from where, and this one can have what others changed after that: it's asked for
+        // again at once.)
+        final now = group;
+        return now?.mark ?? (now != null && fresh.isBefore(now) ? '' : mark);
       } on ApiException catch (e) {
         if (e.status == 404 && session == api.token) await _groupGone(id);
         return null;
@@ -3170,7 +3174,16 @@ class AppState extends ChangeNotifier {
 
   /// Shows a server as the server just sent it back after a change.
   /// (It came without its text, so the next answer is applied whatever it is.)
-  void setGroup(Group fresh) => _applyGroup(fresh.id, fresh);
+  void setGroup(Group fresh) {
+    // What came to the screen since that change was asked for can have something newer, whichever was asked for first:
+    // only the server knows how it is with both.
+    final overtaken = group?.id == fresh.id && _groupShown >= (fresh.asked ?? _groupShown + 1);
+    _applyGroup(fresh.id, fresh);
+    if (overtaken) unawaited(reloadGroup(quiet: true));
+  }
+
+  // How many times servers had been asked for when what's shown of the open one came.
+  int _groupShown = 0;
 
   final Map<String, ({String roomId, DateTime at})> _moved = {};
 
@@ -3224,7 +3237,10 @@ class AppState extends ChangeNotifier {
     int mentions() => groups.where((g) => g.id == id).fold(0, (n, g) => n + mentionsIn(g));
     final list = groups, reading = chat, counted = mentions();
     _rememberGroup(fresh);
-    if (group?.id == id) group = fresh;
+    if (group?.id == id) {
+      group = fresh;
+      _groupShown = api.serversAsked;
+    }
     // A new name or icon shows in the server list too.
     final i = groups.indexWhere((g) => g.id == id);
     if (i >= 0 && (groups[i].icon != fresh.icon || groups[i].name != fresh.name)) {
