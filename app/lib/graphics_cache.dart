@@ -2,6 +2,7 @@
 // text, layers it may draw again). Flutter allows 12 copies of the whole window's size (about 100 MB at 1080p, 400 MB at
 // 4K). Keep up to four windowfuls, capped at two 4K surfaces. This limits
 // reusable textures only. Screen-share frame size and the visible surface are independent.
+// The website keeps Skia's own limit; only a tab nobody sees lets go of it all ([GraphicsCache.siteAway]).
 import 'dart:async';
 import 'dart:math' as math;
 
@@ -41,6 +42,11 @@ class GraphicsCache with WidgetsBindingObserver {
     _apply();
   }
 
+  /// The website's tab has been out of view for a while, or is back. Out of view nothing is kept, as nothing is drawn;
+  /// that goes with the next frame. In view it's Skia's own 256 MB, the limit it starts with: with the app's lower ones
+  /// the search's blur was thrown away and drawn again in every frame as it opened.
+  static void siteAway(bool away) => _send(away ? 0 : 256 << 20);
+
   static void _apply() {
     var bytes = 0;
     if (!_away) {
@@ -56,10 +62,12 @@ class GraphicsCache with WidgetsBindingObserver {
     }
     if (bytes == limit) return;
     limit = bytes;
-    unawaited(SystemChannels.skia
-        .invokeMethod<void>('Skia.setResourceCacheMaxBytes', bytes)
-        .catchError((Object e) => debugPrint('Graphics cache limit: $e')));
+    _send(bytes);
   }
+
+  static void _send(int bytes) => unawaited(SystemChannels.skia
+      .invokeMethod<void>('Skia.setResourceCacheMaxBytes', bytes)
+      .catchError((Object e) => debugPrint('Graphics cache limit: $e')));
 
   @override
   void didChangeMetrics() => _apply();
