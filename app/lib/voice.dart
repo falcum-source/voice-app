@@ -856,12 +856,17 @@ class VoiceController extends ChangeNotifier {
     watchIphoneHeadset(_headsetChanged);
     // Echo cancellation follows whether you use headphones ([checkHeadphones]): looked at again when sound devices
     // come or go, and on phones when where sound plays changes.
-    // (The Windows app: once the voice library is there, see voice_library.dart.)
-    VoiceLibrary.whenLoaded(() => Hardware.instance.onDeviceChange.stream.listen((_) => _headphonesSoon()));
+    // (The Windows app: once the voice library is there, see voice_library.dart. Phones: once main.dart has started the
+    // voice engine, see [followDevices].)
+    if (!isPhone) VoiceLibrary.whenLoaded(followDevices);
     if (isPhone) PhoneAudio.instance.addListener(_headphonesSoon);
     if (isIOS) PhoneAudio.instance.addListener(_bluetoothMicChanged);
     _headphonesSoon();
   }
+
+  /// Looks at the headphones again when the voice library says a sound device came or went. Its list of devices starts
+  /// the voice engine, if nothing has yet.
+  void followDevices() => Hardware.instance.onDeviceChange.stream.listen((_) => _headphonesSoon());
 
   /// Whether sound plays on headphones or a headset (headphones.dart). Echo cancellation is off then (the microphone
   /// can't hear the call, and the canceller only spoils your voice), on otherwise; the Windows app has [windowsEcho].
@@ -4612,6 +4617,7 @@ class VoiceController extends ChangeNotifier {
     bool dmCall = false,
   }) async {
     if (this.roomId == roomId && (connected || connecting)) return;
+    wantAudioEngine();
     final timing = VoiceJoin(onJoinTiming);
     timing.mark(VoiceLibrary.loaded ? 'started with library loaded' : 'started with library cold');
     // Switching rooms: the old call is let go of at once (leave takes you out of it before its first wait) and

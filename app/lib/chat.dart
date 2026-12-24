@@ -328,6 +328,9 @@ class ChannelChat extends ChangeNotifier {
 
   DateTime _wholeAt = DateTime(0); // when a page last came whole
   bool get _onlyKept => _wholeAt.year < 1; // nothing from the server yet, at most what this device kept
+
+  /// Whether the newest messages are still on their way for the first time (and nothing went wrong with that).
+  bool get coming => _onlyKept && error == null;
   bool _refreshing = false;
 
   /// Goes up whenever messages may show something else while staying the same objects (a reaction, an edit, a vote).

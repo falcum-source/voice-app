@@ -219,6 +219,7 @@ class AppState extends ChangeNotifier {
 
   void _openFromNotification(String target, {bool? answer}) {
     if (api.token == null || !(target.startsWith('dm:') || target.startsWith('group:'))) return;
+    if (answer ?? false) wantAudioEngine(); // a call answered with the app closed: ready by the time the call is there
     _pendingNotification = (target: target, answer: answer);
     _deliverNotification();
     if (_resuming && _pendingNotification != null && answer != false) _askForTap(target);
@@ -543,6 +544,14 @@ class AppState extends ChangeNotifier {
 
   /// True while the app, opened signed in, is still loading your servers, chats and friends.
   bool starting = false;
+
+  /// Whether something the app opens on is still on its way: your server and DMs, a tapped notification's chat, the
+  /// newest messages of the chat on screen.
+  bool get opening =>
+      signedIn &&
+      !reconnecting &&
+      (starting || _dmsShown == 0 || _openingTarget != null || (chat?.coming ?? false));
+
   Timer? _sessionRetry;
   Timer? _groupRetry;
   int _retrySeconds = 3;

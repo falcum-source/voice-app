@@ -12,9 +12,12 @@
 // LiveKit marks its audio-session controls experimental; they are the only way to choose these modes.
 // ignore_for_file: experimental_member_use
 import 'dart:async';
+import 'dart:math' show min;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart' show AppLifecycleState, WidgetsBinding;
+import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc show WebRTC;
 import 'package:livekit_client/livekit_client.dart';
 
 import 'desktop.dart';
@@ -140,14 +143,59 @@ Future<void> _setIphoneSession() async {
 bool gameAudioAtStart = true;
 
 /// Finished once the voice engine and the app's sounds are set up. On computers main.dart does that just after the
-/// app is on screen, so it opens sooner; joining voice and getting a room ready wait for it first.
+/// app is on screen, so it opens sooner, and on phones once it's there with what it opens on ([untilOpened]); joining
+/// voice and getting a room ready wait for it first.
 Future<void> audioEngineReady = Future.value();
+
+/// Completed by the first one who wants to talk ([wantAudioEngine]). (Tests put their own here.)
+Completer<void> audioEngineWanted = Completer();
+
+/// Someone wants to talk now: a voice engine still waiting for the app to open starts at once.
+void wantAudioEngine() {
+  if (!audioEngineWanted.isCompleted) audioEngineWanted.complete();
+}
+
+/// Phones: starting the voice engine holds up the thread that draws the app and that takes the phone's launch screen
+/// away. So it waits until the app's first screen is there and nothing it opens on is still coming ([opening]), and until
+/// no finger has moved anything for a moment (a list scrolled right away would stop halfway), or for [wantAudioEngine].
+/// Not longer than 5 seconds, on a network that's slow or gone.
+Future<void> untilOpened(bool Function() opening, {@visibleForTesting bool Function()? drawn}) async {
+  final binding = WidgetsBinding.instance;
+  // Opened in the background: there may never be a screen. (Not [WidgetsBinding.framesEnabled], which is off too until
+  // main.dart has put the app in place.)
+  const away = {AppLifecycleState.hidden, AppLifecycleState.paused, AppLifecycleState.detached};
+  if (away.contains(binding.lifecycleState)) return;
+  final opened = Completer<void>();
+  var looks = 0;
+  var still = 0;
+  // Half a second from the last touch: what it set going has mostly come to rest by then.
+  void touched(PointerEvent _) => still = -8;
+  binding.pointerRouter.addGlobalRoute(touched);
+  final look = Timer.periodic(const Duration(milliseconds: 50), (_) {
+    still = (drawn?.call() ?? binding.firstFrameRasterized) && !opening() ? still + 1 : min(still, 0);
+    // So the last look too: what came last has been drawn, and the phone had a moment to put the app on screen.
+    if (still == 2 || ++looks == 100) opened.complete();
+  });
+  await Future.any([opened.future, audioEngineWanted.future]);
+  look.cancel();
+  binding.pointerRouter.removeGlobalRoute(touched);
+}
 
 /// Called once when the app starts. On Android the choice is fixed until the app is opened again,
 /// because WebRTC reads it when its audio engine is created.
 Future<void> startAudioEngine({required bool gameAudio}) async {
   if (kIsWeb) return;
   gameAudioAtStart = gameAudio;
+  if (isPhone) {
+    // With the voice library's own settings: they're what phones have always had. (Only the first start counts, and that
+    // was the one for its list of devices.) The settings below have never been in use there, and would change how calls
+    // sound.
+    try {
+      await rtc.WebRTC.initialize(options: {'logSeverity': 'none'});
+    } catch (error) {
+      debugPrint('Voice engine: $error');
+    }
+  }
   try {
     await LiveKitClient.initialize(
       initialAudioSessionOptions: isAndroid && gameAudio ? const AudioSessionOptions.communication(android: gameAndroidSession) : null,

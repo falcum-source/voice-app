@@ -5,6 +5,7 @@ import 'dart:convert';
 
 import 'package:cryptography/cryptography.dart';
 import 'package:destinova/api.dart';
+import 'package:destinova/audio_mode.dart';
 import 'package:destinova/chat.dart' show ChatCache;
 import 'package:destinova/device_heat.dart';
 import 'package:destinova/e2ee.dart';
@@ -1125,6 +1126,63 @@ void main() {
         expect(app.chat?.channelId, 'h-main');
       }, on: on);
     }
+
+    phone('the app is still opening until your DMs and the tapped chat’s new messages are there', () async {
+      launched = ['group:h:h-main:m-h'];
+      var (app, _) = await start();
+      expect(app.opening, isTrue);
+      await until(() => !app.opening);
+      expect(app.starting, isFalse);
+      expect(app.dms, isNotEmpty);
+      expect(app.chat?.messages.firstOrNull?.text, 'hello in h');
+      await until(() => server.waitedOn.any((m) => m.containsKey('channel:h-main')));
+
+      // Opened again: the chat shows what was kept of it, and what's new is still coming.
+      app.dispose();
+      server.chats['h-main'] = {'id': 'm-new', 'text': 'new in h'};
+      server
+        ..hold('GET /api/channels/h-main/messages')
+        ..hold('GET /api/dms');
+      asks = 0;
+      (app, _) = await start();
+      await until(() => !app.starting && app.chat != null);
+      server.release('GET /api/channels/h-main/messages');
+      await until(() => app.chat!.messages.last.text == 'new in h');
+      expect(app.opening, isTrue); // (your DMs)
+      server
+        ..release('GET /api/dms')
+        ..hold('GET /api/channels/h-other/messages');
+      await until(() => !app.opening);
+      app.openChannel(app.group!.channels.last);
+      expect(app.opening, isTrue);
+      server.release('GET /api/channels/h-other/messages');
+      await until(() => !app.opening);
+      expect(app.chat!.messages.last.text, 'hello elsewhere');
+    });
+
+    phone('a call answered from its notification has the voice engine started while the app opens', () async {
+      final before = audioEngineWanted;
+      addTearDown(() => audioEngineWanted = before);
+      audioEngineWanted = Completer();
+      server.hold('GET /api/me');
+      final (app, _) = await start();
+      app.alerts.onCallButton!('dm-ana', false); // turned down
+      expect(audioEngineWanted.isCompleted, isFalse);
+      app.alerts.onCallButton!('dm-ana', true);
+      expect(audioEngineWanted.isCompleted, isTrue);
+      server.release('GET /api/me');
+      await until(() => !app.starting);
+    });
+
+    phone('an app that can’t load, or has nobody signed in, isn’t opening', () async {
+      server.failOnce['/api/me'] = 503;
+      final (app, _) = await start();
+      await until(() => !app.opening);
+      expect(app.reconnecting, isTrue);
+      app.dispose();
+      final out = await open(wide: false);
+      expect(out.opening, isFalse);
+    });
 
     phone('a DM’s messages are asked for with who you are once its channel is known, and open readable', () async {
       final (first, _) = await start();

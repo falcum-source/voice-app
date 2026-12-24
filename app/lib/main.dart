@@ -147,13 +147,16 @@ Future<AppState> prepare() async {
     if (VoiceLibrary.loaded) await startAudioEngine(gameAudio: state.gameAudio);
   }
   if (isPhone) {
-    // Alerts must be ready for incoming calls. Room sounds and WebRTC can
-    // initialize alongside the first frame. Joining and warm-up await both.
+    // Alerts must be ready for incoming calls. Room sounds can initialize
+    // alongside the first frame, WebRTC once the app has opened (and no page
+    // moves). Joining and warm-up await both.
     gameAudioAtStart = state.gameAudio;
     await Sounds.instance.init();
     audioEngineReady = () async {
       await state.roomSounds.init();
+      await untilOpened(() => state.opening || Calm.moving);
       await startAudioEngine(gameAudio: gameAudioAtStart);
+      state.voice.followDevices();
     }();
   } else if (kIsWeb) {
     await engine();
