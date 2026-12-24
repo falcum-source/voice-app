@@ -137,6 +137,9 @@ class _Server {
   void hold(String request) => _held[request] = Completer<void>();
   void release(String request) => _held.remove(request)?.complete();
 
+  /// The ones waiting now are never answered, the next ones are.
+  void forget(String request) => _held.remove(request);
+
   late final client = MockClient((request) async {
     final path = request.url.path, method = request.method;
     final token = request.headers['authorization']?.substring('Bearer '.length);
@@ -332,7 +335,7 @@ void main() {
     app.openFriends();
     await settle();
     expect(app.dms, isEmpty);
-    expect(server.count('GET /api/dms'), 0);
+    expect(server.count('GET /api/dms'), 1); // (with who you are: it waits here, unread, for the keys)
     server.release('GET /api/me/keys');
     await Future.wait(loads);
     expect(app.dms.single.lastText, 'Hello ana');
@@ -505,7 +508,73 @@ void main() {
     expect(app.api.e2ee.unlocked, isTrue);
     expect(await app.api.e2ee.decryptText('dm-ana', 1, ana.preview), isNull);
     expect(server.sent, isEmpty);
-    expect(server.asked, isNot(contains('token-ana GET /api/dms')));
+    expect(server.count('token-ana GET /api/dms'), 1); // only with who she is, as the app opened
+  });
+
+  run('your DMs are asked for with who you are, and shown only after that', () async {
+    server.hold('GET /api/me');
+    final app = await open(account: ana, lastView: 'home');
+    await until(() => server.count('GET /api/dms') == 1);
+    await settle();
+    expect(app.dms, isEmpty);
+    expect(app.dmsComing, isTrue);
+    server.release('GET /api/me');
+    await until(() => !app.starting && app.dms.isNotEmpty);
+    await settle();
+    expect(app.dms.single.lastText, 'Hello ana');
+    expect(server.count('GET /api/dms'), 1);
+  });
+
+  run('DMs asked for early that fail, or never come, come the usual way', () async {
+    server.failOnce['/api/dms'] = 502;
+    var app = await open(account: ana, lastView: 'dm:dm-ana');
+    await until(() => !app.starting);
+    expect(app.dms.single.lastText, 'Hello ana');
+    expect(app.chat?.channelId, 'dm-channel-ana');
+    expect(server.count('GET /api/dms'), 2);
+    app.dispose();
+    state = null;
+
+    server.asked.clear();
+    server.hold('GET /api/dms');
+    app = await open(account: ana, lastView: 'home');
+    await until(() => server.count('GET /api/calls') == 1 && app.api.e2ee.unlocked);
+    server.forget('GET /api/dms');
+    await settle();
+    expect(app.dms, isEmpty);
+    await app.loadDms(poll: true); // the regular check
+    expect(app.dms.single.lastText, 'Hello ana');
+    expect(server.count('GET /api/dms'), 2);
+  });
+
+  run('DMs still on their way when you sign out are never shown or opened for the next account', () async {
+    // (On its way itself, and there but waiting for the keys.)
+    for (final held in ['GET /api/dms', 'GET /api/me/keys']) {
+      server = _Server([ana, joe])
+        ..hold('token-ana GET /api/me')
+        ..hold('token-ana $held');
+      final app = await open(account: ana);
+      await until(() => server.count('token-ana GET /api/dms') == 1);
+      await settle();
+      await app.signOut();
+      final shown = <String>{};
+      app.addListener(() => shown.addAll([for (final d in app.dms) d.id]));
+      await app.signIn('joe', _password);
+      await until(() => app.dms.isNotEmpty && !app.starting);
+      server
+        ..release('token-ana $held')
+        ..release('token-ana GET /api/me');
+      await settle();
+      await app.loadDms();
+      expect(shown, {'dm-joe'});
+      expect(app.dms.single.lastText, 'Hello joe');
+      expect(app.api.e2ee.chatOf('dm-channel-joe'), 'dm-joe');
+      expect(app.api.e2ee.chatOf('dm-channel-ana'), isNull); // never looked at with joe's keys
+      expect(server.count('token-ana GET /api/dms'), 1);
+      expect(server.count('token-joe GET /api/dms'), 2);
+      app.dispose();
+      state = null;
+    }
   });
 
   /// Everything drawn while [app] opens: the server shown at each change.
@@ -542,7 +611,7 @@ void main() {
   });
 
   run('nothing of a sign-in that’s over is shown, and it says so once', () async {
-    for (final first in ['GET /api/me', 'GET /api/groups']) {
+    for (final first in ['GET /api/me', 'GET /api/groups', 'GET /api/dms']) {
       server = _Server([joe])..hold(first);
       final app = await open(account: ana);
       final shown = watch(app);
@@ -554,6 +623,7 @@ void main() {
       await settle();
       expect(shown.toSet(), {null});
       expect(app.groups, isEmpty);
+      expect(app.dms, isEmpty);
       expect(app.user, isNull);
       expect(app.signInNote, isNotNull);
       expect(notes.nonNulls.toSet(), hasLength(1));

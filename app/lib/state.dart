@@ -225,11 +225,11 @@ class AppState extends ChangeNotifier {
   }
 
   // As the app opens, a tapped notification's chat came last: after who you are, all your DMs and, for a mention, the
-  // server once more. What it needs is asked for along with who you are instead. Each answer is used once, by the
-  // sign-in that asked for it.
+  // server once more. What it needs is asked for along with who you are instead, and so are your DMs at every start
+  // (see [resumeSession]). Each answer is used once, by the sign-in that asked for it.
   String? _askedForTap;
   AskedEarly<(Group, String, String)>? _tapServer;
-  AskedEarly<DmInbox>? _tapDms;
+  AskedEarly<DmInbox>? _earlyDms;
   bool _checked = false; // the server has said who you are since [resumeSession] began
 
   void _tapWaits(String target) {
@@ -249,15 +249,19 @@ class AppState extends ChangeNotifier {
       _tapServer = AskedEarly(api.token, id, _fetchGroup(id));
       if (parts.length > 3) api.askMessagesEarly(parts[2]); // (a found match opens Play, which has none)
     } else if (parts.first == 'dm') {
-      if (!_checked) _tapDms = AskedEarly(api.token, '', api.dmsAfter(_unlocking ?? Future.value()));
+      if (!_checked) _askDmsEarly();
       if (_dmChannels[id] case final channel?) api.askMessagesEarly(channel);
     }
   }
 
+  /// Asks for your DMs before the app knows that its saved sign-in still stands. They're read once your keys are open,
+  /// and the first [loadDms] after that takes them.
+  void _askDmsEarly() => _earlyDms ??= AskedEarly(api.token, '', api.dmsAfter(_unlocking ?? Future.value()));
+
   void _forgetTap() {
     _askedForTap = null;
     _tapServer = null;
-    _tapDms = null;
+    _earlyDms = null;
     _checked = false;
   }
 
@@ -585,7 +589,10 @@ class AppState extends ChangeNotifier {
       unawaited(push.launchTarget().then((tap) {
         if (tap != null && session == api.token) _tapWaits(tap);
       }));
-      final (me, isAdmin, look) = await api.meAndAdmin();
+      final asking = api.meAndAdmin();
+      // And your DMs, used like the servers. (Last, so that the server isn't busy with them before it says who you are.)
+      if (user != null) _askDmsEarly();
+      final (me, isAdmin, look) = await asking;
       if (api.token != session) return;
       user = me;
       admin = isAdmin;
@@ -2698,8 +2705,8 @@ class AppState extends ChangeNotifier {
     // is dropped, so it can't put back older unread counts (and play a new message's sound a second time).
     final ticket = ++_dmsAsked;
     final session = api.token;
-    final early = _tapDms;
-    _tapDms = null;
+    final early = _earlyDms;
+    _earlyDms = null;
     final (loaded, requests, raw, restrictedDms, loadedStories) =
         await _orAsk(early != null && early.fits(session, '') ? early.answer : null, api.dms);
     // A check nobody waits for, with a list to see already: not in the middle of a page's slide.
