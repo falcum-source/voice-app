@@ -1509,11 +1509,19 @@ class Avatar extends StatelessWidget {
     // A person's initials come from the name people see (their display name, if they chose one).
     final shown = (group ? name : shownName(name)).trim();
     final letters = shown.isEmpty ? '?' : shown.characters.take(2).toString().toUpperCase();
-    final initials = CircleAvatar(
-      backgroundColor: color,
-      child: Text(
-        letters,
-        style: TextStyle(fontSize: size * 0.34, fontWeight: FontWeight.w700, color: Colors.white),
+    // What a CircleAvatar makes of these, without its parts for a colour that fades, icons and pictures: there is one of
+    // these in nearly every row of the app's lists.
+    final initials = DecoratedBox(
+      decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+      child: Center(
+        child: DefaultTextStyle(
+          style: Theme.of(context).textTheme.titleMedium!,
+          child: Text(
+            letters,
+            textScaler: TextScaler.noScaling,
+            style: TextStyle(fontSize: size * 0.34, fontWeight: FontWeight.w700, color: Colors.white),
+          ),
+        ),
       ),
     );
     return SpeakingFade(

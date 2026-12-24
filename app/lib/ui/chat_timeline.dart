@@ -6,6 +6,7 @@ import 'package:flutter/widgets.dart';
 import '../api.dart';
 import '../message_history.dart';
 import 'motion.dart';
+import 'swipe_back.dart' show RowsAhead;
 
 const chatTimeGap = Duration(minutes: 30);
 
@@ -208,6 +209,10 @@ class Arrival extends ChangeNotifier {
   }
 }
 
+/// True while a message that came in moves the ones above it up.
+final messagesRising = ValueNotifier<bool>(false);
+int _rising = 0;
+
 /// The row of a message that came in, or the time above it ([time]): slides in from under the end of the chat, so the
 /// messages above it move up with it instead of jumping a row in one frame.
 class ArrivingRow extends StatefulWidget {
@@ -228,11 +233,25 @@ class _ArrivingRowState extends State<ArrivingRow> with SingleTickerProviderStat
   late final _controller = AnimationController(vsync: this);
   late final _part = _controller.drive(CurveTween(curve: ArrivingRow.curve));
   bool _started = false;
+  bool _rises = false;
 
   @override
   void initState() {
     super.initState();
     widget.arrival.addListener(_finish);
+    _controller.addStatusListener((status) => _rise(status == AnimationStatus.forward));
+  }
+
+  void _rise(bool on) {
+    if (on == _rises) return;
+    _rises = on;
+    _rising += on ? 1 : -1;
+    if (on) {
+      messagesRising.value = true;
+    } else {
+      // Once this frame is done: it can also end while the list is built or laid out.
+      WidgetsBinding.instance.addPostFrameCallback((_) => messagesRising.value = _rising > 0);
+    }
   }
 
   @override
@@ -258,6 +277,7 @@ class _ArrivingRowState extends State<ArrivingRow> with SingleTickerProviderStat
     widget.arrival
       ..removeListener(_finish)
       .._over = true;
+    _rise(false);
     _controller.dispose();
     super.dispose();
   }
@@ -399,12 +419,9 @@ class ChatTimelineState extends State<ChatTimeline> {
     final divider = widget.divider;
     final dividerIndex = indexData.dividerIndex(messages, widget.firstUnread);
     final oldest = rows.length + (dividerIndex == null ? 1 : 2);
-    return ListView.builder(
-      controller: widget.controller,
-      reverse: true,
-      padding: const EdgeInsets.only(top: 8, bottom: 4),
-      itemCount: oldest + 1,
-      itemBuilder: (context, index) {
+    // (Made out here: the rows on screen stay as they are when the ones ahead of them are made.)
+    final list = SliverChildBuilderDelegate(
+      (context, index) {
         if (index == 0) return widget.typing;
         if (index == oldest) return widget.oldest;
         if (index == dividerIndex) return divider;
@@ -417,6 +434,7 @@ class ChatTimelineState extends State<ChatTimeline> {
           _Row.time => widget.timeBuilder(m.at, ValueKey('time:${m.rowId}')),
         };
       },
+      childCount: oldest + 1,
       // Preserve mounted media players when new messages shift row indices.
       findChildIndexCallback: (key) {
         if (key == divider.key) return dividerIndex;
@@ -426,6 +444,16 @@ class ChatTimelineState extends State<ChatTimeline> {
         if (value.startsWith('time:')) return indexData.indexOf(value.substring(5), dividerIndex, time: true);
         return null;
       },
+    );
+    return RowsAhead(
+      builder: (_, ahead) => ListView.custom(
+        controller: widget.controller,
+        reverse: true,
+        scrollCacheExtent: ahead,
+        padding: const EdgeInsets.only(top: 8, bottom: 4),
+        semanticChildCount: oldest + 1,
+        childrenDelegate: list,
+      ),
     );
   }
 }

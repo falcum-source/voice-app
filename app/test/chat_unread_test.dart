@@ -14,6 +14,7 @@ import 'package:destinova/ui/chat_preview.dart';
 import 'package:destinova/ui/chat_timeline.dart';
 import 'package:destinova/ui/chat_view.dart';
 import 'package:destinova/ui/role_name.dart';
+import 'package:destinova/ui/row_parts.dart';
 import 'package:destinova/ui/theme.dart';
 import 'package:destinova/ui/window_active.dart' show inSystemPlayer, watchWindowActive, windowActive;
 import 'package:flutter/services.dart';
@@ -979,7 +980,7 @@ void main() {
     const link = 'Visit https://example.com';
     await refresh(link, edited: true);
     expect(taps(link), ['https://example.com']);
-    expect(find.text('09:05'), findsWidgets);
+    expect(find.byWidgetPredicate((w) => w is RowTime && w.time == '09:05'), findsWidgets);
     await refresh('Edited again', edited: true);
     expect(find.text('Good morning', findRichText: true), findsNothing);
     expect(taps('Edited again'), isEmpty);

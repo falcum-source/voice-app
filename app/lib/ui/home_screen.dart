@@ -4514,15 +4514,18 @@ class _MembersViewState extends State<MembersView> {
       for (final (title, color, people, role) in _sections())
         if (people.isNotEmpty) ...[(title, color, people.length, role), ...people],
     ];
-    return ListView.builder(
-      padding: EdgeInsets.all(compact ? 10 : 16).add(EdgeInsets.only(bottom: under)),
-      itemCount: header.length + rows.length,
-      itemBuilder: (_, index) {
-        if (index < header.length) return header[index];
-        final row = rows[index - header.length];
-        if (row is (String, Color?, int, Role?)) return _heading(row);
-        return _row(row as User);
-      },
+    return RowsAhead(
+      builder: (_, ahead) => ListView.builder(
+        padding: EdgeInsets.all(compact ? 10 : 16).add(EdgeInsets.only(bottom: under)),
+        scrollCacheExtent: ahead,
+        itemCount: header.length + rows.length,
+        itemBuilder: (_, index) {
+          if (index < header.length) return header[index];
+          final row = rows[index - header.length];
+          if (row is (String, Color?, int, Role?)) return _heading(row);
+          return _row(row as User);
+        },
+      ),
     );
   }
 

@@ -200,7 +200,7 @@ class PhonePageRoute<T> extends MaterialPageRoute<T> {
   @override
   void install() {
     super.install();
-    // (Not [animation]: that one says the page is there already while its first frame is built out of sight.)
+    // (Not [animation]: where Flutter looks for heroes, that one says the page is there already in its first frame.)
     controller!
       ..addListener(_stepped)
       ..addStatusListener((_) => _stepped());
@@ -279,6 +279,55 @@ class PhonePages extends ChangeNotifier {
       })
       ..ensureVisualUpdate();
   }
+}
+
+/// Around a list in one of the phone layout's pages. The rows past the edge of the screen, which a list makes ahead,
+/// wait here until the page has slid in: what you wait for after a tap is only what there is to see. A finger that
+/// scrolls before that finds every row all the same, as a list always makes one before it comes into sight.
+class RowsAhead extends StatefulWidget {
+  const RowsAhead({super.key, required this.builder});
+
+  /// A list of [children]: those on screen stay as they are when the others are made.
+  RowsAhead.list({super.key, EdgeInsetsGeometry? padding, required List<Widget> children})
+    : builder = ((_, ahead) => ListView(padding: padding, scrollCacheExtent: ahead, children: children));
+
+  /// `ahead`: for the list's `scrollCacheExtent`.
+  final Widget Function(BuildContext context, ScrollCacheExtent? ahead) builder;
+
+  @override
+  State<RowsAhead> createState() => _RowsAheadState();
+}
+
+class _RowsAheadState extends State<RowsAhead> {
+  // Where a page only appears (with the glass look some do, and without animations) they come in its second frame.
+  // (Not with a screen reader, which can go on past the edge at once.)
+  late bool _wait = (phonePages.moving || _phone) && !(_media?.accessibleNavigation ?? false);
+
+  MediaQueryData? get _media => context.getInheritedWidgetOfExactType<MediaQuery>()?.data;
+  bool get _phone => _touch && (_media?.size.width ?? wideLayoutWidth) < wideLayoutWidth;
+
+  @override
+  void initState() {
+    super.initState();
+    if (!_wait) return;
+    phonePages.addListener(_stands);
+    if (!phonePages.moving) WidgetsBinding.instance.addPostFrameCallback((_) => _stands());
+  }
+
+  void _stands() {
+    if (!mounted || !_wait || phonePages.moving) return;
+    phonePages.removeListener(_stands);
+    setState(() => _wait = false);
+  }
+
+  @override
+  void dispose() {
+    phonePages.removeListener(_stands);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.builder(context, _wait ? const ScrollCacheExtent.pixels(0) : null);
 }
 
 /// The chat last closed on a phone, so a swipe to the left on the list opens it again (as swiping right closed it).

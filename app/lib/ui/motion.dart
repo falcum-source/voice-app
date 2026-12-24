@@ -120,15 +120,17 @@ Widget surfaceMotion(
     ),
     child: child,
   );
-  if (!fade) return panel;
-  return EasedMotion(
-    animation: animation,
-    curve: const Interval(0, .8, curve: Curves.easeOut),
-    reverseCurve: Curves.easeInQuad,
-    builder: (context, eased, child) => FadeTransition(opacity: eased, child: child),
-    child: panel,
-  );
+  return fade ? surfaceFade(animation, (eased) => FadeTransition(opacity: eased, child: panel)) : panel;
 }
+
+/// The fade of [surfaceMotion], for a panel that fades its parts itself (with `fade: false` there): a live blur sees
+/// nothing of what's behind it from inside a fade.
+Widget surfaceFade(Animation<double> animation, Widget Function(Animation<double> eased) builder) => EasedMotion(
+  animation: animation,
+  curve: const Interval(0, .8, curve: Curves.easeOut),
+  reverseCurve: Curves.easeInQuad,
+  builder: (_, eased, _) => builder(eased),
+);
 
 /// One entrance per mounted panel. Keep its child mounted during updates.
 /// In a channel only the incoming timeline gets this effect. No outgoing

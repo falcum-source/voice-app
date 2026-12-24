@@ -581,7 +581,10 @@ class DestinovaApp extends StatelessWidget {
         scrollBehavior: const AppScrollBehavior(),
         // On the website, a bar along the top offers the apps until it's closed.
         // The "… is calling" popup sits above every page.
-        builder: (context, child) => _sized(context, MiddleClickScroll(child: SeasonalOverlay(child: AppBackground(child: !kIsWeb
+        // Nothing flies from one page to the next here, but Flutter looks for what could whenever a page opens or closes:
+        // through all of both pages, in the frame you wait for after a tap. And it built a new page out of sight first,
+        // which left painting it to the next frame, the first one that moves.
+        builder: (context, child) => HeroControllerScope.none(child: _sized(context, MiddleClickScroll(child: SeasonalOverlay(child: AppBackground(child: !kIsWeb
             ? PcPipHost(state, child: WindowFrame(child: _withCalls(child!)))
             : ListenableBuilder(
                 listenable: state,
@@ -596,7 +599,7 @@ class DestinovaApp extends StatelessWidget {
                     Expanded(child: _withCalls(child!)),
                   ],
                 )),
-              ))))),
+              )))))),
         home: ListenableBuilder(
           listenable: state,
           builder: (context, _) {

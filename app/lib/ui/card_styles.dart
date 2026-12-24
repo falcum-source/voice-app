@@ -1433,11 +1433,16 @@ class StyledCard extends StatefulWidget {
     required this.child,
     this.radius = 18,
     this.blur = true,
+    this.fade,
   });
   final CardStyle style;
   final Color banner;
   final Widget child;
   final double radius;
+
+  /// The card fades in and out with this. Its blur grows with it instead: inside a fade it would see nothing of what's
+  /// behind until that's over, and come in all at once.
+  final Animation<double>? fade;
 
   /// Blurs what's behind the card (a see-through theme). Off for the small samples in the style picker: thirty-odd
   /// blurs redrawn on every scroll frame is what made Settings → Profile lag, and nothing readable is behind them.
@@ -1600,15 +1605,35 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
     // Only where the card is see-through: behind solid colours the blur can't be seen, and a moving card would have
     // it worked out again for every frame.
     final solid = colors == null ? panelColor.a >= 1 : colors.every((c) => c.a >= 1);
+    final fade = widget.fade;
+    Widget faded(Widget part) => fade == null ? part : FadeTransition(opacity: fade, child: part);
+    Widget blurred(double part, Widget child) =>
+        BackdropFilter(enabled: part > 0, filter: ImageFilter.blur(sigmaX: 30 * part, sigmaY: 30 * part), child: child);
     // Keep text under a translucent card unreadable without re-blurring
     // the whole chat on every Android sheet or decoration frame.
     final body = ClipRRect(
       borderRadius: BorderRadius.circular(widget.radius),
       child: !widget.blur || solid
-          ? box
+          ? faded(box)
           : defaultTargetPlatform == TargetPlatform.android
-          ? ColoredBox(color: panelColor.withValues(alpha: 1), child: box)
-          : LargeBlur(child: BackdropFilter(filter: ImageFilter.blur(sigmaX: 30, sigmaY: 30), child: box)),
+          ? faded(ColoredBox(color: panelColor.withValues(alpha: 1), child: box))
+          : LargeBlur(
+              child: fade == null
+                  ? blurred(1, box)
+                  : Stack(
+                      fit: StackFit.passthrough,
+                      children: [
+                        Positioned.fill(
+                          child: AnimatedBuilder(
+                            animation: fade,
+                            // (Slowly at first: a little blur already takes away most of what small text shows.)
+                            builder: (_, _) => blurred(fade.value * fade.value, const SizedBox.expand()),
+                          ),
+                        ),
+                        faded(box),
+                      ],
+                    ),
+            ),
     );
     final frame = style.frame;
     if (frame == null && (decor == CardDecor.none || (behind && !decor.front))) return body;
@@ -1638,11 +1663,13 @@ class _StyledCardState extends State<StyledCard> with SingleTickerProviderStateM
           right: -margin,
           bottom: -margin,
           child: IgnorePointer(
-            child: RepaintBoundary(
-              child: CustomPaint(
-                painter: _LiveFrame(
-                  style, widget.radius, _face, _seed, _roll ?? kAlwaysCompleteAnimation, margin,
-                  moving && _onScreen ? whileShown(context, _turn) : null,
+            child: faded(
+              RepaintBoundary(
+                child: CustomPaint(
+                  painter: _LiveFrame(
+                    style, widget.radius, _face, _seed, _roll ?? kAlwaysCompleteAnimation, margin,
+                    moving && _onScreen ? whileShown(context, _turn) : null,
+                  ),
                 ),
               ),
             ),

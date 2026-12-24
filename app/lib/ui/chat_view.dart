@@ -71,6 +71,7 @@ import 'server_settings.dart' show showMemberMenu;
 import 'home_screen.dart' show ChatSurroundings, MembersButton, channelIcon, channelLabel, openChannel;
 import 'font_choices.dart' show nameStyleOf;
 import 'role_name.dart';
+import 'row_parts.dart';
 import 'voice_view.dart' show DmCallPanel, ReturnToCallBar;
 import 'snowfall.dart';
 import 'stories.dart' show StoryReplyPreview;
@@ -3983,8 +3984,9 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
     child: row,
   );
 
-  /// Scrolls up a screen at a time until the focused message has been built (the list only builds what's near the
-  /// view; a step of 1.2 screens stays within what it builds around the view), then brings it to the middle.
+  /// Scrolls up a screen at a time until the focused message has been built (the list only builds what's in or near the
+  /// view, and just what's in it while the chat's page slides in: more than a screen could step over the message), then
+  /// brings it to the middle.
   /// A row already built (a reply to a message close by) was found in the frame that lit it up: it's scrolled to
   /// straight away, as it isn't built again while scrolling and the search below would run on to the top.
   Future<void> _scrollToFocus(ChannelChat target) async {
@@ -4012,7 +4014,7 @@ class _ChatViewState extends State<ChatView> with WidgetsBindingObserver {
       }
       final position = scroll.position;
       if (position.pixels >= position.maxScrollExtent) return;
-      scroll.jumpTo(math.min(position.pixels + position.viewportDimension * 1.2, position.maxScrollExtent));
+      scroll.jumpTo(math.min(position.pixels + position.viewportDimension, position.maxScrollExtent));
     }
   }
 
@@ -4904,10 +4906,9 @@ class _Focused extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (focused) onShown(context);
-    return AnimatedContainer(
+    return RowBand(
       duration: Motion.time(context, 400),
-      curve: Motion.enter,
-      color: focused ? accent.withValues(alpha: .18) : Colors.transparent,
+      decoration: BoxDecoration(color: focused ? accent.withValues(alpha: .18) : Colors.transparent),
       child: child,
     );
   }
@@ -5790,6 +5791,62 @@ class _ChatWidth extends InheritedWidget {
 
 enum _BubblePress { idle, squeezing, lifted }
 
+/// A bubble gives a little under a finger that rests on it, and isn't to be seen while it's lifted out of the chat.
+class _Squeeze extends StatefulWidget {
+  const _Squeeze({required this.press, required this.opacity, required this.child});
+  final ValueListenable<_BubblePress> press;
+  final double opacity;
+  final Widget child;
+
+  @override
+  State<_Squeeze> createState() => _SqueezeState();
+}
+
+class _SqueezeState extends State<_Squeeze> with SingleTickerProviderStateMixin {
+  AnimationController? _controller;
+  double _from = 1, _to = 1;
+
+  double get _scale => switch (_controller) {
+    final c? => _from + (_to - _from) * Curves.easeOut.transform(c.value),
+    _ => _to,
+  };
+
+  @override
+  void initState() {
+    super.initState();
+    widget.press.addListener(_changed);
+  }
+
+  void _changed() {
+    final press = widget.press.value;
+    final to = press == _BubblePress.squeezing ? .95 : 1.0;
+    if (press == _BubblePress.lifted) {
+      _from = _to = 1; // nobody sees it: at once
+      _controller?.stop();
+    } else if (to != _to) {
+      _from = _scale;
+      _to = to;
+      (_controller ??= AnimationController(vsync: this)..addListener(() => setState(() {})))
+        ..duration = Motion.time(context, 260)
+        ..forward(from: 0);
+    }
+    setState(() {});
+  }
+
+  @override
+  void dispose() {
+    widget.press.removeListener(_changed);
+    _controller?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Transform.scale(
+    scale: _scale,
+    child: Opacity(opacity: widget.press.value == _BubblePress.lifted ? 0 : widget.opacity, child: widget.child),
+  );
+}
+
 class _MessageRowState extends State<_MessageRow> {
 
   final bubbleKey = GlobalKey();
@@ -5804,6 +5861,10 @@ class _MessageRowState extends State<_MessageRow> {
   final toolsLink = LayerLink();
   final toolsShown = OverlayPortalController();
   Timer? leaving;
+
+  /// There can be a pointer over it. On a phone only once one has been (a mouse, a trackpad): until then its rows have
+  /// no place for the actions, which would be parts to make and a layer to draw for each message.
+  bool _pointed = !_touchDevice;
 
   // Only one message shows its actions at a time: the one the pointer moved onto last. (Each hides after a moment's
   // grace, so without this, moving quickly down a chat left several bars showing at once.)
@@ -5861,23 +5922,28 @@ class _MessageRowState extends State<_MessageRow> {
     super.dispose();
   }
 
-  // The messages were scrolled under the pointer, which is over this one now: its actions wait until they stand still.
-  // Without this, every message that passed built a bar, only for it to be gone a frame or two later.
+  // The messages were scrolled under the pointer, which is over this one now, or a new one moves them up under it: its
+  // actions wait until they stand still. Without this, every message that passed built a bar, only for it to be gone a
+  // frame or two later.
+  static final _moving = [chatScrolling, messagesRising];
+  static bool get _still => !_moving.any((m) => m.value);
   bool _waiting = false;
 
   void _wait(bool on) {
     if (on == _waiting) return;
     _waiting = on;
-    on ? chatScrolling.addListener(_scrollChanged) : chatScrolling.removeListener(_scrollChanged);
+    for (final m in _moving) {
+      on ? m.addListener(_moved) : m.removeListener(_moved);
+    }
   }
 
-  void _scrollChanged() {
-    if (!chatScrolling.value && mounted) _hover(true);
+  void _moved() {
+    if (_still && mounted) _hover(true);
   }
 
   void _hover(bool on) {
     leaving?.cancel();
-    _wait(on && !widget.picking && chatScrolling.value && !toolsShown.isShowing);
+    _wait(on && !widget.picking && !_still && !toolsShown.isShowing);
     if (_waiting) {
       _shown?._unhover();
       return;
@@ -5888,6 +5954,7 @@ class _MessageRowState extends State<_MessageRow> {
         _shown?._unhover();
         _shown = this;
       }
+      if (!_pointed) setState(() => _pointed = true);
       hovering.value = true; // before the tools: they check it
       if (!toolsShown.isShowing) toolsShown.show();
       return;
@@ -5972,17 +6039,9 @@ class _MessageRowState extends State<_MessageRow> {
         key: bubbleKey,
         onPointerUp: (_) => _press(false),
         onPointerCancel: (_) => _press(false),
-        child: ValueListenableBuilder(
-          valueListenable: press,
-          builder: (context, state, child) => AnimatedScale(
-            scale: state == _BubblePress.squeezing ? .95 : 1,
-            duration: state == _BubblePress.lifted ? Duration.zero : Motion.time(context, 260),
-            curve: Curves.easeOut,
-            child: Opacity(
-              opacity: state == _BubblePress.lifted ? 0 : (m.pending && !widget.showReceipt ? .6 : 1),
-              child: child,
-            ),
-          ),
+        child: _Squeeze(
+          press: press,
+          opacity: m.pending && !widget.showReceipt ? .6 : 1,
           child: ConstrainedBox(
             constraints: BoxConstraints(maxWidth: maxBubble),
             child: _Bubble(
@@ -6036,15 +6095,36 @@ class _MessageRowState extends State<_MessageRow> {
       ),
     );
     // When it was sent, beside the message while the pointer is over it.
-    final time = ValueListenableBuilder(
-      valueListenable: hovering,
-      builder: (context, over, child) => Opacity(opacity: over && !widget.hidden ? 1 : 0, child: child),
-      child: Padding(
-        padding: const EdgeInsets.only(bottom: 10),
-        child: Text(_clock(m.at), style: const TextStyle(fontSize: 11.5, color: mutedText)),
-      ),
+    final time = RowTime(
+      _clock(m.at),
+      style: const TextStyle(fontSize: 11.5, color: mutedText),
+      over: hovering,
+      hidden: () => widget.hidden,
+      gap: EdgeInsets.only(left: mine ? 0 : 8, right: mine ? 8 : 0, bottom: 10),
     );
 
+    // While messages are being highlighted, a click anywhere on the row is for that alone: nothing in it (a link,
+    // a picture, the swipe to reply) takes it. A highlighted one has a band of the accent colour behind it.
+    final row = RowTap(
+      onTap: widget.picking ? widget.onPick : null,
+      child: RowBand(
+        duration: Motion.time(context, 110),
+        decoration: BoxDecoration(
+          color: accent.withValues(alpha: widget.picked ? .2 : 0),
+          borderRadius: BorderRadius.vertical(
+            top: Radius.circular(widget.pickedAbove ? 0 : 12),
+            bottom: Radius.circular(widget.pickedBelow ? 0 : 12),
+          ),
+        ),
+        child: _SwipeToReply(
+          enabled: canHold && !m.deleted && m.kind == null,
+          onReply: widget.onReply,
+          onEdit: widget.onEdit,
+          child: _row(context, m, mine, bubble, time),
+        ),
+      ),
+    );
+    if (!_pointed) return row;
     return OverlayPortal(
       controller: toolsShown,
       overlayChildBuilder: (overlay) {
@@ -6082,32 +6162,7 @@ class _MessageRowState extends State<_MessageRow> {
           ],
         );
       },
-      // While messages are being highlighted, a click anywhere on the row is for that alone: nothing in it (a link,
-      // a picture, the swipe to reply) takes it. A highlighted one has a band of the accent colour behind it.
-      child: GestureDetector(
-        behavior: widget.picking ? HitTestBehavior.opaque : HitTestBehavior.deferToChild,
-        onTap: widget.picking ? widget.onPick : null,
-        child: AbsorbPointer(
-          absorbing: widget.picking,
-          child: AnimatedContainer(
-            duration: Motion.time(context, 110),
-            curve: Motion.enter,
-            decoration: BoxDecoration(
-              color: accent.withValues(alpha: widget.picked ? .2 : 0),
-              borderRadius: BorderRadius.vertical(
-                top: Radius.circular(widget.pickedAbove ? 0 : 12),
-                bottom: Radius.circular(widget.pickedBelow ? 0 : 12),
-              ),
-            ),
-            child: _SwipeToReply(
-              enabled: canHold && !m.deleted && m.kind == null,
-              onReply: widget.onReply,
-              onEdit: widget.onEdit,
-              child: _row(context, m, mine, bubble, time),
-            ),
-          ),
-        ),
-      ),
+      child: row,
     );
   }
 
@@ -6194,9 +6249,8 @@ class _MessageRowState extends State<_MessageRow> {
                     onTap: () => _profile(context, User(m.userId, m.username)),
                     onSecondaryTapDown: (d) => _menu(context, User(m.userId, m.username), d.globalPosition),
                     // In a server: in their highest role's colours; white without a role.
-                    child: CompositedTransformTarget(
-                      link: toolsLink,
-                      child: MemberName(
+                    child: _toolsTarget(
+                      MemberName(
                         m.username,
                         group: widget.chat.isServer ? widget.state.group : null,
                         userId: m.userId,
@@ -6212,18 +6266,22 @@ class _MessageRowState extends State<_MessageRow> {
                   // too) replies to it. Behind the row, so clicks on the bubble and picture stay theirs, undelayed.
                   if (DoubleTapReply.on.value && !m.pending && !m.failed && !m.deleted)
                     Positioned.fill(
-                      child: GestureDetector(behavior: HitTestBehavior.opaque, onDoubleTap: widget.onReply),
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        excludeFromSemantics: true, // (a double tap says nothing there)
+                        onDoubleTap: widget.onReply,
+                      ),
                     ),
                   Row(
                     mainAxisAlignment: mine ? MainAxisAlignment.end : MainAxisAlignment.start,
                     crossAxisAlignment: CrossAxisAlignment.end,
                     children: [
                       if (!mine) ...[avatar, const SizedBox(width: 6)],
-                      if (mine) ...[IgnorePointer(child: time), const SizedBox(width: 8)],
+                      if (mine) time,
                       Flexible(
-                        child: named ? bubble : CompositedTransformTarget(link: toolsLink, child: bubble),
+                        child: named ? bubble : _toolsTarget(bubble),
                       ),
-                      if (!mine) ...[const SizedBox(width: 8), IgnorePointer(child: time)],
+                      if (!mine) time,
                     ],
                   ),
                 ],
@@ -6259,6 +6317,8 @@ class _MessageRowState extends State<_MessageRow> {
       ),
     );
   }
+
+  Widget _toolsTarget(Widget child) => _pointed ? CompositedTransformTarget(link: toolsLink, child: child) : child;
 
   /// Right-click on someone's name or picture: in a server, a menu with their roles; elsewhere their card.
   Future<void> _menu(BuildContext context, User person, Offset at) {
@@ -6423,6 +6483,8 @@ class _TranslationNote extends StatelessWidget {
     );
   }
 }
+
+const _wordsPadding = EdgeInsets.fromLTRB(12, 7, 12, 7);
 
 class _Bubble extends StatelessWidget {
   const _Bubble(
@@ -6609,6 +6671,14 @@ class _Bubble extends StatelessWidget {
         ],
       );
       if (lifted) body = withShadow(body);
+    } else if (m.replyTo == null && !hasLink && m.text.isNotEmpty && m.editedAt == null &&
+        !m.hasPicture && !m.hasFile && !m.hasVoice && m.more.isEmpty) {
+      // Only words, as most are. (What would give it more than that later on, an edit, changes the words as well.)
+      body = Container(
+        padding: _wordsPadding,
+        decoration: _bubbleDecoration(mentionsMe: mentionsMe, mine: mine, boxShadow: shadow),
+        child: _LinkText(m.text, color: ink, group: group, chat: chat),
+      );
     } else {
       // With a picture, the bubble hugs it (a few pixels around), and the words and the reply get their own padding.
       // A file or voice message sits in the bubble the way a picture does (but always with the bubble around it). A
@@ -6617,7 +6687,7 @@ class _Bubble extends StatelessWidget {
       final attachment = m.hasFile && filePicture == null || m.hasVoice;
       final picture = m.hasPicture || filePicture != null || attachment;
       final words = m.text.isNotEmpty || m.editedAt != null;
-      const textPad = EdgeInsets.fromLTRB(12, 7, 12, 7);
+      const textPad = _wordsPadding;
       // A picture on its own (no words, no reply) shows bare, without a bubble around it.
       final bare = picture && !attachment && !words && m.replyTo == null;
       final pictures = filePicture != null
@@ -6688,23 +6758,23 @@ class _Bubble extends StatelessWidget {
     }
     // Translated with "Translate": the translation under it (while the message is as it was translated).
     if (hasWordsToTranslate(m)) {
-      body = Column(
-        crossAxisAlignment: mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          body,
-          ValueListenableBuilder(
-            valueListenable: chat.translations,
-            builder: (context, all, _) {
-              final kept = all[m.id];
-              return kept == null || kept.$1 != m.text
-                  ? const SizedBox.shrink()
-                  : _TranslationNote(kept.$2, onHide: lifted ? null : () {
-                      chat.translations.value = {...chat.translations.value}..remove(m.id);
-                    });
-            },
-          ),
-        ],
+      body = ValueListenableBuilder(
+        valueListenable: chat.translations,
+        builder: (context, all, body) {
+          final kept = all[m.id];
+          return Column(
+            crossAxisAlignment: mine ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              body!,
+              if (kept != null && kept.$1 == m.text)
+                _TranslationNote(kept.$2, onHide: lifted ? null : () {
+                  chat.translations.value = {...chat.translations.value}..remove(m.id);
+                }),
+            ],
+          );
+        },
+        child: body,
       );
     }
     // A reply to a story: the story above it.
@@ -8869,28 +8939,26 @@ enum _SwipeAction { none, reply, edit }
 class _SwipeToReplyState extends State<_SwipeToReply> with SingleTickerProviderStateMixin {
   static const _reach = 64.0; // how far it goes to reply
   static const _editReach = 150.0; // how far it goes to edit (your own messages)
-  late final _back = AnimationController(vsync: this, duration: const Duration(milliseconds: 180));
+  AnimationController? _back; // once a finger has moved it
   double _offset = 0;
   _SwipeAction _action = _SwipeAction.none;
-
-  @override
-  void initState() {
-    super.initState();
-    _back.addListener(() => setState(() => _offset = _from * (1 - Curves.easeOut.transform(_back.value))));
-  }
-
   double _from = 0;
+
+  AnimationController _makeBack() {
+    final back = AnimationController(vsync: this, duration: const Duration(milliseconds: 180));
+    return back..addListener(() => setState(() => _offset = _from * (1 - Curves.easeOut.transform(back.value))));
+  }
 
   @override
   void dispose() {
-    _back.dispose();
+    _back?.dispose();
     super.dispose();
   }
 
   bool get _canEdit => widget.onEdit != null;
 
   void _update(DragUpdateDetails d) {
-    _back.stop();
+    _back?.stop();
     // Past each step it moves slower, so it feels like pulling against something. (_offset is how far left it is.)
     final drag = _canEdit
         ? (_offset > _editReach
@@ -8923,7 +8991,7 @@ class _SwipeToReplyState extends State<_SwipeToReply> with SingleTickerProviderS
     }
     _action = _SwipeAction.none;
     _from = _offset;
-    _back.forward(from: 0);
+    (_back ??= _makeBack()).forward(from: 0);
   }
 
   @override
@@ -8934,6 +9002,7 @@ class _SwipeToReplyState extends State<_SwipeToReply> with SingleTickerProviderS
     // On your own messages, past the reply the circle follows the message a little, hinting there's more further on.
     final follow = _canEdit && _offset > _reach ? math.min(_offset - _reach, _editReach - _reach) * .35 : 0.0;
     return RawGestureDetector(
+      excludeFromSemantics: true, // (a drag of this kind says nothing there)
       gestures: {
         if (widget.enabled) _LeftwardDrag: GestureRecognizerFactoryWithHandlers<_LeftwardDrag>(
           // Fingers only: with a mouse, dragging across messages highlights them.
