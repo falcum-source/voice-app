@@ -153,7 +153,90 @@ CAMERA = {
     )],
 }
 
-FIXES = {'shared screen': SHARED_SCREEN, 'camera': CAMERA}
+# The app hears that a camera is on with its first picture, as it did while the main thread waited for that. One that
+# couldn't start (another app has it, say) or gives no picture within 10 s is switched off again and the app told so:
+# it used to show it as on, with nothing to see. Without CAMERA it still works, but the main thread waits again.
+FIRST_PICTURE = {
+    'GetUserMediaImpl.java': [(
+        '''        result.success(successResult.toMap());
+    }
+
+    private boolean isFacing = true;
+''',
+        '''        VideoCapturerInfoEx opening = null;
+        for (VideoTrack track : mediaStream.videoTracks) opening = mVideoCapturers.get(track.id());
+        if (opening == null || opening.cameraEventsHandler == null) {
+            result.success(successResult.toMap()); // no camera, or one that another track has on already
+            return;
+        }
+        VideoCapturerInfoEx info = opening;
+        CameraEventsHandler camera = info.cameraEventsHandler;
+        Handler main = new Handler(Looper.getMainLooper());
+        main.post(new Runnable() {
+            private int asked = 0;
+
+            @Override
+            public void run() {
+                if (camera.hasPicture()) {
+                    result.success(successResult.toMap());
+                } else if (camera.hasFailed() || !mVideoCapturers.containsValue(info) || ++asked > 1000) {
+                    try {
+                        stateProvider.streamDispose(streamId); // takes the camera down first
+                    } catch (RuntimeException e) {
+                        Log.e(TAG, "getUserMedia(): error in streamDispose", e);
+                    }
+                    resultError("getUserMedia", "The camera could not start", result);
+                } else {
+                    main.postDelayed(this, 10);
+                }
+            }
+        });
+    }
+
+    private boolean isFacing = true;
+''',
+    )],
+    'CameraEventsHandler.java': [(
+        '''    public void waitForCameraOpen() {
+''',
+        '''    public boolean hasPicture() {
+        return state == CameraState.OPENED;
+    }
+
+    // Not CLOSED: the library closes a camera that didn't start at the first try, and tries twice more. It says that
+    // it failed only after the last one (and CLOSED straight after that).
+    private volatile boolean failed = false;
+
+    public boolean hasFailed() {
+        return failed;
+    }
+
+    public void waitForCameraOpen() {
+''',
+    ), (
+        '''        state = CameraState.ERROR;
+''',
+        '''        state = CameraState.ERROR;
+        failed = true;
+''',
+    ), (
+        '''        state = CameraState.DISCONNECTED;
+''',
+        '''        state = CameraState.DISCONNECTED;
+        failed = true;
+''',
+    )],
+    'StateProvider.java': [(
+        '''  boolean putLocalStream(String streamId, MediaStream stream);
+''',
+        '''  boolean putLocalStream(String streamId, MediaStream stream);
+
+  void streamDispose(String streamId);
+''',
+    )],
+}
+
+FIXES = {'shared screen': SHARED_SCREEN, 'camera': CAMERA, 'first picture': FIRST_PICTURE}
 
 
 def stop(message):

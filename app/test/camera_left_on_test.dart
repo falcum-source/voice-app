@@ -82,6 +82,16 @@ void main() {
     expect(call.on, isEmpty);
   });
 
+  room('it does not start, or gives no picture', (call) async {
+    call.filming = () async =>
+        throw PlatformException(code: 'getUserMedia', message: 'getUserMedia(): The camera could not start');
+    final said = call.voice.setCamera(true);
+    await call.pass(moment);
+    expect(await said, 'Your camera couldn’t start. Another app may be using it.');
+    expect(call.voice.cameraOn, isFalse);
+    expect(call.sent, isEmpty);
+  });
+
   for (final (what, end) in <(String, Future<void> Function(FakeCall call))>[
     ('hung up', (call) async => unawaited(call.voice.leave())),
     ('moved to another room', (call) async {

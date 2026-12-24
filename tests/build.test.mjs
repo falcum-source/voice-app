@@ -824,6 +824,14 @@ test('every Android app is built with the flutter_webrtc fixes, and never half o
 
         cameraEventsHandler.waitForCameraOpen();
 
+        result.success(successResult.toMap());
+    }
+
+    private void getUserMedia() {
+        result.success(successResult.toMap());
+    }
+
+    private boolean isFacing = true;
 
         String trackId = stateProvider.getNextTrackUUID();
         mVideoCapturers.put(trackId, info);
@@ -837,9 +845,25 @@ test('every Android app is built with the flutter_webrtc fixes, and never half o
     'CameraEventsHandler.java': `
     private CameraState state = CameraState.NEW;
 
+    public void waitForCameraOpen() {
+    }
+
     public void waitForCameraClosed() {
         Log.d(TAG, "CameraEventsHandler.waitForCameraClosed");
         while (state != CameraState.CLOSED && state != CameraState.ERROR) {
+
+    public void onCameraError(String errorDescription) {
+        state = CameraState.ERROR;
+    }
+
+    public void onCameraDisconnected() {
+        state = CameraState.DISCONNECTED;
+    }
+`,
+    'StateProvider.java': `
+  boolean putLocalStream(String streamId, MediaStream stream);
+
+  boolean putLocalTrack(String trackId, LocalTrack track);
 `,
     'MethodCallHandlerImpl.java': `
         String trackId = call.argument("trackId");
@@ -880,6 +904,13 @@ test('every Android app is built with the flutter_webrtc fixes, and never half o
   assert.match(fixed['GetUserMediaImpl.java'], /void removeVideoCapturer\(String id, Runnable closed\) \{/);
   assert.match(fixed['MethodCallHandlerImpl.java'], /trackDispose\(trackId, \(\) -> result.success\(null\)\);\n        break;/);
   assert.doesNotMatch(fixed['GetUserMediaImpl.java'], /waitForCameraOpen/);
+  // And that it's on with the first picture, or that there is none.
+  assert.match(fixed['GetUserMediaImpl.java'], /if \(camera.hasPicture\(\)\) \{\n +result.success\(successResult.toMap\(\)\);/);
+  // Not that there is none while the library tries again: it closes the camera in between.
+  assert.equal(fixed['CameraEventsHandler.java'].match(/state = CameraState.(ERROR|DISCONNECTED);\n +failed = true;/g).length, 2);
+  assert.match(fixed['CameraEventsHandler.java'], /hasFailed\(\) \{\n +return failed;/);
+  // What the app's own words for it go by (_cameraProblem in voice.dart).
+  assert.match(fixed['GetUserMediaImpl.java'], /resultError\("getUserMedia", "The camera could not start", result\);/);
   // The package cache may still hold the last build's files.
   assert.equal(run().status, 0);
   assert.deepEqual(now(), fixed);
