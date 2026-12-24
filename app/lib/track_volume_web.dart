@@ -246,3 +246,8 @@ void silenceVideoPlayers() {
 
   if (!findList()) bodyWatch = watch(body, findList);
 }
+
+/// Whether one of the page's videos is in the browser's own small window, which is seen while the tab isn't. The players
+/// ask for no button for it, but some browsers and extensions have one all the same.
+bool videoPoppedOut() =>
+    (globalContext['document'] as JSObject)['pictureInPictureElement'].isDefinedAndNotNull;

@@ -30,6 +30,10 @@ class MemoryTrim with WidgetsBindingObserver {
   /// True only after the window has been out of view for the full grace period.
   static ValueListenable<bool> get hidden => _background;
 
+  /// The website's tab has been out of view for the same time. Not [hidden]: that also holds back fetching ahead
+  /// ([constrained]).
+  static final siteAway = ValueNotifier(false);
+
   /// Active video controllers listen only while holding a decoder.
   static final trimRequests = ValueNotifier<int>(0);
   static bool get constrained => _background.value || _instance._recovery != null || DeviceHeat.hot;
@@ -169,9 +173,15 @@ class _WebsiteTrim with WidgetsBindingObserver {
     // The ones on screen are the newest, so they stay and nothing flashes or starts over on coming back.
     PaintingBinding.instance.imageCache.maximumSizeBytes = (hidden ? 8 : 40) << 20;
     trimHiddenPreviews();
-    if (!hidden) return;
+    if (!hidden) {
+      MemoryTrim.siteAway.value = false;
+      return;
+    }
     trimCardLayers();
     ChatCache.trimMemory();
+    // Only after the frame below: that may still put a video on the page that was on its way there, and it would count
+    // as seen.
+    WidgetsBinding.instance.addPostFrameCallback((_) => MemoryTrim.siteAway.value = away);
     // The cache only frees what it let go after the next frame, and a hidden tab doesn't draw one by itself.
     WidgetsBinding.instance.scheduleWarmUpFrame();
   }

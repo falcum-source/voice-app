@@ -2,6 +2,7 @@
 library;
 
 import 'dart:js_interop';
+import 'dart:js_interop_unsafe';
 
 import 'package:destinova/track_volume_web.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -46,5 +47,24 @@ void main() {
     await pending;
     expect(element.volume, 0);
     expect(element.srcObject, original);
+  });
+
+  test('a video in the browser\'s own small window is seen, whatever the tab says', () {
+    final document = globalContext['document'] as JSObject;
+    expect(videoPoppedOut(), isFalse);
+    JSAny? shown = web.HTMLVideoElement();
+    (globalContext['Object'] as JSObject).callMethod<JSAny?>(
+      'defineProperty'.toJS,
+      document,
+      'pictureInPictureElement'.toJS,
+      JSObject()
+        ..['get'] = (() => shown).toJS
+        ..['configurable'] = true.toJS,
+    );
+    // The browser's own again after the test.
+    addTearDown(() => document.delete('pictureInPictureElement'.toJS));
+    expect(videoPoppedOut(), isTrue);
+    shown = null;
+    expect(videoPoppedOut(), isFalse);
   });
 }

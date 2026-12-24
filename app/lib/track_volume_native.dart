@@ -15,5 +15,8 @@ Future<void> setTrackVolume(RemoteAudioTrack track, double volume) =>
 /// The call ended. Only the website keeps anything for the volumes (see track_volume_web.dart).
 void forgetTrackVolumes() {}
 
+/// Only a browser has a small window of its own for a page's video (see track_volume_web.dart).
+bool videoPoppedOut() => false;
+
 /// The website's video players play no sound of their own (see track_volume_web.dart); nothing to do in the apps.
 void silenceVideoPlayers() {}
