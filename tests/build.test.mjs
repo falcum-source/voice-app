@@ -159,6 +159,17 @@ test('both Windows packages patch their plugins after fetching them and before b
   }
 });
 
+test('both Windows packages build their projects side by side, with the shared headers there first', () => {
+  // Not with an older release's code, which doesn't have the rule below.
+  for (const [name, older] of [['windows', 'APP_TAG'], ['store', 'LIVE_TAG']]) {
+    assert.ok(job(name).split('- run: flutter build windows ')[1].split('\n')[1]
+      .endsWith(`env: { CMAKE_BUILD_PARALLEL_LEVEL: "\${{ env.${older} == '' && '4' || '1' }}" }`), name);
+  }
+  const cmake = readFileSync('app/windows/CMakeLists.txt', 'utf8');
+  const after = cmake.split('include(flutter/generated_plugins.cmake)')[1];
+  assert.match(after, /foreach\(target IN ITEMS audioplayers_windows_plugin video_player_win_plugin\)[^)]*\)\s+add_dependencies\(\$\{target\} video_player_win_DEPENDENCIES_DOWNLOAD\)/);
+});
+
 test('Windows frees the lists the WebRTC library hands over, and builds on without when the header has changed', () => {
   const script = readFileSync('.github/lighter-replies.ps1', 'utf8');
   // Used after this library is in place: it brings the header.

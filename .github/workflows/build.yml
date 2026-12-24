@@ -957,7 +957,11 @@ jobs:
         with:
           path: app/native/dfn/out/windows
           key: ${{ steps.audio.outputs.cache-primary-key }}
+      # Flutter lets CMake build one project after the other: 100 of the 217 seconds, after the Dart code. With this,
+      # projects that don't need each other are built side by side, and those that need nothing of Flutter's beside
+      # the Dart code. An older release's code doesn't have what makes that safe (app/windows/CMakeLists.txt).
       - run: flutter build windows --release --no-pub --build-name=${{ env.BUILD_NAME }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }} --dart-define=API_URL=${{ env.API_URL }} --dart-define=TEST_APP=${{ env.TEST_APP }}
+        env: { CMAKE_BUILD_PARALLEL_LEVEL: "${{ env.APP_TAG == '' && '4' || '1' }}" }
       # What the build above spends its time on: when each part's first and last file was written.
       - name: When each part was ready
         if: github.event_name == 'push'
@@ -1244,6 +1248,7 @@ jobs:
           native/dfn/build-apps.sh windows
           echo "DESTINOVA_REQUIRE_DFN=1" >> "$GITHUB_ENV"
       - run: flutter build windows --release --no-pub --build-name=${{ env.BUILD_NAME }} --build-number=${{ github.run_number }} --dart-define=APP_VERSION=${{ env.APP_VERSION }} --dart-define=APP_BUILD=${{ github.run_number }} --dart-define=API_URL=${{ env.API_URL }} --dart-define=TEST_APP=false --dart-define=STORE_APP=true
+        env: { CMAKE_BUILD_PARALLEL_LEVEL: "${{ env.LIVE_TAG == '' && '4' || '1' }}" }
       # "webrtc_from_run" with a release: the same libwebrtc.dll as the release's Windows app gets (see the windows job).
       - name: WebRTC library from an earlier build
         if: inputs.release && inputs.webrtc_from_run != ''

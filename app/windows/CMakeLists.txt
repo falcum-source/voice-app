@@ -57,12 +57,20 @@ add_subdirectory("runner")
 # them to the application.
 include(flutter/generated_plugins.cmake)
 
-# Compile two files at a time in the two largest C++ targets. Keep the
-# limit per project low as MSBuild can also run projects concurrently.
+# The build workflow lets MSBuild work on several projects at once. The video player puts headers in a folder that the
+# sound add-on compiles with too, in a step of its own that neither of them says it needs first.
+foreach(target IN ITEMS audioplayers_windows_plugin video_player_win_plugin)
+  if(TARGET ${target} AND TARGET video_player_win_DEPENDENCIES_DOWNLOAD)
+    add_dependencies(${target} video_player_win_DEPENDENCIES_DOWNLOAD)
+  endif()
+endforeach()
+
+# Compile on every core in the two largest C++ targets. (The app itself links with all the others, so nothing else is
+# left to compile by then.)
 if(MSVC AND CMAKE_GENERATOR MATCHES "Visual Studio")
   foreach(target IN ITEMS ${BINARY_NAME} flutter_webrtc_plugin)
     if(TARGET ${target})
-      target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/MP2>")
+      target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/MP>")
     endif()
   endforeach()
 endif()
