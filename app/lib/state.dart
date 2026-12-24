@@ -2483,6 +2483,8 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _show(Group g, {String? mark, bool restoreChannel = true}) async {
+    // (Asked for as a notification was tapped: what's here can be from after that.)
+    if (_seen[g.id] case final seen? when g.isBefore(seen)) (g, mark) = (seen, seen.mark);
     // A DM, or another server's channel, closes when a server opens.
     if (group?.id != g.id || !(chat?.isServer ?? true)) closeChannel(notify: false);
     final left = group;
@@ -2553,11 +2555,10 @@ class AppState extends ChangeNotifier {
           if (open() && (!identical(group, shown) || shown.changes != changes)) (fresh, mark, raw) = await ask();
           if (!open()) return null;
         }
-        // The check every 25 seconds mostly finds nothing new, like the first one after coming back to a server: then
-        // nothing is redrawn (the whole window would be, that first time while its channels still slide in).
-        if (!group!.isStill(raw)) _applyGroup(id, fresh..cameAs(raw));
+        _groupCame(fresh, raw);
         unawaited(_checkGroup(id));
-        return mark;
+        // (What's shown can be a later answer than this one: then it's followed from there.)
+        return group?.mark ?? mark;
       } on ApiException catch (e) {
         if (e.status == 404 && session == api.token) await _groupGone(id);
         return null;
@@ -2577,7 +2578,7 @@ class AppState extends ChangeNotifier {
     _checking = id;
     try {
       final (fresh, _, raw) = await api.groupWhenChanged(id, '');
-      if (session == api.token && group?.id == id && !group!.isStill(raw)) _applyGroup(id, fresh..cameAs(raw));
+      if (session == api.token && group?.id == id) _groupCame(fresh, raw);
     } on ApiException catch (e) {
       if (e.status == 404 && session == api.token) await _groupGone(id);
     } catch (_) {
@@ -3114,8 +3115,8 @@ class AppState extends ChangeNotifier {
     try {
       final (fresh, _, raw) = await (quiet ? api.groupUpdate(id) : api.groupWhenChanged(id, ''));
       if (session != api.token || group?.id != id) return;
-      // What changed (you joined a room, say) usually came through _watchGroup already: then nothing is redrawn.
-      if (!group!.isStill(raw)) _applyGroup(id, fresh..cameAs(raw));
+      // (What changed, you joined a room, say, usually came through _watchGroup already.)
+      _groupCame(fresh, raw);
       unawaited(_checkGroup(id));
     } on ApiException catch (e) {
       if (session != api.token) return;
@@ -3171,6 +3172,14 @@ class AppState extends ChangeNotifier {
     }
     shown.changedHere(); // so the server's next answer replaces this even if it hasn't changed
     notifyListeners();
+  }
+
+  /// What the server just said about the open one, and how it came ([raw]). It's asked in several ways, also at once,
+  /// and answers can overtake each other: one from before what's on screen leaves that as it is. So does one with
+  /// nothing new, which is what the check every 25 seconds mostly finds, and the first one after coming back to a
+  /// server: the whole window would be drawn for it, that first time while its channels still slide in.
+  void _groupCame(Group fresh, String raw) {
+    if (group!.givesWayTo(fresh, raw)) _applyGroup(fresh.id, fresh..cameAs(raw));
   }
 
   void _applyGroup(String id, Group fresh) {

@@ -1692,6 +1692,26 @@ class Group {
   /// Whether this is exactly what the server says when it answers with [text]: applying that would change nothing.
   bool isStill(String text) => _answer == _key(text);
 
+  // How the server stood when it said this, and how many times servers had been asked for when this was (see
+  // [Api._serverPage]): which of two answers is the later one. Null when it came another way, like what an edit gave.
+  (String, int)? _said;
+  String? get mark => _said?.$1;
+
+  /// Whether this was said before [other] was, which got here first.
+  bool isBefore(Group other) => switch ((_said, other._said)) {
+    ((final mark, final turn), (final later, final laterTurn)) => Api._isBefore(mark, turn, later, laterTurn),
+    _ => false,
+  };
+
+  /// Whether [answer], which came as [text], is to be shown in place of this: not when it says the same, nor when it's
+  /// from before this one.
+  bool givesWayTo(Group answer, String text) {
+    if (answer.isBefore(this)) return false;
+    if (!isStill(text)) return true;
+    _said = answer._said ?? _said; // it's still like this
+    return false;
+  }
+
   /// Something in it was changed here, before the server said so: its next answer is then applied, whatever it is.
   void changedHere() {
     lists = _answer = null;
@@ -2888,8 +2908,9 @@ class _GroupPage {
   /// Whether its members are nearly all of the answer: then only the changed ones are asked for after a change.
   bool get big => members.length >= 100;
 
-  (Group, String, String) open() =>
-      (Group._fromJson(group, List.of(members), rest: _rest, lists: _lists), mark, raw);
+  /// [turn]: how many times servers had been asked for when this was.
+  (Group, String, String) open(int turn) =>
+      (Group._fromJson(group, List.of(members), rest: _rest, lists: _lists).._said = (mark, turn), mark, raw);
 }
 
 // A big server as the app has it (see [Api.groupUpdate]): when all of it last came, the names as they were learned from it
@@ -4221,7 +4242,10 @@ class Api {
   /// mark to wait on next. An empty mark answers at once.
   /// The server, its mark, and the server as the answer gave it (to tell whether anything changed since last time).
   Future<(Group, String, String)> groupWhenChanged(String id, String mark) async {
-    if (mark.isEmpty) return (await _serverPage(id))!.open();
+    if (mark.isEmpty) {
+      final (page, turn) = (await _serverPage(id))!;
+      return page.open(turn);
+    }
     final path = '/api/groups/$id?mark=${Uri.encodeQueryComponent(mark)}';
     final json = await _send('GET', path, null, const Duration(seconds: 40));
     final group = json['group'] as Map<String, dynamic>;
@@ -4233,8 +4257,8 @@ class Api {
   /// nobody is told about all of it still has to be asked for now and then: see [wholeDue].
   Future<(Group, String, String)> groupUpdate(String id) async {
     final last = _bigServerOf(id);
-    final page = last == null ? null : await _serverPage(id, last);
-    return page?.open() ?? await groupWhenChanged(id, '');
+    final some = last == null ? null : await _serverPage(id, last);
+    return some?.$1.open(some.$2) ?? await groupWhenChanged(id, '');
   }
 
   /// Whether the server [id] has only come as what changed in it for a while.
@@ -4251,8 +4275,9 @@ class Api {
     return last != null && last.server == baseUrl && last.id == id ? last : null;
   }
 
-  /// The server [id]: whole, or the one the app has ([have]) with what changed since. Null when that isn't enough.
-  Future<_GroupPage?> _serverPage(String id, [_BigServer? have]) async {
+  /// The server [id]: whole, or the one the app has ([have]) with what changed since, and how many times servers had
+  /// been asked for when that was. Null when that isn't enough.
+  Future<(_GroupPage, int)?> _serverPage(String id, [_BigServer? have]) async {
     final server = baseUrl;
     // `dots`: of a channel only whether anything is unread in it is shown. Counted, every message in one that has its
     // dot already would bring all of the server again.
@@ -4280,7 +4305,7 @@ class Api {
       // Put into that one, but not when it's from before the one this was asked with (that can come late too): what
       // changed in between would be missing.
       final from = last != null && (_order(last.page.mark, have!.page.mark) ?? -1) >= 0 ? last : have!;
-      if (_isBefore(mark, turn, from.page.mark, from.turn)) return from.page;
+      if (_isBefore(mark, turn, from.page.mark, from.turn)) return (from.page, from.turn);
       final page = from.page.changed(group, mark, body);
       if (page != null && last != null) {
         _bigServer = (server: server, id: id, page: page, at: from.at, names: from.names, turn: turn);
@@ -4288,10 +4313,10 @@ class Api {
           since.add((turn, mark, body));
         }
       }
-      return page;
+      return page == null ? null : (page, turn);
     }
     if (last != null && _isBefore(whole!.mark, turn, last.page.mark, last.turn)) {
-      if (!identical(last.at, before?.at)) return last.page; // all of it has come since
+      if (!identical(last.at, before?.at)) return (last.page, last.turn); // all of it has come since
       // What changed while this was on its way is put into it. Otherwise what nobody is told about would never get
       // here from a server where something changes all the time.
       _GroupPage? page = whole;
@@ -4299,23 +4324,24 @@ class Api {
         if (page == null || _isBefore(mark, asked, page.mark, turn)) continue;
         page = page.changed(_decode(body, 200)['group'] as Map<String, dynamic>, mark, body);
       }
-      if (page?.mark != last.page.mark) return last.page;
+      if (page?.mark != last.page.mark) return (last.page, last.turn);
       _bigServer = (server: server, id: id, page: page!, at: DateTime.now(), names: namesTurn, turn: last.turn);
-      return page;
+      return (page, last.turn);
     }
     final names = switch (_server.last) {
       final answer? when identical(answer.result, whole) => answer.names,
       _ => -1, // not known: learned again
     };
     _bigServer = whole!.big ? (server: server, id: id, page: whole, at: DateTime.now(), names: names, turn: turn) : null;
-    return whole;
+    return (whole, turn);
   }
 
   /// Whether the server was at [mark] before it was at [other]. What only changed for you, like what's unread, doesn't
-  /// change the mark: then the one that was asked for last is the later one.
+  /// change the mark, and a server that restarted in between starts them anew: then the one that was asked for last is
+  /// the later one.
   static bool _isBefore(String mark, int turn, String other, int otherTurn) {
-    final order = _order(mark, other);
-    return order == 0 ? turn < otherTurn : order != null && order < 0;
+    final order = _order(mark, other) ?? 0;
+    return order == 0 ? turn < otherTurn : order < 0;
   }
 
   /// Which of two marks of a server came first (less than 0: [mark]). Not known when it restarted in between.
