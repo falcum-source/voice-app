@@ -208,7 +208,17 @@ class _Connection extends Fake implements rtc.RTCPeerConnection {
   }
 
   @override
-  Future<List<rtc.StatsReport>> getStats([rtc.MediaStreamTrack? track]) async => [];
+  Future<List<rtc.StatsReport>> getStats([rtc.MediaStreamTrack? track]) async {
+    call.measured++;
+    return [
+      for (final (what, id, level) in [
+        ('media-source', 'mic', call.loudness),
+        ('inbound-rtp', 'voice', call.theirLoudness),
+      ])
+        rtc.StatsReport(id, what, 0, {'kind': 'audio', 'trackIdentifier': id, 'audioLevel': level}),
+      rtc.StatsReport('picture', 'inbound-rtp', 0, {'kind': 'video'}),
+    ];
+  }
 }
 
 /// A place in your connection for something you send. With its track taken out it goes on holding the encoder, until
@@ -484,6 +494,18 @@ class FakeCall {
         if (place.connection case final _Connection pc when identical(pc, (_engine.publisher as _Publisher?)?.pc))
           if (pc.taken[place.was] case final sid? when _mutes[sid] != true) id,
   };
+
+  /// How loud the connections say you are right now, and what you hear of the others (0-1), and how often the app asked.
+  double loudness = 0, theirLoudness = 0;
+  int measured = 0;
+
+  /// The voice server says that someone ([FakePerson.sid], or `PA_me`) started or stopped speaking.
+  Future<void> speaks(String sid, bool on) {
+    _engine.signalClient.events.emit(
+      SignalSpeakersChangedEvent(speakers: [lk.SpeakerInfo(sid: sid, level: on ? .5 : 0, active: on)]),
+    );
+    return pass();
+  }
 
   /// Your microphones among them.
   Set<String> get heard => _voice ? out.where((id) => id.startsWith('mic')).toSet() : {};

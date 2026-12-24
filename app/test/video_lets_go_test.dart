@@ -13,6 +13,8 @@ import 'fake_call.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   const moment = Duration(milliseconds: 300);
+  // One goes at a time, a second apart.
+  const forTwo = Duration(milliseconds: 1300);
   const all = [TargetPlatform.iOS, TargetPlatform.android, TargetPlatform.windows];
 
   void room(String name, Future<void> Function(FakeCall call) body, {List<TargetPlatform> on = all}) {
@@ -202,6 +204,7 @@ void main() {
     // It gets its place all the same, and goes with the next one that ends.
     await call.pass(moment);
     await camera(call, false);
+    await call.pass(forTwo);
     expect(filmed.stopped, isTrue);
     expect(first.stopped, isTrue);
     expect(second.stopped, isFalse);
@@ -249,6 +252,7 @@ void main() {
       await camera(call, true);
       expect(call.sent, hasLength(1));
       await camera(call, false);
+      await call.pass(forTwo);
       expect(kept(call), isEmpty);
     });
   }
