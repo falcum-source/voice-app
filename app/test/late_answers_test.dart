@@ -13,14 +13,14 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 typedef _Json = Map<String, dynamic>;
 
-/// A server with a few people and two channels, as Destinova answers for it: what's unread for you has no mark of its
-/// own, and what you read is only told to who follows that channel.
+/// A server with a few people and two channels, and a DM, as Destinova answers for them: what's unread for you has no
+/// mark of its own, and what you read is only told to who follows that channel.
 class _Server {
   String name = 'Team';
   final status = ['online', 'online', 'online'];
-  final newest = {'c0': 10, 'c1': 20}, read = {'c0': 10, 'c1': 20};
+  final newest = {'c0': 10, 'c1': 20, 'dm': 30}, read = {'c0': 10, 'c1': 20, 'dm': 30};
   int _version = 7;
-  final _channels = {'c0': 7, 'c1': 7};
+  final _channels = {'c0': 7, 'c1': 7, 'dm': 7};
 
   /// What was asked of it, and the answers and the reads that are held back on their way: once for each.
   final asked = <String>[];
@@ -48,6 +48,8 @@ class _Server {
     _tell();
   }
 
+  bool unread(String channel) => newest[channel]! > read[channel]!;
+
   /// The next answer to [what] ('server', 'read', …) is held back: until this is completed.
   Completer<void> hold(String what) => late[what] = Completer<void>();
 
@@ -62,7 +64,7 @@ class _Server {
       case ('GET', ['groups']):
         return {
           'groups': [
-            {'id': 'team', 'name': 'Team', 'isOwner': false, 'unread': newest.keys.any((c) => newest[c]! > read[c]!)},
+            {'id': 'team', 'name': 'Team', 'isOwner': false, 'unread': ['c0', 'c1'].any(unread)},
             {'id': 'other', 'name': 'Other', 'isOwner': false, 'unread': false},
           ],
         };
@@ -71,9 +73,20 @@ class _Server {
           'group': {
             'id': id, 'name': name, 'inviteCode': 'code', 'rooms': <_Json>[],
             'members': [for (final (i, s) in status.indexed) {'id': 'u$i', 'username': 'person$i#0001', 'status': s}],
-            'channels': [for (final c in newest.keys) if (id == 'team') {'id': c, 'name': c, 'unread': newest[c]! > read[c]! ? 1 : 0}],
+            'channels': [for (final c in ['c0', 'c1']) if (id == 'team') {'id': c, 'name': c, 'unread': unread(c) ? 1 : 0}],
           },
           'mark': 'b007.$_version',
+        };
+      case ('GET', ['dms']):
+        return {
+          'dms': [
+            {
+              'id': 'chat', 'kind': 'dm', 'title': 'person1', 'ownerId': 'u1', 'channelId': 'dm',
+              'members': [for (var i = 0; i < 2; i++) {'id': 'u$i', 'username': 'person$i#0001', 'status': status[i]}],
+              'unread': newest['dm']! - read['dm']!,
+              'last': {'at': 1700000000000 + newest['dm']!, 'username': 'person1#0001', 'text': 'words'},
+            },
+          ],
         };
       case ('PATCH', ['groups', final id, 'settings']):
         name = body['name'] as String;
@@ -82,7 +95,7 @@ class _Server {
         return {'group': (_answer('GET', ['groups', id], {})! as _Json)['group']};
       case ('GET', ['channels', final id, 'messages']):
         return {
-          'channel': {'id': id, 'kind': 'server', 'groupId': 'team', 'name': id},
+          'channel': {'id': id, 'kind': id == 'dm' ? 'dm' : 'server', 'groupId': id == 'dm' ? 'chat' : 'team', 'name': id},
           'messages': [
             for (var seq = newest[id]! - 3; seq <= newest[id]!; seq++)
               {'id': 'm$seq', 'seq': seq, 'userId': 'u1', 'username': 'person1#0001', 'text': 'words $seq', 'at': 1700000000000 + seq},
@@ -361,6 +374,56 @@ void main() {
       server.write('c0');
       await tester.pump(const Duration(seconds: 16));
       expect([for (final g in state.groups) g.unread], [true, false]);
+    });
+  });
+
+  for (final (since, again) in [('nothing new since', false), ('something new since', true)]) {
+    testWidgets('nor does a DM, $since', (tester) async {
+      final server = _Server();
+      await open(tester, server, (state) async {
+        int unread() => state.dms.single.unread;
+        await state.loadDms();
+        state.openDmChat(state.dms.single);
+        await tester.pump(const Duration(seconds: 1));
+        final read = server.hold('read');
+        server.write('dm');
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(state.chat!.messages.last.seq, server.newest['dm']);
+        state.closeChannel();
+        await state.loadDms(poll: true);
+        expect(unread(), 0, reason: 'asked for after you left, but before the server heard that you read it');
+        if (again) {
+          server.write('dm');
+          await state.loadDms(poll: true);
+          expect(unread(), greaterThan(0), reason: 'someone wrote again');
+        }
+        read.complete();
+        await tester.pump(const Duration(milliseconds: 100));
+        await state.loadDms(poll: true);
+        expect(unread(), again ? 1 : 0);
+        server.write('dm');
+        await state.loadDms(poll: true);
+        expect(unread(), again ? 2 : 1);
+      });
+    });
+  }
+
+  testWidgets('a DM you read and left without the server hearing so is unread again', (tester) async {
+    final server = _Server();
+    await open(tester, server, (state) async {
+      await state.loadDms();
+      state.openDmChat(state.dms.single);
+      await tester.pump(const Duration(seconds: 1));
+      final read = server.holdAsking('read');
+      server.write('dm');
+      await tester.pump(const Duration(milliseconds: 100));
+      state.closeChannel();
+      await state.loadDms(poll: true);
+      expect(state.dms.single.unread, 0);
+      read.completeError(http.ClientException('no connection'));
+      await tester.pump(const Duration(milliseconds: 100));
+      await state.loadDms(poll: true);
+      expect(state.dms.single.unread, 1);
     });
   });
 

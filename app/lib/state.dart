@@ -1984,6 +1984,7 @@ class AppState extends ChangeNotifier {
     _moved.clear();
     _lastMoveId = null;
     _readDms.clear();
+    _readDmsUntil.clear();
     _opening = null;
     _watchedGroup = null;
     live.stop();
@@ -2688,6 +2689,8 @@ class AppState extends ChangeNotifier {
   int _dmsShown = 0;
   // Until the server receives our read receipt, a poll may still include the messages we just read.
   final _readDms = <String, (int?, int)>{};
+  // The last list that can be from before that, once the server has heard it.
+  final _readDmsUntil = <String, int>{};
 
   DmChat _applyDmRead(DmChat dm) {
     final read = _readDms[dm.id];
@@ -2769,11 +2772,16 @@ class AppState extends ChangeNotifier {
     final same = answer == _dmsAnswer;
     _dmsAnswer = answer;
     // The encrypted response can be unchanged even though a key arrived and opened a preview.
-    if (poll && same && _samePreviews(loaded, dms) && _samePreviews(requests, dmRequests) && _samePreviews(restrictedDms, dmRestricted)) {
+    if (poll && same && _readDmsUntil.isEmpty && _samePreviews(loaded, dms) && _samePreviews(requests, dmRequests) && _samePreviews(restrictedDms, dmRestricted)) {
       alerts.dmsLoaded(dms);
       _deliverNotification(freshDms: true);
       return;
     }
+    _readDmsUntil.removeWhere((id, asked) {
+      if (asked >= ticket) return false;
+      _readDms.remove(id);
+      return true;
+    });
     if (_readDms.isNotEmpty) {
       final shown = loaded.map((d) => d.id).toSet();
       _readDms.removeWhere((id, _) => !shown.contains(id));
@@ -2983,6 +2991,7 @@ class AppState extends ChangeNotifier {
     final current = dms.where((d) => d.id == dm.id).firstOrNull;
     if (current != null && current.unread > 0) {
       _readDms[dm.id] = (current.lastAt, current.unread);
+      _readDmsUntil.remove(dm.id);
     }
     alerts.readDm(dm.id);
     dms = [for (final d in dms) d.id == dm.id && d.unread > 0 ? d.read() : d];
@@ -3131,6 +3140,14 @@ class AppState extends ChangeNotifier {
   void _leaveDm(ChannelChat open) {
     open.markRead();
     final seen = open.visible && !open.markedUnread;
+    // A list asked for before the server has heard that you read this (or couldn't be told) can go on counting it: as
+    // long as there's nothing newer in the DM, that isn't shown.
+    if ((dmWith(open.channelId), open.tellingRead) case (final dm?, final telling?) when seen) {
+      final read = _readDms[dm.id] = (open.newestAt?.millisecondsSinceEpoch, 0x7fffffff);
+      unawaited(telling.then((_) {
+        if (_readDms[dm.id] == read) _readDmsUntil[dm.id] = _dmsAsked;
+      }));
+    }
     open.dispose();
     // The DM's count in the list goes at once instead of flashing until the list's next check.
     if (!seen) return;
