@@ -5233,6 +5233,7 @@ class VoiceController extends ChangeNotifier {
             _checkStreams(room);
             _syncScreenSound();
             _applyListening();
+            _tellListening(room);
             _checkWatchedPlays();
             _checkScreenCodec();
             _checkUnseen(room);
@@ -6228,6 +6229,20 @@ class VoiceController extends ChangeNotifier {
     // A burst of subscriptions needs one delayed pass over the room.
     _volumeRetry?.cancel();
     _volumeRetry = Timer(const Duration(milliseconds: 600), _applyVolumes);
+  }
+
+  /// Tells the voice server once more what you want to hear and see of the others. What you change just as the
+  /// connection is lost never gets there, and after a short loss LiveKit doesn't say it again: undeafened at that moment,
+  /// you'd hear nobody. It does nothing with what it already knew.
+  void _tellListening(Room room) {
+    for (final person in room.remoteParticipants.values) {
+      for (final publication in person.trackPublications.values) {
+        // Not a picture that has yet to arrive: LiveKit takes it for one on screen until then, and asks for it itself.
+        if (publication.kind == TrackType.VIDEO && !publication.subscribed) continue;
+        // ignore: invalid_use_of_internal_member
+        publication.sendUpdateTrackSettings();
+      }
+    }
   }
 
   /// Sounds that arrived a moment ago, waiting for their volume to be set once more ([_volumeAgain]).

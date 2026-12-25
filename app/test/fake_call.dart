@@ -38,6 +38,7 @@ class _Socket extends LiveKitWebSocket {
 
   @override
   void send(List<int> data) {
+    if (call.dropped) return;
     final request = lk_rtc.SignalRequest.fromBuffer(data);
     if (request.hasTrackSetting()) call.settings.add(request.trackSetting);
     if (request.hasMute()) call._mutes[request.mute.sid] = request.mute.muted;
@@ -545,6 +546,9 @@ class FakeCall {
 
   /// Before a message goes out: to hold it back, or to lose it (throw).
   Future<void> Function()? sending;
+
+  /// The connection was lost and your app doesn't know yet: what it tells the voice server never gets there.
+  bool dropped = false;
 
   /// Clears what was noted so far (not which tracks are wanted).
   void forget() {
