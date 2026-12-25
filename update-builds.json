@@ -20,10 +20,10 @@
     "held": true
   },
   "ios": {
-    "id": "1.0.4-ios-com-banners",
-    "version": "1.0.4",
-    "text": "## Added\n- Stories can be videos, up to 30 seconds with sound\n  Film one or choose one; leave a call first to film\n- Delete your own story, or give a link in it your own text\n- COM: a banner across the top of your profile\n  Each player card you own comes with its own banner. Pick one on your COM profile\n- COM: five Christmas banners to collect\n  You get one a day when you open COM, the next few days only. They’re yours to keep\n- COM: daily missions, and you claim your XP yourself\n  Levels take longer and cards cost more XP; cards you claimed stay yours\n- COM: Elite starts at 1800 Elo, and Legend is the top 100 of a queue\n- COM: parties have their own private voice room\n- COM: more Elo if you play on with fewer players in a 5v5\n  You also lose less for a defeat; not for parties\n- COM: leaving early costs double Elo and gives a timeout\n- COM: report teammates too, and say what they did\n- COM: your Critical Ops account has to be at least a month old to play\n## Fixed\n- The app is lighter: less memory, battery and data\n- Screen sharing uses less when nobody watches, and its sound comes back after a hiccup\n- The app no longer freezes after swiping back\n- Big videos send without filling your memory, and big photos look sharper\n- A message that’s too long stays in the box instead of getting lost\n- Two people calling each other at the same moment end up in one call\n- Many small fixes in chats, stories, tickets and server settings\n## To test\n- Sharing your screen with sound, with and without someone watching\n- Opening COM: do you get the Christmas banner of the day?\n- Filming a video story and watching a friend’s\n- Joining, leaving and switching voice rooms\n- Sending a big video",
-    "build": 2405,
+    "id": "1.0.5-ios-smooth",
+    "version": "1.0.5",
+    "text": "## Fixed\n- Pages, chats and profiles open more smoothly\n- People hear you again after your connection drops\n  Also when you unmute, turn on your camera or share while it reconnects\n- GIFs from your photos keep moving\n- Cameras and chats use less data\n## To test\n- Opening pages and chats: does anything still stutter?\n- Going from Wi-Fi to mobile data in a call",
+    "build": 2440,
     "held": true
   }
 }
