@@ -1587,6 +1587,7 @@ class VoiceController extends ChangeNotifier {
         target: target,
         guarded: guarded || (filter?.guardsStart ?? false),
         unsilence: () => _unsilenceMic(room, track),
+        publish: () => _send(local, track, wanted: current, () => local.publishAudioTrack(track)),
       );
       if (identical(track, _mic) && track.isDisposed) _mic = null; // muted before it was there
       if (_room == room) _restartOnUnmute = false;
@@ -1596,6 +1597,12 @@ class VoiceController extends ChangeNotifier {
       rethrow;
     }
   }
+
+  /// Sends a [track]: every microphone, camera, screen and its sound that you send goes through here. [wanted] says
+  /// whether you still want it.
+  Future<T> _send<T>(LocalParticipant local, LocalTrack track, Future<T> Function() publish,
+          {required bool Function() wanted}) =>
+      publish();
 
   /// The microphone and the speakers/headphones picked in Settings (their device ids); null for the system's default.
   String? _inputId;
@@ -3024,7 +3031,8 @@ class VoiceController extends ChangeNotifier {
     }
     _camera = track;
     try {
-      await local.publishVideoTrack(track, publishOptions: _iPhone ? iPhoneCamera : null);
+      await _send(local, track, wanted: () => !gone(),
+          () => local.publishVideoTrack(track, publishOptions: _iPhone ? iPhoneCamera : null));
       return track;
     } catch (_) {
       if (identical(track, _camera)) _camera = null;
@@ -4388,7 +4396,7 @@ class VoiceController extends ChangeNotifier {
           if (!identical(track, _screen) || local.videoTrackPublications.any((p) => identical(p.track, track))) return;
           unawaited(setScreenShare(false));
         });
-        await local.publishVideoTrack(
+        await _send(local, track, wanted: () => current() && !serverMuted, () => local.publishVideoTrack(
           track,
           publishOptions: VideoPublishOptions(
             videoCodec: sendCodec,
@@ -4433,12 +4441,13 @@ class VoiceController extends ChangeNotifier {
             // stays smooth, as before.
             degradationPreference: isPhone ? DegradationPreference.maintainFramerate : DegradationPreference.maintainResolution,
           ),
-        );
+        ));
         if (!current()) throw StateError('Screen publication cancelled');
         if (sound != null) {
           if (sound.mediaStreamTrack.id case final id?) (_screenSoundIds[local] ??= <String>{}).add(id);
           try {
-            await local.publishAudioTrack(sound, publishOptions: _screenSoundOptions);
+            await _send(local, sound, wanted: () => current() && identical(sound, _screenSound) && !serverMuted,
+                () => local.publishAudioTrack(sound!, publishOptions: _screenSoundOptions));
           } catch (e) {
             // The picture still goes out without its sound.
             debugPrint('Screen sound: $e');

@@ -12,6 +12,7 @@ Future<void> publishMicrophone({
   required MicTarget Function() target,
   required bool guarded,
   required void Function() unsilence,
+  Future<LocalTrackPublication<LocalAudioTrack>> Function()? publish,
 }) async {
   await track.disable();
   if (target() == MicTarget.closed) {
@@ -19,7 +20,7 @@ Future<void> publishMicrophone({
     await track.dispose();
     return;
   }
-  final publication = await local.publishAudioTrack(track);
+  final publication = await (publish?.call() ?? local.publishAudioTrack(track));
   switch (target()) {
     case MicTarget.closed:
       // Unpublishing stops the track, including its capture and processor.
