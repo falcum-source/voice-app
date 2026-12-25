@@ -22,7 +22,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
-import 'package:livekit_client/livekit_client.dart' show ConnectException, ConnectionErrorReason;
+import 'package:livekit_client/livekit_client.dart'
+    show ConnectException, ConnectOptions, ConnectionErrorReason, FastConnectOptions, Room, RoomOptions;
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -146,6 +147,7 @@ class _Api extends Api {
     calls++;
     if (callsLost) throw ApiException.unreachable();
     lastFriends = friendsMark;
+    lastMove = moved;
     return (ringing, '1');
   }
 
@@ -194,7 +196,14 @@ class _Api extends Api {
   Future<void> leaveGroup(String id) => leaving.future;
 
   @override
-  Future<VoicePass> voicePass(String roomId) async => throw ApiException(409, 'Room full.');
+  Future<VoicePass> voicePass(String roomId) async {
+    passes?.add(roomId);
+    return passes == null ? throw ApiException(409, 'Room full.') : VoicePass('wss://voice.invalid', 'pass ${passes!.length}', roomId);
+  }
+
+  /// The rooms a pass was asked for (null: every room is full).
+  List<String>? passes;
+  VoiceMove? moved;
 
   final answered = <String>[];
   @override
@@ -255,6 +264,27 @@ class _Api extends Api {
   Future<List<String>> recentEmojis() => recent.future;
   @override
   Future<void> signOut() async {}
+}
+
+/// A call the voice server doesn't let you into yet.
+class _Room extends Room {
+  _Room(RoomOptions options, this.used) : super(roomOptions: options);
+  final List<String> used;
+
+  @override
+  Future<void> connect(
+    String url,
+    String token, {
+    ConnectOptions? connectOptions,
+    @Deprecated('') RoomOptions? roomOptions,
+    @Deprecated('') FastConnectOptions? fastConnectOptions,
+  }) {
+    used.add(token);
+    return Completer<void>().future;
+  }
+
+  @override
+  Future<void> disconnect() async {}
 }
 
 Future<(AppState, _Api)> _open(WidgetTester tester, {Connectivity? connectivity}) async {
@@ -789,6 +819,30 @@ void main() {
     expect(state.voice.connecting, isFalse);
     expect(state.chat, same(chat));
     await state.signOut();
+  }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
+
+  testWidgets('moved to another room by a moderator: joined with a new pass, not one fetched before', (tester) async {
+    final (state, api) = await _open(tester);
+    audioEngineReady = Future.value(); // the test before's belongs to its own clock
+    await state.prefs.setString('lastView', 'friends');
+    final used = <String>[];
+    // (A room keeps a timer of its own, which would hold up the end of the test.)
+    state.voice.makeRoom = (options) => Zone.root.run(() => _Room(options, used));
+    api.passes = [];
+    unawaited(state.voice.warmUp(api, ['lobby', 'staff']));
+    await tester.pump(const Duration(seconds: 1));
+    expect(api.passes, ['lobby', 'staff']);
+    unawaited(state.voice.join(api, groupId: 'team', roomId: 'lobby', roomName: 'Lobby', gameAudio: false));
+    await tester.pump(const Duration(seconds: 1));
+    expect(used, ['pass 1'], reason: 'the one fetched ahead');
+    api.moved = VoiceMove('move', 'team', 'lobby', 'staff', 'Staff', 'ana');
+    unawaited(state.resumeSession());
+    await tester.pump(const Duration(seconds: 1));
+    expect(state.voice.roomId, 'staff');
+    expect(api.passes, ['lobby', 'staff', 'staff']);
+    expect(used, ['pass 1', 'pass 3']);
+    await state.signOut();
+    await tester.pump(const Duration(seconds: 30));
   }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
 
   testWidgets('answering a call from the chat on screen answers it', (tester) async {

@@ -38,7 +38,12 @@ class _Room extends Room {
     @Deprecated('') FastConnectOptions? fastConnectOptions,
   }) async {
     await answer;
-    _me = await LocalParticipant.createFromInfo(room: this, info: lk.ParticipantInfo(sid: 'sid', identity: 'me'));
+    // The voice server always says whether you may talk.
+    final may = lk.ParticipantPermission(canSubscribe: true, canPublish: true, canPublishData: true);
+    _me = await LocalParticipant.createFromInfo(
+      room: this,
+      info: lk.ParticipantInfo(sid: 'sid', identity: 'me', permission: may),
+    );
   }
 
   @override

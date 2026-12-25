@@ -346,6 +346,26 @@ void main() {
     expect(call.heard, hasLength(1));
   });
 
+  again('a moderator’s mute that comes as you join, with a pass from before it', (call) async {
+    unawaited(call.voice.leave());
+    await call.pass(moment);
+    final before = call.room;
+    call.enterRoom('two');
+    while (call.room == before || call.room.localParticipant == null) {
+      await call.pass(const Duration(milliseconds: 10));
+    }
+    expect(call.voice.connected, isFalse, reason: 'the voice server has you, the app isn’t there yet');
+    await call.silence(true);
+    expect(await hear(call, const Duration(seconds: 3)), isEmpty);
+    expect(call.voice.connected, isTrue);
+    expect(call.voice.serverMuted, isTrue);
+    expect(mics(call), isEmpty);
+    await call.silence(false);
+    await call.pass(const Duration(seconds: 3));
+    expect(call.voice.serverMuted, isFalse);
+    expect(call.heard, hasLength(1));
+  });
+
   again('muted while your microphone is opened again', (call) async {
     unawaited(call.voice.toggleMic());
     await call.pass(const Duration(seconds: 1));

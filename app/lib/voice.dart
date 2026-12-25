@@ -5493,10 +5493,12 @@ class VoiceController extends ChangeNotifier {
           }
           trackMuteChanged(e.participant, e.publication);
         })
-        // Muted or unmuted by a moderator while in the room.
+        // Muted or unmuted by a moderator while in the room, or since the pass you're joining with: that comes before the
+        // room is ours.
         ..on<ParticipantPermissionsUpdatedEvent>((e) {
-          if (_room != room || e.participant is! LocalParticipant) return;
+          if (attempt != _joins && _room != room || e.participant is! LocalParticipant) return;
           serverMuted = !e.permissions.canPublish;
+          if (_room != room) return;
           _syncScreenSound();
           notifyListeners();
           unawaited(_applyMic());

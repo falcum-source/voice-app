@@ -47,7 +47,12 @@ class _Room extends Room {
   }) async {
     log.add('connect');
     protocol = connectOptions?.clientProtocolVersion;
-    _me = await LocalParticipant.createFromInfo(room: this, info: lk.ParticipantInfo(sid: 'sid', identity: 'me'));
+    // The voice server always says whether you may talk.
+    final may = lk.ParticipantPermission(canSubscribe: true, canPublish: true, canPublishData: true);
+    _me = await LocalParticipant.createFromInfo(
+      room: this,
+      info: lk.ParticipantInfo(sid: 'sid', identity: 'me', permission: may),
+    );
   }
 
   @override

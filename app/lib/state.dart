@@ -2935,6 +2935,8 @@ class AppState extends ChangeNotifier {
         voice.roomId != move.roomId &&
         (voice.connected || voice.connecting);
     if (!here) return;
+    // A fresh pass: it says you were moved, so you may stay if you couldn't join that room yourself.
+    voice.dropPass(move.roomId);
     unawaited(() async {
       try {
         await voice.join(api, groupId: move.groupId, roomId: move.roomId, roomName: move.roomName, gameAudio: gameAudio);
