@@ -27,7 +27,7 @@ import 'package:livekit_client/livekit_client.dart';
 // A shared screen that ends by itself, and the iPhone's screen sharing (the system's "Start Broadcast"); not exported
 // by the package.
 // ignore: implementation_imports, invalid_use_of_internal_member
-import 'package:livekit_client/src/internal/events.dart' show TrackEndedEvent;
+import 'package:livekit_client/src/internal/events.dart' show SignalAnswerEvent, TrackEndedEvent;
 // ignore: implementation_imports
 import 'package:livekit_client/src/managers/broadcast_manager.dart' show BroadcastManager;
 import 'package:permission_handler/permission_handler.dart';
@@ -62,6 +62,11 @@ import 'voice_library.dart';
 import 'voice_join.dart';
 import 'voice_pass_cache.dart';
 import 'webrtc_library.dart';
+
+/// You muted or left, or a moderator muted you, before it was sent (see [VoiceController._send]).
+class _NoLongerWanted implements Exception {
+  const _NoLongerWanted();
+}
 
 /// LiveKit stops each track and disposes its stream. Windows returns one stream for both
 /// tracks, so only video owns the native handle. Audio still stops its own track.
@@ -1328,6 +1333,10 @@ class VoiceController extends ChangeNotifier {
     if (mic != null && !mic.muted && !_micStartup.warming(mic)) unawaited(mic.enable());
   }
 
+  /// An unmute that ended while LiveKit was sending your microphone again told the voice server about the old one: it
+  /// has the new one as muted, and nobody hears you.
+  static bool _micMisheard(LocalTrackPublication? it) => it != null && it.muted && it.track?.muted == false;
+
   /// Whether LiveKit is still sending your microphone again after a lost connection. It can't be muted then, as it isn't
   /// listed: it's silent at once, and the rest waits until it's there. A second microphone opened meanwhile would be
   /// heard after you muted the first. False when a new one is there sooner than this one: it was closed by a mute, or
@@ -1417,6 +1426,13 @@ class VoiceController extends ChangeNotifier {
       }
       if (_micOnItsWay(local, live: want || _screenSoundOn)) return;
       final publication = local.getTrackPublicationBySource(TrackSource.microphone);
+      if ((want || _screenSoundOn) && _micMisheard(publication)) {
+        // LiveKit only tells the voice server of a change, so it gets one. The microphone itself stays on.
+        // ignore: invalid_use_of_internal_member
+        publication!.track!.updateMuted(true, shouldNotify: false);
+        // ignore: invalid_use_of_internal_member
+        publication.track!.updateMuted(false, shouldSendSignal: true);
+      }
       // The publication itself only says so a moment after its track, too late for a change that comes right after one.
       final muted = publication?.track?.muted ?? false;
       // An ordinary unmute reopens capture. Some audio drivers keep the same
@@ -1508,7 +1524,8 @@ class VoiceController extends ChangeNotifier {
       }
     } catch (e) {
       debugPrint('Microphone: $e');
-      if (_room != room) return;
+      // One you no longer want has its own turn right after this.
+      if (_room != room || e is _NoLongerWanted) return;
       if ((want || pushToTalk) && micOn && !deafened && !serverMuted && !local.isMicrophoneEnabled()) {
         // A refused microphone used to leave the button showing an open mic.
         // Stay in the call to listen and let Unmute try the device again.
@@ -1520,10 +1537,11 @@ class VoiceController extends ChangeNotifier {
         onMicError?.call(microphoneProblem(e));
       }
     } finally {
-      if (_room != room) {
-        // You left while the browser was opening it again, after leaving had closed it.
-        if (mic != null) unawaited(_closeTrack(mic));
-      } else if (!appMicrophone && !sending) {
+      if (mic != null && (_room != room || !identical(mic, _mic))) {
+        // You left, or a moderator muted you, while the browser was opening it again: it was closed before it was there.
+        unawaited(_closeTrack(mic));
+      }
+      if (_room == room && !appMicrophone && !sending) {
         // Muted while the browser was still opening it: that mute's own turn can come a moment later (see [_toggled]).
         _silenceMic();
       }
@@ -1587,6 +1605,7 @@ class VoiceController extends ChangeNotifier {
         target: target,
         guarded: guarded || (filter?.guardsStart ?? false),
         unsilence: () => _unsilenceMic(room, track),
+        publish: () => _send(local, track, wanted: current, () => local.publishAudioTrack(track)),
       );
       if (identical(track, _mic) && track.isDisposed) _mic = null; // muted before it was there
       if (_room == room) _restartOnUnmute = false;
@@ -1595,6 +1614,95 @@ class VoiceController extends ChangeNotifier {
       await opening?.stop();
       rethrow;
     }
+  }
+
+  /// What this call sent last, once it's there, and what the voice server has yet to hear was taken out again.
+  static final _sent = Expando<Future<void>>(), _takenOut = Expando<Future<void>>();
+
+  /// Sends a microphone, camera or screen, one after another as LiveKit does itself. LiveKit tells the voice server where
+  /// a track is while it asks whether it may be sent, and leaves that place in the connection when nobody answers (the
+  /// connection was lost just then, or a moderator muted you). The voice server gives such a place to the next track of
+  /// its kind: nobody would hear that microphone, or see that camera or screen, until you leave the call. So the place is
+  /// taken out, and the next one waits until the voice server knows.
+  /// What isn't [wanted] any more by then (you muted or left, or a moderator muted you) stops waiting and isn't sent.
+  Future<T> _send<T>(LocalParticipant local, LocalTrack track, Future<T> Function() publish,
+      {required bool Function() wanted}) async {
+    final before = _sent[local];
+    final done = Completer<void>();
+    _sent[local] = done.future;
+    try {
+      await before;
+      // After a lost connection LiveKit first sends again what it had. This would come right behind it, and get the place
+      // of one that couldn't be sent.
+      // ignore: invalid_use_of_internal_member
+      for (var i = 0; i < 300 && reconnecting && wanted() && !local.room.engine.isClosed; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+      if (_takenOut[local] case final told?) await told;
+      // The voice server wouldn't answer any more, and what you send next, also in the next call, would wait for that.
+      if (!wanted()) throw const _NoLongerWanted();
+      return await publish();
+    } catch (_) {
+      _takeOut(local, track);
+      rethrow;
+    } finally {
+      done.complete();
+    }
+  }
+
+  /// Takes out the place of a [track] that couldn't be sent (see [_send]). Call it before the track is closed.
+  void _takeOut(LocalParticipant local, LocalTrack track) {
+    // ignore: invalid_use_of_internal_member
+    final room = local.room, pc = room.engine.publisher?.pc;
+    final sender = track.sender;
+    // Without its track it was taken out already.
+    if (_room != room || pc == null || sender?.track == null) return;
+    if (local.trackPublications.values.any((p) => identical(p.track, track))) return;
+    _tellTakenOut(local, () async {
+      debugPrint('Taking out a ${track.source.name} that could not be sent');
+      await pc.removeTrack(sender!);
+      if (track is LocalVideoTrack) unawaited(_freeEndedVideos(room));
+    });
+  }
+
+  /// Has the voice server told of what [remove] takes out of the connection. Nothing new is sent until it knows.
+  void _tellTakenOut(LocalParticipant local, [Future<void> Function()? remove]) {
+    final before = _takenOut[local];
+    late final Future<void> told;
+    told = _takenOut[local] = () async {
+      try {
+        await remove?.call();
+        // ignore: invalid_use_of_internal_member
+        await _answered(local.room);
+      } catch (e) {
+        debugPrint('Taking out: $e'); // it was in a connection that is gone
+      }
+      await before;
+      if (identical(_takenOut[local], told)) _takenOut[local] = null;
+    }();
+  }
+
+  /// Once the voice server has answered what changed in the connection just now, or that connection is gone. At most 10 s:
+  /// what comes next has to try some time, and is no worse off then than without this.
+  Future<void> _answered(Room room) async {
+    // ignore: invalid_use_of_internal_member
+    final engine = room.engine, publisher = engine.publisher;
+    if (publisher == null) return;
+    // ignore: invalid_use_of_internal_member
+    final asked = publisher.latestOfferId;
+    var answered = false;
+    // ignore: invalid_use_of_internal_member
+    final stop = engine.signalClient.events.on<SignalAnswerEvent>((e) {
+      // An old voice server doesn't say which question it answers.
+      if (e.offerId == 0 || e.offerId > asked) answered = true;
+    });
+    // ignore: invalid_use_of_internal_member
+    await engine.negotiate();
+    // ignore: invalid_use_of_internal_member
+    for (var i = 0; i < 200 && !answered && _room == room && engine.publisher == publisher; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    await stop();
   }
 
   /// The microphone and the speakers/headphones picked in Settings (their device ids); null for the system's default.
@@ -1853,6 +1961,9 @@ class VoiceController extends ChangeNotifier {
   bool deafened = false;
   String? error;
   ValueChanged<String>? onMicError;
+
+  /// Your screen went live, but its sound couldn't be sent.
+  VoidCallback? onScreenSilent;
 
   /// A cached pass can expire if the device clock changed, or while a permission prompt was open.
   /// Only the app server can issue a replacement. A refusal there (e.g. the room filled up) stands.
@@ -2970,13 +3081,15 @@ class VoiceController extends ChangeNotifier {
       if (gone()) return why();
       final picked = _pickedCamera;
       LocalVideoTrack? track;
+      var opened = false;
       try {
-        track = await _startCamera(local, _cameraOptions(), gone);
+        track = await _startCamera(local, _cameraOptions(), gone, opened: () => opened = true);
       } catch (e) {
-        // The camera picked in Settings may be unplugged: the default one instead.
+        // The camera picked in Settings may be unplugged: the default one instead. One that did open and only couldn't
+        // be sent (the connection was lost) gets another try itself.
         if (cameraId == null || gone()) rethrow;
         debugPrint('Chosen camera: $e');
-        track = await _startCamera(local, _cameraOptions(chosen: false), gone);
+        track = await _startCamera(local, _cameraOptions(chosen: opened), gone);
       }
       // Left (the call, or a phone's app: see below) while the camera was starting: it mustn't stay on.
       final away = onPhone && WidgetsBinding.instance.lifecycleState == AppLifecycleState.paused;
@@ -3006,9 +3119,9 @@ class VoiceController extends ChangeNotifier {
     }
   }
 
-  /// Opens the camera and sends it. Null when you were [gone] once it had opened.
+  /// Opens the camera and sends it. Null when you were [gone] once it had [opened].
   Future<LocalVideoTrack?> _startCamera(
-      LocalParticipant local, CameraCaptureOptions options, bool Function() gone) async {
+      LocalParticipant local, CameraCaptureOptions options, bool Function() gone, {void Function()? opened}) async {
     // One that's there already (switched off by something other than this app) only has to go on again.
     if (_cameraPublications(local).firstOrNull?.track case final track?) {
       _camera = track;
@@ -3018,13 +3131,15 @@ class VoiceController extends ChangeNotifier {
     // Not all in one with setCameraEnabled: that leaves the camera on when it can't be sent, and sends the iPhone's
     // with the room's own options, which are the shared screen's there.
     final track = await LocalVideoTrack.createCameraTrack(options);
+    opened?.call();
     if (gone()) {
       await _closeCamera(track);
       return null;
     }
     _camera = track;
     try {
-      await local.publishVideoTrack(track, publishOptions: _iPhone ? iPhoneCamera : null);
+      await _send(local, track, wanted: () => !gone(),
+          () => local.publishVideoTrack(track, publishOptions: _iPhone ? iPhoneCamera : null));
       return track;
     } catch (_) {
       if (identical(track, _camera)) _camera = null;
@@ -3212,8 +3327,15 @@ class VoiceController extends ChangeNotifier {
   /// The iPhone started or stopped recording its screen. LiveKit shares it by itself, and takes it down again.
   void _broadcastChanged() {
     _syncScreenSound();
+    final neverCame = _screenComing;
     _screenComing = BroadcastManager().isBroadcasting;
-    if (_screenComing || _screen == null) return;
+    if (_screenComing) return;
+    if (_screen == null) {
+      // LiveKit doesn't say when it couldn't share it (see [_send]).
+      final local = _room?.localParticipant;
+      if (neverCame && local != null) unawaited(_dropLostScreens(local));
+      return;
+    }
     // Stopped from iOS itself while it was being sent again: it doesn't come back.
     unawaited(_closeScreen(_room?.localParticipant));
     if (reconnecting) _endOwnStreamNow();
@@ -4277,6 +4399,8 @@ class VoiceController extends ChangeNotifier {
           notifyListeners();
           // iOS stops recording the screen straight away, while the stream is taken down from the call.
           await Future.wait([local.setScreenShareEnabled(false), BroadcastManager().requestStop(), closed]);
+          // One that never came: LiveKit doesn't say when it couldn't share it (see [_send]).
+          await _dropLostScreens(local);
         }
       } catch (e) {
         debugPrint('Screen share: $e');
@@ -4388,7 +4512,13 @@ class VoiceController extends ChangeNotifier {
           if (!identical(track, _screen) || local.videoTrackPublications.any((p) => identical(p.track, track))) return;
           unawaited(setScreenShare(false));
         });
-        await local.publishVideoTrack(
+        // LiveKit sends everything it lists once more when it had to connect all over again. A screen that goes out just
+        // before that is asked for twice: the voice server never answers the second time, and the share ends 20 s later.
+        for (var i = 0; reconnecting && current() && i < 300; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        }
+        if (!current()) throw StateError('Screen share cancelled');
+        await _send(local, track, wanted: () => current() && !serverMuted, () => local.publishVideoTrack(
           track,
           publishOptions: VideoPublishOptions(
             videoCodec: sendCodec,
@@ -4433,17 +4563,43 @@ class VoiceController extends ChangeNotifier {
             // stays smooth, as before.
             degradationPreference: isPhone ? DegradationPreference.maintainFramerate : DegradationPreference.maintainResolution,
           ),
-        );
+        ));
         if (!current()) throw StateError('Screen publication cancelled');
         if (sound != null) {
           if (sound.mediaStreamTrack.id case final id?) (_screenSoundIds[local] ??= <String>{}).add(id);
+          bool wanted() => current() && !serverMuted && identical(sound, _screenSound) && identical(track, _screen);
+          Future<void> send() => _send(local, sound!, wanted: wanted,
+              () => local.publishAudioTrack(sound!, publishOptions: _screenSoundOptions));
+          // ignore: invalid_use_of_internal_member
+          Object? connection() => local.room.engine.publisher?.pc;
+          final first = connection();
           try {
-            await local.publishAudioTrack(sound, publishOptions: _screenSoundOptions);
+            // LiveKit stops one it started itself when it can't be sent, and then it's gone for good.
+            await sound.start();
+            await send();
           } catch (e) {
-            // The picture still goes out without its sound.
             debugPrint('Screen sound: $e');
-            if (identical(sound, _screenSound)) _screenSound = null;
-            await sound.stop();
+            // The connection was lost just as it went out, and LiveKit only sends again what it had sent. So it goes out
+            // once more, after the picture: one that isn't listed yet looks like a leftover (see _dropLostScreens).
+            bool back() => !reconnecting && local.trackPublications.values.any((p) => identical(p.track, track));
+            for (var i = 0; i < 120 && wanted() && !back(); i++) {
+              await Future<void>.delayed(const Duration(milliseconds: 250));
+            }
+            var out = false;
+            if (wanted() && back() && !identical(connection(), first)) {
+              try {
+                await send();
+                out = true;
+              } catch (e) {
+                debugPrint('Screen sound: $e');
+              }
+            }
+            if (!out) {
+              // The picture still goes out without its sound.
+              if (wanted()) onScreenSilent?.call();
+              if (identical(sound, _screenSound)) _screenSound = null;
+              await sound.stop();
+            }
           }
         }
         if (!current()) throw StateError('Screen sound publication cancelled');
@@ -4528,17 +4684,16 @@ class VoiceController extends ChangeNotifier {
   /// Stops and takes down any screen still being sent that LiveKit no longer lists as yours. LiveKit only takes down
   /// what's in its list, but a share can fall out of it and keep going out (a publish that failed halfway, or a
   /// reconnect while switching): viewers then see your screen twice, and still see it after you stop, even after
-  /// they leave and rejoin. Any video sender no publication owns is such a leftover, but for your camera while it's on
-  /// its way (see [_camera]); sounds only when they were a screen's.
+  /// they leave and rejoin. Any video sender no publication owns is such a leftover, but for your camera and the screen
+  /// you share now: they may be on their way, or on it again (see [_camera]). Sounds only when they were a screen's.
   Future<void> _dropLostScreens(LocalParticipant local) async {
     // ignore: invalid_use_of_internal_member
     final engine = local.room.engine;
     // ignore: invalid_use_of_internal_member
     final pc = engine.publisher?.pc;
     if (pc == null) return;
-    final owned = {?_camera?.mediaStreamTrack.id};
-    for (final pub in local.trackPublications.values) {
-      final track = pub.track;
+    final owned = <String>{};
+    for (final track in {_camera, _screen, _screenSound, for (final pub in local.trackPublications.values) pub.track}) {
       if (track == null) continue;
       if (track.mediaStreamTrack.id case final id?) owned.add(id);
       if (track is LocalVideoTrack) {
@@ -4570,11 +4725,10 @@ class VoiceController extends ChangeNotifier {
         }
         sounds?.remove(media.id);
       }
-      // ignore: invalid_use_of_internal_member
-      if (dropped) await engine.negotiate();
     } catch (e) {
       debugPrint('Leftover screens: $e');
     }
+    if (dropped) _tellTakenOut(local);
     // ignore: invalid_use_of_internal_member
     if (dropped) unawaited(_freeEndedVideos(local.room));
   }
@@ -5116,6 +5270,7 @@ class VoiceController extends ChangeNotifier {
             _checkStreams(room);
             _syncScreenSound();
             _applyListening();
+            _tellListening(room);
             _checkWatchedPlays();
             _checkScreenCodec();
             _checkUnseen(room);
@@ -5258,7 +5413,7 @@ class VoiceController extends ChangeNotifier {
               unawaited(e.participant
                   .removePublishedTrack(e.publication.sid)
                   .catchError((Object e) => debugPrint('Microphone off: $e')));
-            } else if (_micWaits) {
+            } else if (_micWaits || _micMisheard(e.publication)) {
               _micWaits = false;
               unawaited(_applyMic());
             }
@@ -5293,6 +5448,7 @@ class VoiceController extends ChangeNotifier {
         ..on<LocalTrackUnpublishedEvent>((e) {
           if (_room != room) return;
           // It couldn't be sent again after a lost connection. LiveKit gives it up without stopping it.
+          if (e.publication.track case final track?) _takeOut(e.participant, track);
           if (_camera case final camera? when identical(e.publication.track, camera)) {
             _camera = null;
             unawaited(_closeCamera(camera));
@@ -6110,6 +6266,20 @@ class VoiceController extends ChangeNotifier {
     // A burst of subscriptions needs one delayed pass over the room.
     _volumeRetry?.cancel();
     _volumeRetry = Timer(const Duration(milliseconds: 600), _applyVolumes);
+  }
+
+  /// Tells the voice server once more what you want to hear and see of the others. What you change just as the
+  /// connection is lost never gets there, and after a short loss LiveKit doesn't say it again: undeafened at that moment,
+  /// you'd hear nobody. It does nothing with what it already knew.
+  void _tellListening(Room room) {
+    for (final person in room.remoteParticipants.values) {
+      for (final publication in person.trackPublications.values) {
+        // Not a picture that has yet to arrive: LiveKit takes it for one on screen until then, and asks for it itself.
+        if (publication.kind == TrackType.VIDEO && !publication.subscribed) continue;
+        // ignore: invalid_use_of_internal_member
+        publication.sendUpdateTrackSettings();
+      }
+    }
   }
 
   /// Sounds that arrived a moment ago, waiting for their volume to be set once more ([_volumeAgain]).

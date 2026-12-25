@@ -363,6 +363,25 @@ void main() {
     call.hearing = null;
   });
 
+  again('unmuted just before the connection was lost', (call) async {
+    unawaited(call.voice.toggleMic());
+    await call.pass(const Duration(seconds: 1));
+    expect(call.heard, isEmpty);
+    // It opens for so long that LiveKit is sending it again by then, as the muted one it was.
+    final opened = Completer<void>();
+    call.hearing = () => opened.future;
+    unawaited(call.voice.toggleMic());
+    final answer = await sending(call, TrackSource.microphone);
+    opened.complete();
+    call.hearing = null;
+    await call.pass(const Duration(seconds: 1));
+    answer.complete();
+    await call.pass(const Duration(seconds: 3));
+    expect(call.voice.micLive, isTrue);
+    expect(call.heard, hasLength(1));
+    expect(listed(call), hasLength(1));
+  });
+
   again('hung up while your microphone is opened again', (call) async {
     unawaited(call.voice.toggleMic());
     await call.pass(const Duration(seconds: 1));
@@ -373,6 +392,27 @@ void main() {
     await call.pass(const Duration(seconds: 1));
     expect(mics(call), isEmpty);
     call.hearing = null;
+  });
+
+  again('muted by a moderator while your microphone is opened again', (call) async {
+    unawaited(call.voice.toggleMic());
+    await call.pass(const Duration(seconds: 1));
+    final opened = Completer<void>();
+    var opens = false;
+    call.hearing = () {
+      opens = true;
+      return opened.future;
+    };
+    unawaited(call.voice.toggleMic());
+    for (var i = 0; i < 100 && !opens; i++) {
+      await call.pass(const Duration(milliseconds: 10));
+    }
+    expect(opens, isTrue);
+    await call.silence(true);
+    opened.complete();
+    call.hearing = null;
+    expect(await hear(call, const Duration(seconds: 1)), isEmpty);
+    expect(mics(call), isEmpty, reason: 'it was closed before it was there');
   });
 
   again('refused as you unmute while sharing your screen', (call) async {
