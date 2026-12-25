@@ -90,9 +90,20 @@ void main() {
   });
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
+  /// Folder by folder: the app may take one away while it's looked through, which ends a listing of everything at once.
+  List<FileSystemEntity> inside(Directory folder) {
+    try {
+      return [
+        for (final entry in folder.listSync()) ...[entry, if (entry is Directory) ...inside(entry)],
+      ];
+    } on PathNotFoundException {
+      return const [];
+    }
+  }
+
   /// Everything there is among the app's temporary files (but for the profile pictures it keeps).
   List<String> left() => [
-    for (final entry in temporary.listSync(recursive: true))
+    for (final entry in inside(temporary))
       if (entry.path.substring(temporary.path.length + 1) case final name when !name.startsWith('pictures'))
         if (entry is File || name.startsWith(_uuid)) name,
   ];
