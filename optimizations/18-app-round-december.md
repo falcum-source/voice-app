@@ -74,6 +74,25 @@ The first two hold once the call has been quiet for a moment. While people talk,
 - Android: turning a camera on, off or round held the whole app still until it answered (about half a second with a pretend camera, for good when another app had taken it). Now it goes on.
 - An iPhone's shared screen that nobody watches makes no pictures. It made 20 to 30 a second.
 
+### When the connection drops in the middle of something
+
+Orders made up on purpose to hit the wrong moment, against a pretend voice server. Each fault was in 1.0.4 too. The first one had become more frequent by an earlier change of this round.
+
+| What went wrong | Before | After |
+| --- | ---: | ---: |
+| Unmuted as the call reconnects, and nobody hears you for the rest of the call | 45 of 450 | 0 (in 8 the app says after 20 s that the microphone couldn't be sent) |
+| The next microphone silent after one that was refused or lost | 17 of 23 | 4 |
+| Undeafened as the connection drops, and you hear nobody | 6 of 320 | 0 |
+| Another screen shared during a reconnect: a dead picture, or the share ended | 13 of 50 | 5 (ended) |
+| Another camera went live than the one picked | 41 of 180 | 2 (that camera itself failed to open) |
+| The browser's microphone left recording after a moderator's mute | 34 of 104 | 0 |
+| A shared screen without its sound, reset right after Go live (Chrome, real voice server) | 4 of 4 | 0 of 5, back after 20 s |
+| Silent after 15 quick room changes during a reconnect (Chrome, real voice server) | 6 | 1 |
+
+In 400 random calls 89 went wrong at some moment and 20 stayed wrong before, 59 and 9 now. None of this was tried on a real phone or with the Windows app.
+
+Known and left: LiveKit waits 20 s for an answer that can't come any more, and holds what you send next behind it, also in the next call. When a moderator unmutes and mutes someone again within 0.4 s, that person's browser can record for up to 20 s although nobody hears it. Several quick shares on Android can leave the screen sharing notification behind.
+
 ## The website's tab when nobody looks at it
 
 A tab behind another one, in Chromium, after 20 seconds. Firefox was tried for the sound engines only, Safari and phone browsers keep what they had.
@@ -135,6 +154,8 @@ A push that builds the website, the server and the Windows test app took 8.4 min
 - On phones nothing may touch flutter_webrtc or LiveKit's `Hardware` before the app has opened: the first call starts the voice engine on the thread that draws. What needs it at once calls `wantAudioEngine()`. The two `voice_engine_start` tests watch over it.
 - Every camera goes through `_startCamera`, `_closeCamera` and `_changeCamera` in `voice.dart`, because LiveKit only stops what it lists as sent. Not through `setCameraEnabled`.
 - The same goes for the microphone and a shared screen: the app keeps what it opened in `_mic`, `_camera`, `_screen` and `_screenSound`, and closes it through `_closeTrack`, `_closeCamera` or `_closeScreen`. While a call reconnects, what LiveKit doesn't list isn't gone: it may be on its way again.
+- What you send goes out through `_send` in `voice.dart` (microphone, camera, screen and its sound), never straight through LiveKit's `publish...`. A track that couldn't be sent leaves its place in the connection, and the voice server gives that place to the next one, which nobody then hears or sees. `_send` takes the place out and lets the next one wait for the answer. Its `wanted` has to be false as soon as you muted, stopped, left or were muted by a moderator. An iPhone's screen is sent by LiveKit itself, so `_dropLostScreens` looks after that one.
+- Nothing may tell what you send apart by `senderId`: in the website's real builds it is "0" for every one. Only the test compiler gives real ones. Go by the track itself.
 - A video's place in the connection is stopped in `_freeEndedVideos` only: never the connection's first place (nobody would hear you any more), and only with a voice server from 1.14.0 on. WebRTC lets no voice through while the video's encoder shuts down, for as long as the phone, graphics card or browser takes. So one goes at a time, after two looks a second apart that found nobody speaking and no stream's sound (`_mayFreeVideo`), and a single one not before the stream you watch or share is over. Until then up to three stay (about 50 MB for a camera, 100 MB for a 1080p screen); a fourth makes one go at once. Nothing may await `_freeEndedVideos`.
 - Add-ons are changed while building: `app/android/patch_webrtc.py`, `.github/ios-webrtc-detach-fix.sh`, `.github/picked-gif-as-is.py`, `.github/lighter-replies.ps1`. After updating flutter_webrtc or image_picker, look for their warnings in the build. In the Android camera code CLOSED is not a failure: the library may still be trying again.
 - What the Windows build changes in an add-on must be noted by `.github/same-sources.ps1`, whose list of folders names flutter_webrtc and pasteboard. A script that changes a third add-on has to add it there, or old code can stay in the test app.
