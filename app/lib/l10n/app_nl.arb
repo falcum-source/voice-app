@@ -240,6 +240,7 @@
   "shareSound": "Geluid delen",
   "sharePhone": "Deelt ook het geluid van je scherm.",
   "shareDesktop": "Deelt ook het geluid. Je kunt dit per stream kiezen.",
+  "shareNoSound": "Je scherm is live, maar het geluid kon niet worden verstuurd. Deel het opnieuw om het nog eens te proberen.",
   "quality": "Kwaliteit",
   "autoDevice": "Automatisch",
   "soundOn": "GELUIDSUITVOER",

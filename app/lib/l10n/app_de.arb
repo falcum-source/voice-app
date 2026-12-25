@@ -240,6 +240,7 @@
   "shareSound": "Ton teilen",
   "sharePhone": "Der Bildschirmton wird mitgesendet.",
   "shareDesktop": "Der Bildschirmton wird mitgesendet. Du kannst das bei jedem Stream wählen.",
+  "shareNoSound": "Dein Bildschirm ist live, aber der Ton konnte nicht gesendet werden. Teile ihn erneut, um es noch einmal zu versuchen.",
   "quality": "Qualität",
   "autoDevice": "Automatisch",
   "soundOn": "AUDIOAUSGABE",

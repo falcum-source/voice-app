@@ -282,7 +282,6 @@
   "sharePhone": "Your screen’s sound goes out with it.",
   "shareDesktop": "Your screen’s sound goes out with it. You can also choose this each time you go live.",
   "shareNoSound": "Your screen is live, but its sound couldn’t be sent. Share it again to try once more.",
-  "@shareNoSound": {"x-pendingTranslation": true},
   "quality": "Quality",
   "autoDevice": "Automatic",
   "soundOn": "SOUND PLAYS ON",

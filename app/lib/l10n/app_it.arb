@@ -240,6 +240,7 @@
   "shareSound": "Condividi audio",
   "sharePhone": "Include anche l’audio dello schermo.",
   "shareDesktop": "Include l’audio dello schermo. Puoi scegliere a ogni diretta.",
+  "shareNoSound": "Il tuo schermo è in diretta, ma non è stato possibile inviare l’audio. Condividilo di nuovo per riprovare.",
   "quality": "Qualità",
   "autoDevice": "Automatico",
   "soundOn": "USCITA AUDIO",

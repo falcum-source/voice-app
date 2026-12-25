@@ -240,6 +240,7 @@
   "shareSound": "Sesi paylaş",
   "sharePhone": "Ekran sesi de paylaşılır.",
   "shareDesktop": "Ekran sesi de paylaşılır. Her yayın başında seçebilirsin.",
+  "shareNoSound": "Ekranın yayında ama sesi gönderilemedi. Yeniden denemek için tekrar paylaş.",
   "quality": "Kalite",
   "autoDevice": "Otomatik",
   "soundOn": "SES ÇIKIŞI",
