@@ -142,11 +142,16 @@ class _HomeScreenState extends State<HomeScreen> {
     if (mounted) showError(context, message);
   }
 
+  void _screenSilent() {
+    if (mounted) showError(context, context.l10n.shareNoSound);
+  }
+
   @override
   void dispose() {
     if (_state?.showFromNotification == _openFromNotification) _state?.showFromNotification = null;
     if (_state?.comWatch.onMatch == _openMatch) _state?.comWatch.onMatch = null;
     if (_state?.voice.onMicError == _micError) _state?.voice.onMicError = null;
+    if (_state?.voice.onScreenSilent == _screenSilent) _state?.voice.onScreenSilent = null;
     HardwareKeyboard.instance.removeHandler(_find);
     phonePages.removeListener(_pageMoved);
     _hearing?.removeListener(_heard);
@@ -235,6 +240,7 @@ class _HomeScreenState extends State<HomeScreen> {
     state.showFromNotification = _openFromNotification;
     state.comWatch.onMatch = _openMatch;
     state.voice.onMicError = _micError;
+    state.voice.onScreenSilent = _screenSilent;
     PerfContextCollector.where = () => _place(state);
     return ListenableBuilder(
       listenable: _hearing!,

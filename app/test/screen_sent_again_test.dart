@@ -312,6 +312,30 @@ void main() {
         });
       }
     }
+
+    if (sound) {
+      for (final (what, refused) in [('', false), (', and refused after it', true)]) {
+        again('its sound still goes out when the connection was lost just before$what', (call) async {
+          unawaited(call.voice.setScreenShare(false));
+          await call.pass(const Duration(seconds: 1));
+          var told = 0;
+          call.voice.onScreenSilent = () => told++;
+          final gone = Completer<void>();
+          call.taking = (source) async {
+            if (source != TrackSource.screenShareAudio) return;
+            if (!gone.isCompleted) await gone.future;
+            if (refused) throw TrackPublishException();
+          };
+          await share(call);
+          await call.reconnect(full: true);
+          expect(told, 0);
+          gone.completeError(TrackPublishException());
+          await call.pass(const Duration(seconds: 3));
+          live(call, sound: !refused);
+          expect(told, refused ? 1 : 0, reason: 'you only hear of it when they can\'t');
+        });
+      }
+    }
   }
 
   // iOS ends a recording that takes too much memory without a word, so the app can go on believing there is one. Telling

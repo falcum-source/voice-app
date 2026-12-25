@@ -1962,6 +1962,9 @@ class VoiceController extends ChangeNotifier {
   String? error;
   ValueChanged<String>? onMicError;
 
+  /// Your screen went live, but its sound couldn't be sent.
+  VoidCallback? onScreenSilent;
+
   /// A cached pass can expire if the device clock changed, or while a permission prompt was open.
   /// Only the app server can issue a replacement. A refusal there (e.g. the room filled up) stands.
   static Future<void> connectWithPass(
@@ -4564,14 +4567,39 @@ class VoiceController extends ChangeNotifier {
         if (!current()) throw StateError('Screen publication cancelled');
         if (sound != null) {
           if (sound.mediaStreamTrack.id case final id?) (_screenSoundIds[local] ??= <String>{}).add(id);
+          bool wanted() => current() && !serverMuted && identical(sound, _screenSound) && identical(track, _screen);
+          Future<void> send() => _send(local, sound!, wanted: wanted,
+              () => local.publishAudioTrack(sound!, publishOptions: _screenSoundOptions));
+          // ignore: invalid_use_of_internal_member
+          Object? connection() => local.room.engine.publisher?.pc;
+          final first = connection();
           try {
-            await _send(local, sound, wanted: () => current() && identical(sound, _screenSound) && !serverMuted,
-                () => local.publishAudioTrack(sound!, publishOptions: _screenSoundOptions));
+            // LiveKit stops one it started itself when it can't be sent, and then it's gone for good.
+            await sound.start();
+            await send();
           } catch (e) {
-            // The picture still goes out without its sound.
             debugPrint('Screen sound: $e');
-            if (identical(sound, _screenSound)) _screenSound = null;
-            await sound.stop();
+            // The connection was lost just as it went out, and LiveKit only sends again what it had sent. So it goes out
+            // once more, after the picture: one that isn't listed yet looks like a leftover (see _dropLostScreens).
+            bool back() => !reconnecting && local.trackPublications.values.any((p) => identical(p.track, track));
+            for (var i = 0; i < 120 && wanted() && !back(); i++) {
+              await Future<void>.delayed(const Duration(milliseconds: 250));
+            }
+            var out = false;
+            if (wanted() && back() && !identical(connection(), first)) {
+              try {
+                await send();
+                out = true;
+              } catch (e) {
+                debugPrint('Screen sound: $e');
+              }
+            }
+            if (!out) {
+              // The picture still goes out without its sound.
+              if (wanted()) onScreenSilent?.call();
+              if (identical(sound, _screenSound)) _screenSound = null;
+              await sound.stop();
+            }
           }
         }
         if (!current()) throw StateError('Screen sound publication cancelled');
