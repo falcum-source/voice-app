@@ -88,10 +88,15 @@ class _Engine extends Engine {
 
   @override
   Future<lk.TrackInfo> addTrack(lk_rtc.AddTrackRequest req) async {
+    if (isClosed) {
+      // You left: nobody answers, and LiveKit waits all the same.
+      await Future<void>.delayed(const Duration(seconds: 20));
+      throw TrackPublishException();
+    }
     if (req.source == lk.TrackSource.CAMERA) await call.publishing?.call();
     await call.taking?.call(req.source.toLKType());
     final sid = 'TR_me_${req.cid}';
-    if (publisher case _Publisher(:final pc)) pc.taken[req.cid] = sid;
+    if (publisher case _Publisher(:final pc)) pc.taken[pc._leftOver(req) ?? req.cid] = sid;
     call._mutes[sid] = req.muted;
     return lk.TrackInfo(sid: sid, name: req.name, type: req.type, source: req.source, muted: req.muted);
   }
@@ -117,6 +122,12 @@ class _Publisher extends Fake implements Transport {
     pc.negotiate();
   };
   @override
+  int get latestOfferId => pc._asked;
+  @override
+  bool isStaleAnswer(int offerId) => false;
+  @override
+  Future<void> setRemoteDescription(rtc.RTCSessionDescription sd, {int offerId = 0}) async {}
+  @override
   Future<bool> dispose() async => true;
 }
 
@@ -127,6 +138,15 @@ class _Connection extends Fake implements rtc.RTCPeerConnection {
   final taken = <String, String>{}; // what the voice server took: its number for each track
   Timer? _asking;
   bool _unanswered = false, _again = false;
+  int _asked = 0; // how often the voice server was
+
+  /// The track of a place that nobody asked for (any more): as ours does, the voice server gives the first one it knows
+  /// to the next track of its kind, whose own place then goes nowhere.
+  String? _leftOver(lk_rtc.AddTrackRequest req) {
+    final kind = req.type == lk.TrackType.AUDIO ? 'audio' : 'video';
+    final waiting = _places.where((p) => p.kind == kind && p.agreed && p.sending && !taken.containsKey(p.was)).map((p) => p.was);
+    return waiting.contains(req.cid) ? null : waiting.firstOrNull;
+  }
 
   /// LiveKit asks the voice server a moment later, once for all that changed meanwhile, and not before it has answered
   /// the last time.
@@ -141,6 +161,7 @@ class _Connection extends Fake implements rtc.RTCPeerConnection {
       return;
     }
     _unanswered = true;
+    final asked = ++_asked;
     final data = _sections.isEmpty;
     if (data && call.dataFirst) _sections.add('application');
     for (final place in _places.where((p) => p.mid.isEmpty && !p.stopped)) {
@@ -150,16 +171,22 @@ class _Connection extends Fake implements rtc.RTCPeerConnection {
     if (data && !call.dataFirst) _sections.add('application');
     final ending = _places.where((p) => p.stopped).toList();
     final going = _places.where((p) => p.mid.isNotEmpty).toList();
+    final sending = {for (final place in going) if (place.sender.track != null && !place.stopped) place};
     Timer(call.answering, () {
       _unanswered = false;
       for (final place in going) {
-        place.agreed = true;
+        place
+          ..agreed = true
+          ..sending = sending.contains(place);
       }
       for (final place in ending) {
         place.gone = true;
       }
       if (_again) _ask();
       _again = false;
+      if (identical((call._engine.publisher as _Publisher?)?.pc, this)) {
+        call._engine.signalClient.events.emit(SignalAnswerEvent(sd: rtc.RTCSessionDescription('', 'answer'), offerId: asked));
+      }
     });
   }
 
@@ -239,6 +266,9 @@ class FakePlace {
 
   /// Whether the voice server knows of it: what's in it then goes out.
   bool agreed = false;
+
+  /// Whether it had a track when the voice server last heard of it.
+  bool sending = false;
 
   /// Whether there's still an encoder in it for nothing.
   bool get leftBehind => kind == 'video' && !stopped && sender.track == null;
@@ -729,7 +759,7 @@ class FakeCall {
       (_) {},
     );
     // As LiveKit does on an iPhone.
-    if (voice.connected) unawaited(room.localParticipant!.setScreenShareEnabled(on));
+    if (voice.connected) unawaited(room.localParticipant!.setScreenShareEnabled(on).then((_) {}, onError: (_) {}));
   }
 
   void mockChannels() {
