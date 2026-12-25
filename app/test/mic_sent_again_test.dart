@@ -363,6 +363,25 @@ void main() {
     call.hearing = null;
   });
 
+  again('unmuted just before the connection was lost', (call) async {
+    unawaited(call.voice.toggleMic());
+    await call.pass(const Duration(seconds: 1));
+    expect(call.heard, isEmpty);
+    // It opens for so long that LiveKit is sending it again by then, as the muted one it was.
+    final opened = Completer<void>();
+    call.hearing = () => opened.future;
+    unawaited(call.voice.toggleMic());
+    final answer = await sending(call, TrackSource.microphone);
+    opened.complete();
+    call.hearing = null;
+    await call.pass(const Duration(seconds: 1));
+    answer.complete();
+    await call.pass(const Duration(seconds: 3));
+    expect(call.voice.micLive, isTrue);
+    expect(call.heard, hasLength(1));
+    expect(listed(call), hasLength(1));
+  });
+
   again('hung up while your microphone is opened again', (call) async {
     unawaited(call.voice.toggleMic());
     await call.pass(const Duration(seconds: 1));

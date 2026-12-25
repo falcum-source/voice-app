@@ -1333,6 +1333,10 @@ class VoiceController extends ChangeNotifier {
     if (mic != null && !mic.muted && !_micStartup.warming(mic)) unawaited(mic.enable());
   }
 
+  /// An unmute that ended while LiveKit was sending your microphone again told the voice server about the old one: it
+  /// has the new one as muted, and nobody hears you.
+  static bool _micMisheard(LocalTrackPublication? it) => it != null && it.muted && it.track?.muted == false;
+
   /// Whether LiveKit is still sending your microphone again after a lost connection. It can't be muted then, as it isn't
   /// listed: it's silent at once, and the rest waits until it's there. A second microphone opened meanwhile would be
   /// heard after you muted the first. False when a new one is there sooner than this one: it was closed by a mute, or
@@ -1422,6 +1426,13 @@ class VoiceController extends ChangeNotifier {
       }
       if (_micOnItsWay(local, live: want || _screenSoundOn)) return;
       final publication = local.getTrackPublicationBySource(TrackSource.microphone);
+      if ((want || _screenSoundOn) && _micMisheard(publication)) {
+        // LiveKit only tells the voice server of a change, so it gets one. The microphone itself stays on.
+        // ignore: invalid_use_of_internal_member
+        publication!.track!.updateMuted(true, shouldNotify: false);
+        // ignore: invalid_use_of_internal_member
+        publication.track!.updateMuted(false, shouldSendSignal: true);
+      }
       // The publication itself only says so a moment after its track, too late for a change that comes right after one.
       final muted = publication?.track?.muted ?? false;
       // An ordinary unmute reopens capture. Some audio drivers keep the same
@@ -5364,7 +5375,7 @@ class VoiceController extends ChangeNotifier {
               unawaited(e.participant
                   .removePublishedTrack(e.publication.sid)
                   .catchError((Object e) => debugPrint('Microphone off: $e')));
-            } else if (_micWaits) {
+            } else if (_micWaits || _micMisheard(e.publication)) {
               _micWaits = false;
               unawaited(_applyMic());
             }
