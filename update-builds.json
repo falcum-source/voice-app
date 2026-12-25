@@ -6,9 +6,9 @@
   },
   "windows": {
     "id": "1.0.5-windows-smooth",
-    "version": "1.0.6-test.2438",
+    "version": "1.0.6-test.2439",
     "text": "## Fixed\n- Everything moves more smoothly, also on 144 Hz screens\n- Calls use less memory, and watching streams takes less processor\n- People hear you again after your connection drops\n  Also when you unmute, turn on your camera or share while it reconnects\n- Chats stay still when messages, pictures and GIFs come in\n- A quick click no longer moves a channel or room\n- Unread numbers and statuses no longer jump back to old ones\n## To test\n- Unmuting and sharing while your connection drops\n- A long call with cameras and a stream",
-    "build": 2438
+    "build": 2439
   },
   "android": {
     "id": "1.0.4-android-com-banners",
