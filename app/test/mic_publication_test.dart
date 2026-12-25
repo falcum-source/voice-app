@@ -1,8 +1,32 @@
 import 'dart:async';
 
 import 'package:destinova/mic_publication.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc;
 import 'package:livekit_client/livekit_client.dart';
+
+/// The website's noise filter: what's sent is another track than the microphone's own.
+class _Filter extends TrackProcessor<AudioProcessorOptions> {
+  @override
+  rtc.MediaStreamTrack? processedTrack;
+  @override
+  String get name => 'filter';
+  @override
+  Future<void> init(AudioProcessorOptions options) async {
+    final stream = await rtc.navigator.mediaDevices.getUserMedia({'audio': true, 'video': false});
+    processedTrack = stream.getAudioTracks().single;
+  }
+
+  @override
+  Future<void> restart(AudioProcessorOptions options) async {}
+  @override
+  Future<void> destroy() async {}
+  @override
+  Future<void> onPublish(Room room) async {}
+  @override
+  Future<void> onUnpublish() async {}
+}
 
 class _Track extends Fake implements LocalAudioTrack {
   final actions = <String>[];
@@ -85,6 +109,41 @@ class _Local extends Fake implements LocalParticipant {
 }
 
 void main() {
+  for (final filter in [true, false]) {
+    test('a microphone you no longer want is closed ${filter ? 'behind its noise filter too' : 'without being started'}', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      const channel = MethodChannel('FlutterWebRTC.Method');
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final open = <String>{};
+      var next = 0;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        switch (call.method) {
+          case 'getUserMedia':
+            final id = 'mic${next++}';
+            open.add(id);
+            return {
+              'streamId': 'stream-$id',
+              'audioTracks': [
+                {'id': id, 'label': id, 'kind': 'audio', 'enabled': true, 'settings': <String, Object>{}},
+              ],
+              'videoTracks': <Object>[],
+            };
+          case 'trackDispose':
+            open.remove((call.arguments as Map)['trackId']);
+        }
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+      final track = await LocalAudioTrack.create(AudioCaptureOptions(processor: filter ? _Filter() : null));
+      expect(open, hasLength(filter ? 2 : 1));
+      await closeUnusedMicrophone(track);
+      expect(open, isEmpty);
+      expect(track.isActive, isFalse);
+      expect(track.isDisposed, isTrue);
+    });
+  }
+
   late _Track track;
   late _Local local;
   late MicTarget target;

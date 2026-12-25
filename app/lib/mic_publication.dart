@@ -37,6 +37,15 @@ Future<void> publishMicrophone({
   }
 }
 
+/// Closes a microphone you no longer wanted once it was there (muted or left while it was opening). Of one it never
+/// started, LiveKit only stops what comes out of the noise filter: on the website the microphone behind it stayed open,
+/// also after the call. The apps have no such filter, and starting theirs would record.
+Future<void> closeUnusedMicrophone(LocalAudioTrack track) async {
+  if (!track.isActive && track.processor != null) await track.start();
+  await track.stop();
+  await track.dispose();
+}
+
 /// LiveKit's mute() is a no-op on an already muted track. A push-to-talk
 /// track on standby therefore needs to be removed to actually close it.
 Future<void> closeMicrophone(

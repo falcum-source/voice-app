@@ -1592,8 +1592,7 @@ class VoiceController extends ChangeNotifier {
       final track = opening;
       if (track == null) return;
       if (!track.isActive || !current()) {
-        await track.stop();
-        await track.dispose();
+        await closeUnusedMicrophone(track);
         return;
       }
       // A processor can appear (or be replaced) while permission is pending.
