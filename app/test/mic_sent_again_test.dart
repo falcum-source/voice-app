@@ -394,6 +394,27 @@ void main() {
     call.hearing = null;
   });
 
+  again('muted by a moderator while your microphone is opened again', (call) async {
+    unawaited(call.voice.toggleMic());
+    await call.pass(const Duration(seconds: 1));
+    final opened = Completer<void>();
+    var opens = false;
+    call.hearing = () {
+      opens = true;
+      return opened.future;
+    };
+    unawaited(call.voice.toggleMic());
+    for (var i = 0; i < 100 && !opens; i++) {
+      await call.pass(const Duration(milliseconds: 10));
+    }
+    expect(opens, isTrue);
+    await call.silence(true);
+    opened.complete();
+    call.hearing = null;
+    expect(await hear(call, const Duration(seconds: 1)), isEmpty);
+    expect(mics(call), isEmpty, reason: 'it was closed before it was there');
+  });
+
   again('refused as you unmute while sharing your screen', (call) async {
     unawaited(call.voice.leave());
     await call.pass(moment);

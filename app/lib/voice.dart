@@ -1537,10 +1537,11 @@ class VoiceController extends ChangeNotifier {
         onMicError?.call(microphoneProblem(e));
       }
     } finally {
-      if (_room != room) {
-        // You left while the browser was opening it again, after leaving had closed it.
-        if (mic != null) unawaited(_closeTrack(mic));
-      } else if (!appMicrophone && !sending) {
+      if (mic != null && (_room != room || !identical(mic, _mic))) {
+        // You left, or a moderator muted you, while the browser was opening it again: it was closed before it was there.
+        unawaited(_closeTrack(mic));
+      }
+      if (_room == room && !appMicrophone && !sending) {
         // Muted while the browser was still opening it: that mute's own turn can come a moment later (see [_toggled]).
         _silenceMic();
       }

@@ -696,6 +696,12 @@ class FakeCall {
   /// A moderator mutes you for everyone, or lets you speak again.
   Future<void> silence(bool silenced) {
     _silenced = silenced;
+    if (silenced) {
+      // It takes off what you send first.
+      for (final sid in room.localParticipant!.trackPublications.keys) {
+        _engine.signalClient.events.emit(SignalTrackUnpublishedEvent(trackSid: sid));
+      }
+    }
     _engine.signalClient.events.emit(SignalParticipantUpdateEvent(participants: [_me]));
     return pass();
   }
