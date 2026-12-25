@@ -1,4 +1,4 @@
-<!-- id: 1.0.4-android-com-banners -->
+<!-- id: 1.0.4-android-smooth -->
 ## Added
 - COM: a banner across the top of your profile
   Each player card you own comes with its own banner. Pick one on your COM profile
@@ -23,6 +23,13 @@
   Staff have preset timeouts that get longer each time
 - COM: the search keeps going while you’re in another app
 ## Fixed
+- Pages, chats and profiles open more smoothly
+- The app no longer freezes while your camera turns on, off or round
+  If the camera can’t start, the app tells you
+- People hear you again after your connection drops
+  Also when you unmute, turn on your camera or share while it reconnects
+- GIFs from your photos keep moving
+- Chats load with less data
 - The app is lighter, also in a call: less memory, battery and data
 - The app no longer freezes after swiping back
 - Big videos send without filling your memory, and big photos look sharper
@@ -34,6 +41,8 @@
 - Role gradients cover the whole letters in every name font
 - Many small fixes in chats, stories, tickets and server settings
 ## To test
+- Turning your camera on, off and round quickly
+- Going from Wi-Fi to mobile data in a call
 - A long call with the screen off, and swiping the app away during a call
 - Opening COM: do you get the Christmas banner of the day?
 - Changing your colour: does the icon follow?

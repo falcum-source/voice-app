@@ -1,4 +1,4 @@
-<!-- id: 1.0.4-windows-com-banners -->
+<!-- id: 1.0.4-windows-smooth -->
 ## Added
 - COM: a banner across the top of your profile
   Each player card you own comes with its own banner. Pick one on your COM profile
@@ -23,6 +23,13 @@
 - COM: report teammates too, and say what they did
   Staff have preset timeouts that get longer each time
 ## Fixed
+- Everything moves more smoothly, also on 144 Hz screens
+- Calls use less memory, and watching streams takes less processor
+- People hear you again after your connection drops
+  Also when you unmute, turn on your camera or share while it reconnects
+- Chats stay still when messages, pictures and GIFs come in
+- A quick click no longer moves a channel or room
+- Unread numbers and statuses no longer jump back to old ones
 - The app is lighter: less memory, processor and data
   It does less behind a full-screen game, and lets go of pictures you scrolled past
 - Joining a call or switching voice rooms no longer freezes the window
@@ -40,6 +47,8 @@
 - The mouse wheel scrolls the story row
 - Many small fixes in chats, stories, tickets and server settings
 ## To test
+- Unmuting and sharing while your connection drops
+- A long call with cameras and a stream
 - Opening COM: do you get the Christmas banner of the day?
 - Sharing a game: is it smooth, and does your game keep its frame rate?
 - Joining, leaving and switching voice rooms

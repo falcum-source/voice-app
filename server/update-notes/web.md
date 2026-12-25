@@ -1,4 +1,4 @@
-<!-- id: 1.0.4-web-com-banners -->
+<!-- id: 1.0.4-web-smooth -->
 ## Added
 - COM: a banner across the top of your profile
   Each player card you own comes with its own banner. Pick one on your COM profile
@@ -23,6 +23,13 @@
 - COM: report teammates too, and say what they did
   Staff have preset timeouts that get longer each time
 ## Fixed
+- Pages, dialogs and menus open more smoothly
+- Chats stay still when messages, pictures and GIFs come in
+- People hear you again after your connection drops
+  Also when you unmute, turn on your camera or share while it reconnects
+- A tab you’re not looking at uses far less data
+- Unread numbers and statuses no longer jump back to old ones
+- Pictures in chats load with less data
 - The website starts sooner and uses less memory and data
 - Smoother chats and lists, also in big servers
 - A message that’s too long stays in the box instead of getting lost
@@ -36,6 +43,8 @@
 - The mouse wheel scrolls the story row
 - Many small fixes in chats, stories, tickets and server settings
 ## To test
+- Unmuting and sharing while your connection drops
+- Does anything still stutter when you open it?
 - Opening COM: do you get the Christmas banner of the day?
 - Picking a banner on your COM profile
 - Posting a video story and watching a friend’s
