@@ -96,6 +96,11 @@ class _Engine extends Engine {
     }
     if (req.source == lk.TrackSource.CAMERA) await call.publishing?.call();
     await call.taking?.call(req.source.toLKType());
+    if (publisher case _Publisher(:final pc) when pc.taken.containsValue('TR_me_${req.cid}')) {
+      // It has that one already, and doesn't say so. LiveKit gives up on it.
+      await Future<void>.delayed(const Duration(seconds: 20));
+      throw TrackPublishException();
+    }
     final sid = 'TR_me_${req.cid}';
     if (publisher case _Publisher(:final pc)) pc.taken[pc._leftOver(req) ?? req.cid] = sid;
     call._mutes[sid] = req.muted;
@@ -725,8 +730,9 @@ class FakeCall {
     ));
   }
 
-  /// The connection drops and comes back. [full] starts over: everyone and everything arrives anew.
-  Future<void> reconnect({bool full = false, Future<void> Function()? meanwhile}) async {
+  /// The connection drops and comes back. [full] starts over: everyone and everything arrives anew. [joined] is once the
+  /// voice server knows you again, before LiveKit sends what's yours again.
+  Future<void> reconnect({bool full = false, Future<void> Function()? meanwhile, Future<void> Function()? joined}) async {
     if (full) {
       _engine.restarting = true;
       _engine.events.emit(const EngineFullRestartingEvent());
@@ -740,6 +746,7 @@ class FakeCall {
       if (sends) _engine.publisher = _Publisher(this);
       _engine._joined();
       await pass();
+      await joined?.call();
       _engine.events.emit(const EngineRestartedEvent());
       await pass();
       _engine.restarting = false;

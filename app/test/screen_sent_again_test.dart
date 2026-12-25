@@ -236,6 +236,51 @@ void main() {
       }
     }
 
+    if (platform != TargetPlatform.iOS) {
+      for (final (point, nearly) in [('is lost', false), ('is nearly back', true)]) {
+        again('something else is shared as the connection $point', (call) async {
+          final first = open(call);
+          Future<void> other() async {
+            await share(call, wait: false);
+            await call.pass(const Duration(seconds: 1));
+          }
+
+          await call.reconnect(full: true, meanwhile: nearly ? null : other, joined: nearly ? other : null);
+          await call.pass(const Duration(seconds: 1));
+          live(call, sound: sound);
+          expect(open(call).intersection(first), isEmpty);
+          await call.pass(const Duration(seconds: 25));
+          live(call, sound: sound, reason: 'and it stays');
+        });
+      }
+    }
+
+    if (sound) {
+      again('the connection is lost as its sound is sent for the first time', (call) async {
+        unawaited(call.voice.setScreenShare(false));
+        unawaited(call.voice.toggleMic());
+        await call.pass(const Duration(seconds: 1));
+        // Without a microphone the picture is the first thing LiveKit sends again.
+        final local = call.room.localParticipant!;
+        unawaited(local.removePublishedTrack(local.getTrackPublicationBySource(TrackSource.microphone)!.sid));
+        await call.pass(moment);
+        final gone = Completer<void>();
+        call.taking = (source) async {
+          if (source == TrackSource.screenShareAudio && !gone.isCompleted) await gone.future;
+        };
+        await share(call);
+        await call.reconnect(full: true);
+        // LiveKit gives up on the sound, and only then sends the picture again.
+        call.taking = (_) => Future.delayed(moment);
+        gone.completeError(TrackPublishException());
+        await call.pass(const Duration(seconds: 3));
+        expect(call.voice.sharingScreen, isTrue);
+        final picture = open(call).where((id) => id.startsWith('screen'));
+        expect(picture, hasLength(1), reason: 'it captures');
+        expect(out(call), containsAll(picture), reason: 'and they see it');
+      });
+    }
+
     for (final (what, off) in <(String, Future<void> Function(FakeCall call))>[
       ('hung up', (call) async => unawaited(call.voice.leave())),
       ('stopped', (call) async => unawaited(call.voice.setScreenShare(false))),

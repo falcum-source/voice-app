@@ -4505,6 +4505,12 @@ class VoiceController extends ChangeNotifier {
           if (!identical(track, _screen) || local.videoTrackPublications.any((p) => identical(p.track, track))) return;
           unawaited(setScreenShare(false));
         });
+        // LiveKit sends everything it lists once more when it had to connect all over again. A screen that goes out just
+        // before that is asked for twice: the voice server never answers the second time, and the share ends 20 s later.
+        for (var i = 0; reconnecting && current() && i < 300; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+        }
+        if (!current()) throw StateError('Screen share cancelled');
         await _send(local, track, wanted: () => current() && !serverMuted, () => local.publishVideoTrack(
           track,
           publishOptions: VideoPublishOptions(
@@ -4646,17 +4652,16 @@ class VoiceController extends ChangeNotifier {
   /// Stops and takes down any screen still being sent that LiveKit no longer lists as yours. LiveKit only takes down
   /// what's in its list, but a share can fall out of it and keep going out (a publish that failed halfway, or a
   /// reconnect while switching): viewers then see your screen twice, and still see it after you stop, even after
-  /// they leave and rejoin. Any video sender no publication owns is such a leftover, but for your camera while it's on
-  /// its way (see [_camera]); sounds only when they were a screen's.
+  /// they leave and rejoin. Any video sender no publication owns is such a leftover, but for your camera and the screen
+  /// you share now: they may be on their way, or on it again (see [_camera]). Sounds only when they were a screen's.
   Future<void> _dropLostScreens(LocalParticipant local) async {
     // ignore: invalid_use_of_internal_member
     final engine = local.room.engine;
     // ignore: invalid_use_of_internal_member
     final pc = engine.publisher?.pc;
     if (pc == null) return;
-    final owned = {?_camera?.mediaStreamTrack.id};
-    for (final pub in local.trackPublications.values) {
-      final track = pub.track;
+    final owned = <String>{};
+    for (final track in {_camera, _screen, _screenSound, for (final pub in local.trackPublications.values) pub.track}) {
       if (track == null) continue;
       if (track.mediaStreamTrack.id case final id?) owned.add(id);
       if (track is LocalVideoTrack) {
