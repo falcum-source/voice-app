@@ -23,14 +23,29 @@ function signed(event, { secret = keys.apiSecret, now = Date.now(), alg = 'HS256
 // A LiveKit stand-in: who is in which room, and what it was asked.
 const inRoom = new Map(); // room → [participants]
 const asked = [];
+const changed = []; // who it was told to take out, or whose right to talk it was told to change
+let holding = null; // before it takes a change of who may talk: something to wait for
+let refusing = 0; // so many of those it doesn't take
+let refused = null; // before it says so: something to wait for
 let delay = 0;
 const fake = createServer((req, res) => {
   let body = '';
   req.on('data', d => { body += d; });
-  req.on('end', () => {
+  req.on('end', async () => {
     const method = req.url.split('/').pop();
     const said = JSON.parse(body || '{}');
     asked.push(method + (said.room ? ' ' + said.room : ''));
+    if (['RemoveParticipant', 'UpdateParticipant'].includes(method) && refusing > 0) {
+      refusing--;
+      await refused?.();
+      return void res.writeHead(503).end();
+    }
+    if (method === 'RemoveParticipant') changed.push(['out', said.room, said.identity]);
+    if (method === 'UpdateParticipant') {
+      const what = said.permission.canPublish ? 'talks' : 'muted';
+      await holding?.(what);
+      changed.push([what, said.room, said.identity]);
+    }
     const running = [...inRoom].filter(([, people]) => people.length).map(([name]) => name);
     const reply = method === 'ListRooms' ? { rooms: running.filter(name => !said.names || said.names.includes(name)).map(name => ({ name })) }
       : method === 'ListParticipants' ? { participants: inRoom.get(said.room) ?? [] } : {};
@@ -39,12 +54,13 @@ const fake = createServer((req, res) => {
 });
 const put = (room, ...ids) => inRoom.set(room, ids.map(identity => ({ identity, tracks: [] })));
 
-let server, base, lk, lkUrl;
+let server, base, db, lk, lkUrl;
 before(async () => {
   await new Promise(resolve => fake.listen(0, '127.0.0.1', resolve));
   lkUrl = `ws://127.0.0.1:${fake.address().port}`;
   lk = liveKit({ url: lkUrl, ...keys });
-  server = createApp({ db: openDatabase(':memory:'), liveKit: lk, attemptsPerMinute: 1000 }).listen(0);
+  db = openDatabase(':memory:');
+  server = createApp({ db, liveKit: lk, attemptsPerMinute: 1000, passRetryMs: 100 }).listen(0);
   await new Promise(resolve => server.once('listening', resolve));
   base = `http://127.0.0.1:${server.address().port}`;
 });
@@ -251,4 +267,198 @@ test('someone sharing their screen who leaves the call isn’t shown live any mo
   await push({ event: 'participant_left', room: { name: 'room_' + room.id }, participant: { identity: ana.id } });
   await wait(150);
   assert.equal(await card(), undefined);
+});
+
+test('coming back with a pass from before a mute, a kick or a suspension: LiveKit is told how things are now', async () => {
+  const [ana, ben, cas] = [await person('passana'), await person('passben'), await person('passcas')];
+  const { group } = (await api('POST', '/api/groups', { token: ana.token, body: { name: 'Passes' } })).body;
+  for (const p of [ben, cas]) await api('POST', '/api/groups/join', { token: p.token, body: { code: group.inviteCode } });
+  const room = 'room_' + group.rooms[0].id;
+  // As LiveKit says it: what is off isn't in its message.
+  const may = { canSubscribe: true, canPublish: true, canPublishData: true }, mayNot = { canSubscribe: true, canPublishData: true };
+  const comesIn = async (who, permission = may, name = room) => {
+    changed.length = 0;
+    assert.equal((await push({ event: 'participant_joined', room: { name }, participant: { identity: who.id, ...(permission && { permission }) } })).status, 200);
+    await wait(100);
+    return changed.map(([what, where, id]) => { assert.equal(where, name); assert.equal(id, who.id); return what; });
+  };
+  const mute = (who, minutes = 10) => api('POST', `/api/groups/${group.id}/members/${who.id}/mute`, { token: ana.token, body: { minutes } });
+  const unmute = who => api('DELETE', `/api/groups/${group.id}/members/${who.id}/mute`, { token: ana.token });
+
+  assert.deepEqual(await comesIn(ben), [], 'nothing to say about anyone who may be in and talk');
+  assert.equal((await mute(ben)).status, 200);
+  await wait(50);
+  assert.deepEqual(await comesIn(ben), ['muted'], 'muted while away, back with the pass from before it');
+  assert.deepEqual(await comesIn(ben, mayNot), [], 'and with a pass that has the mute, nothing more');
+  assert.deepEqual(await comesIn(cas), [], 'only the one who is muted');
+  assert.equal((await unmute(ben)).status, 200);
+  await wait(50);
+  assert.deepEqual(await comesIn(ben, mayNot), ['talks'], 'a mute that ended while away');
+
+  // The mute is lifted while LiveKit is being told of it, and LiveKit hears of that first.
+  const liftedMeanwhile = async start => {
+    let lifted;
+    holding = async what => {
+      if (what === 'talks' || lifted) return;
+      changed.length = 0;
+      lifted = unmute(ben);
+      while (!changed.length) await wait(5);
+    };
+    try {
+      await start();
+      await lifted;
+      await wait(100);
+      assert.deepEqual(changed.map(([what]) => what), ['talks', 'muted', 'talks']);
+    } finally {
+      holding = null;
+    }
+  };
+  await liftedMeanwhile(() => mute(ben));
+  await mute(ben);
+  await wait(50);
+  assert.deepEqual(await comesIn(ben, null), [], 'LiveKit doesn’t say whether they may');
+  await liftedMeanwhile(() => comesIn(ben));
+
+  // A room only for some, whose role they don't have (any more).
+  const closed = (await api('POST', `/api/groups/${group.id}/rooms`, { token: ana.token, body: { name: 'Staff' } })).body.group.rooms.find(r => r.name === 'Staff');
+  assert.equal((await api('PATCH', `/api/rooms/${closed.id}`, { token: ana.token, body: { joinRoles: [] } })).status, 200);
+  assert.deepEqual(await comesIn(cas, may, 'room_' + closed.id), ['out']);
+  assert.deepEqual(await comesIn(ana, may, 'room_' + closed.id), []);
+
+  await mute(cas);
+  assert.equal((await api('DELETE', `/api/groups/${group.id}/members/${cas.id}`, { token: ana.token })).status, 200);
+  assert.deepEqual(await comesIn(cas), ['out'], 'kicked while away');
+  db.prepare('UPDATE users SET suspended_until = ? WHERE id = ?').run(Date.now() + 3600e3, ben.id);
+  assert.deepEqual(await comesIn(ben), ['out'], 'suspended while away');
+  db.prepare('UPDATE users SET suspended_until = NULL WHERE id = ?').run(ben.id);
+  assert.deepEqual(await comesIn(ben), []);
+  db.prepare('UPDATE users SET delete_at = ? WHERE id = ?').run(Date.now() + 3600e3, ben.id);
+  assert.deepEqual(await comesIn(ben), ['out'], 'closed their account while away');
+  db.prepare('UPDATE users SET delete_at = NULL WHERE id = ?').run(ben.id);
+  assert.deepEqual(await comesIn(ben), []);
+  // The live and the test site share one LiveKit: rooms and calls of the other are left alone.
+  assert.deepEqual(await comesIn(cas, may, 'room_of-the-other-site'), []);
+  assert.deepEqual(await comesIn(cas, may, 'call_of-the-other-site'), []);
+});
+
+test('LiveKit doesn’t take a mute: it’s told again, as things are then', async () => {
+  const [ana, ben] = [await person('refana'), await person('refben')];
+  const { group } = (await api('POST', '/api/groups', { token: ana.token, body: { name: 'Refused' } })).body;
+  await api('POST', '/api/groups/join', { token: ben.token, body: { code: group.inviteCode } });
+  const mute = () => api('POST', `/api/groups/${group.id}/members/${ben.id}/mute`, { token: ana.token, body: { minutes: 5 } });
+  const unmute = () => api('DELETE', `/api/groups/${group.id}/members/${ben.id}/mute`, { token: ana.token });
+  const back = () => push({ event: 'participant_joined', room: { name: 'room_' + group.rooms[0].id },
+    participant: { identity: ben.id, permission: { canSubscribe: true, canPublish: true, canPublishData: true } } });
+  // What LiveKit took in the end, when it doesn't take the first [times].
+  const told = async (times, start, expected, why) => {
+    changed.length = 0;
+    refusing = times;
+    await start();
+    for (let i = 0; i < 1000 && (refusing || changed.length < expected.length); i++) await wait(5);
+    await wait(250); // and nothing more
+    assert.deepEqual([changed.map(([what]) => what), refusing], [expected, 0], why);
+  };
+  // Someone who is in the room all along: a moderator's mute, and the word filter's.
+  await told(1, mute, ['muted']);
+  await told(2, unmute, ['talks']);
+  await told(3, mute, [], 'three times, and no more');
+  await told(0, unmute, ['talks']);
+  assert.equal((await api('PATCH', `/api/groups/${group.id}/settings`, { token: ana.token,
+    body: { blockedWords: ['banana'], filterPunish: { mute: true, warnings: 0, muteMinutes: 5 } } })).status, 200);
+  await told(1, () => api('POST', `/api/channels/${group.channels[0].id}/messages`, { token: ben.token, body: { text: 'banana' } }), ['muted']);
+
+  // Someone who came back with the pass from before.
+  await told(2, back, ['muted']);
+  await told(3, back, []);
+  // The mute is lifted before LiveKit says it didn't take it. What it goes by isn't sure then: it's told all the same.
+  refused = async () => { refused = null; await unmute(); };
+  await told(1, back, ['talks', 'talks'], 'by the moderator, and for the one who came back');
+  await told(0, mute, ['muted']);
+  await api('DELETE', `/api/groups/${group.id}/members/${ben.id}`, { token: ana.token });
+  await told(1, back, ['out']);
+
+  // Of several rooms, only the one that wasn't taken.
+  await api('POST', '/api/groups/join', { token: ben.token, body: { code: group.inviteCode } });
+  await api('POST', `/api/groups/${group.id}/rooms`, { token: ana.token, body: { name: 'Second' } });
+  await unmute();
+  await wait(50);
+  await told(1, mute, ['muted', 'muted']);
+});
+
+test('someone a moderator moved into a room they can’t join stays in it when their connection comes back', async () => {
+  const [ana, ben, cas] = [await person('mvana'), await person('mvben'), await person('mvcas')];
+  const { group } = (await api('POST', '/api/groups', { token: ana.token, body: { name: 'Moved' } })).body;
+  for (const p of [ben, cas]) await api('POST', '/api/groups/join', { token: p.token, body: { code: group.inviteCode } });
+  const open = group.rooms[0];
+  const rooms = (await api('POST', `/api/groups/${group.id}/rooms`, { token: ana.token, body: { name: 'Staff' } })).body.group.rooms;
+  const staff = rooms.find(r => r.name === 'Staff');
+  assert.equal((await api('PATCH', `/api/rooms/${staff.id}`, { token: ana.token, body: { joinRoles: [] } })).status, 200);
+  put('room_' + open.id, ben.id);
+  await push({ event: 'participant_joined', room: { name: 'room_' + open.id }, participant: { identity: ben.id } });
+  await wait(100);
+  assert.equal((await api('POST', `/api/groups/${group.id}/members/${ben.id}/move`, { token: ana.token, body: { roomId: staff.id } })).status, 200);
+  const pass = async (who, room) => {
+    const { status, body } = await api('POST', `/api/rooms/${room.id}/token`, { token: who.token, body: { device: 'device-of-' + who.id.slice(0, 8) } });
+    assert.equal(status, 200);
+    return JSON.parse(Buffer.from(body.token.split('.')[1], 'base64url')).metadata;
+  };
+  const comesIn = async (who, metadata) => {
+    changed.length = 0;
+    await push({ event: 'participant_joined', room: { name: 'room_' + staff.id },
+      participant: { identity: who.id, metadata, permission: { canSubscribe: true, canPublish: true, canPublishData: true } } });
+    await wait(100);
+    return changed.map(([what]) => what);
+  };
+  const metadata = await pass(ben, staff);
+  assert.deepEqual(await comesIn(ben, metadata), []);
+  // The app fetches the passes of a server you open ahead: with that the server forgets the move.
+  const other = await pass(ben, open);
+  assert.deepEqual(await comesIn(ben, metadata), []);
+  assert.deepEqual(JSON.parse(other), { device: 'device-of-' + ben.id.slice(0, 8) }, 'only the pass of the move says so');
+  assert.deepEqual(await comesIn(cas, await pass(cas, open)), ['out']);
+  assert.deepEqual(await comesIn(cas, 'not json'), ['out']);
+  // Their role is taken while their pass is being made (LiveKit is asked whether it's full): they weren't moved.
+  const small = (await api('POST', `/api/groups/${group.id}/rooms`, { token: ana.token, body: { name: 'Small' } })).body.group.rooms.find(r => r.name === 'Small');
+  const role = (await api('POST', `/api/groups/${group.id}/roles`, { token: ana.token, body: { name: 'Few', color: 1, permissions: [] } })).body.group.roles.at(-1).id;
+  const roles = roleIds => api('PUT', `/api/groups/${group.id}/members/${cas.id}/roles`, { token: ana.token, body: { roleIds } });
+  assert.equal((await roles([role])).status, 200);
+  assert.equal((await api('PATCH', `/api/rooms/${small.id}`, { token: ana.token, body: { userLimit: 5, joinRoles: [role] } })).status, 200);
+  delay = 100;
+  try {
+    const making = pass(cas, small);
+    await wait(30);
+    assert.equal((await roles([])).status, 200);
+    assert.equal(JSON.parse(await making).moved, undefined);
+  } finally {
+    delay = 0;
+  }
+  assert.equal((await api('POST', `/api/rooms/${small.id}/token`, { token: cas.token, body: {} })).status, 403);
+  // Muted or kicked holds for them as for anyone.
+  await api('POST', `/api/groups/${group.id}/members/${ben.id}/mute`, { token: ana.token, body: { minutes: 5 } });
+  await wait(50);
+  assert.deepEqual(await comesIn(ben, metadata), ['muted']);
+  await api('DELETE', `/api/groups/${group.id}/members/${ben.id}`, { token: ana.token });
+  await wait(50);
+  assert.deepEqual(await comesIn(ben, metadata), ['out']);
+  put('room_' + open.id);
+});
+
+test('taken out of a group chat while away: not back in its call with the pass from before', async () => {
+  const [ana, ben, cas] = [await person('gcana'), await person('gcben'), await person('gccas')];
+  for (const p of [ben, cas]) {
+    await api('POST', '/api/friends', { token: ana.token, body: { username: p.username } });
+    await api('POST', `/api/friends/${ana.id}/accept`, { token: p.token });
+  }
+  const { dm } = (await api('POST', '/api/dms', { token: ana.token, body: { userIds: [ben.id, cas.id] } })).body;
+  const comesIn = async who => {
+    changed.length = 0;
+    await push({ event: 'participant_joined', room: { name: 'call_' + dm.id },
+      participant: { identity: who.id, permission: { canSubscribe: true, canPublish: true, canPublishData: true } } });
+    await wait(100);
+    return changed;
+  };
+  assert.deepEqual(await comesIn(ben), []);
+  assert.equal((await api('DELETE', `/api/dms/${dm.id}/members/${ben.id}`, { token: ana.token })).status, 200);
+  assert.deepEqual(await comesIn(ben), [['out', 'call_' + dm.id, ben.id]]);
+  assert.deepEqual(await comesIn(cas), []);
 });
