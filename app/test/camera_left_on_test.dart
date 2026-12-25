@@ -92,6 +92,38 @@ void main() {
     expect(call.sent, isEmpty);
   });
 
+  // A phone has no list of cameras to pick from. Linux stands for the website here.
+  const listed = [TargetPlatform.windows, TargetPlatform.linux];
+  bool picked(Map asked) => '$asked'.contains('desk camera');
+
+  room('the connection drops as the camera you picked goes out', on: listed, (call) async {
+    call.voice.cameraId = 'desk camera';
+    var times = 0;
+    call.publishing = () async {
+      if (times++ == 0) throw TrackPublishException();
+    };
+    final said = call.voice.setCamera(true);
+    await call.pass(moment);
+    expect(await said, isNull);
+    expect(call.voice.cameraOn, isTrue);
+    expect(call.cameras, hasLength(2));
+    expect(call.cameras.values.map(picked), everyElement(isTrue), reason: 'it did open, so no other one films');
+    expect(call.on, [call.cameras.keys.last]);
+  });
+
+  room('the camera you picked is unplugged', on: listed, (call) async {
+    call.voice.cameraId = 'desk camera';
+    var times = 0;
+    call.filming = () async {
+      if (times++ == 0) throw PlatformException(code: 'getUserMedia', message: 'getUserMedia(): No such camera');
+    };
+    final said = call.voice.setCamera(true);
+    await call.pass(moment);
+    expect(await said, isNull);
+    expect(call.voice.cameraOn, isTrue);
+    expect(call.cameras.values.map(picked), [false], reason: 'the default one instead');
+  });
+
   for (final (what, end) in <(String, Future<void> Function(FakeCall call))>[
     ('hung up', (call) async => unawaited(call.voice.leave())),
     ('moved to another room', (call) async {

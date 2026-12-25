@@ -3077,13 +3077,15 @@ class VoiceController extends ChangeNotifier {
       if (gone()) return why();
       final picked = _pickedCamera;
       LocalVideoTrack? track;
+      var opened = false;
       try {
-        track = await _startCamera(local, _cameraOptions(), gone);
+        track = await _startCamera(local, _cameraOptions(), gone, opened: () => opened = true);
       } catch (e) {
-        // The camera picked in Settings may be unplugged: the default one instead.
+        // The camera picked in Settings may be unplugged: the default one instead. One that did open and only couldn't
+        // be sent (the connection was lost) gets another try itself.
         if (cameraId == null || gone()) rethrow;
         debugPrint('Chosen camera: $e');
-        track = await _startCamera(local, _cameraOptions(chosen: false), gone);
+        track = await _startCamera(local, _cameraOptions(chosen: opened), gone);
       }
       // Left (the call, or a phone's app: see below) while the camera was starting: it mustn't stay on.
       final away = onPhone && WidgetsBinding.instance.lifecycleState == AppLifecycleState.paused;
@@ -3113,9 +3115,9 @@ class VoiceController extends ChangeNotifier {
     }
   }
 
-  /// Opens the camera and sends it. Null when you were [gone] once it had opened.
+  /// Opens the camera and sends it. Null when you were [gone] once it had [opened].
   Future<LocalVideoTrack?> _startCamera(
-      LocalParticipant local, CameraCaptureOptions options, bool Function() gone) async {
+      LocalParticipant local, CameraCaptureOptions options, bool Function() gone, {void Function()? opened}) async {
     // One that's there already (switched off by something other than this app) only has to go on again.
     if (_cameraPublications(local).firstOrNull?.track case final track?) {
       _camera = track;
@@ -3125,6 +3127,7 @@ class VoiceController extends ChangeNotifier {
     // Not all in one with setCameraEnabled: that leaves the camera on when it can't be sent, and sends the iPhone's
     // with the room's own options, which are the shared screen's there.
     final track = await LocalVideoTrack.createCameraTrack(options);
+    opened?.call();
     if (gone()) {
       await _closeCamera(track);
       return null;
