@@ -9,6 +9,7 @@ import { notificationPreview } from './notification-preview.mjs';
 import { comRoom } from './com.mjs';
 import { copsName } from './cops.mjs';
 import { sameClip } from './media.mjs';
+import { copyWidth } from './picture-copies.mjs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { setImmediate as yieldToLoop } from 'node:timers/promises';
@@ -129,7 +130,7 @@ export function viewerPlatform(req) {
 export function createChat({ db, fail, text, now, transaction, memberGroup, allowedGroup, can, listGrants, titleOf = null, onDmActivity = () => {}, onRead = () => {}, onPing = () => {}, onMessage = () => {},
   keyVersion = () => false, checkPicture = async () => {}, checkVideo = async () => {}, customEmoji = () => false, groupChanged = () => {}, mutedUntil = () => null, onBlockedWord = () => '',
   comLimited = () => false, canJoinTeam = () => false, comStaff = () => false, copsPlayer = null, rolePings = () => [], linkLimits = () => ({ noLinks: false, noEmbeds: false }), updateNotes = null, appTitle = 'Destinova', isAdmin = () => false, onServerMessage = () => {}, onTalk = () => {}, media,
-  outbound, messagesPer10s, hiddenFrom = () => false, activeUser = () => true, updateHeld = () => false }) {
+  copies, outbound, messagesPer10s, hiddenFrom = () => false, activeUser = () => true, updateHeld = () => false }) {
   db.function('viewer_sees_held', { deterministic: false }, viewerSeesHeld);
   db.function('viewer_platform', { deterministic: false }, () => viewer.getStore()?.platform ?? null);
   db.function('viewer_has_build', { deterministic: false }, viewerHasBuild);
@@ -245,7 +246,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     reads: db.prepare(`SELECT r.user_id, r.seq, r.at, u.username FROM channel_reads r JOIN users u ON u.id = r.user_id
       JOIN members m ON m.user_id = r.user_id AND m.group_id = ? WHERE r.channel_id = ?`),
     readsBy: db.prepare(`SELECT r.user_id AS userId, u.username, r.seq, r.at FROM channel_reads r JOIN users u ON u.id = r.user_id
-      JOIN members m ON m.user_id = r.user_id AND m.group_id = ? WHERE r.channel_id = ? AND r.user_id = ?`),
+      JOIN members m ON m.user_id = r.user_id AND m.group_id = ? WHERE r.channel_id = ? AND r.user_id IN (SELECT value FROM json_each(?))`),
     markRead: db.prepare(`INSERT INTO channel_reads (channel_id, user_id, seq, at) VALUES (?, ?, ?, ?)
       ON CONFLICT(channel_id, user_id) DO UPDATE SET seq = MAX(seq, excluded.seq), at = excluded.at WHERE excluded.seq > seq`),
     readSeq: db.prepare('SELECT seq FROM channel_reads WHERE channel_id = ? AND user_id = ?'),
@@ -1057,8 +1058,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     };
   }
   // A server's channels as you see them: only those you can see, whether you can write in them, and (for those who
-  // can manage channels) which roles they're limited to.
-  function channelsFor(groupId, userId) {
+  // can manage channels) which roles they're limited to. [cap]: how far to count what's unread in each.
+  function channelsFor(groupId, userId, cap) {
     const group = q.group.get(groupId);
     const snapshot = {};
     const send = new Map();
@@ -1068,7 +1069,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       return allowed.view;
     });
     const visible = new Set(send.keys());
-    const counts = new Map(unreadCounts(groupId, userId).map(row => [row.id, row.n]));
+    const counts = new Map(unreadCounts(groupId, userId, cap).map(row => [row.id, row.n]));
     const mentions = mentionCounts(groupId, userId, visible);
     const managing = group?.kind === 'server' && snapshot.manager;
     const roles = managing ? new Set(q.roleIds.all(groupId).map(r => r.id)) : null;
@@ -1404,8 +1405,10 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       // In a server, where everyone who ever read it can be a long list, an app that has it gets just the ones who read
       // since then (`readsSince`).
       const readsSince = changes !== null && group.kind === 'server';
+      // (In one query: after a message everyone looking at the channel reads it, and each of them asks for the others.)
+      const readers = readsSince ? changes.readers.filter(id => id !== req.user.id) : [];
       const reads = older ? [] : readsSince
-        ? changes.readers.filter(id => id !== req.user.id).map(id => q.readsBy.get(group.id, channel.id, id)).filter(Boolean)
+        ? (readers.length ? q.readsBy.all(group.id, channel.id, JSON.stringify(readers)) : [])
         : readsIn(group, channel).filter(r => r.userId !== req.user.id && !hidden(r.userId));
       const members = q.memberCount.get(group.id).n;
       // How far you had read (0: nothing yet), so the app can put a "New messages" line above the first unread one.
@@ -1583,7 +1586,8 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       if (!enc) {
         // Its first frame, shown in the chat before it's played (before it's made smaller, which may take a while).
         await media.makePoster(id).catch(error => console.error(`Video ${id} got no poster:`, error.message));
-        media.compressLater(id);
+        // A clip to guess is made smaller together with taking its kill feed out, once it's posted (see hideFeed).
+        if (channel.kind !== 'guess' || !media.hidesKillFeed) media.compressLater(id);
       }
       return { video: pictureShape(id) };
     });
@@ -1661,8 +1665,23 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
 
     // A picture sent in a chat you're in. It never changes, so the app (and browser) may keep it. A video comes in
     // parts when the player asks for a range (it plays as it loads).
-    app.get('/api/pictures/:pictureId', auth, (req, res, next) => {
+    // With ?w= (see copyWidth) it comes no wider than that, as the chat shows it, where there's such a copy: x-sized says so.
+    app.get('/api/pictures/:pictureId', auth, async (req, res, next) => {
       try {
+        const w = copyWidth(req.query.w), id = req.params.pictureId;
+        const seen = () => {
+          const picture = q.pictureInfo.get(id);
+          if (!picture) fail(404, 'That picture is gone.');
+          checkPictureAccess(req, picture);
+          return true;
+        };
+        const copy = w && seen() && await copies.chatPicture(id, w, { patient: Boolean(req.headers.range) });
+        // (It may have been deleted, or this person taken out, while the copy was made.)
+        if (copy && seen()) {
+          return res.set({
+            'content-type': copy.type, 'cache-control': 'private, max-age=31536000, immutable', etag: `"${w}"`, 'x-sized': String(w),
+          }).end(copy.image);
+        }
         const picture = q.pictureFile.get(req.params.pictureId);
         if (!picture) fail(404, 'That picture is gone.');
         checkPictureAccess(req, picture);
@@ -2629,14 +2648,19 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   };
 
   // Takes the kill feed (the players' names) out of a clip's video; others see the clip once that's done. Clips left
-  // waiting when the server stopped are done again when it starts.
+  // waiting when the server stopped are done again when it starts. That also makes the video smaller; one that is kept
+  // as it was sent (nothing to hide, or it couldn't be done) is made smaller after all.
   function hideFeed(clipId, video, channelId) {
     media.hideKillFeed(video).then(result => {
+      if (result !== 'hidden') media.compressLater(video);
       if (gq.setFeed.run(result === 'failed' ? 'failed' : null, clipId).changes === 0) return;
       bump(channelId);
       const group = q.channel.get(channelId)?.group_id;
       if (group) groupChanged(group);
-    }, error => console.error(`Clip ${clipId}'s kill feed:`, error.message));
+    }, error => {
+      console.error(`Clip ${clipId}'s kill feed:`, error.message);
+      media.compressLater(video);
+    });
   }
   // The same clip twice in a channel (also made smaller or re-encoded: see media.mjs sameClip) isn't taken.
   async function fingerprintOf(video, channelId) {
@@ -2650,7 +2674,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     setTimeout(async () => {
       if (db.isOpen === false) return;
       for (const clip of gq.noFingerprint.all()) {
-        const print = await media.fingerprint(clip.video).catch(() => null);
+        const print = await media.fingerprint(clip.video, { background: true }).catch(() => null);
         if (db.isOpen === false) return;
         if (print) gq.setFingerprint.run(print, clip.id);
       }

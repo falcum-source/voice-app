@@ -284,9 +284,8 @@ export function createModeration({ db, now, fail, text, mail = { ready: false },
     if (!scanner || scanner.enabled === false) return;
     if (!server) hash = null;
     if (hash && q.allowed.get(user.id, hash, user.id, hash)) return; // let through on appeal before
-    const frames = await takeFrames();
     let worst = null, shown = null;
-    for (const frame of frames) {
+    for await (const frame of await takeFrames()) {
       const result = await scanner.check(frame);
       if (result && (!worst || result.explicit + result.sexy / 2 > worst.explicit + worst.sexy / 2)) [worst, shown] = [result, frame];
       if (worst?.verdict === 'block') break;
