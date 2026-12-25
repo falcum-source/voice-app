@@ -168,7 +168,7 @@ function limiter(limit, windowMs, keyOf = req => addressKey(req.ip)) {
 const STREAMLABS_CLIENT_ID = '01a26ee6-5f48-73a1-a4f0-f5e54538bcba';
 
 export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey = randomBytes(32), securityAlert = () => {}, requireAdminFactor = false,
-  mail = { ready: false }, links = createLinks(), gifs = createGifs(), translator = createTranslate(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, discordRoleIcon = fetchRoleIcon, attemptsPerMinute = 10, messagesPer10s, onlineMs = 60e3, moveGraceMs = 10e3, ticketsKey = null, reportEncryptionKey = null, previousReportKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, fcm = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = null, aloneMs = 5 * 60e3, aloneCheckMs = 60e3, togetherCheckMs = 60e3, streamMs = 5 * 60e3, liveChannels = createLiveChannels(), liveCheckMs = 2 * 60e3, liveTickMs = 20e3, lookCycleTickMs = 60e3, growthTickMs = 60e3, shop: shopOptions = {}, streamlabs = null, spotify = createSpotify(), spotifyCheckMs = 15e3, spotifyTickMs = 5e3, sizeAlerts = false, accountGraceMs = 7 * 24 * 3600e3, deletionCheckMs = 3600e3, features: featureList = FEATURES, heldApps = () => null, cardBytes = 32 * 1024 * 1024 }) {
+  mail = { ready: false }, links = createLinks(), gifs = createGifs(), translator = createTranslate(), cops = createCops(), webDir, adminEmails = [], legal = {}, scanner = null, trustProxy = false, accountsFrom = null, updateNotes = null, updateNotesEveryMs = 60e3, autoJoinInvite = null, reviewAccount = null, discordTemplate = fetchTemplate, discordRoleIcon = fetchRoleIcon, attemptsPerMinute = 10, messagesPer10s, onlineMs = 60e3, moveGraceMs = 10e3, passRetryMs = 3e3, ticketsKey = null, reportEncryptionKey = null, previousReportKey = null, levelCooldownMs = 60e3, machine = null, mediaDir = null, compressVideos = false, apns = null, fcm = null, guests = false, androidCerts = [], appleTeamId = null, testersBefore = null, aloneMs = 5 * 60e3, aloneCheckMs = 60e3, togetherCheckMs = 60e3, streamMs = 5 * 60e3, liveChannels = createLiveChannels(), liveCheckMs = 2 * 60e3, liveTickMs = 20e3, lookCycleTickMs = 60e3, growthTickMs = 60e3, shop: shopOptions = {}, streamlabs = null, spotify = createSpotify(), spotifyCheckMs = 15e3, spotifyTickMs = 5e3, sizeAlerts = false, accountGraceMs = 7 * 24 * 3600e3, deletionCheckMs = 3600e3, features: featureList = FEATURES, heldApps = () => null, cardBytes = 32 * 1024 * 1024 }) {
   // The app review accounts (see review-account.mjs): one, or a list (Apple's, Microsoft's and Google's).
   const stores = [reviewAccount].flat().filter(Boolean);
   const reviewAccounts = stores.filter(a => a.password);
@@ -3753,16 +3753,33 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     const until = mq.get.get(groupId, userId)?.until;
     return until != null && until > now() ? until : null;
   }
-  /// Lets them talk (or not) in every voice room of the server they may be in right now.
-  async function setVoiceMuted(groupId, userId, muted) {
-    await Promise.all(q.rooms.all(groupId).map(room => liveKit.setCanPublish(voiceRoom(room.id), userId, !muted)));
+  /// Tells LiveKit whether they may talk in a room ([talks]: what it goes by now, if that's sure), as things are now:
+  /// again when a moderator changed it while LiveKit was being told. False when LiveKit didn't take it.
+  async function tellTalks(name, groupId, userId, talks) {
+    for (let may; talks !== (may = mutedUntil(groupId, userId) == null); talks = may) {
+      if (await liveKit.setCanPublish(name, userId, may) === false) return false;
+    }
+    return true;
   }
+  /// Lets them talk (or not) in every voice room of the server they may be in right now. LiveKit is told again where it
+  /// didn't take it.
+  async function setVoiceMuted(groupId, userId, names = q.rooms.all(groupId).map(room => voiceRoom(room.id)), tries = 3) {
+    const taken = await Promise.all(names.map(name => tellTalks(name, groupId, userId)));
+    const left = names.filter((_, i) => !taken[i]);
+    if (left.length) toldAgain(tries, () => setVoiceMuted(groupId, userId, left, tries - 1));
+  }
+  /// LiveKit didn't take a mute or a removal: once more in a moment, three times in all.
+  function toldAgain(tries, again) {
+    if (tries > 1) setTimeout(() => again().catch(toldFailed), passRetryMs).unref();
+    else toldFailed('it didn’t take a mute or a removal.');
+  }
+  const toldFailed = error => console.error('LiveKit:', error?.message ?? error);
   // Mutes that ran out: their voice comes back, and everyone's apps hear that they can write again.
   const unmuteTimer = setInterval(() => {
     const ended = mq.ended.all(now());
     for (const { group_id, user_id } of ended) {
       mq.drop.run(group_id, user_id);
-      void setVoiceMuted(group_id, user_id, false);
+      setVoiceMuted(group_id, user_id).catch(toldFailed);
       groupChanged(group_id);
     }
   }, 15e3);
@@ -3811,7 +3828,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     const minutes = muteMinutesFor(p, mutes + 1);
     fq.put.run(group.id, userId, offences, mutes + 1, at);
     mq.put.run(group.id, userId, at + minutes * 60e3);
-    void setVoiceMuted(group.id, userId, true);
+    setVoiceMuted(group.id, userId).catch(toldFailed);
     chat.audit(group.id, userId, `was muted for ${forHowLong(minutes)} by the word filter`);
     dashboard.record(group.id, 'mute', userId, { detail: `${forHowLong(minutes)}, by the word filter` });
     if (channelId) chat.postNotice(channelId, userId, 'mute', `${nameOf(userId)}, you’ve been muted for ${forHowLong(minutes)}.`);
@@ -3834,7 +3851,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     audit(group, req, `muted ${nameOf(target)} for ${forHowLong(minutes)}`);
     dashboard.record(group.id, 'mute', target, { actorId: req.user.id, detail: forHowLong(minutes) });
     // LiveKit is told in the background: waiting for it (a call per voice room) made /mute slow to answer.
-    void setVoiceMuted(group.id, target, true);
+    setVoiceMuted(group.id, target).catch(toldFailed);
     // The channel /mute was typed in (apps from before this send none) tells them, so they know why they can't write.
     const channelId = typeof req.body.channelId === 'string' ? req.body.channelId : null;
     // (Once a minute for each person: muting someone over and over would fill the channel with these.)
@@ -3857,7 +3874,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     if (mq.drop.run(group.id, target).changes) {
       audit(group, req, `unmuted ${nameOf(target)}`);
       dashboard.record(group.id, 'unmute', target, { actorId: req.user.id });
-      void setVoiceMuted(group.id, target, false);
+      setVoiceMuted(group.id, target).catch(toldFailed);
       groupChanged(group.id);
     }
   }));
@@ -5413,7 +5430,8 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     const { room, group } = roomFor(req);
     // Going to another room: a moderator's move into one you can't join yourself no longer holds.
     if (movedIn.get(req.user.id)?.roomId !== room.id) movedIn.delete(req.user.id);
-    if (!chat.joinsRoom(room, group, req.user.id) && !movedJustNow(req.user.id, room)) fail(403, `You can’t join ${room.name}: only some roles can.`);
+    const moved = !chat.joinsRoom(room, group, req.user.id);
+    if (moved && !movedJustNow(req.user.id, room)) fail(403, `You can’t join ${room.name}: only some roles can.`);
     if (!liveKit.ready) fail(503, 'Voice is not set up on this server yet.');
     // A room with a people limit that's full: no pass (someone already in it, coming back, isn't counted twice).
     if (room.user_limit > 0 && !passesLimit(group, room, req.user.id)) {
@@ -5426,7 +5444,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     if (comRoom(room) && !com?.canJoin(room, req.user.id)) fail(404, 'That match has ended.');
     // Muted: in, but listening only.
     const muted = mutedUntil(group.id, req.user.id) != null;
-    const token = liveKit.joinToken(voiceRoom(room.id), req.user.id, req.user.username, deviceId(req.body?.device), { canPublish: !muted });
+    const token = liveKit.joinToken(voiceRoom(room.id), req.user.id, req.user.username, deviceId(req.body?.device), { canPublish: !muted, moved });
     growth.joinedVoice(req.user.id);
     return { url: liveKit.url, token, room: room.name, joinState: true, ...(muted && { muted: true }) };
   }));
@@ -5575,8 +5593,34 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
       }
       const leaving = event.event === 'participant_left' || event.event === 'participant_connection_aborted' || event.event === 'room_finished';
       voicePushed(name, leaving).catch(error => console.error('Voice change from LiveKit:', error?.message ?? error));
+      if (event.event === 'participant_joined') {
+        cameIn(name, event.participant).catch(toldFailed);
+      }
     }
   }));
+  // A pass for a call goes on working by itself for minutes. Someone whose connection was away while they were muted or
+  // taken out (or their account suspended) comes back in with the one from before that: they were heard again. So whoever
+  // comes in is held to how things are now. The same for a mute that ended meanwhile: then they may talk again.
+  // Someone a moderator moved into a room they can't join has that in their pass: movedIn is forgotten too soon to go by
+  // (another room's pass fetched ahead, the server started anew), and they'd be out for good.
+  async function cameIn(name, participant, tries = 3) {
+    const userId = participant?.identity;
+    const room = name.startsWith(voiceRoom('')) && q.room.get(name.slice(voiceRoom('').length));
+    const chatId = name.startsWith(callRoom('')) && name.slice(callRoom('').length);
+    const group = (room || chatId) && q.group.get(room ? room.group_id : chatId);
+    if (!group || typeof userId !== 'string') return;
+    const user = q.userById.get(userId);
+    const moved = () => { try { return JSON.parse(participant.metadata || '{}').moved === true; } catch { return false; } };
+    let taken = true;
+    if (!user || user.delete_at != null || moderation.suspension(user) || !q.member.get(group.id, userId) ||
+        (room && !inRoomAllowed(room, group, userId) && !moved())) {
+      taken = await liveKit.removeParticipant(name, userId);
+    } else if (room && participant.permission) { // a DM or group chat has no mutes
+      // LiveKit leaves out of its message what is off. After a try it didn't take, what it goes by isn't sure any more.
+      taken = await tellTalks(name, group.id, userId, tries === 3 ? participant.permission.canPublish === true : null);
+    }
+    if (taken === false) toldAgain(tries, () => cameIn(name, participant, tries - 1));
+  }
   // A screen sharer who left the call (e.g. their app crashed) isn't live any more.
   function streamsLeft(sharing, ids) {
     const there = new Set(ids);

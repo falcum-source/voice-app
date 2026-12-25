@@ -1,7 +1,7 @@
 {
   "web": {
     "id": "1.0.5-web-smooth",
-    "version": "1.0.6-test.2438",
+    "version": "1.0.6-test.2439",
     "text": "## Fixed\n- Pages, dialogs and menus open more smoothly\n- Chats stay still when messages, pictures and GIFs come in\n- People hear you again after your connection drops\n  Also when you unmute, turn on your camera or share while it reconnects\n- A tab you’re not looking at uses far less data\n- Unread numbers and statuses no longer jump back to old ones\n- Pictures in chats load with less data\n## To test\n- Unmuting and sharing while your connection drops\n- Does anything still stutter when you open it?"
   },
   "windows": {

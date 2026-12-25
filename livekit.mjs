@@ -172,17 +172,25 @@ export function liveKit(config) {
     // With canPublish false (someone muted) they can listen but not talk or share their screen.
     // There's deliberately no canPublishSources list: microphone, camera and screen share are all allowed, and a
     // moderator's mute (canPublish false) blocks all three, the camera included.
-    joinToken: (room, identity, name, device, { canPublish = true } = {}) => signToken(config, {
-      identity, name, ttlSeconds: 15 * 60, ...(device && { metadata: JSON.stringify({ device }) }),
+    // [moved]: a moderator moved them into a room they can't join themselves (kept in the metadata too).
+    joinToken: (room, identity, name, device, { canPublish = true, moved = false } = {}) => signToken(config, {
+      identity, name, ttlSeconds: 15 * 60,
+      ...((device || moved) && { metadata: JSON.stringify({ device, ...(moved && { moved }) }) }),
       grants: { room, roomJoin: true, canPublish, canSubscribe: true, canPublishData: true },
     }),
     // Lets someone already in a room talk, or stops them (LiveKit takes their microphone and screen off at once).
-    // Nothing happens if they aren't in it.
+    // Nothing happens if they aren't in it. False when LiveKit didn't take it.
     async setCanPublish(room, identity, canPublish) {
       if (!ready) return;
-      await call('UpdateParticipant', { room, identity, permission: { canSubscribe: true, canPublish, canPublishData: true } },
-        { room, roomAdmin: true }).catch(() => {});
-      forget(room);
+      try {
+        await call('UpdateParticipant', { room, identity, permission: { canSubscribe: true, canPublish, canPublishData: true } },
+          { room, roomAdmin: true });
+        return true;
+      } catch {
+        return false;
+      } finally {
+        forget(room);
+      }
     },
     // A message posted to our webhook address: the event if it's really LiveKit's (see readWebhook), else null.
     webhook(authorization, body) {
