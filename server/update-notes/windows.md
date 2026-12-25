@@ -1,9 +1,10 @@
-<!-- id: 1.0.5-windows-smooth -->
+<!-- id: 1.0.5-windows-smooth-2 -->
 ## Fixed
 - Everything moves more smoothly, also on 144 Hz screens
 - Calls use less memory, and watching streams takes less processor
 - People hear you again after your connection drops
   Also when you unmute, turn on your camera or share while it reconnects
+- Someone muted or removed while their connection is down stays that way
 - Chats stay still when messages, pictures and GIFs come in
 - A quick click no longer moves a channel or room
 - Unread numbers and statuses no longer jump back to old ones
