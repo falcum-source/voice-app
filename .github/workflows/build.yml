@@ -142,6 +142,11 @@ env:
   # The site and server aren't touched (deploy-site is skipped), no update is posted and no new tag is made. The
   # apps show that release's version. A normal release afterwards brings everyone up to main again.
   APP_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.apps && inputs.app_tag || '' }}
+  # Where what's built is published: the deploy branches the server fetches, and the apps' GitHub releases. This
+  # repository, unless the repository variable PUBLIC_REPO names another (owner/name) so this one can be private: the
+  # server and the installed apps read both without signing in. That needs the secret PUBLIC_REPO_TOKEN (Contents:
+  # read and write, on that repository only). The release tags that count the versions stay here. See vps/README.md.
+  PUBLISH_REPO: ${{ vars.PUBLIC_REPO || github.repository }}
 
 jobs:
   phone-policy:
@@ -304,7 +309,7 @@ jobs:
         run: UV_THREADPOOL_SIZE=$(nproc) node ../.github/squeeze-web.mjs build/web
         env: { SQUEEZE_CACHE: '${{ runner.temp }}/squeezed-engines' }
       - uses: actions/upload-artifact@v4
-        with: { name: destinova-web, path: app/build/web, if-no-files-found: error }
+        with: { name: destinova-web, path: app/build/web, if-no-files-found: error, retention-days: 7 }
 
   # Build the static scanner alongside the other jobs, even on a cold
   # cache. The model files come from the deployment checkout, never the cache.
@@ -349,7 +354,7 @@ jobs:
             timeout 90 bin/picture-check "server/picture-check/model/${model%:*}.onnx" "${model#*:}" </dev/null | grep -Fx ready
           done
       - uses: actions/upload-artifact@v4
-        with: { name: destinova-scanner, path: bin/picture-check, if-no-files-found: error }
+        with: { name: destinova-scanner, path: bin/picture-check, if-no-files-found: error, retention-days: 7 }
 
   # A ready-to-run copy of the server with the browser version and the app downloads inside, on the "deploy" branch
   # (live) or "deploy-test" (test). Hostinger deploys each site from its branch, so it never builds the Flutter app.
@@ -415,9 +420,34 @@ jobs:
           printf '# Destinova server, ready to run\n\nMade automatically from main (%s) for the %s site. Do not edit here.\nStart: npm install && npm start\n' "${GITHUB_SHA::7}" "$([ "$DEPLOY_BRANCH" = deploy ] && echo live || echo test)" > out/README.md
       # Start from the commit that supplied the downloads. If deploy-apps advances
       # the branch meanwhile, the push fails and we retry with its new downloads.
-      - name: Publish to the deploy branch
+      # The live server reads the reviewed database changes from main of the repository it's published to
+      # (vps/rolling-live.mjs), so with PUBLIC_REPO that file goes there first.
+      - name: Publish the reviewed database changes
+        if: env.PUBLISH_REPO != github.repository
+        env: { PUBLISH_TOKEN: '${{ vars.PUBLIC_REPO && secrets.PUBLIC_REPO_TOKEN || github.token }}' }
         run: |
-          repo="https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
+          repo="https://x-access-token:$PUBLISH_TOKEN@github.com/$PUBLISH_REPO.git"
+          for attempt in 1 2 3 4 5; do
+            rm -rf "$RUNNER_TEMP/public"
+            if git clone -q --depth 1 -b main "$repo" "$RUNNER_TEMP/public"; then
+              mkdir -p "$RUNNER_TEMP/public/vps"
+              cp vps/reviewed-db.json "$RUNNER_TEMP/public/vps/"
+              cd "$RUNNER_TEMP/public"
+              git add vps/reviewed-db.json
+              if git diff --cached --quiet; then exit 0; fi
+              git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+                commit -q -m "Reviewed database changes"
+              if git push -q origin HEAD:refs/heads/main; then exit 0; fi
+              cd "$GITHUB_WORKSPACE"
+            fi
+            echo "Attempt $attempt didn't work; trying again."
+            sleep $((attempt * 5))
+          done
+          exit 1
+      - name: Publish to the deploy branch
+        env: { PUBLISH_TOKEN: '${{ vars.PUBLIC_REPO && secrets.PUBLIC_REPO_TOKEN || github.token }}' }
+        run: |
+          repo="https://x-access-token:$PUBLISH_TOKEN@github.com/$PUBLISH_REPO.git"
           top="$PWD"
           for attempt in 1 2 3 4 5; do
             cd "$top"
@@ -448,8 +478,8 @@ jobs:
       # A release that didn't go out mustn't keep its new tag: the tags count the versions.
       - name: Take back the GitHub release
         if: failure() && env.MADE_RELEASE != ''
-        env: { GH_TOKEN: '${{ github.token }}' }
-        run: gh release delete "$MADE_RELEASE" -R "$GITHUB_REPOSITORY" --cleanup-tag --yes
+        env: { GH_TOKEN: '${{ vars.PUBLIC_REPO && secrets.PUBLIC_REPO_TOKEN || github.token }}' }
+        run: gh release delete "$MADE_RELEASE" -R "$PUBLISH_REPO" --cleanup-tag --yes
 
   deploy-apps:
     # Android may be left out (see the "android" input): then the Android download already on the site stays.
@@ -503,7 +533,7 @@ jobs:
       # same tag (same_version), stay as they are until the owner greenlights the new ones.
       - name: Put the apps on GitHub
         if: env.RELEASE == 'true'
-        env: { GH_TOKEN: '${{ github.token }}', BUILT_ANDROID: '${{ inputs.android }}', BUILT_WINDOWS: '${{ inputs.windows || github.event_name == ''push'' }}', BUILD: '${{ github.run_number }}' }
+        env: { GH_TOKEN: '${{ vars.PUBLIC_REPO && secrets.PUBLIC_REPO_TOKEN || github.token }}', BUILT_ANDROID: '${{ inputs.android }}', BUILT_WINDOWS: '${{ inputs.windows || github.event_name == ''push'' }}', BUILD: '${{ github.run_number }}' }
         run: |
           tag="v$APP_VERSION"
           files=()
@@ -515,7 +545,7 @@ jobs:
             if [ "$BUILT_WINDOWS" = "true" ]; then files+=(apps/DestinovaSetup.exe); fi
             if [ "$BUILT_ANDROID" = "true" ]; then files+=(apps/Destinova.apk); fi
           fi
-          if ! gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          if ! gh release view "$tag" -R "$PUBLISH_REPO" >/dev/null 2>&1; then
             # The release's notes: each platform's notes (server/update-notes/<platform>.md), under its name.
             notes="$RUNNER_TEMP/release-notes.md"; : > "$notes"
             for p in windows:Windows android:Android web:Website ios:iOS; do
@@ -523,11 +553,13 @@ jobs:
               f="src/server/update-notes/${p%%:*}.md"
               if [ -f "$f" ]; then printf '# %s\n\n%s\n\n' "${p#*:}" "$(sed '1{/^<!--/d}' "$f")" >> "$notes"; fi
             done
-            gh release create "$tag" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Destinova $APP_VERSION" --notes-file "$notes"
+            # (Another repository doesn't have this commit: the tag goes on its main there, and tag-release adds ours.)
+            target=(); if [ "$PUBLISH_REPO" = "$GITHUB_REPOSITORY" ]; then target=(--target "$GITHUB_SHA"); fi
+            gh release create "$tag" -R "$PUBLISH_REPO" "${target[@]}" --title "Destinova $APP_VERSION" --notes-file "$notes"
             [ "$SAME_VERSION" = true ] || echo "MADE_RELEASE=$tag" >> "$GITHUB_ENV"
           fi
-          if [ ${#files[@]} -gt 0 ]; then gh release upload "$tag" "${files[@]}" --clobber -R "$GITHUB_REPOSITORY"; fi
-          echo "GITHUB_DOWNLOADS=https://github.com/$GITHUB_REPOSITORY/releases/download/$tag" >> "$GITHUB_ENV"
+          if [ ${#files[@]} -gt 0 ]; then gh release upload "$tag" "${files[@]}" --clobber -R "$PUBLISH_REPO"; fi
+          echo "GITHUB_DOWNLOADS=https://github.com/$PUBLISH_REPO/releases/download/$tag" >> "$GITHUB_ENV"
       # What the apps check to see whether they should update themselves. "version" is the Windows app's; Android has
       # its own, as a run can leave Android out: then the Android entry already on the site is kept as it was (an
       # entry without a version, from before Android updated itself, makes no phone update).
@@ -540,9 +572,9 @@ jobs:
       # them to the owners, admins and chosen people, and to everyone once the owner greenlights them
       # (server/releases.mjs). Its update posts are held too.
       - name: Announce the newest version and publish to the deploy branch
-        env: { BUILT_ANDROID: '${{ inputs.android }}', BUILT_WINDOWS: '${{ inputs.windows || github.event_name == ''push'' }}', BUILD: '${{ github.run_number }}', LEGACY: '0.1.${{ github.run_number }}' }
+        env: { PUBLISH_TOKEN: '${{ vars.PUBLIC_REPO && secrets.PUBLIC_REPO_TOKEN || github.token }}', BUILT_ANDROID: '${{ inputs.android }}', BUILT_WINDOWS: '${{ inputs.windows || github.event_name == ''push'' }}', BUILD: '${{ github.run_number }}', LEGACY: '0.1.${{ github.run_number }}' }
         run: |
-          repo="https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
+          repo="https://x-access-token:$PUBLISH_TOKEN@github.com/$PUBLISH_REPO.git"
           top="$PWD"
           for attempt in 1 2 3 4 5; do
             cd "$top"
@@ -990,11 +1022,11 @@ jobs:
         if: env.APP_TAG != ''
         timeout-minutes: 10
         shell: pwsh
-        env: { GH_TOKEN: '${{ github.token }}' }
+        env: { GH_TOKEN: '${{ vars.PUBLIC_REPO && secrets.PUBLIC_REPO_TOKEN || github.token }}' }
         run: |
           $work = Join-Path $env:RUNNER_TEMP 'older-release'
           New-Item -ItemType Directory -Force $work | Out-Null
-          gh release download $env:APP_TAG -R $env:GITHUB_REPOSITORY -p DestinovaSetup.exe -D $work --clobber
+          gh release download $env:APP_TAG -R $env:PUBLISH_REPO -p DestinovaSetup.exe -D $work --clobber
           if ($LASTEXITCODE -ne 0) { throw "No DestinovaSetup.exe on the GitHub release $env:APP_TAG" }
           $dir = Join-Path $work 'installed'
           # Waits for the installer only (Start-Process -Wait would also wait for the app it opens when it's done), then
@@ -1916,14 +1948,14 @@ jobs:
         if: ${{ steps.claim.outputs.won == 'true' && (env.ASC_KEY_ID != '' && github.ref == 'refs/heads/main') }}
         continue-on-error: true
         working-directory: .
-        env: { IOS_DEPLOY_BRANCH: "${{ (inputs.release || inputs.ios_live) && 'deploy' || 'deploy-test' }}" }
+        env: { PUBLISH_TOKEN: '${{ vars.PUBLIC_REPO && secrets.PUBLIC_REPO_TOKEN || github.token }}', IOS_DEPLOY_BRANCH: "${{ (inputs.release || inputs.ios_live) && 'deploy' || 'deploy-test' }}" }
         run: |
           set -euo pipefail
           # The iPhone's own notes (server/update-notes/ios.md) from main, also for "ios_live": they say what's new
           # for the iPhone, and its iPhone project comes from main. Unchanged notes (same id) post nothing.
           notes="$RUNNER_TEMP/update-notes.md"
           git show "HEAD:server/update-notes/ios.md" > "$notes" || true
-          repo="https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
+          repo="https://x-access-token:$PUBLISH_TOKEN@github.com/$PUBLISH_REPO.git"
           top="$PWD"
           for attempt in 1 2 3 4 5; do
             cd "$top"

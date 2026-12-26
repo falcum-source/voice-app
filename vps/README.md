@@ -95,6 +95,17 @@ systemctl daemon-reload
 Changed packages (`package.json`, `package-lock.json`) and models can't be approved either way: the rollout runs no
 `npm install`. A `package.json` in which only the commands (`scripts`) changed goes out like any other file.
 
+## Keeping the source private (PUBLIC_REPO)
+
+The server fetches `deploy` / `deploy-test`, `vps/reviewed-db.json` and the apps' downloads from
+`github.com/falcum-source/voice-app` without signing in. For the source to be private, that name has to belong to a
+public repository with only those, and the source to one with another name. In the source repository, set the variable
+`PUBLIC_REPO` (`falcum-source/voice-app`) and the secret `PUBLIC_REPO_TOKEN` (a fine-grained token for that repository
+only, Contents: read and write): build.yml then publishes there. Without the variable it publishes to its own
+repository. `main` there needs one commit before the first run, and both deploy branches and the release that
+`latest.json` and `held-apps.json` point at have to be copied over first. The server's own code on the deploy branches stays readable.
+The scripts below that are fetched from `main` have to be copied there too before they're used on a server.
+
 The updater doesn't update itself. After a change to `rolling-live.mjs`, put it on the server once:
 
 ```sh

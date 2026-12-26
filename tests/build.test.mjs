@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFileSync, cpSync, existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -19,7 +19,7 @@ const jobs = jobsOf(workflow);
 const defaults = Object.fromEntries([...workflow.split('\n    inputs:\n')[1].split(/\n\S/)[0].matchAll(/^ {6}(\w+):\n(?: {8}.+\n)*? {8}default: '?(.*?)'?$/gm)]
   .map(([, name, value]) => [name, value === 'true' || value !== 'false' && value]));
 const orEmpty = values => new Proxy(values, { get: (all, name) => all[name] ?? '' }); // what isn't there is '' to GitHub
-function runOf(event, inputs = {}, { ends = {}, outputs = {}, vars = {}, ref = 'refs/heads/main', cancelled = false, all = jobs } = {}) {
+function runOf(event, inputs = {}, { ends = {}, outputs = {}, vars = {}, ref = 'refs/heads/main', cancelled = false, all = jobs, isPrivate = false } = {}) {
   const result = {}, before = {};
   const work = name => {
     if (result[name]) return result[name];
@@ -33,7 +33,7 @@ function runOf(event, inputs = {}, { ends = {}, outputs = {}, vars = {}, ref = '
     const pass = !condition || new Function('needs', 'inputs', 'github', 'vars', 'always', 'cancelled', `return ${condition}`)(
       Object.fromEntries(needs.map(need => [need, { result: result[need], outputs: orEmpty(result[need] === 'skipped' ? {} : outputs[need] ?? {}) }])),
       orEmpty(event === 'workflow_dispatch' ? { ...defaults, ...inputs } : {}),
-      { event_name: event, ref }, orEmpty(vars), () => true, () => cancelled);
+      { event_name: event, ref, event: { repository: { private: isPrivate } } }, orEmpty(vars), () => true, () => cancelled);
     return result[name] = pass && (/(always|cancelled)\(\)/.test(condition) || fine()) ? ends[name] ?? 'success' : 'skipped';
   };
   Object.keys(all).forEach(work);
@@ -639,6 +639,9 @@ test('the iPhone compile check waits for one Mac at a time, and only looks again
   assert.deepEqual(search(9), names);
   for (const end of ['success', 'failure', 'cancelled']) for (const i of [0, 1, 2, 3]) assert.deepEqual(search(i, end), names.slice(0, i + 1));
   assert.deepEqual(search(9, null, true), []);
+  // A private repository pays for Macs: only when started by hand.
+  assert.deepEqual(ran(runOf('push', {}, { all, isPrivate: true })), []);
+  assert.deepEqual(ran(runOf('workflow_dispatch', {}, { all, isPrivate: true })), ['ios']);
 });
 
 test('a release hands its iPhone app on with its own version and commit, and that run builds exactly those', t => {
@@ -1101,4 +1104,34 @@ test('the phones\' photo picker gives a GIF as it is, unless the add-on\'s code 
   for (const name of ['android', 'play']) {
     assert.match(job(name), /flutter pub get\n[^]*?python3 \.\.\/\.github\/picked-gif-as-is\.py android\b[^]*?flutter build (apk|appbundle)/);
   }
+});
+
+test('with PUBLIC_REPO everything the server and the apps read goes there, with its own token', t => {
+  const flow = readFileSync(new URL('../.github/workflows/build.yml', import.meta.url), 'utf8');
+  assert.match(flow, /PUBLISH_REPO: \$\{\{ vars\.PUBLIC_REPO \|\| github\.repository \}\}/);
+  assert.doesNotMatch(flow, /x-access-token:\$\{\{ github\.token/);
+  assert.doesNotMatch(flow, /gh release (view|create|upload|delete|download) [^\n]*GITHUB_REPOSITORY/);
+  const steps = flow.split(/\n      - /);
+  for (const s of steps.filter(s => s.includes('x-access-token:$PUBLISH_TOKEN')))
+    assert.match(s, /PUBLISH_TOKEN: '\$\{\{ vars\.PUBLIC_REPO && secrets\.PUBLIC_REPO_TOKEN \|\| github\.token \}\}'/);
+
+  // The reviewed database changes: put on the public repository's main once, and left alone when nothing changed.
+  const step = steps.find(s => s.startsWith('name: Publish the reviewed database changes'));
+  const script = step.split('run: |\n')[1].replace(/^ {10}/gm, '');
+  const dir = mkdtempSync(join(tmpdir(), 'public-repo-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const git = (...a) => execFileSync('git', a, { encoding: 'utf8' }).trim();
+  const bare = join(dir, 'me/public.git'), seed = join(dir, 'seed'), work = join(dir, 'work');
+  git('init', '-q', '--bare', '-b', 'main', bare);
+  git('init', '-q', '-b', 'main', seed);
+  git('-C', seed, '-c', 'user.name=a', '-c', 'user.email=a@b', 'commit', '-q', '--allow-empty', '-m', 'Start');
+  git('-C', seed, 'push', '-q', bare, 'main');
+  mkdirSync(join(work, 'vps'), { recursive: true });
+  writeFileSync(join(work, 'vps/reviewed-db.json'), '{"a":"b"}\n');
+  const run = () => execFileSync('bash', ['-e', '-c', script], { cwd: work, stdio: 'pipe', env: { ...process.env,
+    RUNNER_TEMP: dir, GITHUB_WORKSPACE: work, PUBLISH_TOKEN: 'x', PUBLISH_REPO: 'me/public', GIT_CONFIG_COUNT: '1',
+    GIT_CONFIG_KEY_0: `url.${dir}/.insteadOf`, GIT_CONFIG_VALUE_0: 'https://x-access-token:x@github.com/' } });
+  run(); run();
+  assert.equal(git('-C', bare, 'show', 'main:vps/reviewed-db.json'), '{"a":"b"}');
+  assert.equal(git('-C', bare, 'rev-list', '--count', 'main'), '2');
 });
