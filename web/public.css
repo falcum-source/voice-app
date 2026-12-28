@@ -1,0 +1,51 @@
+/* Small-screen adjustments shared by the public download and feature pages. */
+body { min-height: 100svh; }
+header nav a[aria-current] { color: var(--accent); }
+footer nav { flex-wrap: wrap; gap: 10px 20px; }
+.actions { flex-wrap: nowrap; }
+button { font: inherit; cursor: pointer; white-space: nowrap; }
+.btn.primary { box-shadow: 0 3px 12px rgba(62, 86, 20, .2); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+@media (max-width: 600px) {
+  .wrap { padding-inline: 16px; }
+  header .wrap { gap: 8px; }
+  header nav { gap: 12px; }
+  header nav a.link:not([aria-current]) { display: block; font-size: 13px; }
+  .btn.small { padding-inline: 12px; font-size: 13px; }
+  .actions { gap: 6px; }
+  .actions .btn { flex: 0 1 auto; padding-inline: 10px; font-size: 13px; }
+  .extended { display: none; }
+}
+@media (max-width: 360px) {
+  .brand { font-size: 15px; gap: 5px; }
+  .brand img { width: 25px; height: 25px; }
+  header nav { gap: 8px; }
+  .btn.small { padding-inline: 8px; }
+  .actions .btn { font-size: 12px; padding-inline: 8px; }
+}
+
+/* Match the app's download screen. */
+.get-app { max-width: 1020px; padding-block: 36px 56px; text-align: center; }
+.get-app > img { display: block; margin: auto; border-radius: 20px; }
+.get-app h1 { font-size: clamp(30px, 4vw, 36px); margin: 18px 0 8px; }
+.get-app > p { text-wrap: balance; margin: 0 0 28px; color: var(--muted); }
+.installers { display: flex; justify-content: center; align-items: stretch; flex-wrap: wrap; gap: 16px; }
+.installer { width: min(100%, 310px); padding: 22px; background: var(--panel); border-radius: 18px; text-align: left; }
+.installer > svg { display: block; margin: 0 auto 12px; width: 40px; height: 40px; fill: var(--accent); }
+.installer h2 { font-size: 21px; margin-bottom: 4px; }
+.installer p { margin: 0 0 18px; color: var(--muted); font-size: 14px; }
+.installer .btn { width: 100%; padding-inline: 8px; font-size: 14px; }
+.installer .ghost { margin-top: 8px; }
+.installer small { display: block; margin-top: 6px; color: var(--muted); }
+.installer ol { padding-left: 20px; margin: 18px 0 0; font-size: 14px; }
+.installer li + li { margin-top: 8px; }
+.installer li::marker { color: var(--muted); }
+.installer h3 { font-size: 15px; margin: 20px 0 0; }
+.installer h3 + ol { margin-top: 10px; }
+.installer li a { color: var(--accent); }
+.get-app .actions { justify-content: center; margin-top: 24px; }
+.get-app .actions > * { color: var(--accent); background: transparent; padding: 8px; border: 0; font-size: 14px; text-decoration: none; }
+.get-app .actions > :hover { text-decoration: underline; }
+@media (max-width: 360px) {
+  .get-app .actions > * { padding-inline: 4px; font-size: 13px; }
+}
