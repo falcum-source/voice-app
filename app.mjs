@@ -49,7 +49,7 @@ import { createSizeAlerts } from './size-alerts.mjs';
 import { aloneWatch } from './alone.mjs';
 import { togetherWatch } from './together.mjs';
 import { createShop, createShopLaunch, BETA_FEATURE } from './shop.mjs';
-import { COM_FEATURE, createFeatures, FEATURES, STRIPE_CHECKOUT, SUPPORTER_SUBSCRIPTION } from './features.mjs';
+import { COM_FEATURE, createFeatures, FEATURES, SERVER_STORIES, STRIPE_CHECKOUT, SUPPORTER_SUBSCRIPTION } from './features.mjs';
 import { createReleases } from './releases.mjs';
 import { presenceNote } from './presence.mjs';
 import { createGrowth } from './growth.mjs';
@@ -285,6 +285,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     // Presence fan-out only needs IDs. Include the viewer in their own DMs as before.
     presenceServers: db.prepare(`SELECT m.group_id AS id FROM members m JOIN groups g ON g.id = m.group_id
       WHERE m.user_id = ? AND g.kind = 'server'`),
+    friendIds: db.prepare('SELECT friend_id AS id FROM friends WHERE user_id = ?'),
     presencePeople: db.prepare(`SELECT friend_id AS id FROM friends WHERE user_id = @me
       UNION SELECT peer.user_id FROM members mine JOIN groups g ON g.id = mine.group_id
       JOIN members peer ON peer.group_id = mine.group_id WHERE mine.user_id = @me AND g.kind != 'server'`),
@@ -645,10 +646,9 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   // while another of their devices keeps them online) lapses after STREAM_MS.
   const streams = new Map();
   const STREAM_MS = streamMs;
-  // Where [userId] is live, for [viewerId] to go and watch: only a call the viewer can get into (a server's voice room
+  // Where [live] is, for [viewerId] to go and watch: only a call the viewer can get into (a server's voice room
   // they see, a DM or group chat they're in). Null for anyone else: they aren't told about it at all.
-  const streamPlace = (userId, viewerId) => {
-    const live = streams.get(userId);
+  const streamPlace = (live, viewerId) => {
     if (!live || !viewerId) return null;
     if (live.chatId) return q.member.get(live.chatId, viewerId) ? { call: live.chatId } : null;
     const room = q.room.get(live.roomId);
@@ -661,7 +661,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   const streamingOf = (userId, chosen, viewerId) => {
     const live = streams.get(userId);
     if (!live || now() - live.at > STREAM_MS || statusOf(userId, chosen) === 'offline') return null;
-    const place = streamPlace(userId, viewerId);
+    const place = streamPlace(live, viewerId);
     return place && { since: live.since, ...place };
   };
   // Streams outside Destinova: the Twitch and YouTube channels people linked (PUT /api/me/channels), and which are
@@ -882,11 +882,31 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   // [viewerId]: who it's for (see withActivity).
   const withStatus = ({ status, ...member }, viewerId) => hidesFrom(member.id, viewerId) ? { ...member, status: 'offline' }
     : { ...member, status: statusOf(member.id, status), ...withCustomStatus(member.id), ...withActivity(member.id, status, viewerId) };
-  // Their servers show the change straight away (DM lists catch up at their next check, every few seconds).
-  // Friends and the people you have DMs with hear at once too (their friends and DM lists reload).
+  // Live bubbles above DMs come from the friends list, which isn't polled outside the Friends page.
+  // Remember only the visible sources so songs, games and stream heartbeats don't reload that list.
+  const announcedLive = new Map();
+  function markLiveFriends(userId) {
+    const before = announcedLive.get(userId);
+    if (!before && !streams.has(userId) && !linked.has(userId)) return;
+    const visible = statusOf(userId, q.userById.get(userId)?.status) !== 'offline';
+    const share = visible ? streams.get(userId) : null;
+    const sites = visible ? STREAM_SITES.filter(on => linked.get(userId)?.[on] && liveState.get(`${userId}:${on}`)?.live).join(' ') : '';
+    const sitesChanged = sites !== (before?.sites ?? '');
+    if (!sitesChanged && share?.roomId === before?.share?.roomId && share?.chatId === before?.share?.chatId) return;
+    if (share || sites) announcedLive.set(userId, { share, sites });
+    else announcedLive.delete(userId);
+
+    // Advance the friends mark before waking the same people for the DM change. A private
+    // share starting, moving or ending only affects friends who can see either location.
+    for (const { id } of q.friendIds.iterate(userId)) {
+      if (hidesFrom(userId, id)) continue;
+      if (sitesChanged || streamPlace(share, id) || streamPlace(before?.share, id)) userLives.entry(id).friends = userLives.next();
+    }
+  }
   // [renamed]: they also have another place in the member lists.
   const presenceChanged = (userId, { renamed = false } = {}) => {
     for (const g of q.presenceServers.all(userId)) groupChanged(g.id, { person: renamed ? null : userId });
+    markLiveFriends(userId);
     for (const { id } of q.presencePeople.all({ me: userId })) dmsChanged(null, id);
   };
   // The same for what only shows while they do: their app coming and going, and what they play, listen to and stream.
@@ -2530,6 +2550,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     handover.forget(req.user.id);
     activities.stop(req.user.id);
     streams.delete(req.user.id);
+    announcedLive.delete(req.user.id);
     linked.delete(req.user.id);
     await Promise.all([...ownedRooms.map(room => liveKit.removeAll(voiceRoom(room.id))),
       ...joinedRooms.map(room => liveKit.removeParticipant(voiceRoom(room.id), req.user.id)),
@@ -2551,22 +2572,42 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
     if (bytes.subarray(0, 4).toString('latin1') === 'RIFF' && bytes.subarray(8, 12).toString('latin1') === 'WEBP') return 'image/webp';
   };
-  // Keep the uploader for accountability, but expose a fixed system identity independent of user-chosen names.
-  const activeStories = db.prepare(`SELECT s.id,
+  // The uploader stays on record. A server has its own identity, even when the uploader is
+  // a friend. Membership is checked again for every read, including signed video links.
+  const serverAudience = `FROM server_stories s JOIN groups g ON g.id = s.group_id
+    JOIN members m ON m.group_id = s.group_id AND m.user_id = @me`;
+  const serverMine = '(s.author = @me OR g.owner_id = @me)';
+  const activeStories = db.prepare(`SELECT s.id AS id, NULL AS serverId,
     CASE WHEN s.official THEN 'destinova' ELSE s.author END AS author,
     CASE WHEN s.official THEN 'Destinova' ELSE u.username END AS username, s.author = @me AS mine, s.expires, v.story IS NOT NULL AS seen,
     s.type LIKE 'video/%' AS video
     FROM stories s JOIN users u ON u.id = s.author
     LEFT JOIN story_views v ON v.story = s.id AND v.viewer = @me
     WHERE s.expires > @at AND (s.official = 1 OR s.author IN (SELECT friend_id FROM friends WHERE user_id = @me UNION SELECT @me))
-    ORDER BY s.expires, s.id`);
-  const visibleStory = db.prepare(`SELECT type FROM stories WHERE id = @id AND expires > @at
-    AND (official = 1 OR author = @me OR EXISTS (SELECT 1 FROM friends WHERE user_id = @me AND friend_id = author))`);
-  const stories = storyStore(db, media.dir + '-stories');
-  stories.sweep();
+    UNION ALL
+    SELECT s.id, g.id, 'server:' || g.id, g.name, ${serverMine}, s.expires, v.story IS NOT NULL, s.type LIKE 'video/%'
+    ${serverAudience}
+    LEFT JOIN server_story_views v ON v.story = s.id AND v.viewer = @me
+    WHERE s.expires > @at
+    ORDER BY expires, id`);
+  const visibleStory = db.prepare(`SELECT type, author, author = @me AS mine, NULL AS serverId FROM stories
+    WHERE id = @id AND expires > @at
+    AND (official = 1 OR author = @me OR EXISTS (SELECT 1 FROM friends WHERE user_id = @me AND friend_id = author))
+    UNION ALL
+    SELECT s.type, s.author, ${serverMine}, s.group_id ${serverAudience}
+    WHERE s.id = @id AND s.expires > @at`);
+  const personalStories = storyStore(db, media.dir + '-stories');
+  const serverStories = storyStore(db, media.dir + '-server-stories', { server: true });
+  const storyStores = [personalStories, serverStories];
+  function storyFor(id, me) {
+    const story = visibleStory.get({ id, me, at: now() });
+    if (!story) fail(404, 'Story unavailable.');
+    return { ...story, store: story.serverId ? serverStories : personalStories };
+  }
+  for (const store of storyStores) store.sweep();
   const cleanupStories = setInterval(() => {
     if (db.isOpen === false) return clearInterval(cleanupStories);
-    try { stories.sweep(); }
+    try { for (const store of storyStores) store.sweep(); }
     catch (error) { console.error('Story cleanup failed:', error.message); }
   }, 60000).unref();
 
@@ -2574,27 +2615,38 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   const readStory = (req, res, next) => storyBody(req, res, error =>
     next(error?.type === 'entity.too.large' ? new ApiError(413, 'Stories can be up to 10 MB.') : error));
   const storyLimit = limiter(30, 3600e3, req => req.user.id);
-  const checkStory = (req, official) => {
+  function checkStoryAuthor(req, official) {
     if (official && !moderation.isOwner(req.user)) fail(403, 'Only the owner can post as Destinova.');
+    if (req.params.groupId) {
+      if (!features.on(req.user).includes(SERVER_STORIES)) fail(403, 'Server stories are unavailable.');
+      allowedGroup(req, 'manage_server');
+    }
+  }
+  const checkStory = (req, official) => {
+    checkStoryAuthor(req, official);
     const layers = req.get('x-story-layers');
     if (layers && !validLayers(layers)) fail(400, 'Invalid story elements.');
-    return layers;
+    const { groupId } = req.params;
+    return { layers, target: { official, groupId }, store: groupId ? serverStories : personalStories };
   };
   const postStory = official => route(async req => {
-    const layers = checkStory(req, official);
+    const { layers, target, store } = checkStory(req, official);
     const type = Buffer.isBuffer(req.body) && imageType(req.body);
     if (!type) fail(400, 'Choose a PNG, JPEG, WebP or GIF picture.');
-    await moderation.checkPicture(req.body, type, req.user, { where: 'a story' });
-    return { id: stories.save(req.user.id, type, req.body, layers, official) };
+    await moderation.checkPicture(req.body, type, req.user, { where: 'a story', groupId: target.groupId });
+    // Membership and roles may have changed during upload or moderation.
+    checkStoryAuthor(req, official);
+    return { id: store.save(req.user.id, type, req.body, layers, target) };
   });
   app.post('/api/stories', auth, storyLimit, readStory, postStory(false));
   app.post('/api/destinova/stories', auth, storyLimit, readStory, postStory(true));
+  app.post('/api/groups/:groupId/stories', auth, storyLimit, readStory, postStory(false));
   // A video (MP4, MOV or WebM), like one sent in a chat: written straight to a file and checked from a few of its
   // frames. A copy that plays everywhere takes its place once it's made.
-  const shrinkStory = id => stories.shrink(id, media.shrinkStory)
+  const shrinkStory = (store, id) => store.shrink(id, media.shrinkStory)
     .catch(error => console.error(`Story ${id} kept its first video:`, error.message));
   const postStoryVideo = official => route(async req => {
-    const layers = checkStory(req, official);
+    const { layers, target, store } = checkStory(req, official);
     const got = await media.receive(req, randomUUID(), MAX_VIDEO_BYTES, () => new ApiError(413, 'Videos can be up to 250 MB.'));
     let id;
     try {
@@ -2604,48 +2656,50 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
       // A little over is fine: cameras stop a moment late.
       if (seen?.length > STORY_SECONDS + 1) fail(400, `Story videos can be up to ${STORY_SECONDS} seconds.`);
       if (seen && !seen.poster) fail(400, 'That video can’t be opened. Choose another one.');
-      await moderation.checkVideo(() => media.frames(got.name, { length: seen?.length }), req.user, { where: 'a story' });
-      id = stories.saveVideo(req.user.id, type, media.pathOf(got.name), seen?.poster, layers, official);
+      await moderation.checkVideo(() => media.frames(got.name, { length: seen?.length }), req.user,
+        { where: 'a story', groupId: target.groupId });
+      checkStoryAuthor(req, official);
+      id = store.saveVideo(req.user.id, type, media.pathOf(got.name), seen?.poster, layers, target);
     } catch (error) {
       media.remove(got.name);
       throw error;
     }
-    void shrinkStory(id);
+    void shrinkStory(store, id);
     return { id };
   });
   app.post('/api/stories/videos', auth, storyLimit, postStoryVideo(false));
   app.post('/api/destinova/stories/videos', auth, storyLimit, postStoryVideo(true));
-  if (mediaDir) for (const id of stories.unshrunk()) void shrinkStory(id);
+  app.post('/api/groups/:groupId/stories/videos', auth, storyLimit, postStoryVideo(false));
+  if (mediaDir) for (const store of storyStores) for (const id of store.unshrunk()) void shrinkStory(store, id);
   app.get('/api/stories/:id', auth, (req, res, next) => {
     const id = req.params.id;
-    const story = visibleStory.get({ id, me: req.user.id, at: now() });
-    if (!story) return next(new ApiError(404, 'Story unavailable.'));
-    const layers = stories.layers(id);
+    const story = storyFor(id, req.user.id);
+    const layers = story.store.layers(id);
     if (layers) res.set('x-story-layers', layers);
     // A video's first frame: apps from before video stories show it as a picture story, the others until it plays.
     const video = story.type.startsWith('video/');
-    const file = video ? stories.poster(id) : stories.path(id);
+    const file = video ? story.store.poster(id) : story.store.path(id);
     if (!file) return next(new ApiError(404, 'Story unavailable.'));
     res.set({ 'cache-control': 'private, no-store', 'content-type': video ? 'image/jpeg' : story.type })
       .sendFile(file, { cacheControl: false, lastModified: false, dotfiles: 'allow' });
   });
   const visibleVideo = (id, me) => {
-    const story = visibleStory.get({ id, me, at: now() });
-    if (!story?.type.startsWith('video/')) fail(404, 'Story unavailable.');
+    const story = storyFor(id, me);
+    if (!story.type.startsWith('video/')) fail(404, 'Story unavailable.');
     return story;
   };
   // `copy`: 'small' for the copy that plays everywhere, '' for the video as it was sent.
-  const sendStoryVideo = (res, next, id, type, copy) => {
+  const sendStoryVideo = (res, next, id, { store, type }, copy) => {
     res.set({ 'cache-control': 'private, no-store', 'content-type': copy ? 'video/mp4' : type });
-    res.sendFile(stories.path(id) + (copy && '.small'), { cacheControl: false, lastModified: false, dotfiles: 'allow' }, error => {
+    res.sendFile(store.path(id) + (copy && '.small'), { cacheControl: false, lastModified: false, dotfiles: 'allow' }, error => {
       if (error && !res.headersSent) next(error.code === 'ENOENT' || error.status === 404 ? new ApiError(404, 'Story unavailable.') : error);
     });
   };
   // A link that plays a story's video, for players that can't send the sign-in header (see media.mjs)…
   app.get('/api/stories/:id/stream', auth, route(req => {
     const id = req.params.id;
-    visibleVideo(id, req.user.id);
-    return { url: `/api/stories/${id}/play?${media.signed(`story:${id}`, req.user.id, stories.small(id) ? 'small' : '')}` };
+    const { store } = visibleVideo(id, req.user.id);
+    return { url: `/api/stories/${id}/play?${media.signed(`story:${id}`, req.user.id, store.small(id) ? 'small' : '')}` };
   }));
   // …what it plays, in parts as the player asks for them…
   app.get('/api/stories/:id/play', (req, res, next) => {
@@ -2655,7 +2709,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
       // They may have been unfriended or suspended since the link was made.
       const user = copy === undefined ? null : q.userById.get(me);
       if (!user || moderation.suspension(user)) fail(403, 'That link has run out. Open the story again.');
-      sendStoryVideo(res, next, id, visibleVideo(id, me).type, copy);
+      sendStoryVideo(res, next, id, visibleVideo(id, me), copy);
     } catch (error) {
       next(error);
     }
@@ -2664,30 +2718,28 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   app.get('/api/stories/:id/video', auth, (req, res, next) => {
     try {
       const id = req.params.id;
-      sendStoryVideo(res, next, id, visibleVideo(id, req.user.id).type, stories.small(id) ? 'small' : '');
+      const story = visibleVideo(id, req.user.id);
+      sendStoryVideo(res, next, id, story, story.store.small(id) ? 'small' : '');
     } catch (error) {
       next(error);
     }
   });
-  // Its author takes it down for everyone.
+  // The uploader and, for server posts, the server owner can take it down and see viewers.
   app.delete('/api/stories/:id', auth, route(req => {
-    if (!stories.remove(req.params.id, req.user.id)) fail(404, 'Story unavailable.');
+    const id = req.params.id;
+    const story = storyFor(id, req.user.id);
+    if (!story.mine || !story.store.remove(id, story.author)) fail(404, 'Story unavailable.');
   }));
   app.get('/api/stories/:id/viewers', auth, route((req, res) => {
     const id = req.params.id;
-    const owner = req.user.id;
-    if (!db.prepare('SELECT 1 FROM stories WHERE id = ? AND author = ? AND expires > ?').get(id, owner, now())) {
-      fail(404, 'Story unavailable.');
-    }
+    const story = storyFor(id, req.user.id);
+    if (!story.mine) fail(404, 'Story unavailable.');
     res.set('cache-control', 'private, no-store');
-    const viewers = db.prepare(`SELECT u.username FROM story_views v JOIN users u ON u.id = v.viewer
-      WHERE v.story = ? AND v.viewer <> ? ORDER BY u.username COLLATE NOCASE`).all(id, owner);
-    return { viewers: viewers.map(v => v.username) };
+    return { viewers: story.store.viewers(id, req.user.id) };
   }));
   app.post('/api/stories/:id/view', auth, route(req => {
     const id = req.params.id;
-    if (!visibleStory.get({ id, me: req.user.id, at: now() })) fail(404, 'Story unavailable.');
-    db.prepare('INSERT OR IGNORE INTO story_views (story, viewer) VALUES (?, ?)').run(id, req.user.id);
+    storyFor(id, req.user.id).store.view(id, req.user.id);
   }));
 
   app.put('/api/me/avatar', auth, limiter(30, 3600e3, req => req.user.id),
@@ -3327,7 +3379,13 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     const groups = new Map(rows.map(g => [g.id, { group: { ...g, kind: 'server' }, rooms: [], snapshot: {} }]));
     const ids = [...groups.keys()];
     const encodedIds = JSON.stringify(ids);
-    let grants;
+    // The story editor lists the servers this member can represent. Use the same
+    // batch of role grants for the room previews below.
+    const grants = listGrants(encodedIds, req.user.id);
+    const managers = new Set();
+    for (const [id, { perms }] of grants) {
+      if (perms.has('admin') || perms.has('manage_server')) managers.add(id);
+    }
     for (const room of q.listRooms.iterate(encodedIds)) {
       const { group, rooms, snapshot } = groups.get(room.group_id);
       if (comLimited(group.id, req.user.id)) continue;
@@ -3335,9 +3393,6 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
         rooms.push(voiceRoom(room.id));
         continue;
       }
-      // Fetch the viewer's grants once, only if a room needs them. These
-      // snapshots are never reused for channel checks after the voice wait.
-      grants ??= listGrants(encodedIds, req.user.id);
       chat.prepareVisibility(snapshot, group, req.user.id, grants, room);
       if (seesRoom(room, group, req.user.id, snapshot)) rooms.push(voiceRoom(room.id));
     }
@@ -3368,6 +3423,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
         // The first few of them (usernames), for the pictures when you hover the server (apps from before ignore it).
         const voicePeople = [...first].map(id => names.get(id)).filter(Boolean);
         return { id: g.id, name: g.name, isOwner: g.owner_id === req.user.id,
+          ...(managers.has(g.id) && { manageServer: true }),
           ...(g.icon_at && { icon: g.icon_at.toString(36) }), ...badges.get(g.id),
           // How many people are in its voice rooms (only when someone is).
           ...(voice > 0 && { voice }), ...(voicePeople.length && { voicePeople }) };
@@ -6115,10 +6171,13 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   // Only the periodic sweep needs all calls. A device leaving checks just its own
   // chats, including any calls it started that may still be ringing on another device.
   async function checkCalls(chatIds = calls.keys(), outgoing = new Map()) {
+    // As with voicePushed, only clear reports from before the lookup. A hangup or the
+    // periodic check can be our only notice that a sharer left while others stayed.
+    const sharing = Map.groupBy([...streams].filter(([, s]) => s.chatId), ([, s]) => s.chatId);
     const pending = new Map();
     for (const id of chatIds) {
       const call = calls.get(id), ring = ringing.get(id);
-      if (ring ? outgoing.get(id) !== ring : !call) continue;
+      if (!sharing.has(id) && (ring ? outgoing.get(id) !== ring : !call)) continue;
       pending.set(id, { call, ring });
       liveKit.forget(callRoom(id));
     }
@@ -6127,7 +6186,8 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     for (const [id, { call, ring }] of pending) {
       const name = callRoom(id), ids = inCalls.get(name);
       if (!ids || liveKit.known?.(name) === false) continue;
-      if (ring && ringing.get(id) === ring && !ids.includes(ring.from.id)) stopRinging(id);
+      if (sharing.has(id)) streamsLeft(sharing.get(id), ids);
+      if (ring && outgoing.get(id) === ring && ringing.get(id) === ring && !ids.includes(ring.from.id)) stopRinging(id);
       if (!ids.length) endIfCurrent(id, call);
     }
   }

@@ -13,14 +13,21 @@ export const STORY_SECONDS = 30;
 const FILE = /^[a-f0-9-]{36}(?:\.(?:layers|poster|small|[a-f0-9]{8}\.part))?$/;
 const SENT_KEPT_MS = 10 * 60e3; // for players part way through the one sent when its smaller copy was made
 
-export function storyStore(db, dir) {
+export function storyStore(db, dir, { server = false } = {}) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const purge = db.prepare('DELETE FROM stories WHERE expires <= ?');
-  const ids = db.prepare('SELECT id FROM stories');
-  const has = db.prepare('SELECT 1 FROM stories WHERE id = ?');
-  const drop = db.prepare('DELETE FROM stories WHERE id = ? AND author = ?');
-  const videos = db.prepare("SELECT id FROM stories WHERE type LIKE 'video/%' AND expires > ? ORDER BY expires DESC");
-  const insert = db.prepare('INSERT INTO stories (id, author, expires, type, official) VALUES (?, ?, ?, ?, ?)');
+  const table = server ? 'server_stories' : 'stories';
+  const views = server ? 'server_story_views' : 'story_views';
+  const purge = db.prepare(`DELETE FROM ${table} WHERE expires <= ?`);
+  const ids = db.prepare(`SELECT id FROM ${table}`);
+  const has = db.prepare(`SELECT 1 FROM ${table} WHERE id = ?`);
+  const drop = db.prepare(`DELETE FROM ${table} WHERE id = ? AND author = ?`);
+  const videos = db.prepare(`SELECT id FROM ${table} WHERE type LIKE 'video/%' AND expires > ? ORDER BY expires DESC`);
+  const insert = db.prepare(`INSERT INTO ${table} (id, author, expires, type, ${server ? 'group_id' : 'official'}) VALUES (?, ?, ?, ?, ?)`);
+  const mark = db.prepare(`INSERT OR IGNORE INTO ${views} (story, viewer) VALUES (?, ?)`);
+  const watched = db.prepare(`SELECT u.username FROM ${views} v JOIN users u ON u.id = v.viewer
+    WHERE v.story = ? AND v.viewer <> ? ORDER BY u.username COLLATE NOCASE`);
+  const view = (id, viewer) => mark.run(id, viewer);
+  const viewers = (id, me) => watched.all(id, me).map(v => v.username);
   const path = id => join(dir, id);
   function sweep() {
     purge.run(Date.now());
@@ -37,20 +44,20 @@ export function storyStore(db, dir) {
     const small = name.length === 36 && statSync(path(name) + '.small', { throwIfNoEntry: false });
     return Boolean(small) && Date.now() - small.mtimeMs > SENT_KEPT_MS;
   }
-  function save(author, type, bytes, layers, official = false) {
+  function save(author, type, bytes, layers, { official = false, groupId } = {}) {
     const id = randomUUID();
     writeFileSync(path(id), bytes, { flag: 'wx', mode: 0o600 });
     if (layers) writeFileSync(path(id) + '.layers', layers, { flag: 'wx', mode: 0o600 });
-    insert.run(id, author, Date.now() + 86400000, type, Number(official));
+    insert.run(id, author, Date.now() + 86400000, type, server ? groupId : Number(official));
     return id;
   }
   // The same for a video received as the file `from`, which moves here; `poster`: its first frame, if there is one.
-  function saveVideo(author, type, from, poster, layers, official = false) {
+  function saveVideo(author, type, from, poster, layers, { official = false, groupId } = {}) {
     const id = randomUUID();
     renameSync(from, path(id));
     if (poster) writeFileSync(path(id) + '.poster', poster, { flag: 'wx', mode: 0o600 });
     if (layers) writeFileSync(path(id) + '.layers', layers, { flag: 'wx', mode: 0o600 });
-    insert.run(id, author, Date.now() + 86400000, type, Number(official));
+    insert.run(id, author, Date.now() + 86400000, type, server ? groupId : Number(official));
     return id;
   }
   // Takes `author`'s own story down before its day is over; false if it isn't theirs (or is gone already).
@@ -80,7 +87,7 @@ export function storyStore(db, dir) {
     const file = path(id) + '.layers';
     return existsSync(file) ? readFileSync(file, 'ascii') : null;
   }
-  return { sweep, save, saveVideo, remove, shrink, small, unshrunk, poster, path, layers };
+  return { sweep, save, saveVideo, remove, view, viewers, shrink, small, unshrunk, poster, path, layers };
 }
 
 // Bound the sidecar and validate all transforms before returning them to viewers.
