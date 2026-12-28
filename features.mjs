@@ -17,6 +17,7 @@ export const STRIPE_CHECKOUT = 'stripe-checkout';
 export const SUPPORTER_SUBSCRIPTION = 'supporter-subscription';
 export const STOP_TESTERS = 'stop-new-testers';
 export const COM_FEATURE = 'com';
+export const SERVER_STORIES = 'server-stories';
 
 /**
  * The feature switches, newest last. `key`: what the app checks (lowercase letters, digits and dashes; never reuse
@@ -40,6 +41,8 @@ export const FEATURES = [
       + 'other members see only its update notice. The test site ignores this.' },
   { key: SUPPORTER_SUBSCRIPTION, name: 'Supporter subscription',
     description: 'Offer Supporter in the shop. Current subscribers keep their cards, badge and custom link requests if sales are paused.' },
+  { key: SERVER_STORIES, name: 'Post as a server',
+    description: 'Let people with Manage Server post stories as their server. All members can watch them for 24 hours.' },
 ];
 
 export const FEATURE_STATES = ['off', 'testers', 'everyone'];

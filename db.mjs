@@ -136,6 +136,22 @@ export function openDatabase(dataDir) {
       viewer TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       PRIMARY KEY(story, viewer)
     );
+    -- Keep server posts outside stories. An older process sharing this database during an
+    -- update would otherwise serve them to the uploader's friends.
+    CREATE TABLE IF NOT EXISTS server_stories (
+      id TEXT PRIMARY KEY,
+      group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+      author TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      expires INTEGER NOT NULL,
+      type TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS server_stories_group ON server_stories(group_id, expires);
+    CREATE INDEX IF NOT EXISTS server_stories_expiry ON server_stories(expires);
+    CREATE TABLE IF NOT EXISTS server_story_views (
+      story TEXT NOT NULL REFERENCES server_stories(id) ON DELETE CASCADE,
+      viewer TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      PRIMARY KEY(story, viewer)
+    );
     -- Text channels: each group has its own, next to its voice rooms.
     CREATE TABLE IF NOT EXISTS channels (
       id TEXT PRIMARY KEY,
