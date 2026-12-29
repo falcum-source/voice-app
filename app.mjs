@@ -29,6 +29,7 @@ import { createTranslate } from './translate.mjs';
 import { createCom, comRoom } from './com.mjs';
 import { createCops } from './cops.mjs';
 import { channelUrl, createLiveChannels, twitchChannel, youtubeChannel } from './live-channels.mjs';
+import { creatorAlerts } from './creator-alerts.mjs';
 import { createSpotify } from './spotify.mjs';
 import { fetchRoleIcon, fetchTemplate, planImport, templateCode } from './discord-import.mjs';
 import { shopPage } from './shop-page.mjs';
@@ -49,7 +50,7 @@ import { createSizeAlerts } from './size-alerts.mjs';
 import { aloneWatch } from './alone.mjs';
 import { togetherWatch } from './together.mjs';
 import { createShop, createShopLaunch, BETA_FEATURE } from './shop.mjs';
-import { COM_FEATURE, createFeatures, FEATURES, SERVER_STORIES, STRIPE_CHECKOUT, SUPPORTER_SUBSCRIPTION } from './features.mjs';
+import { COM_FEATURE, CREATOR_ALERTS, createFeatures, FEATURES, SERVER_STORIES, STRIPE_CHECKOUT, SUPPORTER_SUBSCRIPTION } from './features.mjs';
 import { createReleases } from './releases.mjs';
 import { presenceNote } from './presence.mjs';
 import { createGrowth } from './growth.mjs';
@@ -86,18 +87,27 @@ class ApiError extends Error {
 // `extra`: more fields for the app beside the error's words (e.g. { appeal } for a picture the check removed).
 const fail = (status, message, extra) => { throw new ApiError(status, message, extra); };
 
-async function hashPassword(password) {
+// scrypt cost as log2(N). New hashes use 2^15 (double Node's 2^14 default); the cost is recorded in the hash so old
+// 3-part hashes (made at the default 2^14) still verify and can be upgraded on the next correct sign-in. maxmem must
+// clear 128*N*r bytes; the factor below leaves ~2x headroom.
+const SCRYPT_COST = 15;
+const scryptParams = cost => ({ N: 2 ** cost, r: 8, p: 1, maxmem: 2 ** cost * 2048 });
+async function hashPassword(password, cost = SCRYPT_COST) {
   const salt = randomBytes(16);
-  const key = await scrypt(password, salt, 64);
-  return `scrypt$${salt.toString('base64url')}$${key.toString('base64url')}`;
+  const key = await scrypt(password, salt, 64, scryptParams(cost));
+  return `scrypt$${cost}$${salt.toString('base64url')}$${key.toString('base64url')}`;
 }
 async function checkPassword(password, stored) {
-  const [, salt, key] = stored.split('$');
-  if (!salt || !key) return false; // an account no one can sign in to (see "Deleted user" in db.mjs)
+  const parts = String(stored).split('$');
+  // Legacy 3-part "scrypt$salt$key" ran at Node's default cost (2^14); 4-part "scrypt$cost$salt$key" records log2(N).
+  const [cost, salt, key] = parts.length === 4 ? [Number(parts[1]), parts[2], parts[3]] : [14, parts[1], parts[2]];
+  if (!salt || !key || !Number.isInteger(cost) || cost < 14 || cost > 20) return false; // also: an account no one can sign in to (see "Deleted user" in db.mjs)
   const expected = Buffer.from(key, 'base64url');
-  const actual = await scrypt(password, Buffer.from(salt, 'base64url'), expected.length);
-  return timingSafeEqual(actual, expected);
+  const actual = await scrypt(password, Buffer.from(salt, 'base64url'), expected.length, scryptParams(cost));
+  return actual.length === expected.length && timingSafeEqual(actual, expected);
 }
+// A stored hash made below the current cost (or in the legacy 3-part format): re-hash it after a correct sign-in.
+const hashBelowCost = stored => { const p = String(stored).split('$'); return p.length !== 4 || Number(p[1]) < SCRYPT_COST; };
 
 // Invite codes people can read out loud: no 0/O or 1/I/L.
 const codeLetters = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
@@ -191,6 +201,10 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
       'referrer-policy': 'no-referrer',
       'x-frame-options': 'SAMEORIGIN',
       'content-security-policy': "frame-ancestors 'self'; base-uri 'self'; object-src 'none'",
+      // Report-only script policy on the HTML pages: it surfaces (never blocks) inline/third-party script a future
+      // enforced CSP would stop. Not enforced because the Flutter web bootstrap uses inline scripts (app/web/index.html)
+      // — tighten to an enforced script-src only after checking the web app still loads on the test site.
+      'content-security-policy-report-only': "script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'self'",
     });
     if (/^\/api(?:\/|$)/i.test(req.path)) res.set({
       'cache-control': 'no-store',
@@ -269,6 +283,9 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     userByLogin: db.prepare('SELECT * FROM users WHERE email = ? OR username = ?'),
     insertUser: db.prepare('INSERT INTO users (id, email, username, password, created_at, terms_at, signup_platform) VALUES (?, ?, ?, ?, ?, ?, ?)'),
     deleteUser: db.prepare('DELETE FROM users WHERE id = ?'),
+    // crash_reports has no foreign key (its user_id is a bare column), so account deletion doesn't cascade to it:
+    // clear it explicitly, or a deleted account's device/trace rows would linger.
+    clearCrashReports: db.prepare('DELETE FROM crash_reports WHERE user_id = ?'),
     // A deleted account's messages and pictures stay in the chats, as from "Deleted user" (see db.mjs).
     keepMessages: db.prepare("UPDATE messages SET user_id = 'deleted' WHERE user_id = ?"),
     keepPictures: db.prepare("UPDATE pictures SET user_id = 'deleted' WHERE user_id = ?"),
@@ -1084,6 +1101,8 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     'DELETE /api/groups/:groupId/icon': manage, 'DELETE /api/groups/:groupId/banner': manage,
     'DELETE /api/groups/:groupId/levels': manage, 'PATCH /api/sounds/:soundId': manage, 'DELETE /api/sounds/:soundId': manage,
     'PUT /api/channels/:channelId/ticket-settings': manage, 'PUT /api/channels/:channelId/guess-settings': manage,
+    'POST /api/channels/:channelId/creator-alerts': manage, 'PUT /api/channels/:channelId/creator-alerts/:alertId': manage,
+    'DELETE /api/channels/:channelId/creator-alerts/:alertId': manage,
     'DELETE /api/groups/:groupId/bans/:userId': manage, 'PATCH /api/dms/:chatId': manage,
     'DELETE /api/groups/:groupId/members/:userId': moderate, 'POST /api/groups/:groupId/members/:userId/mute': moderate,
     'DELETE /api/groups/:groupId/members/:userId/mute': moderate, 'POST /api/groups/:groupId/members/:userId/disconnect': moderate,
@@ -2127,8 +2146,11 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     const password = validPassword(req.body.password);
     // Apps since the terms of use say so when they were accepted; older apps showed only the community rules.
     const termsAt = req.body.acceptedTerms === true ? now() : null;
-    if (q.userByEmail.get(email)) fail(409, 'There is already an account with that email. Sign in, or reset your password.');
+    const existing = q.userByEmail.get(email);
     if (!mail.ready) {
+      // No mailer (local/test only): the account is made right away, so a taken email is revealed here. Harmless off
+      // the real sites, which always have mail and take the constant-response path below.
+      if (existing) fail(409, 'There is already an account with that email. Sign in, or reset your password.');
       // Owners are identified by email. Only verified addresses can claim those accounts.
       if (adminEmails.includes(email) && !(mail.trustTestOwners === true &&
           db.prepare('PRAGMA database_list').get().file === '')) fail(403, 'Email verification is required for this address.');
@@ -2141,9 +2163,21 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
       return { token: startSession(id), user: publicUser(q.userById.get(id)) };
     }
     if (!mayMail('signup')) fail(429, 'Lots of people are signing up right now. Try again in a little while.');
+    // The response must never reveal whether the email already has an account (it would be an enumeration oracle;
+    // password/forgot is careful the same way). If it does, tell the real owner by email and answer exactly as a
+    // fresh sign-up would — no code is set, so there is nothing to verify.
+    if (existing) {
+      void mail.send({ to: email, subject: 'You already have a Destinova account',
+        text: 'Someone just tried to sign up for Destinova with this email address, but it already has an account. '
+          + 'If that was you, sign in instead — or reset your password if you’ve forgotten it. '
+          + 'If it wasn’t you, you can safely ignore this email; no new account was made.' })
+        .catch(error => console.error('Could not send the "already have an account" email:', error.message));
+      return { verify: true, email };
+    }
     const code = newCode();
     const hashed = await hashPassword(password);
-    if (q.userByEmail.get(email)) fail(409, 'That email was just taken.');
+    // Raced with another sign-up that just took this email: answer as success would, never revealing it now exists.
+    if (q.userByEmail.get(email)) return { verify: true, email };
     try {
       await mail.send(codeEmail({
         to: email, subject: `${code} is your Destinova code`, heading: `Welcome to Destinova, ${username}! Enter this code to finish making your account.`,
@@ -2154,7 +2188,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
       fail(502, 'We couldn’t send the email. Check the address and try again.');
     }
     // A failed resend mustn't invalidate the code already in the person's inbox.
-    if (q.userByEmail.get(email)) fail(409, 'That email was just taken.');
+    if (q.userByEmail.get(email)) return { verify: true, email };
     q.putPending.run(email, username, hashed, codeHash(email, 'signup', code), now() + CODE_MINUTES * 60e3, termsAt);
     for (const [key, from] of signupFrom) { if (from.until > now()) break; signupFrom.delete(key); }
     const before = signupFrom.get(email);
@@ -2340,6 +2374,14 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     // Signing in to an account closed for deletion (within its 7 days) brings it back as it was. The test site checking
     // a live password (keepClosed) mustn't do that.
     if (user.delete_at != null && req.body.keepClosed === true) fail(401, 'Wrong email/username or password.');
+    // Now that the plaintext is in hand, quietly re-hash any password stored below the current scrypt cost. Review
+    // accounts are left alone: their hash is managed from the environment (review-account.mjs) and reseeded on restart.
+    const storedHash = q.passwordOf.get(user.id)?.password;
+    if (storedHash && hashBelowCost(storedHash) && !reviewAccounts.some(a => user.email === a.email)) {
+      const upgraded = await hashPassword(password);
+      // Re-check nothing changed the password while we were hashing, so we never clobber a concurrent reset.
+      if (q.passwordOf.get(user.id)?.password === storedHash) q.setPassword.run(upgraded, user.id);
+    }
     const deletionCancelled = cancelDeletion(user.id);
     return { token: startSession(user.id), user: publicUser(user), ...(deletionCancelled && { deletionCancelled }) };
   }));
@@ -2533,6 +2575,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
       q.handOverChats.run(req.user.id);
       q.keepMessages.run(req.user.id);
       q.keepPictures.run(req.user.id);
+      q.clearCrashReports.run(req.user.id);
       q.deleteUser.run(req.user.id);
       spotifyLinked.delete(req.user.id);
       desktopListening.delete(req.user.id);
@@ -6306,6 +6349,12 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   chat.routes(app, { auth, route, sendLimit: limiter(messagesPer10s ?? 20, 10e3, req => req.user.id),
     pictureLimit: limiter(60, 600e3, req => req.user.id), raw: express.raw,
     adminAs: [limiter(120, 60e3, req => req.ip), adminAs] });
+  creatorAlerts({ app, auth, route, db, chat, now, transaction, fail, liveChannels, liveTickMs, liveCheckMs,
+    ownerFor: id => {
+      const user = q.userById.get(id);
+      if (!user || user.delete_at != null || moderation.suspension(user) || !features.on(user).includes(CREATOR_ALERTS)) return null;
+      return user;
+    } });
 
   // ---------- Link cards under messages (see links.mjs) ----------
   // The key that signs their pictures' addresses is kept, so the cards open apps already have still work after a

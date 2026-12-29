@@ -17,6 +17,7 @@ export const STRIPE_CHECKOUT = 'stripe-checkout';
 export const SUPPORTER_SUBSCRIPTION = 'supporter-subscription';
 export const STOP_TESTERS = 'stop-new-testers';
 export const COM_FEATURE = 'com';
+export const CREATOR_ALERTS = 'creator-alerts';
 export const SERVER_STORIES = 'server-stories';
 
 /**
@@ -43,6 +44,8 @@ export const FEATURES = [
     description: 'Offer Supporter in the shop. Current subscribers keep their cards, badge and custom link requests if sales are paused.' },
   { key: SERVER_STORIES, name: 'Post as a server',
     description: 'Let people with Manage Server post stories as their server. All members can watch them for 24 hours.' },
+  { key: CREATOR_ALERTS, name: 'YouTube and Twitch alerts',
+    description: 'Server owners can post automatically from their account when creators go live or upload videos or Shorts.' },
 ];
 
 export const FEATURE_STATES = ['off', 'testers', 'everyone'];

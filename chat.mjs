@@ -950,6 +950,39 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     return [...ids].filter(id => (alreadyVisible?.has(id) || access(channel, group, id).view) && !q.blocked.get(id, senderId));
   }
 
+  function notifyServerMessage(group, channel, sender, id, words, replyTo, roleTagged, media = null) {
+    const tagged = new Set();
+    const pinged = pingedBy(channel, group, sender.id, words, replyTo, roleTagged, tagged);
+    onPing(pinged);
+    if (pinged.length) onMessage({ group, channel, messageId: id, sender, words, enc: null, media, pinged, tagged });
+  }
+
+  // A normal, editable message. Scheduling it doesn't mark the owner's chat as read,
+  // clear their typing indicator or earn XP. Notify readers only after the commit.
+  function postCreatorAlert(channelId, user, text) {
+    const { channel, group } = channelFor({ user }, channelId, { send: true });
+    if (group.kind !== 'server' || group.owner_id !== user.id || !['text', 'announcement'].includes(kindOf(channel))) {
+      fail(403, 'Only the server’s owner can do that.');
+    }
+    mayWriteIn(group, user.id);
+    notTooSoon(channel, group, user.id);
+    const { words } = messageWords({ body: { text } }, group);
+    allowedWords(group, words, null, user.id, channel.id);
+    onlyLinks(channel, group, user.id, words);
+    const noEmbeds = allowedLinks(group, user.id, words, null);
+    const roleTagged = rolePings(group, user, words).filter(uid => uid !== user.id && access(channel, group, uid).view);
+    const id = randomUUID();
+    outbound.alert(user, group, channel, words, () => {
+      q.insertMessage.run(id, channel.id, user.id, words, null, now(), null, null, 0, 0, null);
+      if (noEmbeds) q.setNoEmbeds.run(1, id);
+      for (const uid of roleTagged) q.notePing.run(id, uid);
+    });
+    return () => {
+      bump(channel.id);
+      notifyServerMessage(group, channel, user, id, words, null, roleTagged);
+    };
+  }
+
   // ---------- What the group page shows ----------
   // In a server, a new message only lights its channel up; one that @mentions you or replies to you is counted, like
   // a notification. (In DMs and group chats every message is for you, so the unread count is shown.)
@@ -1520,10 +1553,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         onMessage({ group, channel, sender: req.user, words, enc, preview, media: sentNote(picture, more, words, enc) });
       } else {
         // In a server, whoever it pings hears about it at once (their app shows the mention and plays its sound).
-        const tagged = new Set();
-        const pinged = pingedBy(channel, group, req.user.id, words, noReplyPing ? null : replyTo, roleTagged, tagged);
-        onPing(pinged);
-        if (pinged.length) onMessage({ group, channel, messageId: id, sender: req.user, words, enc, media: sentNote(picture, more, words, enc), pinged, tagged });
+        notifyServerMessage(group, channel, req.user, id, words, noReplyPing ? null : replyTo, roleTagged, sentNote(picture, more, words, enc));
       }
       // Levels (if the server has them on): XP for writing, maybe a level-up.
       if (group.kind === 'server') onServerMessage(group, channel, req.user);
@@ -2979,5 +3009,5 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     bump(id);
     live.delete(id);
   }
-  return { routes, channelFor, forgetChannel, canView, isPublic, seesPlace, prepareVisibility, joinsRoom, viewRolesIn, viewRolesOf, liveChannel, erase, postNotice, audit, importChannel, categoryOf, MAX_CHANNELS, shareUpdate, releaseHeldUpdates, updateNotice, channelsFor, hasUnread, markGroupRead, unreadOf, unreadIn, serverBadges, readAllIn, addFirstChannel, firstChannel, inboxPreviews, changed: id => id && bump(id), viewChanged, wakeAll: () => lives.wakeAll(), reactionEmojis, setTicketStatus, guessChannels };
+  return { routes, channelFor, forgetChannel, canView, isPublic, seesPlace, prepareVisibility, joinsRoom, viewRolesIn, viewRolesOf, liveChannel, erase, postNotice, postCreatorAlert, audit, importChannel, categoryOf, MAX_CHANNELS, shareUpdate, releaseHeldUpdates, updateNotice, channelsFor, hasUnread, markGroupRead, unreadOf, unreadIn, serverBadges, readAllIn, addFirstChannel, firstChannel, inboxPreviews, changed: id => id && bump(id), viewChanged, wakeAll: () => lives.wakeAll(), reactionEmojis, setTicketStatus, guessChannels };
 }
