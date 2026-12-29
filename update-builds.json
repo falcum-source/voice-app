@@ -20,10 +20,10 @@
     "held": true
   },
   "ios": {
-    "id": "1.0.5-ios-smooth",
+    "id": "1.0.5-ios-smooth-3",
     "version": "1.0.5",
-    "text": "## Fixed\n- Pages, chats and profiles open more smoothly\n- People hear you again after your connection drops\n  Also when you unmute, turn on your camera or share while it reconnects\n- GIFs from your photos keep moving\n- Cameras and chats use less data\n## To test\n- Opening pages and chats: does anything still stutter?\n- Going from Wi-Fi to mobile data in a call",
-    "build": 2440,
+    "text": "## Fixed\n- Pages, chats and profiles open more smoothly\n- People hear you again after your connection drops\n  Also when you unmute, turn on your camera or share while it reconnects\n- Someone muted or removed while their connection is down stays that way\n- The app’s screens use less memory\n  Very bright photos can look slightly less vivid\n- GIFs from your photos keep moving\n- Cameras and chats use less data\n- You can use an external keyboard in chats and for shortcuts\n- Server invites in chats stay up to date\n## To test\n- Opening pages and chats: does anything still stutter?\n- Going from Wi-Fi to mobile data in a call\n- Do photos still look right?",
+    "build": 2450,
     "held": true
   }
 }
