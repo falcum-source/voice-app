@@ -9,14 +9,14 @@
     "id": "1.0.5-windows-smooth-3",
     "version": "1.0.5",
     "text": "## Fixed\n- Everything moves more smoothly, also on 144 Hz screens\n- Calls use less memory, and watching streams takes less processor\n- People hear you again after your connection drops\n  Also when you unmute, turn on your camera or share while it reconnects\n- Someone muted or removed while their connection is down stays that way\n- Chats stay still when messages, pictures and GIFs come in\n- A quick click no longer moves a channel or room\n- Unread numbers and statuses no longer jump back to old ones\n- Clips in guess the rank grow with the window\n- Server invites in chats stay up to date\n## To test\n- Unmuting and sharing while your connection drops\n- A long call with cameras and a stream",
-    "build": 2447,
+    "build": 2451,
     "held": true
   },
   "android": {
     "id": "1.0.5-android-smooth-3",
     "version": "1.0.5",
     "text": "## Fixed\n- Pages, chats and profiles open more smoothly\n- The app no longer freezes while your camera turns on, off or round\n  If the camera can’t start, the app tells you\n- People hear you again after your connection drops\n  Also when you unmute, turn on your camera or share while it reconnects\n- Someone muted or removed while their connection is down stays that way\n- GIFs from your photos keep moving\n- Chats load with less data\n- Server invites in chats stay up to date\n## To test\n- Turning your camera on, off and round quickly\n- Going from Wi-Fi to mobile data in a call",
-    "build": 2447,
+    "build": 2451,
     "held": true
   },
   "ios": {
