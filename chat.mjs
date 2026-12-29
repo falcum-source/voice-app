@@ -1,3 +1,4 @@
+import { createCombos } from './combos.mjs';
 import { notificationPreview } from './notification-preview.mjs';
 // Text channels: each group has some next to its voice rooms, and the same texting as the dashboard's family chat.
 // Replies, reactions (any emoji, several per person), "Seen by" under your newest message, who is typing, editing,
@@ -129,7 +130,7 @@ export function viewerPlatform(req) {
 
 export function createChat({ db, fail, text, now, transaction, memberGroup, allowedGroup, can, listGrants, titleOf = null, onDmActivity = () => {}, onRead = () => {}, onPing = () => {}, onMessage = () => {},
   keyVersion = () => false, checkPicture = async () => {}, checkVideo = async () => {}, customEmoji = () => false, groupChanged = () => {}, mutedUntil = () => null, onBlockedWord = () => '',
-  comLimited = () => false, canJoinTeam = () => false, comStaff = () => false, copsPlayer = null, rolePings = () => [], linkLimits = () => ({ noLinks: false, noEmbeds: false }), updateNotes = null, appTitle = 'Destinova', isAdmin = () => false, onServerMessage = () => {}, onTalk = () => {}, media,
+  comLimited = () => false, canJoinTeam = () => false, comStaff = () => false, copsPlayer = null, rolePings = () => [], linkLimits = () => ({ noLinks: false, noEmbeds: false }), updateNotes = null, appTitle = 'Destinova', isOwner = () => false, isAdmin = () => false, onServerMessage = () => {}, onTalk = () => {}, media,
   copies, outbound, messagesPer10s, hiddenFrom = () => false, activeUser = () => true, updateHeld = () => false }) {
   db.function('viewer_sees_held', { deterministic: false }, viewerSeesHeld);
   db.function('viewer_platform', { deterministic: false }, () => viewer.getStore()?.platform ?? null);
@@ -778,6 +779,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   function seesChannel(channel, group, userId, snapshot) {
     if (group.kind !== 'server') return true;
     const limited = comLimited(group.id, userId);
+    if (channel.kind === 'combos' && !combos.enabled(group.id)) return false;
     if (channel.kind === 'com-update') return limited || group.owner_id === userId;
     if (limited) return false;
     if (channel.kind === 'com-log') return comStaff(userId);
@@ -843,12 +845,12 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     const roles = new Set(q.roleIds.all(groupId).map(r => r.id));
     return list.filter(id => roles.has(id));
   }
-  const CHANNEL_KINDS = ['text', 'announcement', 'rules', 'audit', 'tickets', 'updates', 'guess'];
+  const CHANNEL_KINDS = ['text', 'announcement', 'rules', 'audit', 'tickets', 'updates', 'guess', 'combos'];
   // Channels that hold something else than messages (tickets, guess-the-rank clips).
   // COM kinds can only be provisioned by the test server, never created or imported by clients.
   const comViews = ['com', 'com-ranks', 'com-history', 'com-ticket', 'com-log'];
   const comKinds = [...comViews, 'com-report', 'com-chat-match', 'com-chat-party', ...['global', 'eu', 'na', 'sa', 'tr', 'asia'].map(region => 'com-chat-' + region)];
-  const NO_MESSAGES = { ...Object.fromEntries(comViews.map(kind => [kind, 'is for matchmaking'])), 'com-ticket': 'is for opening reports', tickets: 'takes tickets, not messages: open a ticket instead', guess: 'takes clips to guess, not messages: post a clip instead' };
+  const NO_MESSAGES = { combos: 'is a combo library', ...Object.fromEntries(comViews.map(kind => [kind, 'is for matchmaking'])), 'com-ticket': 'is for opening reports', tickets: 'takes tickets, not messages: open a ticket instead', guess: 'takes clips to guess, not messages: post a clip instead' };
   const kindOf = channel => (comKinds.includes(channel.kind) || CHANNEL_KINDS.includes(channel.kind) ? channel.kind : 'text');
 
   /// Writes [words] (what a moderator did, e.g. "banned ann") into each of the server's audit log channels, as
@@ -948,6 +950,39 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     ids.delete(senderId);
     // Someone who blocked the sender isn't pinged by them (their messages are hidden from them anyway).
     return [...ids].filter(id => (alreadyVisible?.has(id) || access(channel, group, id).view) && !q.blocked.get(id, senderId));
+  }
+
+  function notifyServerMessage(group, channel, sender, id, words, replyTo, roleTagged, media = null) {
+    const tagged = new Set();
+    const pinged = pingedBy(channel, group, sender.id, words, replyTo, roleTagged, tagged);
+    onPing(pinged);
+    if (pinged.length) onMessage({ group, channel, messageId: id, sender, words, enc: null, media, pinged, tagged });
+  }
+
+  // A normal, editable message. Scheduling it doesn't mark the owner's chat as read,
+  // clear their typing indicator or earn XP. Notify readers only after the commit.
+  function postCreatorAlert(channelId, user, text) {
+    const { channel, group } = channelFor({ user }, channelId, { send: true });
+    if (group.kind !== 'server' || group.owner_id !== user.id || !['text', 'announcement'].includes(kindOf(channel))) {
+      fail(403, 'Only the server’s owner can do that.');
+    }
+    mayWriteIn(group, user.id);
+    notTooSoon(channel, group, user.id);
+    const { words } = messageWords({ body: { text } }, group);
+    allowedWords(group, words, null, user.id, channel.id);
+    onlyLinks(channel, group, user.id, words);
+    const noEmbeds = allowedLinks(group, user.id, words, null);
+    const roleTagged = rolePings(group, user, words).filter(uid => uid !== user.id && access(channel, group, uid).view);
+    const id = randomUUID();
+    outbound.alert(user, group, channel, words, () => {
+      q.insertMessage.run(id, channel.id, user.id, words, null, now(), null, null, 0, 0, null);
+      if (noEmbeds) q.setNoEmbeds.run(1, id);
+      for (const uid of roleTagged) q.notePing.run(id, uid);
+    });
+    return () => {
+      bump(channel.id);
+      notifyServerMessage(group, channel, user, id, words, null, roleTagged);
+    };
   }
 
   // ---------- What the group page shows ----------
@@ -1156,7 +1191,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     let tidy;
     try { tidy = channelName(name); } catch { tidy = 'channel'; }
     const id = randomUUID();
-    q.insertChannel.run(id, groupId, tidy, now(), groupId, CHANNEL_KINDS.includes(kind) && kind !== 'text' ? kind : null);
+    q.insertChannel.run(id, groupId, tidy, now(), groupId, CHANNEL_KINDS.includes(kind) && kind !== 'text' && kind !== 'combos' ? kind : null);
     if (categoryId) q.setCategory.run(categoryId, id);
     if (viewRoles || sendRoles) q.setAccess.run(viewRoles?.join(',') ?? null, sendRoles?.join(',') ?? null, id);
     return id;
@@ -1282,6 +1317,9 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   }
 
   // ---------- Routes ----------
+  const combos = createCombos({ db, fail, now, text, transaction, isOwner, can, channelFor, access,
+    mayWriteIn, allowedWords, allowedLinks, pictureShape, bump, groupChanged });
+
   function routes(app, { auth, route, sendLimit, pictureLimit = (req, res, next) => next(), raw, adminAs = null }) {
     // Whether you get a notification for each update posted in an updates channel.
     app.put('/api/channels/:channelId/follow', auth, route(req => {
@@ -1299,12 +1337,13 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       if (kind !== 'text' && group.kind !== 'server') fail(400, 'Only a server’s channels can have a type.');
       // Destinova's own update notes: only its admins choose which servers get them.
       if (kind === 'updates' && !isAdmin(req.user)) fail(403, 'Only Destinova’s admins can make an updates channel.');
+      if (kind === 'combos' && !combos.enabled(group.id)) fail(403, 'Combo channels have not been enabled for this server.');
       if (kind === 'guess' && !isAdmin(req.user)) fail(403, 'Only Destinova’s admins can make a guess-the-rank channel.');
       const id = randomUUID();
       const categoryId = categoryOf(group.id, req.body.categoryId);
       q.insertChannel.run(id, group.id, channelName(req.body.name), now(), group.id, kind === 'text' ? null : kind);
       if (categoryId) q.setCategory.run(categoryId, id);
-      const label = { text: 'channel', announcement: 'announcement channel', rules: 'rules channel', audit: 'audit log', tickets: 'tickets channel', updates: 'updates channel', guess: 'guess-the-rank channel' }[kind];
+      const label = { text: 'channel', announcement: 'announcement channel', rules: 'rules channel', audit: 'audit log', tickets: 'tickets channel', updates: 'updates channel', guess: 'guess-the-rank channel', combos: 'combo channel' }[kind];
       audit(group.id, req.user.id, `made the ${label} #${q.channel.get(id).name}`);
       if (kind === 'updates') shareUpdate();
       groupChanged(group.id);
@@ -1375,7 +1414,11 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
       const { channel, group } = channelFor(req);
       allowedGroup(req, 'manage_channels', group.id);
       if (channel.kind === 'com-update' || comKinds.includes(channel.kind)) fail(403, 'COM needs its matchmaking channel.');
-      if (q.channelCount.get(group.id).n <= 1) fail(400, 'A server needs at least one text channel.');
+      // The last ordinary channel must remain usable if a combo grant is withdrawn.
+      if (channel.kind !== 'combos' && !db.prepare(`SELECT 1 FROM channels WHERE group_id=? AND id<>?
+          AND kind IS NOT 'com-report' AND kind IS NOT 'combos'`).get(group.id,channel.id)) {
+        fail(400, 'A server needs at least one text channel.');
+      }
       q.deleteChannel.run(channel.id);
       audit(group.id, req.user.id, `deleted the channel #${channel.name}`);
       bump(channel.id);
@@ -1520,10 +1563,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
         onMessage({ group, channel, sender: req.user, words, enc, preview, media: sentNote(picture, more, words, enc) });
       } else {
         // In a server, whoever it pings hears about it at once (their app shows the mention and plays its sound).
-        const tagged = new Set();
-        const pinged = pingedBy(channel, group, req.user.id, words, noReplyPing ? null : replyTo, roleTagged, tagged);
-        onPing(pinged);
-        if (pinged.length) onMessage({ group, channel, messageId: id, sender: req.user, words, enc, media: sentNote(picture, more, words, enc), pinged, tagged });
+        notifyServerMessage(group, channel, req.user, id, words, noReplyPing ? null : replyTo, roleTagged, sentNote(picture, more, words, enc));
       }
       // Levels (if the server has them on): XP for writing, maybe a level-up.
       if (group.kind === 'server') onServerMessage(group, channel, req.user);
@@ -1979,6 +2019,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     })));
 
     ticketRoutes(app, { auth, route, sendLimit });
+    combos.routes(app, { auth, route, sendLimit });
     guessRoutes(app, { auth, route, sendLimit, adminAs, takeVideo });
     pollRoutes(app, { auth, route, sendLimit });
   }
@@ -2856,7 +2897,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   // is about (a pin's), kept in reply_to with its ping off, so it's never taken for a reply to that message's sender.
   function postNotice(channelId, userId, kind, words, { picture = null, max = MAX_TEXT, platform = null, about = null, build = null, held = false } = {}) {
     const channel = channelId && q.channel.get(channelId);
-    if (!channel || !words) return null;
+    if (!channel || channel.kind === 'combos' || !words) return null;
     const id = randomUUID();
     db.prepare('INSERT INTO messages (id, channel_id, user_id, text, reply_to, no_reply_ping, created_at, picture_id, kind, platform, build, held) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
       .run(id, channel.id, userId, words.slice(0, max), about, about ? 1 : 0, now(), picture, kind, platform, build, held ? 1 : 0);
@@ -2971,7 +3012,7 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
   /// private category and isn't an audit log (where new people can be sent when they join with the invite).
   function isPublic(channelId, groupId) {
     const channel = channelId && q.channel.get(channelId);
-    if (!channel || channel.group_id !== groupId || ['audit', 'com-log'].includes(kindOf(channel)) || roleList(channel.view_roles)) return false;
+    if (!channel || channel.group_id !== groupId || ['audit', 'com-log', 'combos'].includes(kindOf(channel)) || roleList(channel.view_roles)) return false;
     return !(channel.category_id && roleList(q.categoryRoles.get(channel.category_id)?.view_roles));
   }
   // COM deletes the channel and messages with the match, then wakes pending readers after commit.
@@ -2979,5 +3020,5 @@ export function createChat({ db, fail, text, now, transaction, memberGroup, allo
     bump(id);
     live.delete(id);
   }
-  return { routes, channelFor, forgetChannel, canView, isPublic, seesPlace, prepareVisibility, joinsRoom, viewRolesIn, viewRolesOf, liveChannel, erase, postNotice, audit, importChannel, categoryOf, MAX_CHANNELS, shareUpdate, releaseHeldUpdates, updateNotice, channelsFor, hasUnread, markGroupRead, unreadOf, unreadIn, serverBadges, readAllIn, addFirstChannel, firstChannel, inboxPreviews, changed: id => id && bump(id), viewChanged, wakeAll: () => lives.wakeAll(), reactionEmojis, setTicketStatus, guessChannels };
+  return { routes, combosEnabled: combos.enabled, channelFor, forgetChannel, canView, isPublic, seesPlace, prepareVisibility, joinsRoom, viewRolesIn, viewRolesOf, liveChannel, erase, postNotice, postCreatorAlert, audit, importChannel, categoryOf, MAX_CHANNELS, shareUpdate, releaseHeldUpdates, updateNotice, channelsFor, hasUnread, markGroupRead, unreadOf, unreadIn, serverBadges, readAllIn, addFirstChannel, firstChannel, inboxPreviews, changed: id => id && bump(id), viewChanged, wakeAll: () => lives.wakeAll(), reactionEmojis, setTicketStatus, guessChannels };
 }

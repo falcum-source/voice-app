@@ -29,11 +29,12 @@ import { createTranslate } from './translate.mjs';
 import { createCom, comRoom } from './com.mjs';
 import { createCops } from './cops.mjs';
 import { channelUrl, createLiveChannels, twitchChannel, youtubeChannel } from './live-channels.mjs';
+import { creatorAlerts } from './creator-alerts.mjs';
 import { createSpotify } from './spotify.mjs';
 import { fetchRoleIcon, fetchTemplate, planImport, templateCode } from './discord-import.mjs';
 import { shopPage } from './shop-page.mjs';
 import { legalRoutes } from './legal.mjs';
-import { appLinkRoutes } from './app-links.mjs';
+import { appLinkRoutes, isShortInvite, RESERVED_PATHS } from './app-links.mjs';
 import { canDrawCards, inviteCard } from './invite-card.mjs';
 import { createOutboundGuard } from './outbound.mjs';
 import { createModeration, userByName } from './moderation.mjs';
@@ -49,7 +50,7 @@ import { createSizeAlerts } from './size-alerts.mjs';
 import { aloneWatch } from './alone.mjs';
 import { togetherWatch } from './together.mjs';
 import { createShop, createShopLaunch, BETA_FEATURE } from './shop.mjs';
-import { COM_FEATURE, createFeatures, FEATURES, SERVER_STORIES, STRIPE_CHECKOUT, SUPPORTER_SUBSCRIPTION } from './features.mjs';
+import { COM_FEATURE, CREATOR_ALERTS, createFeatures, FEATURES, SERVER_STORIES, STRIPE_CHECKOUT, SUPPORTER_SUBSCRIPTION } from './features.mjs';
 import { createReleases } from './releases.mjs';
 import { presenceNote } from './presence.mjs';
 import { createGrowth } from './growth.mjs';
@@ -86,29 +87,46 @@ class ApiError extends Error {
 // `extra`: more fields for the app beside the error's words (e.g. { appeal } for a picture the check removed).
 const fail = (status, message, extra) => { throw new ApiError(status, message, extra); };
 
-async function hashPassword(password) {
+// scrypt cost as log2(N). New hashes use 2^15 (double Node's 2^14 default); the cost is recorded in the hash so old
+// 3-part hashes (made at the default 2^14) still verify and can be upgraded on the next correct sign-in. maxmem must
+// clear 128*N*r bytes; the factor below leaves ~2x headroom.
+const SCRYPT_COST = 15;
+const scryptParams = cost => ({ N: 2 ** cost, r: 8, p: 1, maxmem: 2 ** cost * 2048 });
+async function hashPassword(password, cost = SCRYPT_COST) {
   const salt = randomBytes(16);
-  const key = await scrypt(password, salt, 64);
-  return `scrypt$${salt.toString('base64url')}$${key.toString('base64url')}`;
+  const key = await scrypt(password, salt, 64, scryptParams(cost));
+  return `scrypt$${cost}$${salt.toString('base64url')}$${key.toString('base64url')}`;
 }
 async function checkPassword(password, stored) {
-  const [, salt, key] = stored.split('$');
-  if (!salt || !key) return false; // an account no one can sign in to (see "Deleted user" in db.mjs)
+  const parts = String(stored).split('$');
+  // Legacy 3-part "scrypt$salt$key" ran at Node's default cost (2^14); 4-part "scrypt$cost$salt$key" records log2(N).
+  const [cost, salt, key] = parts.length === 4 ? [Number(parts[1]), parts[2], parts[3]] : [14, parts[1], parts[2]];
+  if (!salt || !key || !Number.isInteger(cost) || cost < 14 || cost > 20) return false; // also: an account no one can sign in to (see "Deleted user" in db.mjs)
   const expected = Buffer.from(key, 'base64url');
-  const actual = await scrypt(password, Buffer.from(salt, 'base64url'), expected.length);
-  return timingSafeEqual(actual, expected);
+  const actual = await scrypt(password, Buffer.from(salt, 'base64url'), expected.length, scryptParams(cost));
+  return actual.length === expected.length && timingSafeEqual(actual, expected);
 }
+// A stored hash made below the current cost (or in the legacy 3-part format): re-hash it after a correct sign-in.
+const hashBelowCost = stored => { const p = String(stored).split('$'); return p.length !== 4 || Number(p[1]) < SCRYPT_COST; };
 
 // Invite codes people can read out loud: no 0/O or 1/I/L.
 const codeLetters = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 const inviteCode = (length = 8) => Array.from(randomBytes(length), byte => codeLetters[byte % codeLetters.length]).join('');
-// The code in an invite or friend link, or a code typed on its own: "https://destinovacall.com/invite/ABCD2345",
-// "destinovacall.com/add/…" or "abcd-2345".
+// The code in an invite or friend link, or a code typed on its own: "https://destinovacall.com/ABCD2345",
+// "destinovacall.com/invite/ABCD2345", "destinovacall.com/add/…" or "abcd-2345".
 const codeOf = (value, kind = 'invite') => {
   const raw = String(value ?? '').trim();
-  const fromLink = new RegExp(`/${kind}/([A-Za-z0-9-]+)`).exec(raw)?.[1];
+  let fromLink = new RegExp(`/${kind}/([A-Za-z0-9-]+)`).exec(raw)?.[1];
+  if (!fromLink && kind === 'invite') {
+    const short = /^(?:https?:\/\/)?[^/\s?#]+\.[^/\s?#]+\/([A-Za-z0-9]+)\/?(?:[?#].*)?$/i.exec(raw)?.[1];
+    if (short && isShortInvite(short)) fromLink = short;
+  }
   return (fromLink ?? raw).toUpperCase().replace(/[^A-Z0-9]/g, '');
 };
+
+// The code a server's invite link shows: its custom one in small letters, else the random one in capitals. Both are
+// kept in capitals, and any case works.
+const shownInvite = group => group.custom_code?.toLowerCase() ?? group.invite_code;
 
 const text = (value, { min = 1, max, name }) => {
   const clean = String(value ?? '').trim().replace(/\s+/g, ' ');
@@ -191,6 +209,10 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
       'referrer-policy': 'no-referrer',
       'x-frame-options': 'SAMEORIGIN',
       'content-security-policy': "frame-ancestors 'self'; base-uri 'self'; object-src 'none'",
+      // Report-only script policy on the HTML pages: it surfaces (never blocks) inline/third-party script a future
+      // enforced CSP would stop. Not enforced because the Flutter web bootstrap uses inline scripts (app/web/index.html)
+      // — tighten to an enforced script-src only after checking the web app still loads on the test site.
+      'content-security-policy-report-only': "script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'self'",
     });
     if (/^\/api(?:\/|$)/i.test(req.path)) res.set({
       'cache-control': 'no-store',
@@ -269,6 +291,9 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     userByLogin: db.prepare('SELECT * FROM users WHERE email = ? OR username = ?'),
     insertUser: db.prepare('INSERT INTO users (id, email, username, password, created_at, terms_at, signup_platform) VALUES (?, ?, ?, ?, ?, ?, ?)'),
     deleteUser: db.prepare('DELETE FROM users WHERE id = ?'),
+    // crash_reports has no foreign key (its user_id is a bare column), so account deletion doesn't cascade to it:
+    // clear it explicitly, or a deleted account's device/trace rows would linger.
+    clearCrashReports: db.prepare('DELETE FROM crash_reports WHERE user_id = ?'),
     // A deleted account's messages and pictures stay in the chats, as from "Deleted user" (see db.mjs).
     keepMessages: db.prepare("UPDATE messages SET user_id = 'deleted' WHERE user_id = ?"),
     keepPictures: db.prepare("UPDATE pictures SET user_id = 'deleted' WHERE user_id = ?"),
@@ -285,6 +310,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     // Presence fan-out only needs IDs. Include the viewer in their own DMs as before.
     presenceServers: db.prepare(`SELECT m.group_id AS id FROM members m JOIN groups g ON g.id = m.group_id
       WHERE m.user_id = ? AND g.kind = 'server'`),
+    friendIds: db.prepare('SELECT friend_id AS id FROM friends WHERE user_id = ?'),
     presencePeople: db.prepare(`SELECT friend_id AS id FROM friends WHERE user_id = @me
       UNION SELECT peer.user_id FROM members mine JOIN groups g ON g.id = mine.group_id
       JOIN members peer ON peer.group_id = mine.group_id WHERE mine.user_id = @me AND g.kind != 'server'`),
@@ -645,10 +671,9 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   // while another of their devices keeps them online) lapses after STREAM_MS.
   const streams = new Map();
   const STREAM_MS = streamMs;
-  // Where [userId] is live, for [viewerId] to go and watch: only a call the viewer can get into (a server's voice room
+  // Where [live] is, for [viewerId] to go and watch: only a call the viewer can get into (a server's voice room
   // they see, a DM or group chat they're in). Null for anyone else: they aren't told about it at all.
-  const streamPlace = (userId, viewerId) => {
-    const live = streams.get(userId);
+  const streamPlace = (live, viewerId) => {
     if (!live || !viewerId) return null;
     if (live.chatId) return q.member.get(live.chatId, viewerId) ? { call: live.chatId } : null;
     const room = q.room.get(live.roomId);
@@ -661,7 +686,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   const streamingOf = (userId, chosen, viewerId) => {
     const live = streams.get(userId);
     if (!live || now() - live.at > STREAM_MS || statusOf(userId, chosen) === 'offline') return null;
-    const place = streamPlace(userId, viewerId);
+    const place = streamPlace(live, viewerId);
     return place && { since: live.since, ...place };
   };
   // Streams outside Destinova: the Twitch and YouTube channels people linked (PUT /api/me/channels), and which are
@@ -882,11 +907,31 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   // [viewerId]: who it's for (see withActivity).
   const withStatus = ({ status, ...member }, viewerId) => hidesFrom(member.id, viewerId) ? { ...member, status: 'offline' }
     : { ...member, status: statusOf(member.id, status), ...withCustomStatus(member.id), ...withActivity(member.id, status, viewerId) };
-  // Their servers show the change straight away (DM lists catch up at their next check, every few seconds).
-  // Friends and the people you have DMs with hear at once too (their friends and DM lists reload).
+  // Live bubbles above DMs come from the friends list, which isn't polled outside the Friends page.
+  // Remember only the visible sources so songs, games and stream heartbeats don't reload that list.
+  const announcedLive = new Map();
+  function markLiveFriends(userId) {
+    const before = announcedLive.get(userId);
+    if (!before && !streams.has(userId) && !linked.has(userId)) return;
+    const visible = statusOf(userId, q.userById.get(userId)?.status) !== 'offline';
+    const share = visible ? streams.get(userId) : null;
+    const sites = visible ? STREAM_SITES.filter(on => linked.get(userId)?.[on] && liveState.get(`${userId}:${on}`)?.live).join(' ') : '';
+    const sitesChanged = sites !== (before?.sites ?? '');
+    if (!sitesChanged && share?.roomId === before?.share?.roomId && share?.chatId === before?.share?.chatId) return;
+    if (share || sites) announcedLive.set(userId, { share, sites });
+    else announcedLive.delete(userId);
+
+    // Advance the friends mark before waking the same people for the DM change. A private
+    // share starting, moving or ending only affects friends who can see either location.
+    for (const { id } of q.friendIds.iterate(userId)) {
+      if (hidesFrom(userId, id)) continue;
+      if (sitesChanged || streamPlace(share, id) || streamPlace(before?.share, id)) userLives.entry(id).friends = userLives.next();
+    }
+  }
   // [renamed]: they also have another place in the member lists.
   const presenceChanged = (userId, { renamed = false } = {}) => {
     for (const g of q.presenceServers.all(userId)) groupChanged(g.id, { person: renamed ? null : userId });
+    markLiveFriends(userId);
     for (const { id } of q.presencePeople.all({ me: userId })) dmsChanged(null, id);
   };
   // The same for what only shows while they do: their app coming and going, and what they play, listen to and stream.
@@ -1064,6 +1109,8 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     'DELETE /api/groups/:groupId/icon': manage, 'DELETE /api/groups/:groupId/banner': manage,
     'DELETE /api/groups/:groupId/levels': manage, 'PATCH /api/sounds/:soundId': manage, 'DELETE /api/sounds/:soundId': manage,
     'PUT /api/channels/:channelId/ticket-settings': manage, 'PUT /api/channels/:channelId/guess-settings': manage,
+    'POST /api/channels/:channelId/creator-alerts': manage, 'PUT /api/channels/:channelId/creator-alerts/:alertId': manage,
+    'DELETE /api/channels/:channelId/creator-alerts/:alertId': manage,
     'DELETE /api/groups/:groupId/bans/:userId': manage, 'PATCH /api/dms/:chatId': manage,
     'DELETE /api/groups/:groupId/members/:userId': moderate, 'POST /api/groups/:groupId/members/:userId/mute': moderate,
     'DELETE /api/groups/:groupId/members/:userId/mute': moderate, 'POST /api/groups/:groupId/members/:userId/disconnect': moderate,
@@ -1344,6 +1391,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     updateNotes,
     updateHeld: notes => releases.notesHeld(notes),
     isAdmin: user => moderation.isAdmin(user),
+    isOwner: user => moderation.isOwner(user),
     customEmoji: (...a) => usableEmoji(...a),
     rolePings: (...a) => rolePings(...a),
     linkLimits: (...a) => linkLimits(...a),
@@ -1693,7 +1741,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     const isOwner = group.owner_id === viewerId;
     const iconAt = eq.iconAt.get(group.id)?.updated_at;
     const bannerAt = eq.bannerAt.get(group.id)?.updated_at;
-    return { id: group.id, name: group.name, ownerId: group.owner_id, isOwner, inviteCode: group.custom_code ?? group.invite_code, rooms,
+    return { id: group.id, name: group.name, ownerId: group.owner_id, isOwner, inviteCode: shownInvite(group), rooms,
       permissions: [...mine.perms],
       // Whether you can use @everyone and @here, and mention roles that don't let just anyone.
       ...((mine.perms.has('mention_everyone') || Boolean(settings?.everyone_mentions)) && { canMentionEveryone: true }),
@@ -1701,10 +1749,11 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
       ...(levelsOn && { levels: true }),
       roles: rq.roles.all(group.id).map(roleJson),
       channels: chat.channelsFor(group.id, viewerId, cap),
+      ...(managing && chat.combosEnabled(group.id) && { canCreateCombos: true }),
       categories: q.categories.all(group.id).filter(c => chat.seesPlace(c, group, viewerId, snapshot) || roomRows.some(room => room.category_id === c.id))
         .map(c => ({ id: c.id, name: c.name, ...(managing && { viewRoles: chat.viewRolesOf(c, group.id) }) })),
       ...(mine.perms.has('manage_server') && { settings: settingsJson(group.id),
-        pendingInvite: q.pendingInvite.get(group.id)?.code }),
+        pendingInvite: q.pendingInvite.get(group.id)?.code.toLowerCase() }),
       // The server's onboarding (apps from before ignore it).
       ...onboardingOf(group, viewerId, mine.perms),
       emojis: eq.list.all(group.id).map(e => ({ id: e.id, name: e.name })),
@@ -1747,7 +1796,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     saveSettings: db.prepare(`INSERT INTO server_settings (group_id, welcome_channel_id, welcome_text, goodbye_channel_id, goodbye_text)
       VALUES (?, ?, ?, ?, ?) ON CONFLICT(group_id) DO UPDATE SET welcome_channel_id = excluded.welcome_channel_id,
       welcome_text = excluded.welcome_text, goodbye_channel_id = excluded.goodbye_channel_id, goodbye_text = excluded.goodbye_text`),
-    channelOf: db.prepare('SELECT id, name FROM channels WHERE id = ? AND group_id = ?'),
+    channelOf: db.prepare("SELECT id, name FROM channels WHERE id = ? AND group_id = ? AND kind IS NOT 'combos'"),
     saveBlockedWords: db.prepare(`INSERT INTO server_settings (group_id, blocked_words) VALUES (?, ?)
       ON CONFLICT(group_id) DO UPDATE SET blocked_words = excluded.blocked_words`),
     saveFilterPunish: db.prepare(`INSERT INTO server_settings (group_id, filter_punish) VALUES (?, ?)
@@ -2107,8 +2156,11 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     const password = validPassword(req.body.password);
     // Apps since the terms of use say so when they were accepted; older apps showed only the community rules.
     const termsAt = req.body.acceptedTerms === true ? now() : null;
-    if (q.userByEmail.get(email)) fail(409, 'There is already an account with that email. Sign in, or reset your password.');
+    const existing = q.userByEmail.get(email);
     if (!mail.ready) {
+      // No mailer (local/test only): the account is made right away, so a taken email is revealed here. Harmless off
+      // the real sites, which always have mail and take the constant-response path below.
+      if (existing) fail(409, 'There is already an account with that email. Sign in, or reset your password.');
       // Owners are identified by email. Only verified addresses can claim those accounts.
       if (adminEmails.includes(email) && !(mail.trustTestOwners === true &&
           db.prepare('PRAGMA database_list').get().file === '')) fail(403, 'Email verification is required for this address.');
@@ -2121,9 +2173,21 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
       return { token: startSession(id), user: publicUser(q.userById.get(id)) };
     }
     if (!mayMail('signup')) fail(429, 'Lots of people are signing up right now. Try again in a little while.');
+    // The response must never reveal whether the email already has an account (it would be an enumeration oracle;
+    // password/forgot is careful the same way). If it does, tell the real owner by email and answer exactly as a
+    // fresh sign-up would — no code is set, so there is nothing to verify.
+    if (existing) {
+      void mail.send({ to: email, subject: 'You already have a Destinova account',
+        text: 'Someone just tried to sign up for Destinova with this email address, but it already has an account. '
+          + 'If that was you, sign in instead — or reset your password if you’ve forgotten it. '
+          + 'If it wasn’t you, you can safely ignore this email; no new account was made.' })
+        .catch(error => console.error('Could not send the "already have an account" email:', error.message));
+      return { verify: true, email };
+    }
     const code = newCode();
     const hashed = await hashPassword(password);
-    if (q.userByEmail.get(email)) fail(409, 'That email was just taken.');
+    // Raced with another sign-up that just took this email: answer as success would, never revealing it now exists.
+    if (q.userByEmail.get(email)) return { verify: true, email };
     try {
       await mail.send(codeEmail({
         to: email, subject: `${code} is your Destinova code`, heading: `Welcome to Destinova, ${username}! Enter this code to finish making your account.`,
@@ -2134,7 +2198,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
       fail(502, 'We couldn’t send the email. Check the address and try again.');
     }
     // A failed resend mustn't invalidate the code already in the person's inbox.
-    if (q.userByEmail.get(email)) fail(409, 'That email was just taken.');
+    if (q.userByEmail.get(email)) return { verify: true, email };
     q.putPending.run(email, username, hashed, codeHash(email, 'signup', code), now() + CODE_MINUTES * 60e3, termsAt);
     for (const [key, from] of signupFrom) { if (from.until > now()) break; signupFrom.delete(key); }
     const before = signupFrom.get(email);
@@ -2320,6 +2384,14 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     // Signing in to an account closed for deletion (within its 7 days) brings it back as it was. The test site checking
     // a live password (keepClosed) mustn't do that.
     if (user.delete_at != null && req.body.keepClosed === true) fail(401, 'Wrong email/username or password.');
+    // Now that the plaintext is in hand, quietly re-hash any password stored below the current scrypt cost. Review
+    // accounts are left alone: their hash is managed from the environment (review-account.mjs) and reseeded on restart.
+    const storedHash = q.passwordOf.get(user.id)?.password;
+    if (storedHash && hashBelowCost(storedHash) && !reviewAccounts.some(a => user.email === a.email)) {
+      const upgraded = await hashPassword(password);
+      // Re-check nothing changed the password while we were hashing, so we never clobber a concurrent reset.
+      if (q.passwordOf.get(user.id)?.password === storedHash) q.setPassword.run(upgraded, user.id);
+    }
     const deletionCancelled = cancelDeletion(user.id);
     return { token: startSession(user.id), user: publicUser(user), ...(deletionCancelled && { deletionCancelled }) };
   }));
@@ -2513,6 +2585,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
       q.handOverChats.run(req.user.id);
       q.keepMessages.run(req.user.id);
       q.keepPictures.run(req.user.id);
+      q.clearCrashReports.run(req.user.id);
       q.deleteUser.run(req.user.id);
       spotifyLinked.delete(req.user.id);
       desktopListening.delete(req.user.id);
@@ -2530,6 +2603,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     handover.forget(req.user.id);
     activities.stop(req.user.id);
     streams.delete(req.user.id);
+    announcedLive.delete(req.user.id);
     linked.delete(req.user.id);
     await Promise.all([...ownedRooms.map(room => liveKit.removeAll(voiceRoom(room.id))),
       ...joinedRooms.map(room => liveKit.removeParticipant(voiceRoom(room.id), req.user.id)),
@@ -3541,7 +3615,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     const iconAt = eq.iconAt.get(group.id)?.updated_at;
     const bannerAt = eq.bannerAt.get(group.id)?.updated_at;
     const members = q.members.all(group.id);
-    return { invite: { code: group.custom_code ?? group.invite_code, groupId: group.id, name: group.name, members: members.length,
+    return { invite: { code: shownInvite(group), groupId: group.id, name: group.name, members: members.length,
       online: members.filter(m => statusOf(m.id, m.status) !== 'offline').length,
       button: inviteButtonOf(rq.settings.get(group.id)),
       joined: Boolean(q.member.get(group.id, req.user.id)),
@@ -3598,17 +3672,19 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   function customCode(value) {
     const code = codeOf(value);
     if (code.length < 3 || code.length > 32) fail(400, 'A custom link must be 3–32 letters or numbers.');
+    // It would be one of the site's own pages (destinovacall.com/shop).
+    if (RESERVED_PATHS.has(code.toLowerCase())) fail(409, 'That link is already taken.');
     return code;
   }
 
   function setCustomInvite(group, req, code) {
-    if (code === group.custom_code) return { inviteCode: code };
+    if (code === group.custom_code) return { inviteCode: code.toLowerCase() };
     if (q.codeTaken.get(code)) fail(409, 'That link is already taken.');
     q.setCustomInvite.run(code, group.id);
     q.clearInviteRequest.run(group.id);
-    audit(group, req, `set the invite link to ${code}`);
+    audit(group, req, `set the invite link to ${code.toLowerCase()}`);
     groupChanged(group.id);
-    return { inviteCode: code };
+    return { inviteCode: code.toLowerCase() };
   }
 
   app.post('/api/groups/:groupId/invite-request', auth, route(req => {
@@ -3620,12 +3696,12 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     db.prepare('INSERT INTO invite_requests (id, group_id, user_id, code, created_at) VALUES (?, ?, ?, ?, ?)')
       .run(randomUUID(), group.id, req.user.id, code, now());
     groupChanged(group.id);
-    return { pendingInvite: code };
+    return { pendingInvite: code.toLowerCase() };
   }));
 
   app.get('/api/admin/invite-requests', auth, route(req => {
     if (!moderation.isAdmin(req.user)) fail(403, 'Admins only.');
-    return { requests: db.prepare(`SELECT r.id, r.code, g.name, u.username,
+    return { requests: db.prepare(`SELECT r.id, lower(r.code) AS code, g.name, u.username,
       (SELECT COUNT(*) FROM members WHERE group_id = g.id) AS members
       FROM invite_requests r JOIN groups g ON g.id = r.group_id JOIN users u ON u.id = r.user_id
       ORDER BY r.created_at`).all() };
@@ -3643,7 +3719,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     }
     if (req.body?.approve !== false) fail(400, 'Approve or decline the request.');
     q.clearInviteRequest.run(group.id);
-    audit(group, req, `declined the custom link ${request.code}`);
+    audit(group, req, `declined the custom link ${request.code.toLowerCase()}`);
     groupChanged(group.id);
     return { declined: true };
   }));
@@ -6150,10 +6226,13 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   // Only the periodic sweep needs all calls. A device leaving checks just its own
   // chats, including any calls it started that may still be ringing on another device.
   async function checkCalls(chatIds = calls.keys(), outgoing = new Map()) {
+    // As with voicePushed, only clear reports from before the lookup. A hangup or the
+    // periodic check can be our only notice that a sharer left while others stayed.
+    const sharing = Map.groupBy([...streams].filter(([, s]) => s.chatId), ([, s]) => s.chatId);
     const pending = new Map();
     for (const id of chatIds) {
       const call = calls.get(id), ring = ringing.get(id);
-      if (ring ? outgoing.get(id) !== ring : !call) continue;
+      if (!sharing.has(id) && (ring ? outgoing.get(id) !== ring : !call)) continue;
       pending.set(id, { call, ring });
       liveKit.forget(callRoom(id));
     }
@@ -6162,7 +6241,8 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
     for (const [id, { call, ring }] of pending) {
       const name = callRoom(id), ids = inCalls.get(name);
       if (!ids || liveKit.known?.(name) === false) continue;
-      if (ring && ringing.get(id) === ring && !ids.includes(ring.from.id)) stopRinging(id);
+      if (sharing.has(id)) streamsLeft(sharing.get(id), ids);
+      if (ring && outgoing.get(id) === ring && ringing.get(id) === ring && !ids.includes(ring.from.id)) stopRinging(id);
       if (!ids.length) endIfCurrent(id, call);
     }
   }
@@ -6281,6 +6361,12 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
   chat.routes(app, { auth, route, sendLimit: limiter(messagesPer10s ?? 20, 10e3, req => req.user.id),
     pictureLimit: limiter(60, 600e3, req => req.user.id), raw: express.raw,
     adminAs: [limiter(120, 60e3, req => req.ip), adminAs] });
+  creatorAlerts({ app, auth, route, db, chat, now, transaction, fail, liveChannels, liveTickMs, liveCheckMs,
+    ownerFor: id => {
+      const user = q.userById.get(id);
+      if (!user || user.delete_at != null || moderation.suspension(user) || !features.on(user).includes(CREATOR_ALERTS)) return null;
+      return user;
+    } });
 
   // ---------- Link cards under messages (see links.mjs) ----------
   // The key that signs their pictures' addresses is kept, so the cards open apps already have still work after a
@@ -6924,7 +7010,7 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
 
   // ---------- Invite and friend links open the apps (Android App Links, iPhone Universal Links; see app-links.mjs) ----------
   // The Android build leaves its signing key's fingerprint next to the APK it publishes (downloads/, see build.yml).
-  appLinkRoutes(app, { androidCerts, appleTeamId, androidCertFile: webDir ? join(webDir, 'downloads', 'android-cert-sha256.txt') : null });
+  appLinkRoutes(app, { androidCerts, appleTeamId, iosBuild: () => releases.greenlitBuild('ios'), androidCertFile: webDir ? join(webDir, 'downloads', 'android-cert-sha256.txt') : null });
 
   // ---------- Signing in with Twitch from the phone (app/lib/twitch_sign_in.dart) ----------
   // Twitch sends the browser back here with the sign-in in the address's #fragment (or ?error=…); this page hands it to
@@ -7052,19 +7138,23 @@ export function createApp({ db, liveKit, comOwnerEmailHash = null, securityKey =
       }
       return out;
     };
-    app.get('/invite/:code', (req, res) => {
+    const invitePage = (req, res) => {
       const group = q.groupByCode.get(codeOf(req.params.code));
       // The title "You're invited to …", and as the picture the app's invite card (banner, picture, name, counts, Join
       // button) where the server can draw it, else the banner alone.
       const bannerAt = group && eq.bannerAt.get(group.id)?.updated_at;
-      const base = group && `https://${req.get('host')}/invite/${encodeURIComponent(group.custom_code ?? group.invite_code)}`;
+      const base = group && `https://${req.get('host')}/invite/${encodeURIComponent(shownInvite(group))}`;
       const image = group && (canDrawCards()
         ? `${base}/card?v=${drawCard(group).version}`
         : bannerAt && `${base}/banner?v=${bannerAt.toString(36)}`);
       res.set('cache-control', 'no-cache').type('html').send(group
         ? page(`You’re invited to ${group.name}`, null, image)
         : page('Destinova', 'This invite link doesn’t work anymore.'));
-    });
+    };
+    app.get('/invite/:code', invitePage);
+    // The short link, /CODE. The site's own pages, and codes no server has, go on to the routes below.
+    app.get('/:code', (req, res, next) =>
+      isShortInvite(req.params.code) && q.groupByCode.get(codeOf(req.params.code)) ? invitePage(req, res) : next());
     app.get('/add/:code', (req, res) => {
       const other = q.userByFriendCode.get(codeOf(req.params.code, 'add'));
       res.set('cache-control', 'no-cache').type('html').send(other

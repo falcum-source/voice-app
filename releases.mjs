@@ -109,6 +109,12 @@ export function createReleases({ db, now, fail, isAdmin, isOwner, isReviewer, us
     return !(Number.isSafeInteger(notes.build) && row.build != null && row.build >= notes.build);
   }
 
+  /** The newest build of [platform] that's out for everyone, going by its greenlight and its notes; 0 when not known. */
+  function greenlitBuild(platform) {
+    const out = notesList().filter(n => n.platform === platform && !notesHeld(n)).map(buildOf);
+    return Math.max(0, greenlit(platform)?.build ?? 0, ...out);
+  }
+
   /** Whether anything is held now or was ever greenlit: the server then answers /downloads/latest.json itself. */
   const managed = () => APP_PLATFORMS.some(p => appEntry(held()[p]) || greenlit(p));
 
@@ -205,5 +211,5 @@ export function createReleases({ db, now, fail, isAdmin, isOwner, isReviewer, us
     }));
   }
 
-  return { insider, notesHeld, manifest, greenlitDownload, state, routes };
+  return { insider, notesHeld, manifest, greenlitDownload, greenlitBuild, state, routes };
 }

@@ -58,7 +58,7 @@ export function createOutboundGuard({ db, now, transaction, fail, report, revoke
     if (verify.run(now(), id).changes) revoke(id);
   }
 
-  function send(req, group, channel, plaintext, write) {
+  function send(req, group, channel, plaintext, write, automated = false) {
     const { user, tokenHash } = req;
     const id = user.id;
     const time = now();
@@ -69,7 +69,7 @@ export function createOutboundGuard({ db, now, transaction, fail, report, revoke
       nextPrune = time + minute;
     }
     // An asynchronous lookup (for example a clip's rank) may have outlived its session.
-    if (!active(id, tokenHash)) fail(401, 'Please sign in again.');
+    if (!automated && !active(id, tokenHash)) fail(401, 'Please sign in again.');
     const previous = hold.get(id);
     if (previous && !previous.verified) fail(403, signIn);
     const links = plaintext ? fingerprints(id, plaintext) : new Set();
@@ -97,6 +97,9 @@ export function createOutboundGuard({ db, now, transaction, fail, report, revoke
       if (urgent) break;
     }
     if (reason) {
+      // Wait out the same limits for scheduled posts. A creator going live in several
+      // servers at once isn't evidence of stolen credentials.
+      if (automated) fail(429, 'Too many destinations. Wait before sending to another chat.');
       // Retain rolling limits after recovery. Don't immediately lock the owner
       // out again for retrying the same blocked send after password sign-in.
       if (previous?.verified && previous.flagged > time - horizon && (!urgent || guest)) {
@@ -118,12 +121,14 @@ export function createOutboundGuard({ db, now, transaction, fail, report, revoke
       fail(403, signIn);
     }
     // Only successful writes count. A failed insert rolls back both records.
-    return transaction(() => {
+    const record = () => {
       const result = write();
       save.run(id, bucket, group.id, group.id, time, time + horizon);
       for (const link of links) save.run(id, link, channel.id, group.id, time, time + minute);
       return result;
-    });
+    };
+    // The alert's cursor and message already share a transaction.
+    return automated ? record() : transaction(record);
   }
-  return { send, recover };
+  return { send, recover, alert: (user, group, channel, words, write) => send({ user }, group, channel, words, write, true) };
 }

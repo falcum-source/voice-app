@@ -43,6 +43,46 @@ const shortTitle = text => { const t = [...tidy(text)]; return t.length > 120 ? 
 /// A linked channel's own page.
 export const channelUrl = (on, channel) => on === 'twitch' ? `https://www.twitch.tv/${channel}` : `https://www.youtube.com/${channel}`;
 
+// YouTube separates uploads on its Videos and Shorts tabs. Read only the selected tab's
+// newest grid, never recommendations, the Home page or a duration-based guess.
+function youtubeUploads(html, kind) {
+  const json = /(?:var\s+ytInitialData|window\["ytInitialData"\])\s*=\s*(\{[^]*?\})\s*;?\s*<\/script>/.exec(html)?.[1];
+  if (!json) return null;
+  const data = JSON.parse(json);
+  const tabs = data.contents?.twoColumnBrowseResultsRenderer?.tabs?.map(t => t.tabRenderer).filter(Boolean);
+  if (!tabs?.length) return null;
+  const tab = tabs.find(t => t.tabIdentifier === kind || t.title?.toLowerCase() === kind
+    || t.endpoint?.commandMetadata?.webCommandMetadata?.url?.split('?')[0].endsWith('/' + kind));
+  // A channel with no Shorts or videos yet can redirect to its Home tab.
+  if (!tab) return data.metadata?.channelMetadataRenderer && tabs.some(t => t.selected) ? [] : null;
+  const rows = tab.selected && tab.content?.richGridRenderer?.contents;
+  if (!Array.isArray(rows)) return null;
+  const found = new Map();
+  let recognized = false;
+  for (const row of rows) {
+    const item = row.richItemRenderer?.content;
+    if (!item) continue;
+    const video = item.videoRenderer ?? item.reelItemRenderer;
+    const short = item.shortsLockupViewModel;
+    const lockup = item.lockupViewModel;
+    const command = short?.onTap?.innertubeCommand;
+    const id = video?.videoId ?? command?.reelWatchEndpoint?.videoId
+      ?? command?.commandMetadata?.webCommandMetadata?.url?.match(/^\/shorts\/([A-Za-z0-9_-]{11})\b/)?.[1]
+      ?? short?.entityId?.match(/^shorts-shelf-item-([A-Za-z0-9_-]{11})$/)?.[1] ?? lockup?.contentId;
+    if (!/^[A-Za-z0-9_-]{11}$/.test(id ?? '')) continue;
+    recognized = true;
+    if (video?.upcomingEventData || video?.badges?.some(b => /LIVE_NOW|UPCOMING/.test(b.metadataBadgeRenderer?.style))
+      || video?.thumbnailOverlays?.some(o => /LIVE|UPCOMING/.test(o.thumbnailOverlayTimeStatusRenderer?.style))
+      || lockup && /"badgeStyle":"[^"]*(?:LIVE|UPCOMING)|"upcomingEventData":/.test(JSON.stringify(lockup))) continue;
+    const title = video?.title ?? video?.headline;
+    const words = title?.runs?.map(r => r.text).join('') ?? title?.simpleText ?? short?.overlayMetadata?.primaryText?.content
+      ?? lockup?.metadata?.lockupMetadataViewModel?.title?.content;
+    const url = 'https://www.youtube.com/' + (kind === 'shorts' ? 'shorts/' : 'watch?v=') + id;
+    found.set(id, { id, title: shortTitle(words), url });
+  }
+  return recognized || !rows.length ? [...found.values()] : null;
+}
+
 export function createLiveChannels({ fetchImpl = fetch, timeoutMs = 12e3, twitchClientId = null, twitchClientSecret = null,
   batchMs = 30, log = console.error } = {}) {
   const get = (url, options = {}) => fetchImpl(url, {
@@ -186,6 +226,15 @@ export function createLiveChannels({ fetchImpl = fetch, timeoutMs = 12e3, twitch
   }
 
   return {
+    // Newest first. A failed or unrecognized page must not reset the last good list.
+    async uploads(channel, kind) {
+      try {
+        const response = await get(channelUrl('youtube', channel) + '/' + kind + '?hl=en', { headers: { cookie: 'SOCS=CAI' } });
+        if (response.ok) return youtubeUploads(await page(response), kind);
+        await response.body?.cancel();
+      } catch { /* try again on the next check */ }
+      return null;
+    },
     /// Whether Twitch is asked through its own API (many channels at once), not by reading its pages.
     twitchApi,
     /// Whether there is a channel called [channel] on [on]: only known for Twitch with its API (true or false);

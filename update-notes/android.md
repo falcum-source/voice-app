@@ -1,4 +1,4 @@
-<!-- id: 1.0.5-android-smooth-2 -->
+<!-- id: 1.0.5-android-smooth-3 -->
 ## Fixed
 - Pages, chats and profiles open more smoothly
 - The app no longer freezes while your camera turns on, off or round
@@ -8,6 +8,7 @@
 - Someone muted or removed while their connection is down stays that way
 - GIFs from your photos keep moving
 - Chats load with less data
+- Server invites in chats stay up to date
 ## To test
 - Turning your camera on, off and round quickly
 - Going from Wi-Fi to mobile data in a call
